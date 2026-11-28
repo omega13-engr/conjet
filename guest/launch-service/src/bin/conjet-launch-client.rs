@@ -66,6 +66,7 @@ fn launch(
             network_alias: None,
             secondary_network_alias: None,
             network_alias_project: None,
+            additional_networks: Vec::new(),
             volume: None,
             bind: None,
             binds: Vec::new(),

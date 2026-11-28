@@ -139,6 +139,8 @@ pub struct LaunchSpec {
     pub secondary_network_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_alias_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_networks: Vec<BridgeAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<VolumeMount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -606,6 +608,31 @@ impl BridgeScope {
             self,
             Self::CustomRouted | Self::BuiltIn | Self::Additional { routed: true, .. }
         )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeAttachment {
+    pub scope: BridgeScope,
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_project: Option<String>,
+}
+
+impl BridgeAttachment {
+    pub(crate) fn aliases_valid(&self) -> bool {
+        (1..=2).contains(&self.aliases.len())
+            && self.aliases.iter().enumerate().all(|(index, alias)| {
+                valid_network_alias(alias)
+                    && self.aliases[..index]
+                        .iter()
+                        .all(|earlier| !earlier.eq_ignore_ascii_case(alias))
+            })
+            && self.alias_project.as_ref().is_none_or(|project| {
+                matches!(self.aliases.as_slice(), [primary, alias]
+                    if self.scope != BridgeScope::BuiltIn && valid_service_alias(project, primary, alias))
+            })
     }
 }
 
@@ -1132,6 +1159,25 @@ impl LaunchSpec {
                             valid_service_alias(project, primary, service)
                         })
             })
+            || (!spec.additional_networks.is_empty()
+                && (!search_path
+                    || !bridge
+                    || spec.buildkit_worker
+                    || spec.build_snapshot.is_some()))
+            || spec.additional_networks.len() >= usize::from(BridgeScope::SUBNET_COUNT)
+            || spec
+                .additional_networks
+                .iter()
+                .enumerate()
+                .any(|(index, entry)| {
+                    !entry.aliases_valid()
+                        || spec
+                            .bridge_scope()
+                            .is_some_and(|scope| scope.subnet() == entry.scope.subnet())
+                        || spec.additional_networks[..index]
+                            .iter()
+                            .any(|earlier| earlier.scope.subnet() == entry.scope.subnet())
+                })
         {
             return Err(SpecError::Network);
         }
@@ -1240,6 +1286,7 @@ mod tests {
                 network_alias: None,
                 secondary_network_alias: None,
                 network_alias_project: None,
+                additional_networks: Vec::new(),
                 volume: None,
                 bind: None,
                 binds: Vec::new(),
@@ -1268,6 +1315,37 @@ mod tests {
                 buildkit_worker: false,
             },
         }
+    }
+
+    #[test]
+    fn additional_bridges_require_an_oci_primary_and_distinct_scopes() {
+        let mut spec = valid().spec;
+        spec.network = BridgeScope::Custom.wire_mode().into_owned();
+        spec.network_alias = Some("first-peer".into());
+        spec.additional_networks = vec![BridgeAttachment {
+            scope: BridgeScope::BuiltIn,
+            aliases: vec!["second-peer".into()],
+            alias_project: None,
+        }];
+        assert!(spec.validate_exec().is_ok());
+        assert_eq!(spec.validate().err(), Some(SpecError::Network));
+
+        let mut duplicate = spec.clone();
+        duplicate.additional_networks[0].scope = BridgeScope::CustomRouted;
+        assert_eq!(duplicate.validate_exec().err(), Some(SpecError::Network));
+
+        let mut invalid_alias = spec.clone();
+        invalid_alias.additional_networks[0]
+            .aliases
+            .push("SECOND-PEER".into());
+        assert_eq!(
+            invalid_alias.validate_exec().err(),
+            Some(SpecError::Network)
+        );
+
+        spec.network = "none".into();
+        spec.network_alias = None;
+        assert_eq!(spec.validate_exec().err(), Some(SpecError::Network));
     }
 
     #[test]

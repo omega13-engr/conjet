@@ -763,6 +763,8 @@
       "acceptance": "Connect and disconnect first and secondary networks; update aliases and release DNS listeners.",
       "test_file": "cases/test_network.py",
       "test_name": "test_network_mutation",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 180,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/789",

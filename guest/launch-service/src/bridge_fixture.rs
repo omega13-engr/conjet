@@ -24,6 +24,7 @@ const BRIDGE_IP: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 const PEER_IP: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 const PREFIX: u8 = 30;
 const DNS_PORT: u16 = 53;
+pub(crate) const WORKLOAD_DNS_IP: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 11);
 const CANARY_PORT: u16 = 8080;
 const OWNED_LINK_GROUP: u32 = 287;
 pub(crate) const RESOLVER_CONFIG: &str = "nameserver 198.18.0.1\n";
@@ -178,7 +179,7 @@ impl Route {
         )
     }
 
-    fn default_route(&mut self, index: u32, gateway: Ipv4Addr) -> io::Result<()> {
+    fn default_route(&mut self, index: u32, gateway: Ipv4Addr, metric: u32) -> io::Result<()> {
         let mut message = vec![
             libc::AF_INET as u8,
             0,
@@ -195,6 +196,9 @@ impl Route {
         ];
         attribute(&mut message, libc::RTA_OIF, &index.to_ne_bytes());
         attribute(&mut message, libc::RTA_GATEWAY, &gateway.octets());
+        if metric != 0 {
+            attribute(&mut message, libc::RTA_PRIORITY, &metric.to_ne_bytes());
+        }
         self.request(
             libc::RTM_NEWROUTE,
             (libc::NLM_F_CREATE | libc::NLM_F_EXCL) as u16,
@@ -206,9 +210,9 @@ impl Route {
         self.request(libc::RTM_DELLINK, 0, &link_message(index, 0))
     }
 
-    fn attach_peer(&mut self, name: &CStr, target: &File) -> io::Result<u32> {
+    fn attach_peer(&mut self, name: &CStr, peer_name: &CStr, target: &File) -> io::Result<u32> {
         let mut peer = link_message(0, 0);
-        attribute(&mut peer, libc::IFLA_IFNAME, PEER.to_bytes_with_nul());
+        attribute(&mut peer, libc::IFLA_IFNAME, peer_name.to_bytes_with_nul());
         attribute(
             &mut peer,
             libc::IFLA_NET_NS_FD,
@@ -283,7 +287,7 @@ impl Links {
         let peer_namespace = File::open(format!("/proc/{pid}/ns/net"))?;
         // Register the peer in its final namespace, avoiding the separate
         // namespace move and its network grace period.
-        let port = self.route.attach_peer(PORT, &peer_namespace)?;
+        let port = self.route.attach_peer(PORT, PEER, &peer_namespace)?;
         self.port = Some(port);
         self.route
             .configure_link(port, true, &[(libc::IFLA_MASTER, &bridge.to_ne_bytes())])?;
@@ -446,7 +450,10 @@ const SHARED_PREFIX: u8 = 28;
 struct BridgePort {
     index: u32,
     name: CString,
+    peer_name: CString,
+    route_priority: u32,
     target: File,
+    target_identity: (u64, u64),
     address: Ipv4Addr,
     aliases: Vec<String>,
     alias_project: Option<String>,
@@ -499,9 +506,17 @@ impl SharedLinks {
         &mut self,
         slot: usize,
         target: File,
+        interface: u8,
+        route_priority: u32,
         aliases: &[String],
         project: Option<&str>,
     ) -> io::Result<Ipv4Addr> {
+        if interface >= crate::spec::BridgeScope::SUBNET_COUNT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid peer interface",
+            ));
+        }
         if !(1..=2).contains(&aliases.len())
             || aliases.iter().enumerate().any(|(index, alias)| {
                 !bridge_dns::valid_name(alias)
@@ -539,12 +554,18 @@ impl SharedLinks {
             ));
         }
         let name = CString::new(format!("cjport{slot}")).expect("numeric link name");
+        let peer_name = CString::new(format!("cjpeer{interface}")).expect("numeric peer name");
         let address = Ipv4Addr::new(198, 18, self.scope.subnet(), 2 + slot as u8);
-        let index = self.route.attach_peer(&name, &target)?;
+        let identity = target.metadata()?;
+        let target_identity = (identity.dev(), identity.ino());
+        let index = self.route.attach_peer(&name, &peer_name, &target)?;
         *owner = Some(BridgePort {
             index,
             name,
+            peer_name,
+            route_priority,
             target,
+            target_identity,
             address,
             aliases: Vec::new(),
             alias_project: project.map(str::to_owned),
@@ -564,14 +585,14 @@ impl SharedLinks {
             let configured = in_namespace(&port.target, || {
                 assert_link_absent(BRIDGE)?;
                 let mut route = Route::open()?;
-                let peer = interface_index(PEER)?;
+                let peer = interface_index(&port.peer_name)?;
                 let peer_mac = private_mac(self.scope, address, true);
                 route.configure_link(peer, false, &[(libc::IFLA_ADDRESS, &peer_mac)])?;
                 route.configure_link(peer, true, &[])?;
                 route.configure_link(interface_index(c"lo")?, true, &[])?;
                 route.address_with_prefix(peer, address, SHARED_PREFIX)?;
                 if self.scope.has_default_route() {
-                    route.default_route(peer, self.scope.gateway())?;
+                    route.default_route(peer, self.scope.gateway(), route_priority)?;
                 }
                 Ok(())
             });
@@ -632,8 +653,8 @@ impl SharedLinks {
         assert_link_absent(&port.name)?;
         assert_routes_absent(&port.name)?;
         let result = in_namespace(&port.target, || {
-            assert_link_absent(PEER)?;
-            assert_routes_absent(PEER)?;
+            assert_link_absent(&port.peer_name)?;
+            assert_routes_absent(&port.peer_name)?;
             assert_address_absent(port.address)
         });
         enter_namespace(&self.namespace)?;
@@ -652,7 +673,7 @@ impl SharedLinks {
         self.bridge = 0;
         assert_link_absent(BRIDGE)?;
         assert_routes_absent(BRIDGE)?;
-        assert_address_absent(BRIDGE_IP)
+        assert_address_absent(self.scope.gateway())
     }
 }
 
@@ -667,38 +688,21 @@ impl Drop for SharedLinks {
     }
 }
 
-pub(crate) struct NetworkOwner {
-    links: Arc<Mutex<SharedLinks>>,
-    workloads: [Option<[u8; 16]>; 8],
+pub(crate) struct DnsServer {
     stop: UnixStream,
-    dns: JoinHandle<io::Result<()>>,
+    worker: JoinHandle<io::Result<()>>,
 }
 
-impl NetworkOwner {
-    pub(crate) fn build_registry_listener(&self) -> io::Result<TcpListener> {
-        self.in_bridge(|links| {
-            let listener =
-                TcpListener::bind((links.scope.gateway(), crate::spec::BUILDKIT_REGISTRY_PORT))?;
-            listener.set_nonblocking(true)?;
-            Ok(listener)
-        })
-    }
-
-    pub(crate) fn new(scope: crate::spec::BridgeScope) -> io::Result<Self> {
-        let original = File::open("/proc/thread-self/ns/net")?;
-        let setup = (|| {
-            let links = SharedLinks::create(scope)?;
-            let dns = UdpSocket::bind((scope.gateway(), DNS_PORT))?;
-            dns.set_nonblocking(true)?;
-            Ok::<_, io::Error>((links, dns))
-        })();
-        enter_namespace(&original)?;
-        let (links, socket) = setup?;
-        let links = Arc::new(Mutex::new(links));
-        let registry = Arc::clone(&links);
+impl DnsServer {
+    fn start(
+        name: &str,
+        socket: UdpSocket,
+        receive: impl Fn(&UdpSocket) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
         let (stop, shutdown) = UnixStream::pair()?;
-        let dns = std::thread::Builder::new()
-            .name("private-bridge-dns".into())
+        let worker = std::thread::Builder::new()
+            .name(name.into())
             .spawn(move || {
                 let mut files = [shutdown.as_raw_fd(), socket.as_raw_fd()].map(|fd| libc::pollfd {
                     fd,
@@ -717,30 +721,126 @@ impl NetworkOwner {
                         return Ok(());
                     }
                     if files[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-                        return Err(io::Error::other("private bridge DNS socket failed"));
+                        return Err(io::Error::other("private DNS socket failed"));
                     }
-                    if let Err(error) = registry
-                        .lock()
-                        .expect("private bridge registry")
-                        .receive_dns(&socket)
+                    if let Err(error) = receive(&socket)
                         && error.kind() != io::ErrorKind::WouldBlock
                     {
-                        eprintln!("private bridge could not answer DNS: {error}");
+                        eprintln!("private resolver could not answer DNS: {error}");
                     }
                 }
             })?;
+        Ok(Self { stop, worker })
+    }
+
+    pub(crate) fn workload(
+        target: &File,
+        lookup: impl Fn((u64, u64), &str) -> Vec<Ipv4Addr> + Send + 'static,
+    ) -> io::Result<Self> {
+        let identity = target.metadata()?;
+        let identity = (identity.dev(), identity.ino());
+        let original = File::open("/proc/thread-self/ns/net")?;
+        let socket = in_namespace(target, || UdpSocket::bind((WORKLOAD_DNS_IP, DNS_PORT)));
+        enter_namespace(&original)?;
+        Self::start("workload-bridge-dns", socket?, move |socket| {
+            let mut packet = [0; bridge_dns::MAX_MESSAGE + 1];
+            let (count, source) = socket.recv_from(&mut packet)?;
+            if source.ip().is_loopback()
+                && let Some(reply) =
+                    bridge_dns::answer(&packet[..count], |name| lookup(identity, name))
+                && socket.send_to(&reply, source)? != reply.len()
+            {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn close(self) -> io::Result<()> {
+        let stopped = self.stop.shutdown(std::net::Shutdown::Both);
+        let joined = self
+            .worker
+            .join()
+            .map_err(|_| io::Error::other("private resolver panicked"))?;
+        stopped.and(joined)
+    }
+}
+
+pub(crate) struct NetworkOwner {
+    links: Arc<Mutex<SharedLinks>>,
+    workloads: [Option<[u8; 16]>; 8],
+    dns: DnsServer,
+}
+
+impl NetworkOwner {
+    pub(crate) fn scope(&self) -> crate::spec::BridgeScope {
+        self.links.lock().expect("private bridge registry").scope
+    }
+
+    pub(crate) fn build_registry_listener(&self) -> io::Result<TcpListener> {
+        self.in_bridge(|links| {
+            let listener =
+                TcpListener::bind((links.scope.gateway(), crate::spec::BUILDKIT_REGISTRY_PORT))?;
+            listener.set_nonblocking(true)?;
+            Ok(listener)
+        })
+    }
+
+    pub(crate) fn new(scope: crate::spec::BridgeScope) -> io::Result<Self> {
+        let original = File::open("/proc/thread-self/ns/net")?;
+        let setup = (|| {
+            let links = SharedLinks::create(scope)?;
+            let dns = UdpSocket::bind((scope.gateway(), DNS_PORT))?;
+            Ok::<_, io::Error>((links, dns))
+        })();
+        enter_namespace(&original)?;
+        let (links, socket) = setup?;
+        let links = Arc::new(Mutex::new(links));
+        let registry = Arc::clone(&links);
+        let dns = DnsServer::start("private-bridge-dns", socket, move |socket| {
+            registry
+                .lock()
+                .expect("private bridge registry")
+                .receive_dns(socket)
+        })?;
         Ok(Self {
             links,
             workloads: Default::default(),
-            stop,
             dns,
         })
+    }
+
+    pub(crate) fn resolve_for(
+        &self,
+        requester: (u64, u64),
+        name: &str,
+    ) -> Option<(u32, Vec<Ipv4Addr>)> {
+        let links = self.links.lock().expect("private bridge registry");
+        let ports = links
+            .ports
+            .iter()
+            .flatten()
+            .filter(|port| !port.aliases.is_empty());
+        let source = ports
+            .clone()
+            .find(|port| port.target_identity == requester)?;
+        let addresses: Vec<_> = ports
+            .filter_map(|port| {
+                port.aliases
+                    .iter()
+                    .any(|alias| alias == name)
+                    .then_some(port.address)
+            })
+            .collect();
+        (!addresses.is_empty()).then_some((source.route_priority, addresses))
     }
 
     pub(crate) fn attach(
         &mut self,
         owner: [u8; 16],
         target: File,
+        interface: u8,
+        route_priority: u32,
         aliases: &[String],
         project: Option<&str>,
     ) -> io::Result<Ipv4Addr> {
@@ -754,7 +854,9 @@ impl NetworkOwner {
             .iter()
             .position(Option::is_none)
             .ok_or_else(|| io::Error::other("private bridge capacity exhausted"))?;
-        let address = self.in_bridge(|links| links.attach(slot, target, aliases, project))?;
+        let address = self.in_bridge(|links| {
+            links.attach(slot, target, interface, route_priority, aliases, project)
+        })?;
         self.workloads[slot] = Some(owner);
         Ok(address)
     }
@@ -802,10 +904,7 @@ impl NetworkOwner {
     }
 
     pub(crate) fn close(self) -> io::Result<()> {
-        self.stop.shutdown(std::net::Shutdown::Both)?;
-        self.dns
-            .join()
-            .map_err(|_| io::Error::other("private bridge DNS panicked"))??;
+        self.dns.close()?;
         let original = File::open("/proc/thread-self/ns/net")?;
         let links = Arc::into_inner(self.links).expect("joined private bridge worker");
         let links = links.into_inner().expect("private bridge registry");
@@ -988,7 +1087,7 @@ pub fn check_shared() -> io::Result<()> {
     enter_namespace(&bridge.namespace)?;
     configured?;
     if bridge
-        .attach(1, target(&failed)?, &["client".into()], None)
+        .attach(1, target(&failed)?, 0, 0, &["client".into()], None)
         .is_ok()
         || bridge.ports[1].is_some()
     {
@@ -999,15 +1098,17 @@ pub fn check_shared() -> io::Result<()> {
     let server_ip = bridge.attach(
         0,
         target(&server)?,
+        0,
+        0,
         &["service".into(), "instance".into()],
         None,
     )?;
-    let client_ip = bridge.attach(1, target(&client)?, &["client".into()], None)?;
+    let client_ip = bridge.attach(1, target(&client)?, 0, 0, &["client".into()], None)?;
     if bridge
-        .attach(1, target(&failed)?, &["retry".into()], None)
+        .attach(1, target(&failed)?, 0, 0, &["retry".into()], None)
         .is_ok()
         || bridge
-            .attach(2, target(&failed)?, &["Instance".into()], None)
+            .attach(2, target(&failed)?, 0, 0, &["Instance".into()], None)
             .is_ok()
         || server_ip == client_ip
     {
@@ -1031,7 +1132,15 @@ pub fn check_shared() -> io::Result<()> {
     // A replacement inherits the free address while the server and its
     // listening socket remain live.
     let mut replacement = FixtureProcess::spawn("--check-shared-bridge-peer")?;
-    if bridge.attach(1, target(&replacement)?, &["replacement".into()], None)? != client_ip {
+    if bridge.attach(
+        1,
+        target(&replacement)?,
+        0,
+        0,
+        &["replacement".into()],
+        None,
+    )? != client_ip
+    {
         return Err(io::Error::other("bridge address was not reused"));
     }
     replacement.control.write_all(&[4])?;

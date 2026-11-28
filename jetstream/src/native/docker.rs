@@ -640,7 +640,7 @@ fn wait_for_native(
     let handle = state["handle"].clone();
     let mut sent_signal = 0;
     let mut waits = 0;
-    let mut awaiting_address = item.state().network.is_some();
+    let mut awaiting_address = !item.state().networks.is_empty();
     let mut awaiting_health = item.container.healthcheck.is_some();
     let mut next_observation = admitted + OBSERVE_INTERVAL;
     let mut teardown_deadline = None;
@@ -740,22 +740,16 @@ fn wait_for_native(
                 .map_err(|error| anyhow::anyhow!(error.1))?;
             initial_files_pending = false;
         }
-        if let (true, Some("running"), Some(address)) = (
-            awaiting_address,
-            state["phase"].as_str(),
-            state["network_address"].as_str(),
-        ) {
+        if awaiting_address && state["phase"] == "running" {
             let mut lifecycle = item.state();
-            if lifecycle.network_address.is_none() {
-                if let Some(attachment) = &lifecycle.network {
-                    lifecycle.network_address =
-                        Some(checked_network_address(address, attachment.network.scope)?);
-                    if let Some(port) = item.published.lock().unwrap().as_ref() {
-                        port.set_target(Some(handle.clone()));
-                    }
-                    item.changed.notify_all();
-                }
+            lifecycle.network_addresses = registered_network_addresses(
+                &lifecycle.networks,
+                state["network_addresses"].clone(),
+            )?;
+            if let Some(port) = item.published.lock().unwrap().as_ref() {
+                port.set_target(Some(handle.clone()));
             }
+            item.changed.notify_all();
             awaiting_address = false;
         }
         if let Some(live) = state.get("live_output") {
@@ -986,14 +980,29 @@ struct Lifecycle {
     previous: VecDeque<(u64, Arc<Terminal>)>,
     live: [Vec<u8>; 2],
     native_handle: Option<Value>,
-    network: Option<network::Attachment>,
-    network_address: Option<String>,
+    networks: Vec<network::Attachment>,
+    network_addresses: BTreeMap<String, String>,
     health: Option<health::State>,
     replacement_name: Option<String>,
     initial_files: Vec<conjet_launch_service::initial_files::InitialFile>,
 }
 
 impl Lifecycle {
+    fn network_settings(&self) -> Value {
+        Value::Object(
+            self.networks
+                .iter()
+                .map(|entry| {
+                    let address = self
+                        .network_addresses
+                        .get(&entry.network.id)
+                        .map(String::as_str);
+                    (entry.network.name.clone(), entry.inspect(address))
+                })
+                .collect(),
+        )
+    }
+
     fn status(&self) -> &'static str {
         if self.paused {
             "paused"
@@ -1114,6 +1123,38 @@ fn checked_network_address(address: &str, scope: BridgeScope) -> anyhow::Result<
         "invalid private bridge address"
     );
     Ok(address.to_owned())
+}
+
+fn registered_network_addresses(
+    attachments: &[network::Attachment],
+    value: Value,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Address {
+        scope: BridgeScope,
+        address: String,
+    }
+    let addresses: Vec<Address> = serde_json::from_value(value)?;
+    ensure!(
+        addresses.len() == attachments.len(),
+        "incomplete private bridge report"
+    );
+    let mut registered = BTreeMap::new();
+    for address in addresses {
+        let attachment = attachments
+            .iter()
+            .find(|entry| entry.network.scope == address.scope)
+            .context("guest returned an unowned private bridge")?;
+        let ip = checked_network_address(&address.address, address.scope)?;
+        ensure!(
+            registered
+                .insert(attachment.network.id.clone(), ip)
+                .is_none(),
+            "guest returned a duplicate private bridge"
+        );
+    }
+    Ok(registered)
 }
 
 struct Owner {
@@ -1421,7 +1462,7 @@ impl Owner {
             if replacing == Some(item.container.id.as_str()) {
                 return false;
             }
-            item.state().network.as_ref().is_some_and(|entry| {
+            item.state().networks.iter().any(|entry| {
                 entry.network.id == attachment.network.id
                     && conjet_launch_service::spec::network_aliases_conflict(
                         &entry.aliases,
@@ -1440,7 +1481,7 @@ impl Owner {
         ledger: &Ledger,
         name: &str,
         config: &Value,
-        attachment: Option<&network::Attachment>,
+        attachments: &[network::Attachment],
     ) -> Option<(String, String)> {
         let (previous, final_name) = name.split_once('_')?;
         let project = config["Labels"]["com.docker.compose.project"].as_str()?;
@@ -1449,9 +1490,12 @@ impl Owner {
         if previous.len() != 12 || final_name != format!("{project}-{service}-{number}") {
             return None;
         }
-        let owned_network = match attachment {
-            Some(connection) => connection.network.labels["com.docker.compose.project"] == project,
-            None => config["HostConfig"]["NetworkMode"] == "none",
+        let owned_network = if attachments.is_empty() {
+            config["HostConfig"]["NetworkMode"] == "none"
+        } else {
+            attachments
+                .iter()
+                .all(|entry| entry.network.labels["com.docker.compose.project"] == project)
         };
         if !owned_network {
             return None;
@@ -1468,13 +1512,11 @@ impl Owner {
                 return None;
             }
             let state = item.state();
-            let same_network = match (state.network.as_ref(), attachment) {
-                (Some(old), Some(new)) => {
+            let same_network = state.networks.len() == attachments.len()
+                && (!attachments.is_empty() || old.config["HostConfig"]["NetworkMode"] == "none")
+                && state.networks.iter().zip(attachments).all(|(old, new)| {
                     old.network.id == new.network.id && old.aliases == new.aliases
-                }
-                (None, None) => old.config["HostConfig"]["NetworkMode"] == "none",
-                _ => false,
-            };
+                });
             same_network.then(|| (old.id.clone(), final_name.to_owned()))
         })
     }
@@ -1549,29 +1591,43 @@ impl Owner {
 
     fn list_containers(&self, filters: &discovery::Filters, all: bool) -> Value {
         let ledger = self.ledger.lock().unwrap();
-        let selected = ledger.active.iter().filter_map(|item| {
-            let state = item.state();
-            let container = &item.container;
-            let labels = &container.config["Labels"];
-            let name = container.name();
-            if !filters.matches_container_status(state.status(), all) || !filters.matches(&name, labels) {
-                return None;
-            }
-            let command = container.spec["argv"].as_array().expect("validated native argv")
-                .iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-            let networks = state.network.as_ref().map_or_else(|| json!({}), |attachment| {
-                json!({(attachment.network.name.as_str()):attachment.inspect(state.network_address.as_deref())})
-            });
-            let ports = item.published.lock().unwrap().as_ref()
-                .filter(|_| state.network_address.is_some())
-                .map(port::PublishedPort::summary).unwrap_or_default();
-            Some(json!({"Id":container.id,"Names":[format!("/{name}")],
+        let selected = ledger
+            .active
+            .iter()
+            .filter_map(|item| {
+                let state = item.state();
+                let container = &item.container;
+                let labels = &container.config["Labels"];
+                let name = container.name();
+                if !filters.matches_container_status(state.status(), all)
+                    || !filters.matches(&name, labels)
+                {
+                    return None;
+                }
+                let command = container.spec["argv"]
+                    .as_array()
+                    .expect("validated native argv")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let networks = state.network_settings();
+                let ports = item
+                    .published
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .filter(|_| !state.network_addresses.is_empty())
+                    .map(port::PublishedPort::summary)
+                    .unwrap_or_default();
+                Some(json!({"Id":container.id,"Names":[format!("/{name}")],
                         "Image":container.config["Image"],"ImageID":container.spec["image_digest"],
                         "Command":command,"Created":container.created,"Labels":labels,
                         "State":state.status(),"Status":state.status(),
                         "NetworkSettings":{"Networks":networks},"Ports":ports,
                         "Mounts":container.mounts() }))
-        }).collect::<Vec<_>>();
+            })
+            .collect::<Vec<_>>();
         json!(selected)
     }
 
@@ -1592,16 +1648,9 @@ impl Owner {
             .ok_or_else(|| Rejected(404, "private bridge was not found".into()))?;
         let mut endpoints = serde_json::Map::new();
         for item in &ledger.active {
-            let state = item.state();
-            if let Some(ip) = &state.network_address {
-                if state
-                    .network
-                    .as_ref()
-                    .is_some_and(|entry| entry.network.id == network.id)
-                {
-                    endpoints.insert(item.container.id.clone(),
-                        json!({"Name":item.container.name().as_str(),"IPv4Address":format!("{ip}/28"),"IPv6Address":""}));
-                }
+            if let Some(ip) = item.state().network_addresses.get(&network.id) {
+                endpoints.insert(item.container.id.clone(),
+                    json!({"Name":item.container.name().as_str(),"IPv4Address":format!("{ip}/28"),"IPv6Address":""}));
             }
         }
         Ok(network.inspect(Value::Object(endpoints)))
@@ -1629,9 +1678,9 @@ impl Owner {
         let network = &ledger.networks[index];
         if ledger.active.iter().any(|item| {
             item.state()
-                .network
-                .as_ref()
-                .is_some_and(|entry| entry.network.id == network.id)
+                .networks
+                .iter()
+                .any(|entry| entry.network.id == network.id)
         }) {
             return Err(Rejected(
                 409,
@@ -1667,11 +1716,23 @@ impl Owner {
         let network = self
             .find_network(&ledger, reference)
             .ok_or_else(|| Rejected(404, "private bridge was not found".into()))?;
+        if item.container.buildkit_worker {
+            return Err(Rejected::bad(
+                "the verified BuildKit worker owns its bridge",
+            ));
+        }
         let attachment = endpoint
-            .map(|endpoint| network::Attachment::new(network, endpoint, &item.container.name()))
+            .map(|endpoint| {
+                network::configured_endpoint(
+                    network,
+                    endpoint,
+                    &item.container.name(),
+                    &item.container.config["Labels"],
+                )
+            })
             .transpose()?;
         if let Some(entry) = &attachment {
-            Self::check_network_aliases(&ledger, entry, None)?;
+            Self::check_network_aliases(&ledger, entry, Some(item.container.id.as_str()))?;
         }
         let mut state = item.state();
         if state.removed || state.error.is_some() {
@@ -1680,39 +1741,36 @@ impl Owner {
                 "container no longer owns an eligible lifecycle".into(),
             ));
         }
-        // Before start a client can select a custom network after creating a
-        // container on the implicit bridge. No guest endpoint exists yet.
+        let existing = state
+            .networks
+            .iter()
+            .position(|current| current.network.id == network.id);
+        // Preserve the implicit default bridge selection used by callers
+        // that configure their first custom endpoint before start.
         let replacing_default = attachment.is_some()
+            && existing.is_none()
             && !state.started
             && request::falsey(&item.container.config["HostConfig"]["NetworkMode"])
             && request::falsey(&item.container.config["NetworkingConfig"])
-            && state.network.as_ref().is_some_and(|current| {
-                current.network.scope == conjet_launch_service::spec::BridgeScope::BuiltIn
-            });
-        if state.network.is_some() == attachment.is_some() && !replacing_default {
+            && matches!(state.networks.as_slice(), [current] if current.network.scope == BridgeScope::BuiltIn);
+        if attachment.is_some() && existing.is_some() {
             return Err(Rejected(
                 409,
-                "container already has that network disposition".into(),
+                "container is already attached to that bridge".into(),
             ));
         }
-        if attachment.is_none()
-            && state
-                .network
-                .as_ref()
-                .is_some_and(|entry| entry.network.id != network.id)
-        {
+        if attachment.is_none() && existing.is_none() {
             return Err(Rejected(
                 404,
                 "container is not attached to that bridge".into(),
             ));
         }
-        if state.started && state.terminal.is_none() {
-            if attachment
-                .as_ref()
-                .is_some_and(|entry| entry.aliases.len() != 1)
-            {
-                return Err(Rejected::bad(
-                    "live bridge attachment supports one private DNS alias",
+        let live = state.started && state.terminal.is_none();
+        let address = if live {
+            if state.network_addresses.len() != state.networks.len() {
+                return Err(Rejected(
+                    409,
+                    "container network launch is still pending".into(),
                 ));
             }
             let handle = state
@@ -1720,30 +1778,26 @@ impl Owner {
                 .as_ref()
                 .ok_or_else(|| Rejected(409, "container launch is still pending".into()))?;
             let operation = attachment.as_ref().map_or_else(
-                || json!({"action":"disconnect","handle":handle}),
+                || json!({"action":"disconnect","handle":handle,"scope":network.scope}),
                 |entry| {
-                    json!({"action":"connect","handle":handle,"alias":entry.aliases[0],
-                    "scope":entry.network.scope})
+                    json!({"action":"connect","handle":handle,"aliases":entry.aliases,
+                              "alias_project":entry.alias_project,"scope":entry.network.scope})
                 },
             );
             let reply = self.exchange_network(operation)?;
-            let address = reply["network_address"]
-                .as_str()
-                .map(|address| checked_network_address(address, network.scope))
-                .transpose();
-            match address {
-                Ok(address) if address.is_some() == attachment.is_some() => {
-                    state.network_address = address;
-                    if let Some(published) = item.published.lock().unwrap().as_ref() {
-                        published.set_target(state.network_address.as_ref().map(|_| {
-                            state
-                                .native_handle
-                                .as_ref()
-                                .expect("confirmed native handle")
-                                .clone()
-                        }));
+            match (&reply["network_address"], attachment.is_some()) {
+                (Value::String(address), true) => {
+                    match checked_network_address(address, network.scope) {
+                        Ok(address) => Some(address),
+                        Err(_) => {
+                            ledger.poisoned = true;
+                            return Err(Rejected::internal(
+                                "bridge address acknowledgement was invalid",
+                            ));
+                        }
                     }
                 }
+                (Value::Null, false) => None,
                 _ => {
                     ledger.poisoned = true;
                     return Err(Rejected::internal(
@@ -1751,14 +1805,37 @@ impl Owner {
                     ));
                 }
             }
+        } else {
+            None
+        };
+        if let Some(attachment) = attachment {
+            if replacing_default {
+                state.networks.clear();
+            }
+            state.networks.push(attachment);
+        } else {
+            state.networks.remove(existing.expect("owned bridge"));
         }
-        state.network = attachment;
+        if let Some(address) = address {
+            state.network_addresses.insert(network.id.clone(), address);
+        } else if live {
+            state.network_addresses.remove(&network.id);
+        }
+        if live {
+            if let Some(published) = item.published.lock().unwrap().as_ref() {
+                published.set_target(if state.network_addresses.is_empty() {
+                    None
+                } else {
+                    state.native_handle.clone()
+                });
+            }
+        }
         if ledger.saved_containers.contains_key(&item.container.id) {
             let mut records = ledger.saved_containers.clone();
             let record = records
                 .get_mut(&item.container.id)
                 .expect("saved container");
-            network::record_attachment(&mut record.config, state.network.as_ref());
+            network::record_attachments(&mut record.config, &state.networks);
             if let Err(error) = self.publish_containers(&mut ledger, records) {
                 ledger.poisoned = true;
                 return Err(error);
@@ -2484,14 +2561,19 @@ impl Owner {
                 .map(|mount| self.volume_mount(mount, &id, false, false))
                 .transpose()?
         };
-        let network = network::configured(
+        let networks = network::configured(
             &config,
             &self.built_in_bridge,
             &ledger.networks,
             if buildkit_worker { &id[..12] } else { &name },
         )?;
-        let replacement = Self::compose_replacement(&ledger, &name, &config, network.as_ref());
-        if let Some(attachment) = &network {
+        if buildkit_worker && networks.len() > 1 {
+            return Err(Rejected::bad(
+                "the verified BuildKit worker requires one bridge",
+            ));
+        }
+        let replacement = Self::compose_replacement(&ledger, &name, &config, &networks);
+        for attachment in &networks {
             Self::check_network_aliases(
                 &ledger,
                 attachment,
@@ -2499,53 +2581,53 @@ impl Owner {
             )?;
         }
         let publication = port::RequestedPort::parse(&config)?;
-        if publication.is_some() && network.is_none() && restored.is_none() {
+        if publication.is_some() && networks.is_empty() && restored.is_none() {
             return Err(Rejected::bad(
                 "loopback port publication requires a private bridge",
             ));
         }
-        let mut spec = if network.is_some() || mount.is_some() || bind.is_some() || source.is_some()
-        {
-            let mut process = config.clone();
-            if network.is_some() {
-                process["HostConfig"]["NetworkMode"] = json!("none");
-                process["NetworkingConfig"] = Value::Null;
-            }
-            if mount.is_some() || bind.is_some() {
-                let host = process["HostConfig"]
-                    .as_object_mut()
-                    .expect("Docker host config");
-                host.remove("Mounts");
-                host.remove("Binds");
-            }
-            if source.is_some() {
-                process["HostConfig"]
-                    .as_object_mut()
-                    .expect("Docker host config")
-                    .remove("VolumesFrom");
-            }
-            if buildkit_worker {
-                let host = process["HostConfig"]
-                    .as_object_mut()
-                    .expect("BuildKit host config");
-                for field in ["Privileged", "Init", "RestartPolicy"] {
-                    host.remove(field);
+        let mut spec =
+            if !networks.is_empty() || mount.is_some() || bind.is_some() || source.is_some() {
+                let mut process = config.clone();
+                if !networks.is_empty() {
+                    process["HostConfig"]["NetworkMode"] = json!("none");
+                    process["NetworkingConfig"] = Value::Null;
                 }
-            }
-            if publication.is_some() {
-                process["HostConfig"]
-                    .as_object_mut()
-                    .expect("Docker host config")
-                    .remove("PortBindings");
-                process
-                    .as_object_mut()
-                    .expect("Docker config")
-                    .remove("ExposedPorts");
-            }
-            self.process(&ledger, &process)?
-        } else {
-            self.process(&ledger, &config)?
-        };
+                if mount.is_some() || bind.is_some() {
+                    let host = process["HostConfig"]
+                        .as_object_mut()
+                        .expect("Docker host config");
+                    host.remove("Mounts");
+                    host.remove("Binds");
+                }
+                if source.is_some() {
+                    process["HostConfig"]
+                        .as_object_mut()
+                        .expect("Docker host config")
+                        .remove("VolumesFrom");
+                }
+                if buildkit_worker {
+                    let host = process["HostConfig"]
+                        .as_object_mut()
+                        .expect("BuildKit host config");
+                    for field in ["Privileged", "Init", "RestartPolicy"] {
+                        host.remove(field);
+                    }
+                }
+                if publication.is_some() {
+                    process["HostConfig"]
+                        .as_object_mut()
+                        .expect("Docker host config")
+                        .remove("PortBindings");
+                    process
+                        .as_object_mut()
+                        .expect("Docker config")
+                        .remove("ExposedPorts");
+                }
+                self.process(&ledger, &process)?
+            } else {
+                self.process(&ledger, &config)?
+            };
         let volume = if let Some(expected) = worker_config {
             if spec["image_digest"] != expected || spec["uid"] != 0 || spec["gid"] != 0 {
                 return Err(Rejected::bad(
@@ -2681,7 +2763,7 @@ impl Owner {
             let mut records = ledger.saved_containers.clone();
             let mut saved_config = config.clone();
             // Built-in bridge IDs are derived from the guest boot.
-            network::record_attachment(&mut saved_config, network.as_ref());
+            network::record_attachments(&mut saved_config, &networks);
             records.insert(
                 id.clone(),
                 container_store::Record {
@@ -2710,7 +2792,7 @@ impl Owner {
             }
         }
         let mut state = Lifecycle {
-            network,
+            networks,
             replacement_name: replacement.map(|(_, final_name)| final_name),
             ..Lifecycle::default()
         };
@@ -2872,19 +2954,19 @@ impl Owner {
 
     fn wait_for_network_start(item: &Item) -> Result<(), Rejected> {
         let published = item.published.lock().unwrap().is_some();
-        if item.state().network.is_none() {
+        if item.state().networks.is_empty() {
             return Ok(());
         }
         let state = item.wait_for(
             |state| {
-                state.network_address.is_some()
+                !state.network_addresses.is_empty()
                     || state.terminal.is_some()
                     || state.error.is_some()
                     || state.removed
             },
             30,
         )?;
-        if published && state.network_address.is_none() {
+        if published && state.network_addresses.is_empty() {
             return Err(Rejected(
                 409,
                 "workload exited before loopback publication".into(),
@@ -3240,11 +3322,11 @@ impl Owner {
     }
 
     fn generation_spec(item: &Item, state: &Lifecycle) -> Option<Value> {
-        if state.network.is_none() && state.resource_override.is_none() {
+        if state.networks.is_empty() && state.resource_override.is_none() {
             return None;
         }
         let mut spec = item.container.spec.clone();
-        if let Some(attachment) = &state.network {
+        if let Some((attachment, additional)) = state.networks.split_first() {
             spec["network"] = json!(attachment.network.scope.wire_mode());
             spec["network_alias"] = json!(attachment.aliases[0]);
             if let Some(alias) = attachment.aliases.get(1) {
@@ -3252,6 +3334,12 @@ impl Owner {
             }
             if let Some(project) = &attachment.alias_project {
                 spec["network_alias_project"] = json!(project);
+            }
+            if !additional.is_empty() {
+                spec["additional_networks"] = json!(additional
+                    .iter()
+                    .map(network::Attachment::guest)
+                    .collect::<Vec<_>>());
             }
         } else {
             spec["network"] = json!("none");
@@ -3289,7 +3377,7 @@ impl Owner {
         state.paused = false;
         state.live = Default::default();
         state.native_handle = None;
-        state.network_address = None;
+        state.network_addresses.clear();
         state.health = item
             .container
             .healthcheck
@@ -3397,7 +3485,7 @@ impl Owner {
         let mut ledger = self.ledger.lock().unwrap();
         let mut state = item.state();
         state.native_handle = None;
-        state.network_address = None;
+        state.network_addresses.clear();
         state.paused = false;
         if let Some(published) = item.published.lock().unwrap().as_ref() {
             published.set_target(None);

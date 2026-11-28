@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{ensure, Context};
 use conjet_launch_service::handshake::hex;
-use conjet_launch_service::spec::{valid_service_alias, BridgeScope};
+use conjet_launch_service::spec::{valid_service_alias, BridgeAttachment, BridgeScope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -216,21 +216,30 @@ impl Attachment {
                "IPAddress":address.unwrap_or(""),
                "IPPrefixLen":address.map_or(0, |_| 28)})
     }
+
+    pub(super) fn guest(&self) -> BridgeAttachment {
+        BridgeAttachment {
+            scope: self.network.scope,
+            aliases: self.aliases.clone(),
+            alias_project: self.alias_project.clone(),
+        }
+    }
 }
 
-pub(super) fn record_attachment(config: &mut Value, attachment: Option<&Attachment>) {
-    let (mode, networking) = attachment.map_or_else(
-        || ("none", Value::Null),
-        |entry| {
-            let name = entry.network.name.as_str();
-            (
-                name,
-                json!({"EndpointsConfig":{(name):{"Aliases":entry.aliases}}}),
-            )
-        },
-    );
+pub(super) fn record_attachments(config: &mut Value, attachments: &[Attachment]) {
+    let mode = attachments
+        .first()
+        .map_or("none", |entry| entry.network.name.as_str());
+    let endpoints: serde_json::Map<String, Value> = attachments
+        .iter()
+        .map(|entry| (entry.network.name.clone(), json!({"Aliases":entry.aliases})))
+        .collect();
     config["HostConfig"]["NetworkMode"] = json!(mode);
-    config["NetworkingConfig"] = networking;
+    config["NetworkingConfig"] = if endpoints.is_empty() {
+        Value::Null
+    } else {
+        json!({"EndpointsConfig":endpoints})
+    };
 }
 
 pub(super) fn configured(
@@ -238,7 +247,7 @@ pub(super) fn configured(
     built_in: &Network,
     custom: &[Network],
     name: &str,
-) -> Result<Option<Attachment>, Rejected> {
+) -> Result<Vec<Attachment>, Rejected> {
     let explicit = match &data["HostConfig"]["NetworkMode"] {
         Value::Null => None,
         Value::String(mode) if matches!(mode.as_str(), "" | "default") => None,
@@ -246,45 +255,68 @@ pub(super) fn configured(
         _ => return Err(Rejected::bad("invalid Docker network mode")),
     };
     if explicit == Some("none") {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let config = &data["NetworkingConfig"];
     if let Some(fields) = object(config, "networking configuration")? {
         options(fields, &["EndpointsConfig"], "networking ")?;
     }
     let endpoints = object(&config["EndpointsConfig"], "network endpoints")?;
-    let single_endpoint = if let Some(endpoints) = endpoints {
-        if endpoints.len() > 1 {
-            return Err(Rejected::bad(
-                "only one private bridge endpoint is supported",
-            ));
-        }
-        endpoints.iter().next()
-    } else {
-        None
+    let lookup = |reference: &str| {
+        let reference = if reference == "default" {
+            "bridge"
+        } else {
+            reference
+        };
+        std::iter::once(built_in)
+            .chain(custom)
+            .find(|network| network.matches(reference))
+            .ok_or_else(|| Rejected::bad("unknown private bridge or unsupported network mode"))
     };
-    let mode = explicit
-        .or_else(|| single_endpoint.map(|(reference, _)| reference.as_str()))
-        .filter(|mode| *mode != "default")
-        .unwrap_or("bridge");
-    let network = std::iter::once(built_in)
-        .chain(custom)
-        .find(|network| network.matches(mode))
-        .ok_or_else(|| Rejected::bad("unknown private bridge or unsupported network mode"))?;
-    let endpoint = if let Some((reference, data)) = single_endpoint {
-        if !network.matches(reference)
-            && !(network.scope == BridgeScope::BuiltIn && reference == "default")
-        {
-            return Err(Rejected::bad(
-                "only one private bridge endpoint is supported",
-            ));
-        }
-        data
-    } else {
-        &Value::Null
+    let mode =
+        explicit.or_else(|| endpoints.and_then(|values| values.keys().next().map(String::as_str)));
+    let primary = lookup(mode.unwrap_or("bridge"))?;
+    let Some(endpoints) = endpoints.filter(|entries| !entries.is_empty()) else {
+        return Ok(vec![configured_endpoint(
+            primary,
+            &Value::Null,
+            name,
+            &data["Labels"],
+        )?]);
     };
+    if endpoints.len() > usize::from(BridgeScope::SUBNET_COUNT) {
+        return Err(Rejected::bad("too many private bridge endpoints"));
+    }
+    let mut scopes = BTreeSet::new();
+    let mut attachments = Vec::with_capacity(endpoints.len());
+    for (selector, endpoint) in endpoints {
+        let network = lookup(selector)?;
+        if !scopes.insert(network.scope.subnet()) {
+            return Err(Rejected::bad("duplicate private bridge endpoint"));
+        }
+        let attachment = configured_endpoint(network, endpoint, name, &data["Labels"])?;
+        if network.id == primary.id {
+            attachments.insert(0, attachment);
+        } else {
+            attachments.push(attachment);
+        }
+    }
+    if attachments
+        .first()
+        .is_none_or(|entry| entry.network.id != primary.id)
+    {
+        return Err(Rejected::bad("primary bridge has no configured endpoint"));
+    }
+    Ok(attachments)
+}
+
+pub(super) fn configured_endpoint(
+    network: &Network,
+    endpoint: &Value,
+    name: &str,
+    labels: &Value,
+) -> Result<Attachment, Rejected> {
     let mut attachment = Attachment::new(network, endpoint, name)?;
-    let labels = &data["Labels"];
     attachment.alias_project = match (
         attachment.aliases.as_slice(),
         labels["com.docker.compose.project"].as_str(),
@@ -301,7 +333,7 @@ pub(super) fn configured(
         }
         _ => None,
     };
-    Ok(Some(attachment))
+    Ok(attachment)
 }
 
 pub(super) fn change(
@@ -367,6 +399,7 @@ mod tests {
             }}}});
             let attached = configured(&data, &built_in, custom, "default")
                 .unwrap()
+                .pop()
                 .unwrap();
             assert_eq!(attached.network.id, id);
             assert_eq!(attached.aliases, ["peer"]);
@@ -394,6 +427,7 @@ mod tests {
             "default",
         )
         .unwrap()
+        .pop()
         .unwrap();
         assert_eq!(entry.aliases, ["service"]);
         assert!(configured(&request, &built_in, &[], "default").is_err());
@@ -459,18 +493,76 @@ mod tests {
                 "NetworkID":prior.id,"Aliases":["peer"]}}}
         });
         let entry = configured(&request, &prior, &[], "workload").unwrap();
-        record_attachment(&mut request, entry.as_ref());
+        record_attachments(&mut request, &entry);
         let current = Network::built_in("current");
         let recovered = configured(&request, &current, &[], "workload")
             .unwrap()
+            .pop()
             .unwrap();
         assert_ne!(prior.id, recovered.network.id);
         assert_eq!(current.id, recovered.network.id);
         assert_eq!(recovered.aliases, ["peer"]);
-        record_attachment(&mut request, None);
+        record_attachments(&mut request, &[]);
         assert!(configured(&request, &current, &[], "workload")
             .unwrap()
-            .is_none());
+            .is_empty());
+    }
+
+    #[test]
+    fn retains_multiple_endpoints_in_primary_order_across_boots() {
+        let before = Network::built_in("before");
+        let after = Network::built_in("after");
+        let private = Network::new(
+            &json!({"Name":"private","Internal":true}),
+            "a".repeat(64),
+            0,
+        )
+        .unwrap();
+        let networks = std::slice::from_ref(&private);
+        let mut data = json!({
+            "HostConfig":{"NetworkMode": "private"},
+            "NetworkingConfig":{"EndpointsConfig":{
+                (before.id.as_str()): {"Aliases":["public-peer"]},
+                "private": {"Aliases":["private-peer"]},
+            }},
+        });
+        let entries = configured(&data, &before, networks, "workload").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].network.id, private.id);
+        assert_eq!(entries[1].network.id, before.id);
+        record_attachments(&mut data, &entries);
+        let restored = configured(&data, &after, networks, "workload").unwrap();
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].network.id, private.id);
+        assert_eq!(restored[1].network.id, after.id);
+        assert_eq!(restored[0].aliases, ["private-peer"]);
+        assert_eq!(restored[1].aliases, ["public-peer"]);
+    }
+
+    #[test]
+    fn initial_reports_require_every_expected_bridge_and_its_own_addresses() {
+        let built_in = Network::built_in("test");
+        let custom = Network::new(&json!({"Name": "test-network"}), "b".repeat(64), 0).unwrap();
+        let endpoints = [
+            Attachment::new(&built_in, &Value::Null, "peer").unwrap(),
+            Attachment::new(&custom, &Value::Null, "peer").unwrap(),
+        ];
+        let valid = json!([
+            {"scope":built_in.scope, "address":"198.18.1.2"},
+            {"scope":custom.scope, "address":"198.18.0.8"},
+        ]);
+        let reports =
+            super::super::registered_network_addresses(&endpoints, valid.clone()).unwrap();
+        assert_eq!(reports[&built_in.id], "198.18.1.2");
+        assert_eq!(reports[&custom.id], "198.18.0.8");
+
+        let mut wrong_address = valid.clone();
+        wrong_address[1]["address"] = "198.18.1.9".into();
+        assert!(super::super::registered_network_addresses(&endpoints, wrong_address).is_err());
+        let mut duplicate = valid.clone();
+        duplicate[1] = duplicate[0].clone();
+        assert!(super::super::registered_network_addresses(&endpoints, duplicate).is_err());
+        assert!(super::super::registered_network_addresses(&endpoints, json!([valid[0]])).is_err());
     }
 
     #[test]
@@ -492,6 +584,7 @@ mod tests {
             let data = json!({"HostConfig":{"NetworkMode":mode}});
             let attached = configured(&data, &built_in, std::slice::from_ref(&custom), "workload")
                 .unwrap()
+                .pop()
                 .unwrap();
             assert_eq!(attached.network.scope, BridgeScope::BuiltIn);
         }

@@ -1480,12 +1480,10 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
                 .map_or(&container.config["HostConfig"], |(host, _)| host)
                 .clone();
             config["Tty"] = json!(container.config["Tty"] == true);
-            let networks = state.network.as_ref().map_or_else(|| json!({}), |attachment| {
-                json!({(attachment.network.name.as_str()):attachment.inspect(state.network_address.as_deref())})
-            });
+            let networks = state.network_settings();
             host["NetworkMode"] = json!(state
-                .network
-                .as_ref()
+                .networks
+                .first()
                 .map_or("none", |attachment| attachment.network.name.as_str()));
             let specs = container.spec["argv"].as_array().expect("validated args");
             let mut lifecycle = json!({
@@ -1509,7 +1507,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
                     "RestartCount":state.restart_count,
                     "State":lifecycle,
                     "Config":config,"HostConfig":host,"NetworkSettings":{
-                        "Networks":networks, "Ports":item.port_metadata(state.network_address.is_some())
+                        "Networks":networks, "Ports":item.port_metadata(!state.network_addresses.is_empty())
                     },
                 }),
             );

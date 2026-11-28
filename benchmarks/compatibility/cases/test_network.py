@@ -267,7 +267,136 @@ class CompatibilityTests(unittest.TestCase):
 
     def test_network_mutation(self):
         'DC-053: Connect and disconnect first and secondary networks; update aliases and release DNS listeners.'
-        self.fail('UNIMPLEMENTED DC-053; no runtime compatibility evidence')
+        session = self.compatibility
+        prefix = 'conjet-net-move-' + uuid.uuid4().hex[:12]
+        left, right = prefix + '-left', prefix + '-right'
+        port = '8080'
+        marker = b'owned-network-mutation'
+        scoped_paths = [API + '/networks/' + name for name in (left, right)]
+
+        def checked(method, path, expected, body=None):
+            status, payload = session.request(method, path, body)
+            self.assertEqual(status, expected, payload)
+            return json.loads(payload) if payload else None
+
+        def endpoints(path):
+            full = checked('GET', path + '/json', 200)
+            self.assertTrue(full['State']['Running'], full['State'])
+            found = full['NetworkSettings']['Networks']
+            for net, endpoint in found.items():
+                self.assertIn(net, (left, right))
+                self.assertEqual(ipaddress.ip_address(endpoint['IPAddress']).version, 4)
+            return found
+
+        def request(path, hostname, *, present=True):
+            client = type(session)(session.connection.peer(timeout=12))
+            result = exec_command(self, client, path, [
+                '/bin/busybox', 'wget', '-q', '-T', '2', '-O', '-', f'http://{hostname}:{port}/',
+            ])
+            if present:
+                self.assertEqual(result, (0, marker, b''))
+            else:
+                self.assertNotEqual(result[0], 0)
+                self.assertEqual(result[1], b'')
+
+        handler = (
+            '#!/bin/sh\n'
+            'while IFS= read -r header && [ "$header" != "$(printf "\\r")" ]; do :; done\n'
+            f'printf "HTTP/1.0 200 OK\\r\\nContent-Length: {len(marker)}\\r\\n\\r\\n{marker.decode()}"\n'
+        )
+        with alpine(self, session) as image:
+            try:
+                for network in (left, right):
+                    checked('POST', API + '/networks/create', 201, {
+                        'Name': network, 'Driver': 'bridge', 'Internal': True,
+                    })
+                with ExitStack() as workloads:
+                    def start(name, network, command, alias=None):
+                        spec = {'Image': image, 'Cmd': command, 'HostConfig': {'NetworkMode': network}}
+                        if alias:
+                            spec['NetworkingConfig'] = {'EndpointsConfig': {network: {'Aliases': [alias]}}}
+                        path, identity = workloads.enter_context(container(self, session, prefix + '-' + name, spec))
+                        checked('POST', path + '/start', 204)
+                        return path, identity
+
+                    serve = ['/bin/sh', '-ec',
+                        'printf %s "$1" >/tmp/reply && chmod 755 /tmp/reply '
+                        '&& exec /bin/busybox nc -ll -p "$2" -e /tmp/reply',
+                        'fixture', handler, port]
+                    server, server_id = start('server', left, serve, 'original-alias')
+                    readers = {net: start(label, net, serve, label)
+                               for net, label in ((left, 'reader-a'), (right, 'reader-b'))}
+                    request(server, 'reader-a')
+                    request(server, 'reader-b', present=False)
+                    request(readers[left][0], 'original-alias')
+                    request(readers[right][0], 'original-alias', present=False)
+                    initial = endpoints(server)
+                    self.assertEqual(set(initial), {left})
+                    self.assertIn('original-alias', initial[left]['Aliases'])
+
+                    def change(action, net, alias=None):
+                        body = {'Container': server_id}
+                        if alias:
+                            body['EndpointConfig'] = {'Aliases': [alias]}
+                        checked('POST', API + f'/networks/{net}/{action}', 200, body)
+
+                    change('disconnect', left)
+                    self.assertEqual(endpoints(server), {})
+                    request(readers[left][0], 'original-alias', present=False)
+                    change('connect', left, 'first-live-alias')
+                    request(readers[left][0], 'first-live-alias')
+                    request(readers[left][0], 'original-alias', present=False)
+                    change('connect', right, 'secondary-live-alias')
+                    joined = endpoints(server)
+                    self.assertEqual(set(joined), {left, right})
+                    self.assertNotEqual(joined[left]['IPAddress'], joined[right]['IPAddress'])
+                    self.assertIn('first-live-alias', joined[left]['Aliases'])
+                    self.assertIn('secondary-live-alias', joined[right]['Aliases'])
+                    request(readers[left][0], 'first-live-alias')
+                    request(readers[right][0], 'secondary-live-alias')
+                    request(readers[right][0], 'first-live-alias', present=False)
+                    request(readers[left][0], 'secondary-live-alias', present=False)
+                    request(server, 'reader-a')
+                    request(server, 'reader-b')
+                    checked('POST', server + '/restart?t=1', 204)
+                    refreshed = endpoints(server)
+                    self.assertEqual(set(refreshed), {left, right})
+                    self.assertIn('first-live-alias', refreshed[left]['Aliases'])
+                    self.assertIn('secondary-live-alias', refreshed[right]['Aliases'])
+                    self.assertEqual(checked('GET', server + '/json', 200)['Id'], server_id)
+                    request(server, 'reader-a')
+                    request(server, 'reader-b')
+                    request(readers[left][0], 'first-live-alias')
+                    request(readers[right][0], 'secondary-live-alias')
+
+                    change('disconnect', left)
+                    self.assertEqual(set(endpoints(server)), {right})
+                    request(server, 'reader-a', present=False)
+                    request(server, 'reader-b')
+                    request(readers[left][0], 'first-live-alias', present=False)
+                    request(readers[right][0], 'secondary-live-alias')
+                    change('connect', left, 'first-live-alias')
+                    request(server, 'reader-a')
+                    request(server, 'reader-b')
+                    change('disconnect', right)
+                    self.assertEqual(set(endpoints(server)), {left})
+                    request(readers[right][0], 'secondary-live-alias', present=False)
+                    request(readers[left][0], 'first-live-alias')
+                    discarded = checked('GET', scoped_paths[1], 200)
+                    self.assertEqual(set(discarded['Containers']), {readers[right][1]})
+                    change('disconnect', left)
+                    self.assertEqual(endpoints(server), {})
+                    request(readers[left][0], 'first-live-alias', present=False)
+                for path in scoped_paths:
+                    self.assertFalse(checked('GET', path, 200)['Containers'])
+            finally:
+                for path in scoped_paths:
+                    status, body = session.request('DELETE', path)
+                    self.assertIn(status, (204, 404), body)
+        session.record({'attach_first_to_live_container': True, 'attach_secondary_to_live_container': True,
+                        'simultaneous_private_network_paths': True, 'aliases_scoped_and_removed': True,
+                        'bidirectional_dns_after_primary_detach': True, 'two_attachments_restarted': True,
+                        'both_networks_removed_after_empty': True})
 
     def test_internal_isolation(self):
         'DC-054: Internal network prevents egress while allowed peers communicate; configured bridge isolation is enforced.'

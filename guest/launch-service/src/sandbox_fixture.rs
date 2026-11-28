@@ -682,9 +682,15 @@ impl Sandbox {
                     oci.is_some_and(|spec| spec.build_snapshot.is_none()) || live_mounts.is_some(),
                     policy,
                 ),
-                resolver: oci
-                    .and_then(|spec| spec.bridge_scope())
-                    .map(|scope| scope.gateway()),
+                resolver: oci.and_then(|spec| {
+                    spec.bridge_scope().map(|scope| {
+                        if spec.buildkit_worker {
+                            scope.gateway()
+                        } else {
+                            crate::bridge_fixture::WORKLOAD_DNS_IP
+                        }
+                    })
+                }),
                 standard_devices: oci.is_some_and(|spec| spec.build_snapshot.is_none()),
                 device_aliases: oci.map_or_else(Vec::new, |spec| spec.device_aliases.clone()),
                 tty: oci.is_some_and(|spec| spec.tty),

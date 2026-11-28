@@ -26,7 +26,7 @@ use crate::prepared::{
     CANCEL, ClaimError, RELEASE, SLOT_MEMORY_LIMIT, SLOT_TTL, Slot, signal_command,
 };
 use crate::socket::Stream;
-use crate::spec::{BridgeScope, LaunchRequest, LaunchSpec, ValidatedLaunch};
+use crate::spec::{BridgeAttachment, BridgeScope, LaunchRequest, LaunchSpec, ValidatedLaunch};
 use crate::wire::{Frame, Kind, WireError, write_error};
 
 #[derive(Deserialize)]
@@ -221,12 +221,19 @@ struct NetworkRequest {
 enum NetworkOperation {
     Connect {
         handle: Handle,
-        alias: String,
+        #[serde(default)]
+        alias: Option<String>,
+        #[serde(default)]
+        aliases: Vec<String>,
+        #[serde(default)]
+        alias_project: Option<String>,
         #[serde(default)]
         scope: Option<BridgeScope>,
     },
     Disconnect {
         handle: Handle,
+        #[serde(default)]
+        scope: Option<BridgeScope>,
     },
     Remove {
         #[serde(default)]
@@ -440,6 +447,16 @@ impl Phase {
     }
 }
 
+#[derive(Clone)]
+struct NetworkAttachment {
+    scope: BridgeScope,
+    interface: u8,
+    route_priority: u32,
+    aliases: Vec<String>,
+    alias_project: Option<String>,
+    address: Option<std::net::Ipv4Addr>,
+}
+
 struct Record {
     handle: Handle,
     sequence: u64,
@@ -452,10 +469,8 @@ struct Record {
     exit: Option<Value>,
     helper_failed: bool,
     network_cleanup: &'static str,
-    network_scope: Option<BridgeScope>,
-    network_aliases: Vec<String>,
-    network_alias_project: Option<String>,
-    network_address: Option<std::net::Ipv4Addr>,
+    network_enabled: bool,
+    networks: Vec<NetworkAttachment>,
     trace: Option<Trace>,
     slot: Option<Slot>,
     slot_expires: Option<Instant>,
@@ -545,14 +560,31 @@ impl Record {
         if let Some(snapshot) = &self.build_snapshot {
             state["build_snapshot"] = json!(snapshot);
         }
-        if let Some(address) = self.network_address {
+        if let Some(address) = self.primary_network().and_then(|entry| entry.address) {
             state["network_address"] = json!(address);
+            state["network_addresses"] = Value::Array(
+                self.networks
+                    .iter()
+                    .filter_map(|entry| {
+                        entry
+                            .address
+                            .map(|address| json!({"scope": entry.scope, "address": address}))
+                    })
+                    .collect(),
+            );
         }
         if let Some(slot) = &self.slot {
             state["prepared_claimed"] = json!(slot.claimed());
             state["prepared_expired"] = json!(self.slot_expired);
         }
         state
+    }
+
+    fn primary_network(&self) -> Option<&NetworkAttachment> {
+        self.networks
+            .iter()
+            .filter(|entry| entry.address.is_some())
+            .min_by_key(|entry| entry.route_priority)
     }
 
     fn cancel(&mut self) {
@@ -950,8 +982,10 @@ pub(crate) struct FreshFixture {
     ledger: Mutex<Ledger>,
     build_runtime: Mutex<BuildRuntime>,
     build_registry: Mutex<Option<BuildRegistry>>,
-    private_networks:
+    private_networks: Arc<
         Mutex<[Option<crate::bridge_fixture::NetworkOwner>; BridgeScope::SUBNET_COUNT as usize]>,
+    >,
+    private_resolvers: Mutex<BTreeMap<[u8; 16], crate::bridge_fixture::DnsServer>>,
     changed: Condvar,
 }
 
@@ -1149,7 +1183,8 @@ impl FreshFixture {
             ledger: Mutex::new(Ledger::default()),
             build_runtime: Mutex::default(),
             build_registry: Mutex::default(),
-            private_networks: Mutex::new(Default::default()),
+            private_networks: Default::default(),
+            private_resolvers: Default::default(),
             changed: Condvar::new(),
         }))
     }
@@ -1428,19 +1463,30 @@ impl FreshFixture {
         if spec.buildkit_worker && ledger.active().any(|record| record.buildkit_worker) {
             return Err(("busy", "native BuildKit worker already owns the workspace"));
         }
-        let network_aliases: Vec<_> = spec.aliases().cloned().collect();
-        if !network_aliases.is_empty()
-            && (!self.oci
-                || ledger.active().any(|record| {
-                    record.network_scope == scope
-                        && crate::spec::network_aliases_conflict(
-                            &record.network_aliases,
-                            record.network_alias_project.as_deref(),
-                            &network_aliases,
-                            spec.network_alias_project.as_deref(),
-                        )
-                }))
-        {
+        let endpoints: Vec<_> = scope
+            .into_iter()
+            .map(|scope| BridgeAttachment {
+                scope,
+                aliases: spec.aliases().cloned().collect(),
+                alias_project: spec.network_alias_project.clone(),
+            })
+            .chain(spec.additional_networks.iter().cloned())
+            .collect();
+        if endpoints.iter().any(|candidate| {
+            !candidate.aliases.is_empty()
+                && (!self.oci
+                    || ledger.active().any(|record| {
+                        record.networks.iter().any(|entry| {
+                            entry.scope == candidate.scope
+                                && crate::spec::network_aliases_conflict(
+                                    &entry.aliases,
+                                    entry.alias_project.as_deref(),
+                                    &candidate.aliases,
+                                    candidate.alias_project.as_deref(),
+                                )
+                        })
+                    }))
+        }) {
             return Err(("unsupported_option", "private network alias is unavailable"));
         }
         if prepared
@@ -1512,10 +1558,19 @@ impl FreshFixture {
             exit: None,
             helper_failed: false,
             network_cleanup: if bridge { "pending" } else { "not_applicable" },
-            network_scope: scope,
-            network_aliases,
-            network_alias_project: spec.network_alias_project.clone(),
-            network_address: None,
+            network_enabled: scope.is_some(),
+            networks: endpoints
+                .into_iter()
+                .enumerate()
+                .map(|(interface, endpoint)| NetworkAttachment {
+                    scope: endpoint.scope,
+                    interface: interface as u8,
+                    route_priority: interface as u32,
+                    aliases: endpoint.aliases,
+                    alias_project: endpoint.alias_project,
+                    address: None,
+                })
+                .collect(),
             trace: ((benchmark && self.trace_benchmark) || self.trace_core_latency).then(|| {
                 Trace {
                     admitted: Instant::now(),
@@ -1696,7 +1751,9 @@ impl FreshFixture {
             record.control = None;
             record.exec_context = None;
             record.input = None;
-            record.network_address = None;
+            for network in &mut record.networks {
+                network.address = None;
+            }
             if let Some(slot) = &mut record.slot {
                 slot.discard();
             }
@@ -2022,36 +2079,75 @@ impl FreshFixture {
                         let mut response =
                             UnixStream::from(descriptors.pop().expect("bridge response"));
                         let target = fs::File::from(descriptors.pop().expect("bridge target"));
-                        let (scope, aliases, project, buildkit_registry) = {
+                        let (mut attached, buildkit_registry, needs_resolver) = {
                             let ledger = self.ledger.lock().expect("fresh ledger");
                             let record = ledger.record(&workload).expect("owned workload");
                             (
-                                record.network_scope.expect("leased bridge scope"),
-                                record.network_aliases.clone(),
-                                record.network_alias_project.clone(),
+                                record.networks.clone(),
                                 record.buildkit_registry,
+                                !record.buildkit_worker,
                             )
                         };
                         let mut networks = self.private_networks.lock().expect("private bridges");
-                        let private = &mut networks[scope.subnet() as usize];
-                        if private.is_none() {
-                            *private = Some(crate::bridge_fixture::NetworkOwner::new(scope)?);
+                        for endpoint in &mut attached {
+                            let scope = endpoint.scope;
+                            let private = &mut networks[scope.subnet() as usize];
+                            if private.is_none() {
+                                *private = Some(crate::bridge_fixture::NetworkOwner::new(scope)?);
+                            }
+                            let private = private.as_mut().expect("private bridge");
+                            if private.scope() != scope {
+                                return Err(io::Error::other(
+                                    "private bridge scope does not match",
+                                ));
+                            }
+                            let listener = buildkit_registry
+                                .then(|| private.build_registry_listener())
+                                .transpose()?;
+                            let address = private.attach(
+                                id,
+                                target.try_clone()?,
+                                endpoint.interface,
+                                endpoint.route_priority,
+                                &endpoint.aliases,
+                                endpoint.alias_project.as_deref(),
+                            )?;
+                            endpoint.address = Some(address);
+                            if let Some(listener) = listener {
+                                *self.build_registry.lock().expect("build registry") =
+                                    Some(BuildRegistry {
+                                        owner: workload.clone(),
+                                        address,
+                                        listener,
+                                    });
+                            }
                         }
-                        let private = private.as_mut().expect("private bridge");
-                        let listener = buildkit_registry
-                            .then(|| private.build_registry_listener())
-                            .transpose()?;
-                        let address = private.attach(id, target, &aliases, project.as_deref())?;
-                        if let Some(listener) = listener {
-                            *self.build_registry.lock().expect("build registry") =
-                                Some(BuildRegistry {
-                                    owner: workload.clone(),
-                                    address,
-                                    listener,
-                                });
+                        if needs_resolver {
+                            let mut resolvers =
+                                self.private_resolvers.lock().expect("workload resolvers");
+                            if resolvers.contains_key(&id) {
+                                return Err(io::Error::other(
+                                    "workload resolver is already registered",
+                                ));
+                            }
+                            let directory = Arc::clone(&self.private_networks);
+                            let resolver = crate::bridge_fixture::DnsServer::workload(
+                                &target,
+                                move |owner, name| {
+                                    directory
+                                        .lock()
+                                        .expect("private bridges")
+                                        .iter()
+                                        .flatten()
+                                        .filter_map(|entry| entry.resolve_for(owner, name))
+                                        .min_by_key(|(priority, _)| *priority)
+                                        .map_or_else(Vec::new, |(_, addresses)| addresses)
+                                },
+                            )?;
+                            resolvers.insert(id, resolver);
                         }
                         self.update(&workload, |record| {
-                            record.network_address = Some(address);
+                            record.networks = attached;
                             record.revision += 1;
                         });
                         response.write_all(&[1])?;
@@ -2182,6 +2278,12 @@ impl FreshFixture {
     }
 
     fn release_private_network(&self, id: [u8; 16]) -> io::Result<()> {
+        let resolver = self
+            .private_resolvers
+            .lock()
+            .expect("workload resolvers")
+            .remove(&id);
+        let mut cleaned = resolver.map_or(Ok(()), |resolver| resolver.close());
         for network in self
             .private_networks
             .lock()
@@ -2189,18 +2291,24 @@ impl FreshFixture {
             .iter_mut()
             .flatten()
         {
-            network.detach(id)?;
+            let detached = network.detach(id);
+            cleaned = cleaned.and(detached);
         }
-        Ok(())
+        cleaned
     }
 
     fn network(&self, operation: NetworkOperation, boot: &str, deadline: Instant) -> Reply {
         let mut networks = self.private_networks.lock().expect("private bridges");
         let mut ledger = self.ledger.lock().expect("fresh ledger");
-        if ledger.closing || deadline <= Instant::now() {
-            return Err(("busy", "private bridge is draining"));
+        if ledger.closing
+            || deadline <= Instant::now()
+            || ledger
+                .active()
+                .any(|record| record.phase == Phase::CleanupFailed)
+        {
+            return Err(("busy", "private bridge is draining or unresolved"));
         }
-        let (handle, requested) = match operation {
+        let (handle, scope, connection) = match operation {
             NetworkOperation::Remove { scope } => {
                 let scope = scope.unwrap_or(BridgeScope::Custom);
                 if scope == BridgeScope::BuiltIn {
@@ -2209,14 +2317,17 @@ impl FreshFixture {
                 let subnet = scope.subnet();
                 if ledger.active().any(|record| {
                     record
-                        .network_scope
-                        .as_ref()
-                        .is_some_and(|scope| scope.subnet() == subnet)
-                        && !record.network_aliases.is_empty()
+                        .networks
+                        .iter()
+                        .any(|entry| entry.scope.subnet() == subnet)
                 }) {
                     return Err(("busy", "private bridge still owns workloads"));
                 }
-                if let Some(owned) = networks[subnet as usize].take() {
+                let network = &mut networks[subnet as usize];
+                if network.as_ref().is_some_and(|owner| owner.scope() != scope) {
+                    return Err(("not_found", "private bridge scope does not match"));
+                }
+                if let Some(owned) = network.take() {
                     owned
                         .close()
                         .map_err(|_| ("cleanup_failed", "cannot verify bridge removal"))?;
@@ -2226,24 +2337,44 @@ impl FreshFixture {
             NetworkOperation::Connect {
                 handle,
                 alias,
+                mut aliases,
+                alias_project,
                 scope,
             } => {
                 let scope = scope.unwrap_or(BridgeScope::Custom);
-                if !crate::bridge_dns::valid_name(&alias) {
-                    return Err(("unsupported_option", "invalid private network alias"));
+                if let Some(alias) = alias {
+                    if !aliases.is_empty() {
+                        return Err((
+                            "unsupported_option",
+                            "duplicate private network alias fields",
+                        ));
+                    }
+                    aliases.push(alias);
+                }
+                let endpoint = BridgeAttachment {
+                    scope,
+                    aliases,
+                    alias_project,
+                };
+                if !endpoint.aliases_valid() {
+                    return Err(("unsupported_option", "invalid private network aliases"));
                 }
                 if ledger.active().any(|record| {
-                    record.network_scope == Some(scope)
-                        && record
-                            .network_aliases
-                            .iter()
-                            .any(|name| name.eq_ignore_ascii_case(&alias))
+                    record.networks.iter().any(|entry| {
+                        entry.scope == scope
+                            && crate::spec::network_aliases_conflict(
+                                &entry.aliases,
+                                entry.alias_project.as_deref(),
+                                &endpoint.aliases,
+                                endpoint.alias_project.as_deref(),
+                            )
+                    })
                 }) {
                     return Err(("busy", "private network alias is already owned"));
                 }
-                (handle, Some((scope, alias)))
+                (handle, Some(scope), Some(endpoint))
             }
-            NetworkOperation::Disconnect { handle } => (handle, None),
+            NetworkOperation::Disconnect { handle, scope } => (handle, scope, None),
         };
         if handle.boot_id != boot {
             return Err(("stale_generation", "unexpected native workload boot ID"));
@@ -2255,27 +2386,57 @@ impl FreshFixture {
                 "not_running",
                 "native network requires the current running workload",
             ))?;
-        let (_, pidfd) = record.exec_context.as_ref().ok_or((
-            "unsupported_option",
-            "workload was not admitted with bridge permissions",
-        ))?;
-        let scope = record.network_scope.ok_or((
-            "unsupported_option",
-            "workload was not admitted with bridge permissions",
-        ))?;
-        let network = &mut networks[scope.subnet() as usize];
+        if !record.network_enabled || record.buildkit_worker {
+            return Err((
+                "unsupported_option",
+                "workload cannot change its private bridge attachments",
+            ));
+        }
         let id = crate::handshake::unhex::<16>(&handle.workload_id)
             .map_err(|_| ("malformed", "invalid workload ID"))?;
-        if let Some((desired_scope, alias)) = requested {
-            if desired_scope != scope {
-                return Err((
-                    "unsupported_option",
-                    "cannot change a running workload's bridge scope",
-                ));
+        let scope = scope
+            .or_else(|| record.primary_network().map(|entry| entry.scope))
+            .ok_or(("not_found", "workload has no bridge port"))?;
+        let network = &mut networks[scope.subnet() as usize];
+        if network.as_ref().is_some_and(|owner| owner.scope() != scope) {
+            return Err(("not_found", "private bridge scope does not match"));
+        }
+        let live = record
+            .networks
+            .iter()
+            .position(|entry| entry.scope == scope);
+        let address = if let Some(BridgeAttachment {
+            aliases,
+            alias_project,
+            ..
+        }) = connection
+        {
+            if live.is_some() {
+                return Err(("busy", "workload already owns a port in this bridge"));
             }
-            if record.network_address.is_some() {
-                return Err(("busy", "workload already owns a bridge port"));
-            }
+            let interface = (0..BridgeScope::SUBNET_COUNT)
+                .find(|index| {
+                    !record
+                        .networks
+                        .iter()
+                        .any(|entry| entry.interface == *index)
+                })
+                .ok_or(("busy", "workload bridge attachment capacity is exhausted"))?;
+            let route_priority = match record
+                .networks
+                .iter()
+                .map(|entry| entry.route_priority)
+                .max()
+            {
+                Some(last) => last
+                    .checked_add(1)
+                    .ok_or(("busy", "workload bridge priority is exhausted"))?,
+                None => 0,
+            };
+            let (_, pidfd) = record.exec_context.as_ref().ok_or((
+                "unsupported_option",
+                "workload was not admitted with bridge permissions",
+            ))?;
             let target = crate::exec_fixture::target_network(pidfd)
                 .map_err(|_| ("not_running", "cannot retain its live network namespace"))?;
             if network.is_none() {
@@ -2287,28 +2448,37 @@ impl FreshFixture {
             let address = network
                 .as_mut()
                 .expect("private bridge")
-                .attach(id, target, std::slice::from_ref(&alias), None)
+                .attach(
+                    id,
+                    target,
+                    interface,
+                    route_priority,
+                    &aliases,
+                    alias_project.as_deref(),
+                )
                 .map_err(|_| ("network_failed", "private bridge peer attachment failed"))?;
-            record.network_address = Some(address);
-            record.network_aliases = vec![alias];
-            record.network_alias_project = None;
+            record.networks.push(NetworkAttachment {
+                scope,
+                interface,
+                route_priority,
+                aliases,
+                alias_project,
+                address: Some(address),
+            });
+            Some(address)
         } else {
-            if record.network_address.is_none() {
-                return Err(("not_found", "workload has no bridge port"));
-            }
+            let index = live.ok_or(("not_found", "workload has no port in this bridge"))?;
             network
                 .as_mut()
                 .ok_or(("cleanup_failed", "private bridge was not allocated"))?
                 .detach(id)
                 .map_err(|_| ("cleanup_failed", "cannot verify peer removal"))?;
-            record.network_address = None;
-            record.network_aliases.clear();
-            record.network_alias_project = None;
-        }
+            record.networks.remove(index);
+            None
+        };
         record.revision += 1;
-        let response = json!({"network_address":record.network_address});
         self.changed.notify_all();
-        Ok((Kind::Network, response))
+        Ok((Kind::Network, json!({"network_address":address})))
     }
 
     pub(crate) fn dial(&self, frame: &Frame, boot: &str) -> Result<std::net::TcpStream, Failure> {
@@ -2329,12 +2499,10 @@ impl FreshFixture {
         let scope = ledger
             .record(&request.handle.workload_id)
             .filter(|record| {
-                record.handle == request.handle
-                    && record.phase == Phase::Running
-                    && record.network_address.is_some()
-                    && !ledger.closing
+                record.handle == request.handle && record.phase == Phase::Running && !ledger.closing
             })
-            .and_then(|record| record.network_scope)
+            .and_then(Record::primary_network)
+            .map(|entry| entry.scope)
             .ok_or((
                 "not_running",
                 "native TCP target has no active bridge lease",
@@ -3817,6 +3985,14 @@ impl FreshFixture {
                     .active()
                     .any(|record| record.phase == Phase::CleanupFailed);
                 drop(ledger);
+                let resolvers = std::mem::take(
+                    &mut *self.private_resolvers.lock().expect("workload resolvers"),
+                );
+                let leaked = !resolvers.is_empty();
+                for (_, resolver) in resolvers {
+                    let _ = resolver.close();
+                }
+                let cleaned = cleaned && !leaked;
                 let mut networks = self.private_networks.lock().expect("private bridges");
                 return networks
                     .iter_mut()
