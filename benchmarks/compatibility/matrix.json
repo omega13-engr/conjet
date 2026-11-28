@@ -530,7 +530,12 @@
       "test_file": "cases/test_images.py",
       "test_name": "test_push_digests",
       "status": "UNTESTED",
-      "upstream_issues": []
+      "upstream_issues": [],
+      "support_files": [
+        "cases/image_archives.py",
+        "cases/registry_fixture.py",
+        "cases/support.py"
+      ]
     },
     {
       "id": "DC-039",

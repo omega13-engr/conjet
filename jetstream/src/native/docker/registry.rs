@@ -809,6 +809,43 @@ impl Store {
         Ok(image)
     }
 
+    pub(super) fn publish_owned_tag(
+        &self,
+        tagged: &Tagged<'_>,
+        image: &Image,
+    ) -> anyhow::Result<usize> {
+        let Origin::Loopback(address) = tagged.origin else {
+            anyhow::bail!("native pushes require an owned loopback registry");
+        };
+        let manifest = oci_stage::read_manifest(&self.root, &image.manifest)?;
+        let encoded = oci_stage::blob(&self.root, &image.manifest, METADATA)?;
+        let object: Value = serde_json::from_slice(&encoded)?;
+        let content_type = match object["mediaType"].as_str() {
+            Some("application/vnd.docker.distribution.manifest.v2+json") => {
+                "application/vnd.docker.distribution.manifest.v2+json"
+            }
+            None | Some("application/vnd.oci.image.manifest.v1+json") => {
+                "application/vnd.oci.image.manifest.v1+json"
+            }
+            _ => anyhow::bail!("unsupported native registry upload manifest"),
+        };
+        let deadline = Instant::now() + Duration::from_secs(110);
+        let client = super::registry_push::Upload::new(address, &tagged.repository, deadline);
+        for descriptor in std::iter::once(manifest.config).chain(manifest.layers) {
+            let key = suffix(&descriptor.digest)?;
+            let path = self.root.join("blobs/sha256").join(key);
+            let size = descriptor.size as u64;
+            let file = oci_stage::open_bounded(&self.root, &path, size)?;
+            ensure!(
+                file.metadata()?.len() == size,
+                "registry upload blob size differs"
+            );
+            client.blob(&descriptor.digest, size, file)?;
+        }
+        client.manifest(tagged.tag, &image.manifest, content_type, &encoded)?;
+        Ok(encoded.len())
+    }
+
     fn download(&self) -> anyhow::Result<Download> {
         let seconds = if self.encoding == PackageEncoding::DiskV2 {
             110

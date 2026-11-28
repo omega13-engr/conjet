@@ -18,6 +18,7 @@ mod network;
 mod port;
 mod public_registry;
 mod registry;
+mod registry_push;
 mod request;
 mod restart_policy;
 mod volume;
@@ -1353,12 +1354,9 @@ impl Owner {
             .installed(&image)
             .map_err(|error| Rejected::internal(error.to_string()))?
         {
-            if ledger
-                .active
-                .iter()
-                .any(|item| item.container.buildkit_worker)
-            {
-                // The worker's lifetime holds the pooled connection.
+            if !ledger.active.is_empty() {
+                // A running container can hold the pooled connection. Use
+                // another authenticated channel without touching live roots.
                 let mut peer = self.scoped_peer()?;
                 let install = store.ensure_guest(&mut peer, &image);
                 let archive_capacity = reference.starts_with(&format!("{}@", archive::LOCAL))
@@ -1883,6 +1881,34 @@ impl Owner {
         let mut tags = ledger.tags.clone();
         tags.insert(repository, tag, target)?;
         self.publish_tags(&mut ledger, tags)
+    }
+
+    fn push_image(&self, repository: &str, tag: &str) -> Result<Value, Rejected> {
+        let mut ledger = self.ledger.lock().unwrap();
+        if ledger.closing || ledger.poisoned {
+            return Err(Rejected(409, "native image store is unresolved".into()));
+        }
+        let reference = format!("{repository}:{tag}");
+        let store = self.image_store(&ledger)?;
+        let tagged = store
+            .tagged(&reference)
+            .map_err(|error| Rejected::bad(error.to_string()))?;
+        let missing = || Rejected(404, "image is not staged".into());
+        let image = store
+            .get(ledger.tags.resolve(&reference))
+            .map_err(|_| missing())?
+            .ok_or_else(missing)?;
+        let mut tags = ledger.tags.clone();
+        let published = format!("{}@{}", tagged.name, image.manifest);
+        tags.insert(&tagged.name, tagged.tag, published.clone())?;
+        let size = store
+            .publish_owned_tag(&tagged, &image)
+            .map_err(|error| Rejected::internal(format!("{error:#}")))?;
+        self.publish_tags(&mut ledger, tags)?;
+        ledger
+            .registry_images
+            .insert(published, image.metadata.config_digest);
+        Ok(json!({"aux":{"Tag":tag,"Digest":image.manifest,"Size":size}}))
     }
 
     fn pull_image(&self, reference: &str) -> Result<Value, Rejected> {

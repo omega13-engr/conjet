@@ -7,16 +7,18 @@ import http.client
 import io
 import json
 from pathlib import Path
+import re
 import socket
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from urllib.parse import quote, urlencode
 import uuid
 
 import image_archives
-from registry_fixture import seed_owned_registry
+from registry_fixture import digest, request as registry_request, seed_owned_registry
 from support import API, alpine, container, demultiplex, pinned_image
 
 
@@ -150,7 +152,136 @@ class CompatibilityTests(unittest.TestCase):
 
     def test_push_digests(self):
         'DC-038: Push and pull roundtrip preserve manifest identity; RepoDigests contains registry digest rather than config ID.'
-        self.fail('UNIMPLEMENTED DC-038; no runtime compatibility evidence')
+        session = self.compatibility
+        prefix = 'conjet-push-proof-' + uuid.uuid4().hex[:12]
+        marker = 'owned-push-proof'
+        repository = 'conjet-private/push-proof'
+        tag = 'test'
+        registry_pin = 'sha256:fa647fc1e5d5df7d8d923fb6332aab8e78783f8fca1a1394efb4011f68f5a793'
+        accepted = ','.join((
+            'application/vnd.oci.image.index.v1+json',
+            'application/vnd.oci.image.manifest.v1+json',
+            'application/vnd.docker.distribution.manifest.list.v2+json',
+            'application/vnd.docker.distribution.manifest.v2+json',
+        ))
+
+        def checked(method, path, expected, body=None):
+            status, raw = session.request(method, path, body)
+            self.assertEqual(status, expected, raw)
+            return raw
+
+        with alpine(self, session) as base, pinned_image(self, session, 'registry', registry_pin) as registry:
+            (_, original, layers), = image_archives.records(self, image_archives.saved(self, session, base))
+            config = image_archives.variant(original, marker)
+            config_id = digest(config)
+            volume = prefix + '-data'
+            checked('POST', API + '/volumes/create', 201, {'Name': volume})
+            try:
+                with container(self, session, prefix, {
+                        'Image': registry, 'ExposedPorts': {'5000/tcp': {}},
+                        'HostConfig': {'NetworkMode': 'bridge',
+                            'Mounts': [{'Type': 'volume', 'Source': volume, 'Target': '/var/lib/registry'}],
+                            'PortBindings': {'5000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': ''}]}},
+                }) as (path, _):
+                    checked('POST', path + '/start', 204)
+                    info = json.loads(checked('GET', path + '/json', 200))
+                    (binding,) = info['NetworkSettings']['Ports']['5000/tcp']
+                    self.assertEqual(binding['HostIp'], '127.0.0.1')
+                    port = int(binding['HostPort'])
+                    deadline = time.monotonic() + 12
+                    while True:
+                        try:
+                            code, _, _ = registry_request(session, port, 'GET', '/v2/')
+                            if code == 200:
+                                break
+                        except (OSError, http.client.HTTPException):
+                            pass
+                        self.assertLess(time.monotonic(), deadline, 'owned registry did not become ready')
+                        time.sleep(0.1)
+                    address = f'127.0.0.1:{port}/{repository}'
+                    name = address + ':' + tag
+                    reference = None
+
+                    def fetch(kind, identity, *, bound=8192):
+                        code, headers, raw = registry_request(
+                            session, port, 'GET', f'/v2/{repository}/{kind}/{identity}',
+                            accept=accepted if kind == 'manifests' else None, bound=bound)
+                        self.assertEqual(code, 200, raw[:1024])
+                        self.assertEqual(headers.get('Docker-Content-Digest'), digest(raw))
+                        if identity.startswith('sha256:'):
+                            self.assertEqual(identity, digest(raw))
+                        return raw
+
+                    try:
+                        image_archives.load(self, session, image_archives.build_archive({name: config}, layers))
+                        image_archives.runnable(self, session, prefix + '-local', name, marker)
+                        client = session.connection.peer(timeout=80)
+                        try:
+                            endpoint = image_archives.image_path(address) + '/push?' + urlencode({'tag': tag})
+                            client.request('POST', endpoint, body=b'',
+                                           headers={'X-Registry-Auth': 'e30='})
+                            with client.getresponse() as reply:
+                                stream = reply.read(1024 * 1024 + 1)
+                                self.assertEqual(reply.status, 200, stream[:1024])
+                                self.assertLessEqual(len(stream), 1024 * 1024)
+                        finally:
+                            client.close()
+                        events = [json.loads(row) for row in stream.splitlines()]
+                        self.assertTrue(events)
+                        self.assertFalse(any(event.get('error') or event.get('errorDetail')
+                                             for event in events), events)
+                        reported = {event['aux']['Digest'] for event in events
+                                    if event.get('aux', {}).get('Digest')}
+                        for event in events:
+                            reported.update(re.findall(r'\bdigest: (sha256:[a-f0-9]{64})\b',
+                                                       event.get('status', '')))
+                        remote = fetch('manifests', tag)
+                        manifest_id = digest(remote)
+                        self.assertEqual(reported, {manifest_id}, events)
+                        self.assertNotEqual(manifest_id, config_id)
+                        self.assertEqual(fetch('manifests', manifest_id), remote)
+                        model = json.loads(remote)
+                        if 'manifests' in model:
+                            (platform,) = [item for item in model['manifests']
+                                          if item.get('platform', {}).get('architecture') == 'arm64'
+                                          and item['platform']['os'] == 'linux']
+                            model = json.loads(fetch('manifests', platform['digest']))
+                        self.assertEqual(model['config']['digest'], config_id)
+                        self.assertEqual(fetch('blobs', config_id, bound=64 * 1024), config)
+                        for layer in model['layers']:
+                            raw = fetch('blobs', layer['digest'], bound=image_archives.LIMIT)
+                            self.assertEqual(len(raw), layer['size'])
+                        reference = address + '@' + manifest_id
+                        selected = image_archives.inspect(self, session, name)
+                        self.assertIn(reference, selected['RepoDigests'])
+                        self.assertNotIn(address + '@' + config_id, selected['RepoDigests'])
+                        image_archives.clean(self, session, name)
+                        if session.request('GET', image_archives.image_path(reference) + '/json')[0] == 200:
+                            checked('DELETE', image_archives.image_path(reference), 200)
+                        checked('GET', image_archives.image_path(reference) + '/json', 404)
+                        pull_client = type(session)(session.connection.peer(timeout=80))
+                        status, result = pull_client.request('POST', API + '/images/create?' + urlencode({
+                            'fromImage': address, 'tag': manifest_id, 'platform': 'linux/arm64',
+                        }))
+                        self.assertEqual(status, 200, result)
+                        self.assertFalse(any('error' in json.loads(line) for line in result.splitlines()), result)
+                        pulled = image_archives.inspect(self, session, reference)
+                        self.assertIn(reference, pulled['RepoDigests'])
+                        (_, persisted, _), = image_archives.records(
+                            self, image_archives.saved(self, session, reference))
+                        self.assertEqual(persisted, config)
+                        image_archives.runnable(self, session, prefix + '-pulled', reference, marker)
+                    finally:
+                        image_archives.clean(self, session, name)
+                        if reference:
+                            status, raw = session.request('DELETE', image_archives.image_path(reference))
+                            self.assertIn(status, (200, 404), raw)
+            finally:
+                status, raw = session.request('DELETE', API + '/volumes/' + volume)
+                self.assertIn(status, (204, 404), raw)
+        session.record({'remote_manifest_verified_by_tag_and_digest': True,
+                        'repodigest_distinct_from_config': True, 'config_sha256': config_id,
+                        'fresh_pull_digest_and_runnable_verified': True})
 
     def test_diffids_scanner(self):
         'DC-039: Inspect RootFS diff IDs match saved archive; Trivy can scan through Docker API.'

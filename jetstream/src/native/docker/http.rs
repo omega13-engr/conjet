@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use serde_json::{json, Value};
 
 use super::{Item, Owner, Rejected, BACKEND, PLATFORM};
@@ -181,6 +182,15 @@ mod framing_tests {
             tail_offsets([&b"one\n\n"[..], &[]], [true, true], 1),
             [4, 0]
         );
+    }
+
+    #[test]
+    fn owned_registry_push_accepts_empty_sdk_auth_and_rejects_credentials() {
+        assert!(anonymous_registry_auth("e30="));
+        assert!(anonymous_registry_auth("e30"));
+        assert!(anonymous_registry_auth("eyJ1c2VybmFtZSI6bnVsbH0"));
+        assert!(!anonymous_registry_auth("e30é"));
+        assert!(!anonymous_registry_auth("eyJ1c2VybmFtZSI6ImZpeHR1cmUifQ"));
     }
 
     #[test]
@@ -377,6 +387,18 @@ fn copy_chunks(
     }
 }
 
+fn anonymous_registry_auth(encoded: &str) -> bool {
+    let bytes = base64::engine::general_purpose::URL_SAFE
+        .decode(encoded)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded));
+    bytes
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|fields| fields.values().all(|value| value.is_null() || value == ""))
+}
+
 fn parse(
     reader: &mut BufReader<UnixStream>,
     archive_root: Option<&Path>,
@@ -408,6 +430,12 @@ fn parse(
             .strip_prefix("/containers/")
             .and_then(|route| route.strip_suffix("/archive"))
             .is_some_and(super::request::name);
+    let push = method == "POST"
+        && path
+            .strip_prefix("/v1.44")
+            .unwrap_or(path)
+            .strip_prefix("/images/")
+            .is_some_and(|path| path.ends_with("/push"));
     let spooled = load || copy || build;
     let accepts_body = matches!(method, "POST" | "PUT");
     let body_limit = if load {
@@ -428,6 +456,7 @@ fn parse(
     let mut websocket_upgrade = false;
     let mut websocket_key = None;
     let mut websocket_version = None;
+    let mut push_auth = false;
     let websocket_route = method == "GET"
         && path
             .strip_prefix("/v1.44")
@@ -441,6 +470,14 @@ fn parse(
             break;
         }
         let (key, value) = header_field(&header)?;
+        if push && key.eq_ignore_ascii_case("x-registry-auth") {
+            if push_auth || !anonymous_registry_auth(value) {
+                return Err(Rejected::bad(
+                    "native registry push requires an anonymous auth configuration",
+                ));
+            }
+            push_auth = true;
+        }
         if key.eq_ignore_ascii_case("transfer-encoding") {
             if !accepts_body || chunked || !value.eq_ignore_ascii_case("chunked") {
                 return Err(Rejected::bad("unsupported Docker request body framing"));
@@ -1028,6 +1065,16 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 query.get("tag").map_or("", String::as_str),
             )?;
             Reply::empty(201)
+        }
+        ("POST", _) if path.starts_with("/images/") && path.ends_with("/push") => {
+            if query.keys().any(|key| key != "tag") || !request.body.is_empty() {
+                return Err(Rejected::bad("invalid native registry push options"));
+            }
+            let repository = image_reference(path, "/push")?;
+            let tag = query.get("tag").map_or("latest", String::as_str);
+            let mut reply = Reply::json(200, owner.push_image(&repository, tag)?);
+            reply.data.push(b'\n');
+            reply
         }
         ("POST", "/images/prune") => {
             if query.keys().any(|key| key != "filters") || !request.body.is_empty() {
