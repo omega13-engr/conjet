@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use conjet_launch_service::spec::valid_retained_layer_id;
 
-use super::{request, CONTAINERS};
+use super::{request, volume, CONTAINERS};
 
 const FILE: &str = "containers.json";
 const LIMIT: usize = 2 * 1024 * 1024;
@@ -24,6 +24,8 @@ pub(super) struct Record {
     pub(super) replacement_name: Option<String>,
     pub(super) created: u64,
     pub(super) config: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) inherited_volume: Option<volume::InheritedVolume>,
     pub(super) image: String,
     pub(super) generation: u64,
     pub(super) started_at: Option<String>,
@@ -78,6 +80,14 @@ pub(super) fn load(root: &Path) -> anyhow::Result<Records> {
             "invalid saved container configuration"
         );
         ensure!(
+            record.inherited_volume.as_ref().is_none_or(|volume| {
+                volume.valid()
+                    && super::volume::source(&record.config["HostConfig"]["VolumesFrom"])
+                        .is_ok_and(|source| source.is_some())
+            }),
+            "invalid saved inherited volume"
+        );
+        ensure!(
             record
                 .exit_code
                 .is_none_or(|code| (0..=255).contains(&code))
@@ -121,6 +131,7 @@ mod tests {
             replacement_name: None,
             created: 17,
             config: json!({"Image":"tag:local"}),
+            inherited_volume: None,
             image: format!("docker.io/library/alpine@sha256:{}", "a".repeat(64)),
             generation: 2,
             started_at: Some("2026-11-28T00:00:00Z".into()),
@@ -136,11 +147,68 @@ mod tests {
         assert_eq!(restored.config["Image"], "tag:local");
         assert_eq!(restored.generation, 2);
         assert_eq!(restored.exit_code, Some(143));
+        assert!(restored.inherited_volume.is_none());
 
         records.insert("1".repeat(64), restored);
         save(&root, &records).unwrap();
         assert!(load(&root).is_err());
         save(&root, &Records::new()).unwrap();
         assert!(load(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn inherited_volume_record_is_independent_of_the_source_container() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let id = "8".repeat(64);
+        let mut records = Records::from([(
+            id.clone(),
+            Record {
+                name: "dependent".into(),
+                replacement_name: None,
+                created: 17,
+                config: json!({"Image":"tag:local","HostConfig":{"VolumesFrom":["removed:ro"]}}),
+                inherited_volume: Some(volume::InheritedVolume {
+                    mount: conjet_launch_service::spec::VolumeMount {
+                        name: "shared".into(),
+                        inode: 42,
+                        read_only: true,
+                        docker_copy_up: Some(false),
+                        target: "/data".into(),
+                    },
+                    anonymous: false,
+                }),
+                image: "tag:local".into(),
+                generation: 0,
+                started_at: None,
+                exit_code: None,
+                restart_count: 0,
+                manually_stopped: false,
+                removing: false,
+            },
+        )]);
+        save(&root, &records).unwrap();
+        let inherited = load(&root)
+            .unwrap()
+            .remove(&id)
+            .unwrap()
+            .inherited_volume
+            .unwrap();
+        assert_eq!(
+            (inherited.mount.name.as_str(), inherited.mount.inode),
+            ("shared", 42)
+        );
+        assert!(inherited.mount.read_only);
+
+        records
+            .get_mut(&id)
+            .unwrap()
+            .inherited_volume
+            .as_mut()
+            .unwrap()
+            .mount
+            .inode = 0;
+        save(&root, &records).unwrap();
+        assert!(load(&root).is_err());
     }
 }

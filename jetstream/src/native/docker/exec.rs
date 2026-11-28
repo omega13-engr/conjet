@@ -24,6 +24,11 @@ enum State {
     Finished(i64),
 }
 
+pub(super) enum Start {
+    Run(Value),
+    AlreadyStarted(String),
+}
+
 pub(super) struct Entry {
     id: String,
     container: Arc<Item>,
@@ -131,7 +136,7 @@ impl Entry {
         })
     }
 
-    pub(super) fn reserve(&self, body: &[u8]) -> std::result::Result<Value, Rejected> {
+    pub(super) fn reserve(&self, body: &[u8]) -> std::result::Result<Start, Rejected> {
         let data: Value =
             serde_json::from_slice(body).map_err(|_| Rejected::bad("invalid exec start body"))?;
         let data = data
@@ -158,10 +163,7 @@ impl Entry {
             ));
         }
         let mut state = self.state.lock().unwrap();
-        if !matches!(*state, State::Created) {
-            return Err(Rejected(409, "native exec already submitted".into()));
-        }
-        if self.created.elapsed() >= Duration::from_secs(30) {
+        if matches!(*state, State::Created) && self.created.elapsed() >= Duration::from_secs(30) {
             return Err(Rejected(404, "native exec reservation expired".into()));
         }
         let no_longer_running = |container: &super::Lifecycle| {
@@ -187,12 +189,23 @@ impl Entry {
                 "native exec target is no longer running".into(),
             ));
         }
+        let existing = match *state {
+            State::Created => None,
+            State::Submitted => Some("is already running"),
+            State::Finished(_) => Some("has already run"),
+        };
+        if let Some(message) = existing {
+            return Ok(Start::AlreadyStarted(format!(
+                "exec command {} {message}\r\n",
+                self.id
+            )));
+        }
         let handle = container
             .native_handle
             .clone()
             .ok_or_else(|| Rejected(409, "native exec target is preparing".into()))?;
         *state = State::Submitted;
-        Ok(handle)
+        Ok(Start::Run(handle))
     }
 
     pub(super) fn resize(

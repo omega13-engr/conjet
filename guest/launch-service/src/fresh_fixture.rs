@@ -2537,7 +2537,7 @@ impl FreshFixture {
                 return Err(("deadline_exceeded", "native archive startup expired"));
             }
             let (spec, pidfd) = ledger.archive_target(&request.handle)?;
-            let uid = spec.uid;
+            let ids = (spec.uid, spec.gid);
             let target = pidfd
                 .try_clone()
                 .map_err(|_| ("busy", "cannot retain native archive target"))?;
@@ -2550,7 +2550,7 @@ impl FreshFixture {
                     request.archive,
                     connection,
                     &request.handle.workload_id,
-                    uid,
+                    ids,
                 )
                 .map_err(archive_failure)?;
             Ok((request.handle, deadline, target, upload))
@@ -3107,7 +3107,7 @@ impl FreshFixture {
                     .filter(|record| record.phase == Phase::Running)
                     .and_then(|record| record.exec_context.as_ref())
                     .ok_or(("not_running", "archive requires a running native workload"))?;
-                let uid = spec.uid;
+                let ids = (spec.uid, spec.gid);
                 let target = pidfd
                     .try_clone()
                     .map_err(|_| ("busy", "cannot retain native archive target"))?;
@@ -3126,7 +3126,7 @@ impl FreshFixture {
                         request.operation,
                         connection,
                         &request.handle.workload_id,
-                        uid,
+                        ids,
                     )
                     .map_err(archive_failure)?;
                 Ok((Kind::Copy, reply))

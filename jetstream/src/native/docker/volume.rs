@@ -3,9 +3,81 @@ use std::time::Duration;
 use conjet_launch_service::spec::{valid_volume_target, VolumeMount};
 use conjet_launch_service::volume_disk::{encode_labels, valid_name, VolumeLabels};
 use conjet_launch_service::wire::{Kind, WireError};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{client, request, Owner, Rejected};
+use super::{client, request, Ledger, Owner, Rejected};
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InheritedVolume {
+    pub mount: VolumeMount,
+    pub anonymous: bool,
+}
+
+impl InheritedVolume {
+    pub(super) fn valid(&self) -> bool {
+        valid_name(&self.mount.name)
+            && self.mount.inode != 0
+            && valid_volume_target(&self.mount.target)
+            && self.mount.docker_copy_up == Some(false)
+    }
+}
+
+pub(super) fn source(value: &Value) -> Result<Option<(&str, bool)>, Rejected> {
+    if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+        return Ok(None);
+    }
+    let Some([source]) = value.as_array().map(Vec::as_slice) else {
+        return Err(Rejected::bad("VolumesFrom requires one source container"));
+    };
+    let source = source
+        .as_str()
+        .ok_or_else(|| Rejected::bad("invalid VolumesFrom source container"))?;
+    let (reference, mode) = source.split_once(':').unwrap_or((source, "rw"));
+    let reference = reference.strip_prefix('/').unwrap_or(reference);
+    if !request::name(reference) || !matches!(mode, "ro" | "rw") {
+        return Err(Rejected::bad(
+            "invalid VolumesFrom container or access mode",
+        ));
+    }
+    Ok(Some((reference, mode == "ro")))
+}
+
+pub(super) fn inherit(
+    ledger: &Ledger,
+    (reference, read_only): (&str, bool),
+) -> Result<Option<InheritedVolume>, Rejected> {
+    let source = ledger
+        .active
+        .iter()
+        .find(|item| {
+            let container = &item.container;
+            reference == container.id
+                || reference == &container.id[..12]
+                || reference == container.name().as_str()
+        })
+        .ok_or_else(|| Rejected::bad("VolumesFrom source container was not found"))?;
+    let source = &source.container;
+    if source.buildkit_worker
+        || source.bind.is_some()
+        || source.spec["tmpfs"]
+            .as_array()
+            .is_some_and(|mounts| !mounts.is_empty())
+    {
+        return Err(Rejected::bad(
+            "VolumesFrom supports an ordinary native volume",
+        ));
+    }
+    Ok(source.volume.clone().map(|mut mount| {
+        mount.read_only |= read_only;
+        mount.docker_copy_up = Some(false);
+        InheritedVolume {
+            mount,
+            anonymous: source.anonymous_volume,
+        }
+    }))
+}
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Mount<'a> {
@@ -111,6 +183,26 @@ fn named_bind(value: &Value) -> Result<Mount<'_>, Rejected> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_volume_source_accepts_one_owned_container_and_explicit_access() {
+        assert_eq!(source(&Value::Null).unwrap(), None);
+        assert_eq!(source(&json!([])).unwrap(), None);
+        assert_eq!(source(&json!(["owned"])).unwrap(), Some(("owned", false)));
+        assert_eq!(
+            source(&json!(["/owned:ro"])).unwrap(),
+            Some(("owned", true))
+        );
+        for invalid in [
+            json!(["../owned"]),
+            json!(["owned:ro:rw"]),
+            json!(["owned:shared"]),
+            json!(["owned", "second"]),
+            json!("owned"),
+        ] {
+            assert!(source(&invalid).is_err());
+        }
+    }
 
     #[test]
     fn short_mount_syntax_keeps_host_paths_and_flags_out() {

@@ -8,15 +8,41 @@ use super::Rejected;
 pub(super) struct Filters {
     names: Vec<String>,
     labels: Vec<String>,
+    statuses: Vec<String>,
 }
 
 impl Filters {
     pub(super) fn parse(encoded: Option<&String>) -> Result<Self, Rejected> {
+        Self::parse_for(encoded, false)
+    }
+
+    pub(super) fn containers(encoded: Option<&String>) -> Result<Self, Rejected> {
+        Self::parse_for(encoded, true)
+    }
+
+    fn parse_for(encoded: Option<&String>, containers: bool) -> Result<Self, Rejected> {
         let mut result = Self::default();
         for (key, values) in parse_filters(encoded)? {
             match key.as_str() {
                 "name" => result.names = values,
                 "label" => result.labels = values,
+                "status" if containers => {
+                    if values.iter().any(|status| {
+                        !matches!(
+                            status.as_str(),
+                            "created"
+                                | "restarting"
+                                | "running"
+                                | "removing"
+                                | "paused"
+                                | "exited"
+                                | "dead"
+                        )
+                    }) {
+                        return Err(Rejected::bad("invalid Docker container status filter"));
+                    }
+                    result.statuses = values;
+                }
                 _ => {
                     return Err(Rejected::bad(format!(
                         "unsupported Docker discovery filter {key}"
@@ -25,6 +51,14 @@ impl Filters {
             }
         }
         Ok(result)
+    }
+
+    pub(super) fn matches_container_status(&self, status: &str, all: bool) -> bool {
+        if self.statuses.is_empty() {
+            all || matches!(status, "running" | "paused" | "restarting")
+        } else {
+            self.statuses.iter().any(|filter| filter == status)
+        }
     }
 
     pub(super) fn matches(&self, name: &str, labels: &Value) -> bool {
@@ -105,5 +139,20 @@ mod tests {
         assert!(!filters.matches("shared", &json!({"project":"alpha"})));
         assert!(!filters.matches("shared-other", &json!({"project":"alpha","service":"app"})));
         assert!(Filters::parse(Some(&r#"{"unimplemented":["true"]}"#.into())).is_err());
+    }
+
+    #[test]
+    fn explicit_container_status_filters_include_stopped_matches() {
+        let query = json!({"status":["created","exited"]}).to_string();
+        let filters = Filters::containers(Some(&query)).unwrap();
+        assert!(filters.matches_container_status("created", false));
+        assert!(filters.matches_container_status("exited", false));
+        assert!(!filters.matches_container_status("running", true));
+        assert!(Filters::parse(Some(&query)).is_err());
+        assert!(Filters::containers(Some(&json!({"status":["invalid"]}).to_string())).is_err());
+        let defaults = Filters::default();
+        assert!(defaults.matches_container_status("paused", false));
+        assert!(!defaults.matches_container_status("exited", false));
+        assert!(defaults.matches_container_status("exited", true));
     }
 }

@@ -1504,7 +1504,7 @@ impl Owner {
             let container = &item.container;
             let labels = &container.config["Labels"];
             let name = container.name();
-            if (!all && state.status() != "running") || !filters.matches(&name, labels) {
+            if !filters.matches_container_status(state.status(), all) || !filters.matches(&name, labels) {
                 return None;
             }
             let command = container.spec["argv"].as_array().expect("validated native argv")
@@ -2347,6 +2347,17 @@ impl Owner {
         } else {
             None
         };
+        let source = volume::source(&config["HostConfig"]["VolumesFrom"])?;
+        if source.is_some() && (bind.is_some() || mount.is_some()) {
+            return Err(Rejected::bad(
+                "VolumesFrom cannot be combined with another native mount",
+            ));
+        }
+        let inherited_volume = match (restored, source) {
+            (Some((_, record)), _) => record.inherited_volume.clone(),
+            (None, Some(source)) => volume::inherit(&ledger, source)?,
+            (None, None) => None,
+        };
         let worker_config = buildkit::requested(
             &name,
             &config,
@@ -2356,13 +2367,21 @@ impl Owner {
             mount.as_ref(),
         )?;
         let buildkit_worker = worker_config.is_some();
-        let anonymous_volume = mount.as_ref().is_some_and(|mount| mount.name.is_none());
-        let allocate_anonymous = anonymous_volume && restored.is_none();
-        let volume = mount
-            .as_ref()
-            .filter(|_| !buildkit_worker && !allocate_anonymous)
-            .map(|mount| self.volume_mount(mount, &id, false, false))
-            .transpose()?;
+        let anonymous_mount = mount.as_ref().is_some_and(|mount| mount.name.is_none());
+        let anonymous_volume = anonymous_mount
+            || inherited_volume
+                .as_ref()
+                .is_some_and(|volume| volume.anonymous);
+        let allocate_anonymous = anonymous_mount && restored.is_none();
+        let volume = if let Some(inherited) = &inherited_volume {
+            Some(inherited.mount.clone())
+        } else {
+            mount
+                .as_ref()
+                .filter(|_| !buildkit_worker && !allocate_anonymous)
+                .map(|mount| self.volume_mount(mount, &id, false, false))
+                .transpose()?
+        };
         let network = network::configured(
             &config,
             &self.built_in_bridge,
@@ -2383,7 +2402,8 @@ impl Owner {
                 "loopback port publication requires a private bridge",
             ));
         }
-        let mut spec = if network.is_some() || mount.is_some() || bind.is_some() {
+        let mut spec = if network.is_some() || mount.is_some() || bind.is_some() || source.is_some()
+        {
             let mut process = config.clone();
             if network.is_some() {
                 process["HostConfig"]["NetworkMode"] = json!("none");
@@ -2395,6 +2415,12 @@ impl Owner {
                     .expect("Docker host config");
                 host.remove("Mounts");
                 host.remove("Binds");
+            }
+            if source.is_some() {
+                process["HostConfig"]
+                    .as_object_mut()
+                    .expect("Docker host config")
+                    .remove("VolumesFrom");
             }
             if buildkit_worker {
                 let host = process["HostConfig"]
@@ -2555,6 +2581,7 @@ impl Owner {
                     replacement_name: replacement.as_ref().map(|(_, name)| name.clone()),
                     created,
                     config: config.clone(),
+                    inherited_volume,
                     image,
                     generation: 0,
                     started_at: None,

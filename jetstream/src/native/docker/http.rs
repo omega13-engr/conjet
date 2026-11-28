@@ -639,7 +639,7 @@ enum Action {
         websocket: Option<String>,
     },
     Logs(Arc<Item>, [bool; 2], u64, bool, Option<usize>),
-    Exec(Arc<super::exec::Entry>, Value),
+    Exec(Arc<super::exec::Entry>, super::exec::Start),
     Events(super::events::Subscription),
 }
 
@@ -798,7 +798,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             ) {
                 return Err(Rejected::bad("invalid Docker container size option"));
             }
-            let filters = super::discovery::Filters::parse(query.get("filters"))?;
+            let filters = super::discovery::Filters::containers(query.get("filters"))?;
             Reply::json(200, owner.list_containers(&filters, all))
         }
         ("GET", "/events") if query.is_empty() => {
@@ -1047,8 +1047,8 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                     if entry.stdin() && !request.tcp_upgrade {
                         return Err(Rejected::bad("exec stdin requires a TCP upgrade"));
                     }
-                    let handle = entry.reserve(&request.body)?;
-                    return Ok(Action::Exec(entry, handle));
+                    let start = entry.reserve(&request.body)?;
+                    return Ok(Action::Exec(entry, start));
                 }
                 ("POST", "resize") => {
                     if query.len() != 2 {
@@ -1127,16 +1127,16 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             return Ok(Action::WorkloadArchive(stat, archive));
         }
         ("PUT", "archive") => {
+            let copy_uid_gid = match query.get("copyUIDGID").map(String::as_str) {
+                None | Some("0" | "false") => false,
+                Some("1" | "true") => true,
+                _ => return Err(Rejected::bad("invalid workload archive ownership option")),
+            };
             if query
-                .get("copyUIDGID")
-                .is_some_and(|value| !matches!(value.as_str(), "0" | "false"))
-                || query
-                    .get("noOverwriteDirNonDir")
-                    .is_some_and(|value| !matches!(value.as_str(), "0" | "false" | "1" | "true"))
+                .get("noOverwriteDirNonDir")
+                .is_some_and(|value| !matches!(value.as_str(), "0" | "false" | "1" | "true"))
             {
-                return Err(Rejected::bad(
-                    "unsupported workload archive ownership or overwrite option",
-                ));
+                return Err(Rejected::bad("invalid workload archive overwrite option"));
             }
             let path = query
                 .get("path")
@@ -1146,7 +1146,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
                 .as_ref()
                 .ok_or_else(|| Rejected::bad("missing workload archive body"))?;
             if !owner.accept_buildkit_config(&item, path, archive)? {
-                owner.workload_upload(&item, path, archive)?;
+                owner.workload_upload(&item, path, archive, copy_uid_gid)?;
             }
             Reply::empty(200)
         }
@@ -1860,18 +1860,7 @@ pub(super) fn serve(
                 subscription.stream(owner, &mut stream)?;
                 break;
             }
-            Ok(Action::Exec(entry, handle)) => {
-                if entry.streaming() {
-                    let sent = header(&mut stream, 101, "Connection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n");
-                    if let Err(error) = sent {
-                        entry.fail("native exec client disconnected before start".into());
-                        return Err(error);
-                    }
-                    if let Err(error) = entry.run_stream(owner, &handle, &mut reader, &mut stream) {
-                        send_frame(&mut stream, 3, error.to_string().as_bytes())?;
-                    }
-                    break;
-                }
+            Ok(Action::Exec(entry, start)) => {
                 let (status, connection) = if request.tcp_upgrade {
                     (101, "Connection: Upgrade\r\nUpgrade: tcp\r\n")
                 } else {
@@ -1886,8 +1875,29 @@ pub(super) fn serve(
                     ),
                 );
                 if let Err(error) = sent {
-                    entry.fail("native exec client disconnected before start".into());
+                    if matches!(start, super::exec::Start::Run(_)) {
+                        entry.fail("native exec client disconnected before start".into());
+                    }
                     return Err(error);
+                }
+                let handle = match start {
+                    super::exec::Start::Run(handle) => handle,
+                    super::exec::Start::AlreadyStarted(message) => {
+                        // Docker commits the response before checking whether a
+                        // non-detached exec already ran, then reports it in stdout.
+                        if entry.tty() {
+                            stream.write_all(message.as_bytes())?;
+                        } else {
+                            send_frame(&mut stream, 1, message.as_bytes())?;
+                        }
+                        break;
+                    }
+                };
+                if entry.streaming() {
+                    if let Err(error) = entry.run_stream(owner, &handle, &mut reader, &mut stream) {
+                        send_frame(&mut stream, 3, error.to_string().as_bytes())?;
+                    }
+                    break;
                 }
                 // Upgrade clients switch readers at the header boundary. Write
                 // the handshake before starting the guest process, as Docker does.

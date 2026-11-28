@@ -1,15 +1,20 @@
 """Compose conformance fixtures and pending contracts."""
 
+from contextlib import contextmanager
 from datetime import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 from tempfile import TemporaryDirectory
+import time
 import unittest
+from urllib.parse import urlencode
 import uuid
 
-from support import ALPINE, API, exec_command
+from support import ALPINE, API, alpine, demultiplex, exec_command
 
 
 DOCKER = Path('/opt/homebrew/bin/docker')
@@ -18,7 +23,7 @@ DOCKER_SHA256 = 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f3407
 COMPOSE_SHA256 = '429abdc8a6c39bb9cdf218203cae37414a38525c70dd7b0bd8c57ead5b552184'
 
 
-def compose_command(test, connection, root, project, options):
+def compose_command(test, connection, root, project, options, *, foreground=False):
     for client, expected in ((DOCKER, DOCKER_SHA256), (COMPOSE, COMPOSE_SHA256)):
         with client.open('rb') as source:
             test.assertEqual(hashlib.file_digest(source, 'sha256').hexdigest(), expected, client)
@@ -30,19 +35,43 @@ def compose_command(test, connection, root, project, options):
         plugin.symlink_to(COMPOSE)
     test.assertEqual(plugin.resolve(strict=True), COMPOSE.resolve(strict=True))
 
+    env = {'HOME': str(root), 'PATH': '/usr/bin:/bin', 'DOCKER_CONFIG': str(config)}
+    cmd = [DOCKER, '--config', config, '--host', 'unix://' + str(connection.endpoint),
+           'compose', '--project-name', project, *options]
+
+    def verify():
+        connection.connect()
+        connection.close()
+
     def call(*args):
-        connection.connect()
-        connection.close()
-        cmd = [DOCKER, '--config', config, '--host', 'unix://' + str(connection.endpoint),
-               'compose', '--project-name', project, *options]
-        result = subprocess.run([*cmd, *args], cwd=root, env={
-            'HOME': str(root), 'PATH': '/usr/bin:/bin', 'DOCKER_CONFIG': str(config),
-        }, capture_output=True, text=True, timeout=18)
-        connection.connect()
-        connection.close()
+        verify()
+        result = subprocess.run([*cmd, *args], cwd=root, env=env, capture_output=True,
+                                text=True, timeout=18)
+        verify()
         return result
 
-    return call
+    @contextmanager
+    def start(log, *args):
+        verify()
+        with log.open('w') as output, subprocess.Popen(
+                [*cmd, *args], cwd=root, env=env, stdout=output, stderr=output,
+                start_new_session=True) as command:
+            try:
+                yield command
+            finally:
+                if command.poll() is None:
+                    try:
+                        os.killpg(command.pid, signal.SIGINT)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        command.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(command.pid, signal.SIGKILL)
+                        command.wait(timeout=5)
+                verify()
+
+    return start if foreground else call
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -461,8 +490,206 @@ services:
                         'volume_on_down_with_volumes': 'removed', 'persisted_bytes': marker.decode()})
 
     def test_watch_hooks(self):
-        'DC-072: Supported watch and lifecycle hooks execute in correct order; failures and unsupported configuration are explicit.'
-        self.fail('UNIMPLEMENTED DC-072; no runtime compatibility evidence')
+        'DC-072: Compose watch applies host edits and lifecycle hooks enforce actual startup and shutdown ordering.'
+        session = self.compatibility
+        project = 'conjet-hooks-' + uuid.uuid4().hex[:12]
+        configuration = 'compose.json'
+        volume = API + f'/volumes/{project}_state'
+        markers = ('pre-start', 'entry', 'post-start', 'pre-stop', 'terminated')
+
+        def path(service):
+            return API + f'/containers/{project}-{service}-1'
+
+        def inspect(service):
+            status, raw = session.request('GET', path(service) + '/json')
+            self.assertEqual(status, 200, raw)
+            return json.loads(raw)
+
+        def project_containers(*labels, state=None):
+            filters = {'label': [f'com.docker.compose.project={project}', *labels]}
+            if state:
+                filters['status'] = [state]
+            query = {'filters': json.dumps(filters)}
+            if not state:
+                query['all'] = '1'
+            status, raw = session.request('GET', API + '/containers/json?' + urlencode(query))
+            self.assertEqual(status, 200, raw)
+            items = json.loads(raw)
+            self.assertTrue(all(item['Labels']['com.docker.compose.project'] == project
+                                for item in items), raw)
+            return items
+
+        with TemporaryDirectory(dir=session.connection.root) as scratch, alpine(self, session) as image:
+            root = Path(scratch)
+            base = {'image': image, 'pull_policy': 'never', 'network_mode': 'none'}
+            hold = {**base, 'command': ['/bin/sleep', '120']}
+            state = {**base, 'volumes': ['state:/data']}
+            hooks = {
+                **state,
+                'command': [
+                    '/bin/sh', '-c',
+                    'test -s /data/hooks || exit 31; grep -qx pre-start /data/hooks || exit 32; '
+                    'trap "echo terminated >>/data/hooks; exit 0" TERM; '
+                    'echo entry >>/data/hooks; while :; do sleep 0.1; done',
+                ],
+                'pre_start': [{'command': ['/bin/sh', '-c', 'echo pre-start >/data/hooks']}],
+                'post_start': [{'command': [
+                    '/bin/sh', '-c',
+                    'i=0; until grep -qx entry /data/hooks; do '
+                    'i=$$((i+1)); [ "$$i" -le 40 ] || exit 33; sleep 0.1; done; '
+                    'echo post-start >>/data/hooks',
+                ]}],
+                'pre_stop': [{'command': [
+                    '/bin/sh', '-c',
+                    'grep -qx post-start /data/hooks && echo pre-stop >>/data/hooks',
+                ]}],
+            }
+            watch_path = root / 'watched'
+            watch_path.mkdir()
+            trigger = watch_path / 'restart.txt'
+            trigger.write_text('one\n')
+            sync_path = root / 'sync'
+            sync_path.mkdir()
+            changed_file = sync_path / 'message.txt'
+            changed_file.write_text('initial\n')
+            compose = {
+                'services': {
+                    'app': hooks,
+                    'observer': {**hold, 'volumes': ['state:/data']},
+                    'watched': {**hold, 'user': '1234:2345', 'command': [
+                        '/bin/sh', '-c', 'mkdir -p /tmp/synced; exec /bin/sleep 120',
+                    ], 'develop': {'watch': [
+                        {'action': 'restart', 'path': './watched'},
+                        {'action': 'sync', 'path': './sync', 'target': '/tmp/synced'},
+                    ]}},
+                },
+                'volumes': {'state': {}},
+            }
+            file = root / configuration
+            file.write_text(json.dumps(compose))
+            options = ('--ansi', 'never', '-f', configuration)
+            call = compose_command(self, session.connection, root, project, options)
+            spawn = compose_command(self, session.connection, root, project, options, foreground=True)
+
+            def checked(*args):
+                result = call(*args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result
+
+            def read_hooks(expected):
+                exit, out, err = exec_command(self, session, path('observer'), ['/bin/cat', '/data/hooks'])
+                self.assertEqual(exit, 0, err)
+                self.assertEqual(out.decode().splitlines(), list(expected))
+
+            try:
+                checked('up', '--detach', '--wait', '--wait-timeout', '12')
+                original = inspect('watched')
+                read_hooks(markers[:3])
+                hook_label = 'com.docker.compose.hook=pre_start'
+                self.assertEqual(project_containers(hook_label), [])
+                status, raw = session.request('POST', path('watched') + '/exec', {
+                    'Cmd': ['/bin/sh', '-c', 'printf x >>/tmp/exec-start-proof'],
+                    'AttachStdout': True, 'AttachStderr': True,
+                })
+                self.assertEqual(status, 201, raw)
+                exec_path = API + '/exec/' + json.loads(raw)['Id'] + '/start'
+                for repeated in (False, True):
+                    status, raw = session.request('POST', exec_path, {'Detach': False, 'Tty': False})
+                    self.assertEqual(status, 200, raw)
+                    stdout, stderr = demultiplex(self, raw)
+                    self.assertEqual(stderr, b'')
+                    if repeated:
+                        self.assertIn(b'has already run', stdout)
+                    else:
+                        self.assertEqual(stdout, b'')
+                self.assertEqual(exec_command(self, session, path('watched'), [
+                    '/bin/cat', '/tmp/exec-start-proof',
+                ]), (0, b'x', b''))
+                output = root / 'watch.log'
+                with spawn(output, 'watch', '--no-up', 'watched') as watcher:
+                    deadline = time.monotonic() + 12
+                    while 'Watch enabled' not in output.read_text():
+                        self.assertIsNone(watcher.poll(), output.read_text())
+                        self.assertLess(time.monotonic(), deadline, output.read_text())
+                        time.sleep(0.05)
+
+                    for expected in (b'synchronised\n', b'updated\n', None, b'recreated\n'):
+                        target = '/tmp/synced/message.txt'
+                        if expected is None:
+                            changed_file.unlink()
+                            command = ['/bin/busybox', 'test', '!', '-e', target]
+                        else:
+                            changed_file.write_bytes(expected)
+                            command = ['/bin/cat', target]
+                        deadline = time.monotonic() + 12
+                        while True:
+                            exit, out, err = exec_command(self, session, path('watched'), command)
+                            if exit == 0 and out == (expected or b''):
+                                break
+                            self.assertIsNone(watcher.poll(), output.read_text())
+                            self.assertLess(time.monotonic(), deadline, (out, err, output.read_text()))
+                            time.sleep(0.1)
+                        if expected is not None:
+                            self.assertEqual(exec_command(self, session, path('watched'), [
+                                '/bin/busybox', 'stat', '-c', '%u:%g', target,
+                            ]), (0, b'1234:2345\n', b''))
+                    self.assertNotIn('Error handling changed files', output.read_text())
+                    self.assertEqual(inspect('watched')['State']['StartedAt'],
+                                     original['State']['StartedAt'])
+
+                    trigger.write_text('two\n')
+                    deadline = time.monotonic() + 16
+                    while True:
+                        current = inspect('watched')
+                        if (current['State']['Running']
+                                and current['State']['StartedAt'] != original['State']['StartedAt']):
+                            break
+                        self.assertIsNone(watcher.poll(), output.read_text())
+                        self.assertLess(time.monotonic(), deadline, output.read_text())
+                        time.sleep(0.1)
+                    self.assertEqual(current['Id'], original['Id'])
+
+                checked('stop', '--timeout', '5', 'app')
+                read_hooks(markers)
+                self.assertEqual(inspect('app')['State']['ExitCode'], 0)
+                checked('down', '--volumes', '--timeout', '0')
+
+                compose['services']['app']['pre_start'] = [{'command': ['/bin/sh', '-c', 'exit 37']}]
+                file.write_text(json.dumps(compose))
+                failure = call('up', '--detach', 'app')
+                self.assertNotEqual(failure.returncode, 0, failure.stdout + failure.stderr)
+                self.assertIn('37', failure.stdout + failure.stderr)
+                status, raw = session.request('GET', path('app') + '/json')
+                self.assertIn(status, (200, 404), raw)
+                if status == 200:
+                    self.assertIs(json.loads(raw)['State']['Running'], False)
+                failed_hook, = project_containers(hook_label, state='exited')
+                status, raw = session.request('GET', API + '/containers/' + failed_hook['Id'] + '/json')
+                self.assertEqual(status, 200, raw)
+                self.assertEqual(json.loads(raw)['State']['ExitCode'], 37)
+                checked('down', '--volumes', '--timeout', '0')
+                self.assertEqual(project_containers(hook_label), [])
+
+                compose['services']['watched']['develop']['watch'][0]['action'] = 'unsupported-action'
+                file.write_text(json.dumps(compose))
+                invalid = call('config')
+                self.assertNotEqual(invalid.returncode, 0, invalid.stdout)
+                self.assertIn('action', invalid.stderr)
+                self.assertEqual(session.request('GET', path('watched') + '/json')[0], 404)
+            finally:
+                for item in project_containers():
+                    status, raw = session.request('DELETE', API + '/containers/' + item['Id'] + '?force=true')
+                    self.assertIn(status, (204, 404), raw)
+                status, raw = session.request('DELETE', volume)
+                self.assertIn(status, (204, 404), raw)
+
+        session.record({'hooks': list(markers), 'pre_start_failure_blocks_app': True,
+                        'failed_hook_exit_visible_and_cleaned': True,
+                        'repeated_attached_start_did_not_repeat_exec': True,
+                        'watch_sync_replaced_existing_file': True, 'watch_sync_owner': [1234, 2345],
+                        'watch_sync_removed_and_recreated_file': True,
+                        'watch_restart_preserves_container': True,
+                        'invalid_watch_rejected': True})
 
     def test_build_pull_policy(self):
         'DC-073: Up build and pull policy select correct artifact; project build secrets and additional contexts function.'

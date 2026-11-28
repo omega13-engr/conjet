@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Context};
@@ -25,7 +25,7 @@ struct Upload {
 }
 
 impl Upload {
-    fn parse(mut file: &File) -> anyhow::Result<Self> {
+    fn parse(file: &File) -> anyhow::Result<Self> {
         let mut archive = tar::Archive::new(file);
         let mut entries = archive.entries()?;
         let mut entry = entries.next().context("workload archive is empty")??;
@@ -33,34 +33,86 @@ impl Upload {
             entry.header().entry_type().is_file(),
             "workload archive requires a regular file"
         );
-        let size = entry.size();
-        let offset = entry.raw_file_position();
-        let mode = entry.header().mode()?;
         ensure!(
             entry.header().uid()? == 0 && entry.header().gid()? == 0,
             "workload archive file has explicit ownership"
         );
         let name = std::str::from_utf8(entry.path_bytes().as_ref())?.to_owned();
         ensure!(
-            size <= COPY_LIMIT && mode & !0o777 == 0,
-            "unsupported workload archive size or mode"
-        );
-        ensure!(
-            name.len() <= 255
-                && !name.contains(['/', '\0'])
-                && !matches!(name.as_str(), "" | "." | ".."),
+            plain_name(&name),
             "workload archive requires one unqualified file name"
         );
-        let mut hash = Sha256::new();
-        ensure!(
-            std::io::copy(&mut entry, &mut hash)? == size,
-            "incomplete workload archive entry"
-        );
+        let upload = Self::regular(&mut entry, name)?;
         ensure!(
             entries.next().transpose()?.is_none(),
             "workload archive requires exactly one file"
         );
-        file.seek(SeekFrom::Start(offset + size.div_ceil(512) * 512))?;
+        Self::verify_trailer(file, upload.end())?;
+        Ok(upload)
+    }
+
+    fn owned_members(file: &File, directory: &Path) -> anyhow::Result<Vec<(String, Self)>> {
+        ensure!(
+            file.metadata()?.len() <= COPY_LIMIT,
+            "workload archive exceeds its byte bound"
+        );
+        let mut archive = tar::Archive::new(file);
+        let mut members = Vec::new();
+        let mut names = BTreeSet::new();
+        let mut end = 0;
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            let path = entry.path()?;
+            let relative = owned_member_path(&path)?;
+            let target = directory.join(relative);
+            ensure!(
+                names.insert(target.clone()) && members.len() < 512,
+                "duplicate member or too many workload archive members"
+            );
+            let parent = target
+                .parent()
+                .and_then(Path::to_str)
+                .context("invalid archive member parent")?;
+            let name = target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("invalid archive member name")?;
+            let member = Self::regular(&mut entry, name.to_owned())?;
+            end = member.end();
+            members.push((parent.to_owned(), member));
+        }
+        Self::verify_trailer(file, end)?;
+        Ok(members)
+    }
+
+    fn regular(entry: &mut tar::Entry<'_, &File>, name: String) -> anyhow::Result<Self> {
+        let size = entry.size();
+        let mode = entry.header().mode()?;
+        ensure!(
+            entry.header().entry_type().is_file() && size <= COPY_LIMIT && mode & !0o777 == 0,
+            "workload archive requires a regular file within its size and mode bounds"
+        );
+        let mut hash = Sha256::new();
+        ensure!(
+            std::io::copy(entry, &mut hash)? == size,
+            "incomplete workload archive entry"
+        );
+        Ok(Self {
+            name,
+            size,
+            mode,
+            offset: entry.raw_file_position(),
+            digest: hash.finalize().into(),
+            tree: false,
+        })
+    }
+
+    fn end(&self) -> u64 {
+        self.offset + self.size.div_ceil(512) * 512
+    }
+
+    fn verify_trailer(mut file: &File, end: u64) -> anyhow::Result<()> {
+        file.seek(SeekFrom::Start(end))?;
         let mut trailer = [0; 1024];
         file.read_exact(&mut trailer)?;
         ensure!(
@@ -77,14 +129,7 @@ impl Upload {
                 break;
             }
         }
-        Ok(Self {
-            name,
-            size,
-            mode,
-            offset,
-            digest: hash.finalize().into(),
-            tree: false,
-        })
+        Ok(())
     }
 
     fn tree(mut file: &File) -> anyhow::Result<Self> {
@@ -115,12 +160,16 @@ impl Upload {
         peer: &mut client::Connection,
         handle: &Value,
         path: &str,
+        copy_uid_gid: bool,
     ) -> anyhow::Result<()> {
         let mut archive = json!({
             "path":path,"name":self.name,"size":self.size,"mode":self.mode,"digest":self.digest,
         });
         if self.tree {
             archive["tree"] = json!(true);
+        }
+        if copy_uid_gid {
+            archive["copy_uid_gid"] = json!(true);
         }
         if peer.copy_upload && self.size > CHUNK as u64 {
             let request = json!({"handle":handle,"budget_ms":30000,"archive":archive});
@@ -380,6 +429,30 @@ fn plain_name(name: &str) -> bool {
     name.len() <= 255 && !name.contains(['/', '\0']) && !matches!(name, "" | "." | "..")
 }
 
+fn owned_member_path(path: &Path) -> anyhow::Result<PathBuf> {
+    let mut relative = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir if relative.as_os_str().is_empty() => {}
+            Component::Normal(name)
+                if name.to_str().is_some_and(|name| {
+                    plain_name(name) && !name.chars().any(char::is_control)
+                }) =>
+            {
+                relative.push(name)
+            }
+            _ => anyhow::bail!("invalid owned workload archive member path"),
+        }
+    }
+    ensure!(
+        !relative.as_os_str().is_empty()
+            && relative.as_os_str().len() <= 1024
+            && relative.components().count() <= 32,
+        "invalid owned workload archive member bounds"
+    );
+    Ok(relative)
+}
+
 fn read_archive_chunks(
     peer: &mut client::Connection,
     handle: &Value,
@@ -484,23 +557,32 @@ impl Owner {
         item: &Item,
         path: &str,
         file: &File,
+        copy_uid_gid: bool,
     ) -> Result<(), Rejected> {
-        let upload = Upload::parse(file)
-            .or_else(|_| Upload::tree(file))
-            .map_err(|error| Rejected::bad(format!("invalid workload archive: {error}")))?;
         let path = archive_path(path)?;
+        let uploads = if copy_uid_gid {
+            Upload::owned_members(file, Path::new(&path))
+        } else {
+            Upload::parse(file)
+                .or_else(|_| Upload::tree(file))
+                .map(|upload| vec![(path, upload)])
+        }
+        .map_err(|error| Rejected::bad(format!("invalid workload archive: {error}")))?;
         let _control = item.control.lock().unwrap();
         let handle = archive_handle(item)?;
         let mut peer = self.scoped_peer()?;
-        upload
-            .send(file, &mut peer, &handle, &path)
-            .map_err(|error| match error.downcast_ref::<WireError>() {
-                Some(WireError::PeerError(code)) if code == "not_found" => {
-                    Rejected(404, "native archive destination was not found".into())
-                }
-                Some(WireError::PeerError(_)) => Rejected::bad(format!("{error:#}")),
-                _ => Rejected::internal(format!("{error:#}")),
-            })
+        for (directory, upload) in uploads {
+            upload
+                .send(file, &mut peer, &handle, &directory, copy_uid_gid)
+                .map_err(|error| match error.downcast_ref::<WireError>() {
+                    Some(WireError::PeerError(code)) if code == "not_found" => {
+                        Rejected(404, "native archive destination was not found".into())
+                    }
+                    Some(WireError::PeerError(_)) => Rejected::bad(format!("{error:#}")),
+                    _ => Rejected::internal(format!("{error:#}")),
+                })?;
+        }
+        Ok(())
     }
 }
 
@@ -540,5 +622,47 @@ fn archive_path(path: &str) -> Result<String, Rejected> {
         Ok(trimmed.into())
     } else {
         Ok(format!("/{trimmed}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owned_archive_admits_bounded_nested_regular_members() {
+        let mut file = tempfile::tempfile().unwrap();
+        let mut archive = tar::Builder::new(&file);
+        for (path, contents) in [
+            ("tmp/sync/source", &b"first"[..]),
+            ("tmp/sync/other", &b"second"[..]),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_uid(501);
+            header.set_gid(20);
+            header.set_size(contents.len() as u64);
+            archive.append_data(&mut header, path, contents).unwrap();
+        }
+        archive.finish().unwrap();
+        drop(archive);
+        file.rewind().unwrap();
+        let entries = Upload::owned_members(&file, Path::new("/")).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            (entries[0].0.as_str(), entries[0].1.name.as_str()),
+            ("/tmp/sync", "source")
+        );
+        assert_eq!(
+            entries[0].1.digest,
+            <[u8; 32]>::from(Sha256::digest(b"first"))
+        );
+        assert_eq!(
+            (entries[1].0.as_str(), entries[1].1.name.as_str()),
+            ("/tmp/sync", "other")
+        );
+        for value in ["/tmp/source", "../source", "tmp/../source", "."] {
+            assert!(owned_member_path(Path::new(value)).is_err());
+        }
     }
 }

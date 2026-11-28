@@ -222,6 +222,8 @@ pub(crate) struct UploadSpec {
     digest: [u8; 32],
     #[serde(default)]
     tree: bool,
+    #[serde(default)]
+    copy_uid_gid: bool,
 }
 
 pub(crate) struct Upload {
@@ -236,6 +238,7 @@ pub(crate) struct Upload {
     mode: u32,
     digest: [u8; 32],
     tree: bool,
+    copy_owner: Option<(u32, u32)>,
     offset: u64,
     hash: Sha256,
     staging: Staging,
@@ -317,13 +320,14 @@ impl Upload {
         spec: UploadSpec,
         owner: ConnectionId,
         workload: &str,
-        workload_uid: u32,
+        workload_ids: (u32, u32),
     ) -> io::Result<Self> {
         if spec.size > COPY_LIMIT
             || spec.mode & !0o777 != 0
             || spec.name.len() > 255
             || spec.name.contains('/')
             || matches!(spec.name.as_str(), "" | "." | "..")
+            || (spec.copy_uid_gid && spec.tree)
         {
             return Err(rejected());
         }
@@ -332,7 +336,15 @@ impl Upload {
         if !spec.tree {
             destination(&parent, &name)?;
         }
-        let (staging, file) = Staging::create(&parent, owner, workload_uid)?;
+        let (uid, gid) = if spec.copy_uid_gid {
+            workload_ids
+        } else {
+            (0, 0)
+        };
+        if uid >= crate::spec::ID_MAP_WIDTH || gid >= crate::spec::ID_MAP_WIDTH {
+            return Err(rejected());
+        }
+        let (staging, file) = Staging::create(&parent, owner, workload_ids.0)?;
         Ok(Self {
             owner,
             workload: workload.into(),
@@ -345,6 +357,9 @@ impl Upload {
             mode: spec.mode,
             digest: spec.digest,
             tree: spec.tree,
+            copy_owner: spec
+                .copy_uid_gid
+                .then_some((crate::spec::UID_BASE + uid, crate::spec::GID_BASE + gid)),
             offset: 0,
             hash: Sha256::new(),
             staging,
@@ -407,24 +422,25 @@ impl Upload {
         }
         let replace = destination(&self.parent, &self.name)?;
         let file = self.file.as_raw_fd();
+        let (uid, gid) = self
+            .copy_owner
+            .unwrap_or((crate::spec::UID_BASE, crate::spec::GID_BASE));
         publishing(
             "archive_ownership",
-            crate::security::checked(unsafe {
-                libc::fchown(file, crate::spec::UID_BASE, crate::spec::GID_BASE)
-            }),
+            crate::security::checked(unsafe { libc::fchown(file, uid, gid) }),
         )?;
         publishing(
             "archive_permissions",
-            with_filesystem_owner(crate::spec::UID_BASE, || {
+            with_filesystem_owner(uid, || {
                 crate::security::checked(unsafe { libc::fchmod(file, self.mode) })
             }),
         )?;
         publishing("archive_sync", self.file.sync_all())?;
-        let rename = |flags: libc::c_uint| {
+        let rename = |from: &File, flags: libc::c_uint| {
             crate::security::checked(unsafe {
                 libc::syscall(
                     libc::SYS_renameat2,
-                    self.staging.directory.as_raw_fd(),
+                    from.as_raw_fd(),
                     c"payload".as_ptr(),
                     self.parent.as_raw_fd(),
                     self.name.as_ptr(),
@@ -432,15 +448,27 @@ impl Upload {
                 ) as i32
             })
         };
-        if replace {
-            publishing("archive_replace", rename(0))?;
+        if self.copy_owner.is_some() {
+            let directory = self.staging.prepare_publication()?;
+            let flags = if replace { 0 } else { libc::RENAME_NOREPLACE };
+            publishing(
+                "archive_publish_owned_file",
+                with_filesystem_owner(self.staging.publisher, || rename(&directory, flags)),
+            )?;
+        } else if replace {
+            publishing("archive_replace", rename(&self.staging.directory, 0))?;
         } else {
             publishing(
                 "archive_create",
-                with_filesystem_owner(self.staging.uid, || rename(libc::RENAME_NOREPLACE)),
+                with_filesystem_owner(self.staging.uid, || {
+                    rename(&self.staging.directory, libc::RENAME_NOREPLACE)
+                }),
             )?;
         }
-        publishing("archive_stage_cleanup", self.staging.remove(false))?;
+        publishing(
+            "archive_stage_cleanup",
+            self.staging.remove(self.copy_owner.is_some()),
+        )?;
         Ok(json!({"offset":self.size}))
     }
 }
@@ -454,6 +482,40 @@ struct Staging {
 }
 
 impl Staging {
+    fn prepare_publication(&self) -> io::Result<File> {
+        let stage = self.directory.as_raw_fd();
+        let directory = publishing(
+            "archive_publication_directory",
+            with_filesystem_owner(self.uid, || {
+                crate::security::checked(unsafe { libc::mkdirat(stage, c"tree".as_ptr(), 0o700) })?;
+                let fd = unsafe {
+                    libc::openat(
+                        stage,
+                        c"tree".as_ptr(),
+                        libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_RDONLY,
+                    )
+                };
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let directory = unsafe { File::from_raw_fd(fd) };
+                crate::security::checked(unsafe {
+                    libc::renameat(stage, c"payload".as_ptr(), fd, c"payload".as_ptr())
+                })?;
+                Ok(directory)
+            }),
+        )?;
+        // The publication directory stays inside the private stage. Only the
+        // mapped owner of the destination gets to rename through its held FD.
+        publishing(
+            "archive_publication_owner",
+            crate::security::checked(unsafe {
+                libc::fchown(directory.as_raw_fd(), self.publisher, crate::spec::GID_BASE)
+            }),
+        )?;
+        Ok(directory)
+    }
+
     fn remove(&self, remove_payload: bool) -> io::Result<()> {
         if remove_payload {
             unsafe { libc::unlinkat(self.directory.as_raw_fd(), c"payload".as_ptr(), 0) };
@@ -617,12 +679,12 @@ impl Store {
         spec: UploadSpec,
         owner: ConnectionId,
         workload: &str,
-        workload_uid: u32,
+        workload_ids: (u32, u32),
     ) -> io::Result<Upload> {
         if self.pending.is_some() || self.stream_active {
             return Err(rejected());
         }
-        Upload::open(root, spec, owner, workload, workload_uid)
+        Upload::open(root, spec, owner, workload, workload_ids)
     }
 
     pub(crate) fn begin_stream(
@@ -631,10 +693,10 @@ impl Store {
         spec: UploadSpec,
         owner: ConnectionId,
         workload: &str,
-        uid: u32,
+        workload_ids: (u32, u32),
     ) -> io::Result<Upload> {
         self.expire();
-        let upload = self.open(root, spec, owner, workload, uid)?;
+        let upload = self.open(root, spec, owner, workload, workload_ids)?;
         self.stream_active = true;
         Ok(upload)
     }
@@ -653,7 +715,7 @@ impl Store {
         operation: Operation,
         owner: ConnectionId,
         workload: &str,
-        workload_uid: u32,
+        workload_ids: (u32, u32),
     ) -> io::Result<Value> {
         self.expire();
         match operation {
@@ -702,7 +764,7 @@ impl Store {
                 }))
             }
             Operation::Begin(spec) => {
-                self.pending = Some(self.open(root, spec, owner, workload, workload_uid)?);
+                self.pending = Some(self.open(root, spec, owner, workload, workload_ids)?);
                 Ok(json!({"offset":0}))
             }
             Operation::Write { offset, data } => {
