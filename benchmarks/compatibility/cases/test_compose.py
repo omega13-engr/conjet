@@ -3,18 +3,23 @@
 from contextlib import contextmanager
 from datetime import datetime
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import signal
 import subprocess
+import tarfile
 from tempfile import TemporaryDirectory
 import time
 import unittest
 from urllib.parse import urlencode
 import uuid
 
-from support import ALPINE, API, alpine, demultiplex, exec_command
+import image_archives
+from builders import buildkit
+from support import ALPINE, API, alpine, container, demultiplex, exec_command
+from test_build import scratch_shell
 
 
 DOCKER = Path('/opt/homebrew/bin/docker')
@@ -23,7 +28,8 @@ DOCKER_SHA256 = 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f3407
 COMPOSE_SHA256 = '429abdc8a6c39bb9cdf218203cae37414a38525c70dd7b0bd8c57ead5b552184'
 
 
-def compose_command(test, connection, root, project, options, *, foreground=False):
+def compose_command(test, connection, root, project, options, *, foreground=False,
+                    builder=None, timeout=18):
     for client, expected in ((DOCKER, DOCKER_SHA256), (COMPOSE, COMPOSE_SHA256)):
         with client.open('rb') as source:
             test.assertEqual(hashlib.file_digest(source, 'sha256').hexdigest(), expected, client)
@@ -36,6 +42,8 @@ def compose_command(test, connection, root, project, options, *, foreground=Fals
     test.assertEqual(plugin.resolve(strict=True), COMPOSE.resolve(strict=True))
 
     env = {'HOME': str(root), 'PATH': '/usr/bin:/bin', 'DOCKER_CONFIG': str(config)}
+    if builder is not None:
+        env.update({'BUILDX_BUILDER': builder, 'COMPOSE_BAKE': 'true'})
     cmd = [DOCKER, '--config', config, '--host', 'unix://' + str(connection.endpoint),
            'compose', '--project-name', project, *options]
 
@@ -46,7 +54,7 @@ def compose_command(test, connection, root, project, options, *, foreground=Fals
     def call(*args):
         verify()
         result = subprocess.run([*cmd, *args], cwd=root, env=env, capture_output=True,
-                                text=True, timeout=18)
+                                text=True, timeout=timeout)
         verify()
         return result
 
@@ -380,8 +388,123 @@ services:
                         'effective_capabilities': ['NET_ADMIN']})
 
     def test_secrets_configs(self):
-        'DC-070: File and supported environment sources mount with correct targets and access; missing sources fail before start.'
-        self.fail('UNIMPLEMENTED DC-070; no runtime compatibility evidence')
+        'DC-070: File and environment secrets reach their selected targets, with verified access and missing-source failures.'
+        session = self.compatibility
+        project = 'conjet-compose-files-' + uuid.uuid4().hex[:12]
+        path = API + f'/containers/{project}-app-1'
+        file_secret = b'neutral-file-backed-secret\n'
+        environment_secret = b'neutral-environment-backed-secret'
+        rejected_sources = set()
+        settings = b'neutral-compose-config\n'
+        fingerprints = {
+            '/run/secrets/file-value': hashlib.sha256(file_secret).hexdigest(),
+            '/run/secrets/from-env': hashlib.sha256(environment_secret).hexdigest(),
+            '/etc/conjet.fixture': hashlib.sha256(settings).hexdigest(),
+        }
+
+        with TemporaryDirectory(dir=session.bind_fixture_root()) as temporary, alpine(self, session) as image:
+            root = Path(temporary)
+            files = {'file': root / 'source-file', 'config': root / 'source-config'}
+            for source, data in zip(files.values(), (file_secret, settings), strict=True):
+                source.write_bytes(data)
+                source.chmod(0o444)
+            environment = root / 'fixture.env'
+            environment.write_bytes(b'CONJET_FIXTURE_ENV=' + environment_secret + b'\n')
+            environment.chmod(0o600)
+            spec = root / 'compose.json'
+            definition = {
+                'services': {
+                    'app': {
+                        'image': image, 'pull_policy': 'never', 'network_mode': 'none',
+                        'command': ['/bin/sleep', '120'],
+                        'secrets': [
+                            {'source': 'file', 'target': 'file-value'},
+                            {'source': 'env', 'target': 'from-env',
+                             'mode': 0o400, 'uid': '1234', 'gid': '2345'},
+                        ],
+                        'configs': [{'source': 'settings', 'target': '/etc/conjet.fixture'}],
+                    },
+                },
+                'secrets': {'file': {'file': str(files['file'])},
+                            'env': {'environment': 'CONJET_FIXTURE_ENV'}},
+                'configs': {'settings': {'file': str(files['config'])}},
+            }
+
+            def compose():
+                spec.write_text(json.dumps(definition))
+                return compose_command(self, session.connection, root, project,
+                                       ['--env-file', str(environment), '-f', str(spec)])
+
+            def remove(call):
+                result = call('down', '--timeout', '0')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(session.request('GET', path + '/json')[0], 404)
+
+            with session.stage_bind_fixtures(tuple(files.values())):
+                call = compose()
+                try:
+                    start = call('up', '--detach', '--no-build')
+                    self.assertEqual(start.returncode, 0, start.stderr)
+                    status, raw = session.request('GET', path + '/json')
+                    self.assertEqual(status, 200, raw)
+                    model = json.loads(raw)
+                    self.assertIs(model['State']['Running'], True)
+                    self.assertNotIn('CONJET_FIXTURE_ENV=',
+                                     '\n'.join(model['Config'].get('Env') or []))
+                    binds = {entry['Destination']: entry for entry in model['Mounts'] if entry['Type'] == 'bind'}
+                    self.assertEqual(sorted(binds), ['/etc/conjet.fixture', '/run/secrets/file-value'])
+                    self.assertTrue(all(not item['RW'] for item in binds.values()))
+                    result = exec_command(self, session, path, ['/bin/busybox', 'sha256sum', *fingerprints])
+                    expected = ''.join(f'{digest}  {target}\n'
+                                       for target, digest in fingerprints.items()).encode()
+                    self.assertEqual(result, (0, expected, b''))
+                    modes = exec_command(self, session, path, [
+                        '/bin/busybox', 'stat', '-c', '%u:%g:%a', '/run/secrets/from-env',
+                    ])
+                    self.assertEqual(modes, (0, b'1234:2345:400\n', b''))
+                    for target in binds:
+                        mode = exec_command(self, session, path, ['/bin/busybox', 'stat', '-c', '%a', target])
+                        self.assertEqual(mode, (0, b'444\n', b''))
+                        rejected = exec_command(self, session, path, [
+                            '/bin/sh', '-c', 'printf x >>"$1"', 'fixture', target,
+                        ])
+                        self.assertNotEqual(rejected[0], 0, rejected)
+                        self.assertIn(b'Read-only file system', rejected[2])
+                    self.assertEqual(exec_command(self, session, path,
+                                     ['/bin/busybox', 'sha256sum', *fingerprints]), (0, expected, b''))
+                finally:
+                    remove(call)
+
+                for reason in ('file', 'environment'):
+                    with self.subTest(missing=reason):
+                        if reason == 'file':
+                            definition['secrets']['file']['file'] = str(root / 'absent-source')
+                        else:
+                            definition['secrets']['file']['file'] = str(files['file'])
+                            environment.write_text('# fixture variable intentionally absent\n')
+                        call = compose()
+                        try:
+                            rejected = call('up', '--detach', '--no-build')
+                            self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+                            if reason == 'file':
+                                self.assertIn(f'secret file {project}_file does not exist', rejected.stderr)
+                                self.assertFalse((root / 'absent-source').exists())
+                            else:
+                                self.assertIn('CONJET_FIXTURE_ENV', rejected.stderr)
+                            status, raw = session.request('GET', path + '/json')
+                            self.assertIn(status, (200, 404), raw)
+                            if status == 200:
+                                state = json.loads(raw)['State']
+                                self.assertIs(state['Running'], False)
+                                self.assertEqual(state['Status'], 'created')
+                                self.assertTrue(state['StartedAt'].startswith('0001-01-01T'))
+                            rejected_sources.add(reason)
+                        finally:
+                            remove(call)
+        if rejected_sources == {'file', 'environment'}:
+            session.record({'file_and_environment_content': fingerprints,
+                            'file_sources_read_only': True, 'environment_mode': '1234:2345:400',
+                            'missing_file_and_environment_prevented_start': True})
 
     def test_lifecycle_scale(self):
         'DC-071: Scale, recreate, restart, orphan removal and down preserve or remove resources according to flags.'
@@ -692,5 +815,121 @@ services:
                         'invalid_watch_rejected': True})
 
     def test_build_pull_policy(self):
-        'DC-073: Up build and pull policy select correct artifact; project build secrets and additional contexts function.'
-        self.fail('UNIMPLEMENTED DC-073; no runtime compatibility evidence')
+        'DC-073: Compose selects a preloaded or built artifact and supplies real build secrets and named contexts.'
+        session = self.compatibility
+        project = 'conjet-compose-build-' + uuid.uuid4().hex[:12]
+        path = API + f'/containers/{project}-app-1'
+        tagged = project + ':local'
+        baseline_tag = project + ':baseline'
+        secret = b'neutral-compose-build-secret\n'
+        secret_digest = hashlib.sha256(secret).hexdigest()
+        old, new = b'preloaded-compose-artifact\n', b'built-compose-artifact\n'
+        named = b'compose-named-context\n'
+
+        with TemporaryDirectory(dir=session.connection.root) as temporary, alpine(self, session) as base:
+            root = Path(temporary)
+            baseline, source, additional = (root / name for name in ('baseline', 'build', 'additional'))
+            for directory in (baseline, source, additional):
+                directory.mkdir()
+            scratch_shell(self, session, base, baseline)
+            scratch_shell(self, session, base, source)
+            (baseline / 'marker').write_bytes(old)
+            (source / 'marker').write_bytes(new)
+            (additional / 'prepared').write_bytes(named)
+            shell = ('COPY busybox /bin/busybox\nCOPY loader /lib/ld-musl-aarch64.so.1\n')
+            (baseline / 'Dockerfile').write_text('FROM scratch\n' + shell + 'COPY marker /version\n')
+            (source / 'Dockerfile').write_text(
+                'FROM scratch AS check\n' + shell
+                + 'RUN --network=none --mount=type=secret,id=fixture,required=true '
+                + json.dumps(['/bin/busybox', 'sh', '-ec',
+                              f'actual=$(/bin/busybox sha256sum /run/secrets/fixture); '
+                              'test "${actual%% *}" = ' + secret_digest + '; printf checked >/check'])
+                + '\nFROM scratch\n' + shell
+                + 'COPY marker /version\nCOPY --from=check /check /check\n'
+                + 'COPY --from=source-data /prepared /prepared\n'
+            )
+            token = root / 'build-input'
+            token.write_bytes(secret)
+            token.chmod(0o600)
+            spec = root / 'compose.json'
+            definition = {
+                'services': {'app': {
+                    'image': tagged, 'network_mode': 'none',
+                    'command': ['/bin/busybox', 'sleep', '120'],
+                    'pull_policy': 'never',
+                    'build': {'context': str(source), 'network': 'none',
+                              'additional_contexts': {'source-data': str(additional)},
+                              'secrets': ['fixture']},
+                }},
+                'secrets': {'fixture': {'file': str(token)}},
+            }
+
+            def inspect():
+                status, raw = session.request('GET', path + '/json')
+                self.assertEqual(status, 200, raw)
+                model = json.loads(raw)
+                self.assertIs(model['State']['Running'], True)
+                return model
+
+            spec.write_text(json.dumps(definition))
+            with buildkit(self, session, root, 'compose-policy') as kit:
+                call = compose_command(self, session.connection, root, project,
+                                       ['-f', str(spec)], builder=kit.name, timeout=120)
+                try:
+                    kit.build('--tag', tagged, '--tag', baseline_tag, '--load', baseline)
+                    original = image_archives.inspect(self, session, tagged)['Id']
+                    result = call('up', '--detach')
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    first = inspect()
+                    self.assertEqual(first['Image'], original)
+                    self.assertEqual(exec_command(self, session, path,
+                                     ['/bin/busybox', 'cat', '/version']), (0, old, b''))
+
+                    definition['services']['app']['pull_policy'] = 'build'
+                    spec.write_text(json.dumps(definition))
+                    witness_spec = {
+                        'Image': baseline_tag, 'Cmd': ['/bin/busybox', 'sleep', '120'],
+                        'HostConfig': {'NetworkMode': 'none'},
+                    }
+                    with container(self, session, project + '-witness', witness_spec) as (witness, witness_id):
+                        self.assertEqual(session.request('POST', witness + '/start')[0], 204)
+                        result = call('up', '--detach', '--build', '--force-recreate')
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        status, raw = session.request('GET', witness + '/json')
+                        self.assertEqual(status, 200, raw)
+                        running = json.loads(raw)
+                        self.assertEqual((running['Id'], running['Image'], running['State']['Running']),
+                                         (witness_id, original, True))
+                        self.assertEqual(exec_command(self, session, witness,
+                                         ['/bin/busybox', 'cat', '/version']), (0, old, b''))
+                    second = inspect()
+                    replacement = image_archives.inspect(self, session, tagged)['Id']
+                    self.assertNotEqual(replacement, original)
+                    self.assertNotEqual(second['Id'], first['Id'])
+                    self.assertEqual(second['Image'], replacement)
+                    self.assertEqual(exec_command(self, session, path, ['/bin/busybox', 'cat',
+                                     '/version', '/prepared', '/check']), (0, new + named + b'checked', b''))
+                    self.assertNotIn(secret.decode().strip(), result.stdout + result.stderr)
+                    payload = image_archives.saved(self, session, tagged)
+                    self.assertNotIn(secret, payload)
+                    _, configuration, layers = image_archives.records(self, payload)[0]
+                    self.assertNotIn(secret.decode().strip().encode(), configuration)
+                    for layer in layers:
+                        with tarfile.open(fileobj=io.BytesIO(layer), mode='r:*') as archive:
+                            for entry in archive:
+                                if entry.isfile():
+                                    self.assertNotIn(secret, archive.extractfile(entry).read())
+                finally:
+                    try:
+                        result = call('down', '--timeout', '0')
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(session.request('GET', path + '/json')[0], 404)
+                    finally:
+                        status, raw = session.request('DELETE', image_archives.image_path(baseline_tag))
+                        self.assertIn(status, (200, 404), raw)
+                        image_archives.clean(self, session, tagged)
+        session.record({'never_used_existing_artifact': True, 'build_replaced_image': True,
+                        'running_container_kept_original_image': True,
+                        'named_context_sha256': hashlib.sha256(named).hexdigest(),
+                        'replacement_sha256': hashlib.sha256(new).hexdigest(),
+                        'build_secret_verified_without_export': True})

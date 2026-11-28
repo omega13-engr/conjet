@@ -9,6 +9,7 @@ use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use conjet_launch_service::initial_files::{self, InitialFile};
 use conjet_launch_service::spec::valid_retained_layer_id;
 
 use super::{request, volume, CONTAINERS};
@@ -26,6 +27,8 @@ pub(super) struct Record {
     pub(super) config: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) inherited_volume: Option<volume::InheritedVolume>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) initial_files: Vec<InitialFile>,
     pub(super) image: String,
     pub(super) generation: u64,
     pub(super) started_at: Option<String>,
@@ -88,6 +91,10 @@ pub(super) fn load(root: &Path) -> anyhow::Result<Records> {
             "invalid saved inherited volume"
         );
         ensure!(
+            initial_files::valid(&record.initial_files),
+            "invalid saved initial files"
+        );
+        ensure!(
             record
                 .exit_code
                 .is_none_or(|code| (0..=255).contains(&code))
@@ -136,6 +143,7 @@ mod tests {
             created: 17,
             config: json!({"Image":"tag:local"}),
             inherited_volume: None,
+            initial_files: Vec::new(),
             image: format!("docker.io/library/alpine@sha256:{}", "a".repeat(64)),
             generation: 2,
             started_at: Some("2026-11-28T00:00:00Z".into()),
@@ -182,6 +190,7 @@ mod tests {
                     },
                     anonymous: false,
                 }),
+                initial_files: Vec::new(),
                 image: "tag:local".into(),
                 generation: 0,
                 started_at: None,

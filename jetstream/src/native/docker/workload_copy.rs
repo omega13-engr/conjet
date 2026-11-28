@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Context};
 use base64::Engine;
-use conjet_launch_service::wire::{Kind, WireError, COPY_LIMIT};
+use conjet_launch_service::initial_files::{self, InitialFile};
+use conjet_launch_service::spec::LaunchRequest;
+use conjet_launch_service::wire::{Kind, WireError, COPY_LIMIT, MAX_PAYLOAD};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -83,6 +85,65 @@ impl Upload {
         }
         Self::verify_trailer(file, end)?;
         Ok(members)
+    }
+
+    fn initial_members(
+        file: &File,
+        directory: &Path,
+        copy_uid_gid: bool,
+    ) -> anyhow::Result<Vec<InitialFile>> {
+        let mut archive = tar::Archive::new(file);
+        let mut entries = Vec::new();
+        let mut size = 0;
+        let mut end = 0;
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            ensure!(
+                entry.header().entry_type().is_file(),
+                "initial archive requires regular files"
+            );
+            let name = entry.path()?;
+            let name = if directory == Path::new("/") && name.is_absolute() {
+                name.strip_prefix("/")?
+            } else {
+                &name
+            };
+            let target = directory.join(owned_member_path(name)?);
+            let target = target
+                .to_str()
+                .context("invalid initial file target")?
+                .to_owned();
+            let mode = entry.header().mode()?;
+            let (uid, gid) = if copy_uid_gid {
+                (
+                    entry.header().uid()?.try_into()?,
+                    entry.header().gid()?.try_into()?,
+                )
+            } else {
+                (0, 0)
+            };
+            size += entry.size().min(initial_files::MAX_BYTES as u64 + 1);
+            ensure!(
+                size <= initial_files::MAX_BYTES as u64 && entries.len() < initial_files::MAX_FILES,
+                "initial archive exceeds its native launch budget"
+            );
+            let mut bytes = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut bytes)?;
+            end = entry.raw_file_position() + entry.size().div_ceil(512) * 512;
+            entries.push(InitialFile {
+                target,
+                mode,
+                uid,
+                gid,
+                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            });
+        }
+        Self::verify_trailer(file, end)?;
+        ensure!(
+            initial_files::valid(&entries),
+            "invalid initial workload files"
+        );
+        Ok(entries)
     }
 
     fn regular(entry: &mut tar::Entry<'_, &File>, name: String) -> anyhow::Result<Self> {
@@ -560,6 +621,10 @@ impl Owner {
         copy_uid_gid: bool,
     ) -> Result<(), Rejected> {
         let path = archive_path(path)?;
+        let _control = item.control.lock().unwrap();
+        if !item.state().started {
+            return self.stage_initial_files(item, Path::new(&path), file, copy_uid_gid);
+        }
         let uploads = if copy_uid_gid {
             Upload::owned_members(file, Path::new(&path))
         } else {
@@ -568,7 +633,6 @@ impl Owner {
                 .map(|upload| vec![(path, upload)])
         }
         .map_err(|error| Rejected::bad(format!("invalid workload archive: {error}")))?;
-        let _control = item.control.lock().unwrap();
         let handle = archive_handle(item)?;
         let mut peer = self.scoped_peer()?;
         for (directory, upload) in uploads {
@@ -584,6 +648,115 @@ impl Owner {
         }
         Ok(())
     }
+
+    fn stage_initial_files(
+        &self,
+        item: &Item,
+        path: &Path,
+        archive: &File,
+        copy_uid_gid: bool,
+    ) -> Result<(), Rejected> {
+        let incoming = Upload::initial_members(archive, path, copy_uid_gid)
+            .map_err(|error| Rejected::bad(format!("invalid initial workload archive: {error}")))?;
+        let mut ledger = self.ledger.lock().unwrap();
+        let mut state = item.state();
+        if ledger.closing || ledger.poisoned || state.removed {
+            return Err(Rejected(
+                409,
+                "native container is draining or unavailable".into(),
+            ));
+        }
+        let mut files = state.initial_files.clone();
+        for next in incoming {
+            if let Some(index) = files.iter().position(|file| file.target == next.target) {
+                files[index] = next;
+            } else {
+                files.push(next);
+            }
+        }
+        let spec = Self::generation_spec(item, &state);
+        validate_initial_launch(item, spec.as_ref(), &files)?;
+        if ledger.saved_containers.contains_key(&item.container.id) {
+            let mut records = ledger.saved_containers.clone();
+            records
+                .get_mut(&item.container.id)
+                .expect("saved container")
+                .initial_files
+                .clone_from(&files);
+            if let Err(error) = self.publish_containers(&mut ledger, records) {
+                ledger.poisoned = true;
+                return Err(error);
+            }
+        }
+        state.initial_files = files;
+        Ok(())
+    }
+
+    pub(super) fn initial_files_installed(
+        &self,
+        item: &Item,
+        generation: u64,
+    ) -> Result<(), Rejected> {
+        let mut ledger = self.ledger.lock().unwrap();
+        let mut state = item.state();
+        if state.generation != generation {
+            return Err(Rejected::internal(
+                "initial workload file generation changed",
+            ));
+        }
+        if ledger
+            .saved_containers
+            .get(&item.container.id)
+            .is_some_and(|record| !record.initial_files.is_empty())
+        {
+            let mut records = ledger.saved_containers.clone();
+            records
+                .get_mut(&item.container.id)
+                .expect("saved container")
+                .initial_files
+                .clear();
+            if let Err(error) = self.publish_containers(&mut ledger, records) {
+                ledger.poisoned = true;
+                return Err(error);
+            }
+        }
+        state.initial_files.clear();
+        Ok(())
+    }
+}
+
+pub(super) fn validate_initial_launch(
+    item: &Item,
+    spec: Option<&Value>,
+    files: &[InitialFile],
+) -> Result<(), Rejected> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let mut spec = spec.unwrap_or(&item.container.spec).clone();
+    if let Some(bind) = &item.container.bind {
+        spec["binds"] = json!(bind
+            .preview()
+            .map_err(|_| Rejected::bad("initial bind source unavailable"))?);
+    }
+    let request = json!({
+        "boot_id": "0".repeat(32), "sequence": u64::MAX, "operation_id": "0".repeat(32),
+        "budget_ms": 30_000, "spec": spec, "initial_files": files,
+    });
+    let bytes = serde_json::to_vec(&request)
+        .map_err(|_| Rejected::bad("cannot encode initial workload files"))?;
+    if bytes.len() > MAX_PAYLOAD {
+        return Err(Rejected::bad(
+            "initial archive exceeds its native launch budget",
+        ));
+    }
+    serde_json::from_value::<LaunchRequest>(request)
+        .map_err(|_| Rejected::bad("invalid initial workload launch shape"))?
+        .validate_oci()
+        .map_err(|_| {
+            Rejected::bad("initial archive overlaps a mount or violates the workload file limits")
+        })?;
+    Ok(())
 }
 
 fn archive_handle(item: &Item) -> Result<Value, Rejected> {
@@ -628,6 +801,38 @@ fn archive_path(path: &str) -> Result<String, Rejected> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_archive_accepts_compose_absolute_target_only_at_container_root() {
+        let mut file = tempfile::tempfile().unwrap();
+        let mut archive = tar::Builder::new(&file);
+        let mut header = tar::Header::new_gnu();
+        let path = b"/run/secrets/value";
+        header.as_mut_bytes()[..path.len()].copy_from_slice(path);
+        header.set_mode(0o400);
+        header.set_uid(1234);
+        header.set_gid(2345);
+        header.set_size(4);
+        header.set_cksum();
+        archive.append(&header, b"seed".as_slice()).unwrap();
+        archive.finish().unwrap();
+        drop(archive);
+        file.rewind().unwrap();
+        let entries = Upload::initial_members(&file, Path::new("/"), true).unwrap();
+        let [entry] = entries.as_slice() else {
+            panic!("expected one staged file")
+        };
+        assert_eq!(entry.target, "/run/secrets/value");
+        assert_eq!((entry.mode, entry.uid, entry.gid), (0o400, 1234, 2345));
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&entry.data)
+                .unwrap(),
+            b"seed"
+        );
+        file.rewind().unwrap();
+        assert!(Upload::initial_members(&file, Path::new("/tmp"), true).is_err());
+    }
 
     #[test]
     fn owned_archive_admits_bounded_nested_regular_members() {

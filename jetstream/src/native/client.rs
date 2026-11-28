@@ -688,6 +688,7 @@ fn execute(
             let prepared = matches!(op, Operation::Prepare);
             let (budget_ms, time) = remaining()?;
             let request = LaunchRequest {
+                initial_files: Vec::new(),
                 boot_id: peer.boot.clone(),
                 sequence,
                 operation_id: Some(hex(&random::<16>()?)),

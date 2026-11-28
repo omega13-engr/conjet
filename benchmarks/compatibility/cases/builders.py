@@ -25,6 +25,7 @@ class BuildKit:
     build: Callable
     command: Callable
     start: Callable
+    name: str
 
 
 @contextmanager
@@ -109,7 +110,7 @@ def buildkit(test, session, root, label):
                     connection.connect()
                     connection.close()
 
-        yield BuildKit(build, command, start)
+        yield BuildKit(build, command, start, name)
     finally:
         worker = 'buildx_buildkit_' + name + '0'
         worker_path = API + '/containers/' + worker

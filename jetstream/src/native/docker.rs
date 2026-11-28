@@ -553,7 +553,11 @@ fn read_stream(
 }
 
 impl Native {
-    fn begin(&mut self, spec: &Value) -> anyhow::Result<Admission> {
+    fn begin(
+        &mut self,
+        spec: &Value,
+        initial_files: &[conjet_launch_service::initial_files::InitialFile],
+    ) -> anyhow::Result<Admission> {
         ensure!(
             !self.broken && self.pending.len() < CONTAINERS,
             "native admission is exhausted or unresolved"
@@ -577,11 +581,14 @@ impl Native {
         self.pending.insert(sequence, identity);
         // This is an upper bound, not a delay. A cold Core restore can exceed
         // the old fixture's one-second grant budget at larger memory ceilings.
-        let result = peer.exchange(
-            Kind::Launch, Kind::State,
-            &json!({"boot_id":peer.boot,"sequence":sequence,"operation_id":operation,"budget_ms":30_000,"spec":spec}),
-            Duration::from_secs(2),
-        ).context("native launch outcome is unresolved");
+        let mut request = json!({"boot_id":peer.boot,"sequence":sequence,
+                                 "operation_id":operation,"budget_ms":30_000,"spec":spec});
+        if !initial_files.is_empty() {
+            request["initial_files"] = json!(initial_files);
+        }
+        let result = peer
+            .exchange(Kind::Launch, Kind::State, &request, Duration::from_secs(2))
+            .context("native launch outcome is unresolved");
         let state = match result {
             Ok(state)
                 if state["handle"]["boot_id"] == peer.boot
@@ -620,6 +627,7 @@ fn wait_for_native(
     admission: &mut Admission,
     item: &Item,
     generation: u64,
+    mut initial_files_pending: bool,
 ) -> anyhow::Result<Terminal> {
     const TRANSITION_TIMEOUT: Duration = Duration::from_secs(32);
     const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);
@@ -724,6 +732,12 @@ fn wait_for_native(
             state["handle"] == handle,
             "native workload identity changed"
         );
+        if initial_files_pending && state["exec"] == "confirmed" {
+            owner
+                .initial_files_installed(item, generation)
+                .map_err(|error| anyhow::anyhow!(error.1))?;
+            initial_files_pending = false;
+        }
         if let (true, Some("running"), Some(address)) = (
             awaiting_address,
             state["phase"].as_str(),
@@ -974,6 +988,7 @@ struct Lifecycle {
     network_address: Option<String>,
     health: Option<health::State>,
     replacement_name: Option<String>,
+    initial_files: Vec<conjet_launch_service::initial_files::InitialFile>,
 }
 
 impl Lifecycle {
@@ -1947,20 +1962,10 @@ impl Owner {
 
     fn load_archive(&self, file: &fs::File) -> Result<Vec<u8>, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
-        // Buildx loads the export while the pinned worker owns its cache.
-        // Loading publishes verified host content. The guest receives the
-        // image only when a workload starts from it.
-        if ledger.poisoned
-            || ledger.closing
-            || ledger
-                .active
-                .iter()
-                .any(|item| !item.container.buildkit_worker)
-        {
-            return Err(Rejected(
-                409,
-                "native guest must be idle to load an archive".into(),
-            ));
+        // Archive import publishes host content and tags under the ledger lock.
+        // Existing containers retain their immutable image config and guest root.
+        if ledger.poisoned || ledger.closing {
+            return Err(Rejected(409, "native OCI state is unresolved".into()));
         }
         let mut store = self.image_store(&ledger)?;
         let decompressed = archive::decompress(file, store.root()).map_err(|error| {
@@ -2255,31 +2260,28 @@ impl Owner {
         if self.boot_reference(reference) {
             return Err(Rejected(409, "image is referenced by the boot".into()));
         }
-        if owned.is_none() {
-            // A removed local tag is not a request to resolve a registry pull.
-            if !reference.contains('@') {
-                return Err(Rejected(404, "image is not staged".into()));
-            }
-            if !ledger.active.is_empty() {
-                return Err(Rejected(409, "image is referenced by a container".into()));
-            }
+        // A removed local tag is not a request to resolve a registry pull.
+        if owned.is_none() && !reference.contains('@') {
+            return Err(Rejected(404, "image is not staged".into()));
         }
         let mut store = self.image_store(&ledger)?;
         let image = store
             .get(owned.as_deref().unwrap_or(reference))
             .map_err(|error| Rejected::bad(error.to_string()))?
             .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
-        if ledger.tags.references_manifest(&image.metadata.reference)
-            || ledger
-                .active
-                .iter()
-                .any(|item| item.container.spec["image_digest"] == image.metadata.config_digest)
-        {
+        if ledger.tags.references_manifest(&image.metadata.reference) {
             return Err(Rejected(409, "image has local tags".into()));
+        }
+        if ledger
+            .active
+            .iter()
+            .any(|item| item.container.spec["image_digest"] == image.metadata.config_digest)
+        {
+            return Err(Rejected(409, "image is referenced by a container".into()));
         }
         let config = image.metadata.config_digest.clone();
         let target = image.metadata.reference.clone();
-        if owned.is_some() {
+        if owned.is_some() || !ledger.active.is_empty() {
             let mut peer = self.scoped_peer()?;
             store
                 .remove(&mut peer, image)
@@ -2633,6 +2635,7 @@ impl Owner {
                     created,
                     config: saved_config,
                     inherited_volume,
+                    initial_files: Vec::new(),
                     image,
                     generation: 0,
                     started_at: None,
@@ -2658,6 +2661,7 @@ impl Owner {
         };
         if let Some((_, record)) = restored {
             state.replacement_name.clone_from(&record.replacement_name);
+            state.initial_files.clone_from(&record.initial_files);
             state.started = record.started_at.is_some();
             state.started_at = record.started_at.clone();
             state.generation = record.generation;
@@ -3144,6 +3148,7 @@ impl Owner {
             state.generation
         };
         let spec = Self::generation_spec(item, &state);
+        workload_copy::validate_initial_launch(item, spec.as_ref(), &state.initial_files)?;
         let started_at = events::daemon_time()?;
         let previous_records = if ledger.saved_containers.contains_key(&item.container.id) {
             let previous = ledger.saved_containers.clone();
@@ -3390,15 +3395,19 @@ impl Owner {
             spec["binds"] = json!(lease.bindings());
             spec
         });
+        let initial_files = item.state().initial_files.clone();
         let admitted = self
             .native
             .lock()
             .unwrap()
-            .begin(bound_spec.as_ref().unwrap_or(spec));
+            .begin(bound_spec.as_ref().unwrap_or(spec), &initial_files);
+        let initial_files_pending = !initial_files.is_empty();
+        drop(initial_files);
         let mut result = admitted.and_then(|mut admitted| {
             item.state().native_handle = Some(admitted.state["handle"].clone());
             item.changed.notify_all();
-            let result = wait_for_native(self, &mut admitted, item, generation);
+            let result =
+                wait_for_native(self, &mut admitted, item, generation, initial_files_pending);
             self.native.lock().unwrap().finish(admitted, result.is_ok());
             result
         });
@@ -3412,6 +3421,7 @@ impl Owner {
     }
 
     fn retire(&self, ledger: &mut Ledger, item: &Arc<Item>, state: &mut Lifecycle) {
+        state.initial_files.clear();
         drop(item.published.lock().unwrap().take());
         state.removed = true;
         ledger

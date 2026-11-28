@@ -18,6 +18,7 @@ pub mod guest;
 pub mod handshake;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod image_store;
+pub mod initial_files;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod kernel_fixture;
 pub mod oci;

@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use conjet_launch_service::socket::Stream;
-use conjet_launch_service::spec::{GID_BASE, UID_BASE};
+use conjet_launch_service::spec::{BIND_FILE_ENTRY, BIND_FILE_LIMIT, GID_BASE, UID_BASE};
 
 use super::bind::{component, open_at};
 
@@ -17,7 +17,6 @@ const ROOT: u64 = 1;
 const REQUEST_HEADER: usize = 40;
 const TRANSFER: usize = 64 * 1024;
 const REQUEST_LIMIT: usize = TRANSFER + 4096;
-const FILE_LIMIT: u64 = 32 * 1024 * 1024;
 const NODE_LIMIT: usize = 512;
 const HANDLE_LIMIT: usize = 32;
 const HOST_FLAGS: libc::c_int = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
@@ -89,6 +88,7 @@ struct OpenFile {
 
 struct Files {
     root: File,
+    single_file: bool,
     device: u64,
     writable: bool,
     nodes: BTreeMap<u64, Node>,
@@ -98,10 +98,15 @@ struct Files {
 
 impl Files {
     fn new(root: File, writable: bool) -> io::Result<Self> {
-        let device = root.metadata()?.dev();
+        let metadata = root.metadata()?;
+        let single_file = metadata.is_file();
+        if (single_file && writable) || !(single_file || metadata.is_dir()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         Ok(Self {
             root,
-            device,
+            single_file,
+            device: metadata.dev(),
             writable,
             nodes: BTreeMap::new(),
             handles: BTreeMap::new(),
@@ -119,7 +124,9 @@ impl Files {
         let info = file.metadata()?;
         if !info.is_file()
             || info.dev() != self.device
-            || info.nlink() != 1
+            || info.nlink() > 1
+            || (!self.single_file && info.nlink() != 1)
+            || (self.single_file && info.len() > BIND_FILE_LIMIT)
             || info.uid() != unsafe { libc::geteuid() }
         {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -155,15 +162,24 @@ impl Files {
         Ok((id, out))
     }
 
+    fn open_source(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+        if self.single_file {
+            if name.to_bytes() != BIND_FILE_ENTRY.as_bytes() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            if flags != libc::O_RDONLY {
+                return Err(io::Error::from_raw_os_error(libc::EROFS));
+            }
+            self.root.try_clone()
+        } else {
+            open_at(&self.root, name, HOST_FLAGS | flags, 0)
+        }
+    }
+
     fn reopen(&self, node: u64, flags: libc::c_int) -> io::Result<File> {
         let node = self.nodes.get(&node).ok_or(io::ErrorKind::NotFound)?;
         // Open without truncation until the inode check is complete.
-        let file = open_at(
-            &self.root,
-            &node.name,
-            HOST_FLAGS | (flags & !libc::O_TRUNC),
-            0,
-        )?;
+        let file = self.open_source(&node.name, flags & !libc::O_TRUNC)?;
         if self.regular(&file)?.ino() != node.inode {
             return Err(io::Error::from_raw_os_error(libc::ESTALE));
         }
@@ -208,6 +224,11 @@ impl Files {
         self.handles.insert(id, OpenFile { file, node, write });
         let mut out = vec![0; 16];
         put_wide(&mut out, 0, id);
+        if self.single_file {
+            // FOPEN_DIRECT_IO keeps reads on this file tied to the live
+            // host descriptor instead of a stale guest page-cache entry.
+            put_word(&mut out, 8, 1);
+        }
         Ok(out)
     }
 
@@ -223,7 +244,7 @@ impl Files {
             1 if node == ROOT => {
                 // FUSE_LOOKUP
                 let name = name(body)?;
-                let file = open_at(&self.root, &name, HOST_FLAGS | libc::O_RDONLY, 0)?;
+                let file = self.open_source(&name, libc::O_RDONLY)?;
                 let info = self.regular(&file)?;
                 self.entry(name, &info).map(|(_, entry)| entry)
             }
@@ -235,7 +256,14 @@ impl Files {
                     self.reopen(node, libc::O_RDONLY)?.metadata()?
                 };
                 let mut out = vec![0; 104];
-                attr(&mut out[16..], node, &info);
+                let attributes = &mut out[16..];
+                attr(attributes, node, &info);
+                if self.single_file && node == ROOT {
+                    put_wide(attributes, 8, 0);
+                    put_wide(attributes, 16, 0);
+                    put_word(attributes, 60, libc::S_IFDIR as u32 | 0o555);
+                    put_word(attributes, 64, 2);
+                }
                 Ok(out)
             }
             14 => {
@@ -260,7 +288,7 @@ impl Files {
                 }
                 let offset = wide(body, 8)?;
                 let size = word(body, 16)? as usize;
-                if size > TRANSFER || offset.saturating_add(size as u64) > FILE_LIMIT {
+                if size > TRANSFER || offset.saturating_add(size as u64) > BIND_FILE_LIMIT {
                     return Err(io::Error::from_raw_os_error(libc::EFBIG));
                 }
                 let data = body.get(40..40 + size).ok_or(io::ErrorKind::InvalidData)?;
@@ -404,5 +432,47 @@ pub(super) fn serve(
         writer.deadline(Some(Instant::now() + Duration::from_secs(5)));
         writer.write_all(&header)?;
         writer.write_all(&payload)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_read_only_file_exports_one_leaf_and_follows_the_owned_inode() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("owned");
+        fs::write(&path, b"first").unwrap();
+        let source = File::open(&path).unwrap();
+        assert!(Files::new(source.try_clone().unwrap(), true).is_err());
+        let mut files = Files::new(source, false).unwrap();
+        let root = files.dispatch(3, ROOT, &[]).unwrap();
+        assert_eq!(word(&root, 16 + 60).unwrap() & 0o170000, 0o040000);
+        assert!(files.dispatch(1, ROOT, b"other\0").is_err());
+
+        let entry = files.dispatch(1, ROOT, b"source\0").unwrap();
+        let node = wide(&entry, 0).unwrap();
+        assert_eq!(word(&entry, 40 + 60).unwrap() & 0o170000, 0o100000);
+        assert_eq!(
+            files
+                .dispatch(14, node, &1u32.to_le_bytes())
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EROFS)
+        );
+        let opened = files.dispatch(14, node, &0u32.to_le_bytes()).unwrap();
+        assert_eq!(word(&opened, 8).unwrap(), 1);
+        let mut read = [0; 40];
+        put_wide(&mut read, 0, wide(&opened, 0).unwrap());
+        put_word(&mut read, 16, 64);
+        assert_eq!(files.dispatch(15, node, &read).unwrap(), b"first");
+        fs::write(&path, b"updated").unwrap();
+        assert_eq!(files.dispatch(15, node, &read).unwrap(), b"updated");
+        let replacement = scratch.path().join("replacement");
+        fs::write(&replacement, b"new inode").unwrap();
+        fs::rename(replacement, path).unwrap();
+        assert_eq!(files.dispatch(15, node, &read).unwrap(), b"updated");
     }
 }

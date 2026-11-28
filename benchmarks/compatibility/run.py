@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import stat
 import subprocess
 import time
 import unittest
@@ -94,7 +95,7 @@ def load_tests():
 
 
 class CaseSession:
-    def __init__(self, connection, restart=None, engine_rss=None, published_tcp=None):
+    def __init__(self, connection, restart=None, engine_rss=None, published_tcp=None, bind_stager=None):
         self.connection = connection
         self._restart = restart
         self.restarts = 0
@@ -102,6 +103,7 @@ class CaseSession:
         self.measurements = {}
         self._engine_rss = engine_rss
         self._published_tcp = published_tcp
+        self._bind_stager = bind_stager
 
     def restart_engine(self):
         if self._restart is None:
@@ -141,6 +143,43 @@ class CaseSession:
             raise RuntimeError('launcher did not provide a verified guest loopback relay')
         with channel as stream:
             yield stream
+
+    def bind_fixture_root(self):
+        root = self.connection.root
+        if self._bind_stager is not None:
+            owned = root / 'host-binds'
+            owned.mkdir(mode=0o700, exist_ok=True)
+        elif self.connection.server_version.get('platform') == 'Conjet Native OCI':
+            owned = root / 'h/run/native-data/binds'
+        else:
+            raise RuntimeError('launcher did not provide a verified bind fixture root')
+        info = owned.lstat()
+        if (owned.resolve(strict=True) != owned or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700):
+            raise RuntimeError('invalid owned bind fixture root')
+        return owned
+
+    @contextmanager
+    def stage_bind_fixtures(self, paths):
+        root = self.bind_fixture_root()
+        if not paths or len(paths) > 8 or len(set(paths)) != len(paths):
+            raise ValueError('invalid bind fixture count')
+        for source in paths:
+            info = source.lstat()
+            if (source.resolve(strict=True) != source or source.parent.parent != root
+                    or source.parent.stat().st_uid != os.geteuid()
+                    or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.geteuid() or not 0 < info.st_size <= 64 * 1024):
+                raise ValueError('bind fixture source must be a bounded owned regular file')
+        if len({item.parent for item in paths}) != 1:
+            raise ValueError('bind fixtures must share the same owned leaf directory')
+        self.connection.connect()
+        self.connection.close()
+        if self._bind_stager is None:
+            yield
+        else:
+            with self._bind_stager(paths):
+                yield
 
     def sample_engine_rss(self, label):
         if label in self.measurements:
@@ -203,8 +242,9 @@ def ignore_engine_bridge_recreation(inventory):
     return {**inventory, 'networks': networks}
 
 
-def execute_case(test, connection, timeout, restart=None, engine_rss=None, published_tcp=None):
-    session = CaseSession(connection, restart, engine_rss, published_tcp)
+def execute_case(test, connection, timeout, restart=None, engine_rss=None,
+                 published_tcp=None, bind_stager=None):
+    session = CaseSession(connection, restart, engine_rss, published_tcp, bind_stager)
     row = {'passed': False, 'cleanup': False}
     started = time.monotonic()
 
@@ -274,7 +314,7 @@ def same_engine_new_peer(before, after):
 
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
-                engine_rss=None, published_tcp=None):
+                engine_rss=None, published_tcp=None, bind_stager=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
@@ -311,7 +351,7 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
             raise RuntimeError(f"fixture changed before running {case['id']}")
         prior_restarts = len(transitions)
         row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
-                           restart if restart_engine else None, engine_rss, published_tcp)
+                           restart if restart_engine else None, engine_rss, published_tcp, bind_stager)
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False

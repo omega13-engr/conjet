@@ -305,6 +305,7 @@ struct WorkerBuild {
 
 struct HelperLaunch {
     spec: String,
+    initial_files: Vec<crate::initial_files::InitialFile>,
     open_stdin: bool,
     tty: bool,
     live_mounts: Option<LiveMounts>,
@@ -1306,7 +1307,7 @@ impl FreshFixture {
             }
         }
         for bind in spec.host_binds() {
-            crate::bind_mount::source(&bind.lease)
+            crate::bind_mount::source(bind)
                 .map_err(|_| ("not_found", "native bind lease is unavailable"))?;
         }
         if mode != "benchmark"
@@ -1531,6 +1532,7 @@ impl FreshFixture {
         let mode = mode.to_owned();
         let oci_process = self.oci.then(|| HelperLaunch {
             spec: serde_json::to_string(spec).expect("validated OCI spec"),
+            initial_files: request.initial_files.clone(),
             open_stdin: spec.open_stdin,
             tty: spec.tty,
             build_owner: if spec.buildkit_worker {
@@ -1819,6 +1821,12 @@ impl FreshFixture {
             .map(LiveMounts::transfer)
             .transpose()?;
         let inherited_build_fds = build_mounts.as_ref().map(|(fds, _)| fds.clone());
+        let initial_files = crate::initial_files::guest::seal(
+            oci_process
+                .as_ref()
+                .map_or(&[], |launch| launch.initial_files.as_slice()),
+        )?;
+        let initial_files_fd = initial_files.as_ref().map(AsRawFd::as_raw_fd);
         if oci_process.is_some() {
             command.process_group(0);
             let owner_pid = std::process::id() as libc::pid_t;
@@ -1836,7 +1844,7 @@ impl FreshFixture {
                     if libc::getppid() != owner_pid {
                         return Err(io::Error::from_raw_os_error(libc::ECHILD));
                     }
-                    if let Some(fd) = input_fd {
+                    for fd in [input_fd, initial_files_fd].into_iter().flatten() {
                         crate::security::checked(libc::fcntl(fd, libc::F_SETFD, 0))?;
                     }
                     for fd in inherited_build_fds.iter().flatten() {
@@ -1849,6 +1857,9 @@ impl FreshFixture {
         command.env_clear();
         if let Some(fd) = input_fd {
             command.env(crate::workload_input::FD_ENV, fd.to_string());
+        }
+        if let Some(fd) = initial_files_fd {
+            command.env(crate::initial_files::guest::FD_ENV, fd.to_string());
         }
         if let Some((_, encoded)) = build_mounts {
             command.env(crate::build_snapshot::mounts::LIVE_FDS, encoded);
@@ -1879,6 +1890,7 @@ impl FreshFixture {
         // The command retains its configured stdin. Close the helper-side
         // control descriptor here so an early helper exit yields EOF.
         drop(command);
+        drop(initial_files);
         drop(slave);
         drop(oci_process.as_mut().and_then(|oci| oci.live_mounts.take()));
         let helper_spawned = self.trace_core_latency.then(Instant::now);
@@ -3619,6 +3631,7 @@ impl FreshFixture {
             // adapter's authenticated request sequence.
             runtime.sequence += 1;
             let launch = LaunchRequest {
+                initial_files: Vec::new(),
                 boot_id: boot.to_owned(),
                 sequence: BUILD_SEQUENCE_BASE + runtime.sequence,
                 operation_id: Some(hex(&intent)),

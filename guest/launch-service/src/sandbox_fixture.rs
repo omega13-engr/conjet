@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -39,6 +39,7 @@ pub(crate) struct Sandbox {
     new_root: CString,
     root: RootMode,
     rootfs_read_only: bool,
+    initial_files: Vec<crate::initial_files::InitialFile>,
     open_files_limit: Option<crate::spec::OpenFilesLimit>,
     _retained_layer: Option<crate::workload_layers::Layer>,
     cwd: CString,
@@ -356,6 +357,72 @@ fn prepare_mount_target(root: &Path, destination: &str) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+fn prepare_file_mount_target(root: &Path, destination: &str) -> io::Result<()> {
+    let destination = Path::new(destination);
+    let parent = destination
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let leaf = destination.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let target = prepare_mount_target(root, parent)?.join(leaf);
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(&target)
+    {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && target.symlink_metadata()?.is_file() =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn publish_initial_file(root: &Path, entry: &crate::initial_files::InitialFile) -> io::Result<()> {
+    use base64::Engine;
+
+    let destination = Path::new(&entry.target);
+    let parent = destination
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = prepare_mount_target(root, parent)?;
+    let target = parent.join(destination.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    match target.symlink_metadata() {
+        Ok(info) if !info.is_file() => return Err(io::ErrorKind::InvalidInput.into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&entry.data)
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    let scratch = parent.join(format!(
+        ".conjet-copy-{}",
+        crate::handshake::hex(&crate::handshake::random::<16>().map_err(io::Error::other)?),
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&scratch)?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        security::checked(unsafe { libc::fchown(file.as_raw_fd(), entry.uid, entry.gid) })?;
+        file.set_permissions(std::fs::Permissions::from_mode(entry.mode))?;
+        file.sync_all()?;
+        fs::rename(&scratch, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(scratch);
+    }
+    result
+}
+
 fn mount_tmpfs(root: &CStr, mount: &crate::spec::TmpfsMount) -> io::Result<()> {
     let root = Path::new(OsStr::from_bytes(root.to_bytes()));
     let target = prepare_mount_target(root, &mount.target)?;
@@ -426,17 +493,21 @@ impl FileBinding {
             BindingSource::BuildKitCache(volume) => {
                 crate::volume_disk::guest::worker_cache_mount_source(volume)
             }
-            BindingSource::Bind(bind) => crate::bind_mount::source(&bind.lease),
+            BindingSource::Bind(bind) => crate::bind_mount::source(bind),
         }
     }
 
     fn mount(&self, source: File) -> io::Result<()> {
         let source_path = CString::new(format!("/proc/self/fd/{}", source.as_raw_fd()))?;
-        let target = prepare_mount_target(&self.root, &self.destination)?;
-        let docker_volume = matches!(&self.source, BindingSource::Volume(volume)
-            if volume.docker_copy_up.is_some());
-        if !docker_volume && fs::read_dir(&target)?.next().is_some() {
-            return Err(io::Error::other("native mount target must be empty"));
+        if matches!(&self.source, BindingSource::Bind(bind) if bind.file) {
+            prepare_file_mount_target(&self.root, &self.destination)?;
+        } else {
+            let target = prepare_mount_target(&self.root, &self.destination)?;
+            let docker_volume = matches!(&self.source, BindingSource::Volume(volume)
+                if volume.docker_copy_up.is_some());
+            if !docker_volume && fs::read_dir(&target)?.next().is_some() {
+                return Err(io::Error::other("native mount target must be empty"));
+            }
         }
         security::checked(unsafe {
             libc::mount(
@@ -477,6 +548,10 @@ impl Sandbox {
         live_mounts: Option<crate::build_snapshot::mounts::LiveMounts>,
     ) -> io::Result<Self> {
         let base = owned_path(id, oci.is_some());
+        let initial_files = crate::initial_files::guest::inherited()?;
+        if !initial_files.is_empty() && oci.is_none() {
+            return Err(io::Error::other("initial files require an OCI workload"));
+        }
         std::fs::create_dir(&base)?;
         let setup = (|| {
             for entry in ["lower", "lower/bin", "lower/work", "upper", "work", "root"] {
@@ -599,6 +674,7 @@ impl Sandbox {
                     ))?),
                 },
                 rootfs_read_only: oci.is_some_and(|spec| spec.rootfs_read_only),
+                initial_files,
                 open_files_limit: oci.and_then(|spec| spec.open_files_limit),
                 _retained_layer: retained,
                 filter: WorkloadFilter::new(
@@ -778,6 +854,12 @@ impl Sandbox {
                         ) as i32
                     }),
                 )?;
+            }
+        }
+        if !self.initial_files.is_empty() {
+            let root = Path::new(OsStr::from_bytes(self.new_root.to_bytes()));
+            for file in &self.initial_files {
+                step("initial workload file", publish_initial_file(root, file))?;
             }
         }
         for (volume, source) in self.volume.iter().zip(volume_source) {

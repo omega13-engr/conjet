@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import runpy
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -205,6 +206,32 @@ ssh:
                     'process_reaped': True, 'socket_removed': True,
                 })
 
+            @contextmanager
+            def stage_bind_fixtures(paths):
+                # The plain reference VM has no host shares. Materialize only
+                # these exact fixture files at the path Compose sends to it.
+                parent = paths[0].parent
+                user = guest('id', '-un')
+                created = []
+                guest('sudo', '-n', 'install', '-d', '-m', '0700', '-o', user, str(parent))
+                try:
+                    for source in paths:
+                        created.append(source)
+                        mode = f'{stat.S_IMODE(source.stat().st_mode):o}'
+                        vm('copy', source, f'r:{source}', timeout=15)
+                        guest('chmod', mode, str(source))
+                        if guest('sha256sum', str(source)).split()[0] != sha256(source):
+                            raise RuntimeError('reference bind fixture copy changed')
+                    yield
+                finally:
+                    for source in reversed(created):
+                        guest('rm', '-f', '--', str(source))
+                    guest('sudo', '-n', 'rmdir', '--', str(parent))
+                    guest('test', '!', '-e', str(parent))
+                    report.setdefault('bind_fixtures', []).append({
+                        'verified_files': len(created), 'guest_leaf_removed': True,
+                    })
+
             def restart_engine():
                 previous = stop_daemon()
                 terminate(proxy)
@@ -232,7 +259,8 @@ ssh:
             if args.profile:
                 report['compatibility'] = record_lane(args.profile, client, ssh, report['identity'],
                                                       restart_engine=restart_engine, engine_rss=engine_rss,
-                                                      published_tcp=published_tcp)
+                                                      published_tcp=published_tcp,
+                                                      bind_stager=stage_bind_fixtures)
             if args.direct_egress_ip:
                 config = root / 'docker-config'
                 config.mkdir(mode=0o700)

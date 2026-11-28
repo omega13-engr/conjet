@@ -967,6 +967,8 @@
       "acceptance": "File and supported environment sources mount with correct targets and access; missing sources fail before start.",
       "test_file": "cases/test_compose.py",
       "test_name": "test_secrets_configs",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 180,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1006,6 +1008,8 @@
       "acceptance": "Up build and pull policy select correct artifact; project build secrets and additional contexts function.",
       "test_file": "cases/test_compose.py",
       "test_name": "test_build_pull_policy",
+      "support_files": ["cases/support.py", "cases/builders.py", "cases/image_archives.py", "cases/test_build.py"],
+      "timeout_seconds": 360,
       "status": "UNTESTED",
       "upstream_issues": []
     },

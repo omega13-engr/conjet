@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context};
 use conjet_launch_service::handshake::{hex, random};
 use conjet_launch_service::socket::Stream;
-use conjet_launch_service::spec::BindMount;
+use conjet_launch_service::spec::{BindMount, BIND_FILE_LIMIT};
 use serde_json::{json, Value};
 
 use super::{private_directory, Owner, Rejected};
@@ -48,25 +48,41 @@ impl Root {
         Ok(Self { path, directory })
     }
 
-    pub(super) fn source(&self, source: &Path) -> Result<File, Rejected> {
+    pub(super) fn source(&self, source: &Path, read_only: bool) -> Result<File, Rejected> {
         let path = source
             .strip_prefix(&self.path)
             .map_err(|_| Rejected::bad("host bind source lies outside the configured root"))?;
         if path.as_os_str().is_empty() || path.as_os_str().len() > 1024 {
-            return Err(Rejected::bad("host bind requires an owned subdirectory"));
-        }
-        let directory = descend(&self.directory, path)
-            .map_err(|_| Rejected::bad("host bind requires an existing directory without symlinks on the configured filesystem"))?;
-        if directory
-            .metadata()
-            .ok()
-            .is_none_or(|info| info.uid() != unsafe { libc::geteuid() })
-        {
             return Err(Rejected::bad(
-                "host bind source is not owned by the endpoint user",
+                "host bind requires a source below the configured root",
             ));
         }
-        Ok(directory)
+        let open = || -> io::Result<File> {
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let parent = descend(&self.directory, parent)?;
+            let leaf = component(path.file_name().ok_or(io::ErrorKind::InvalidInput)?)?;
+            let flags = if read_only {
+                libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
+            } else {
+                DIRECTORY
+            };
+            let source = open_at(&parent, &leaf, libc::O_RDONLY | flags, 0)?;
+            let info = source.metadata()?;
+            if info.dev() != parent.metadata()?.dev()
+                || info.uid() != unsafe { libc::geteuid() }
+                || !(info.is_dir()
+                    || (read_only
+                        && info.is_file()
+                        && info.nlink() == 1
+                        && info.len() <= BIND_FILE_LIMIT))
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(source)
+        };
+        open().map_err(|_| Rejected::bad(
+            "host bind requires an owned directory or a read-only regular file on the configured filesystem",
+        ))
     }
 }
 
@@ -122,6 +138,36 @@ mod tests {
     }
 
     #[test]
+    fn regular_bind_sources_must_be_read_only_and_below_the_owned_root() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().canonicalize().unwrap();
+        let base = path.join("binds");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::set_permissions(&base, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let root = Root::open(base.clone(), &path).unwrap();
+        let source = base.join("owned");
+        std::fs::write(&source, b"fixture").unwrap();
+        assert!(root
+            .source(&source, true)
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .is_file());
+        assert!(root.source(&source, false).is_err());
+        let outside = path.join("outside");
+        std::fs::write(&outside, b"outside canary").unwrap();
+        assert!(root.source(&outside, true).is_err());
+        let link = base.join("symlink");
+        symlink(&outside, &link).unwrap();
+        assert!(root.source(&link, true).is_err());
+        let hard = base.join("hardlink");
+        std::fs::hard_link(&outside, &hard).unwrap();
+        assert!(root.source(&hard, true).is_err());
+        assert!(root.source(&base.join("missing"), true).is_err());
+    }
+
+    #[test]
     fn binds_only_descriptor_relative_directories_on_the_configured_tree() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
@@ -171,7 +217,7 @@ impl Binding {
         }
         if mounts.len() > 8 || mounts.iter().any(|m| m["Type"] != "bind") {
             return Err(Rejected::bad(
-                "native host binds support up to eight directories without named volumes",
+                "native host binds support up to eight sources without named volumes",
             ));
         }
         let mut bindings: Vec<SingleBinding> = Vec::new();
@@ -192,6 +238,14 @@ impl Binding {
     pub(super) fn metadata(&self) -> Vec<Value> {
         self.0.iter().map(SingleBinding::metadata).collect()
     }
+    pub(super) fn preview(&self) -> io::Result<Vec<BindMount>> {
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(index, bind)| bind.mount(format!("{index:032x}")))
+            .collect()
+    }
+
     pub(super) fn start(&self, owner: &Owner) -> anyhow::Result<Sessions> {
         self.0
             .iter()
@@ -290,7 +344,7 @@ impl SingleBinding {
         Ok(Some(Self {
             target: target.to_owned(),
             path: path.to_owned(),
-            source: root.source(Path::new(path))?,
+            source: root.source(Path::new(path), read_only)?,
             read_only,
         }))
     }
@@ -300,9 +354,19 @@ impl SingleBinding {
             "RW":!self.read_only,"Mode":if self.read_only {"ro"} else {"rw"},"Propagation":"rprivate"})
     }
 
+    fn mount(&self, lease: String) -> io::Result<BindMount> {
+        Ok(BindMount {
+            target: self.target.clone(),
+            lease,
+            read_only: self.read_only,
+            file: self.source.metadata()?.is_file(),
+        })
+    }
+
     pub(super) fn start(&self, owner: &Owner) -> anyhow::Result<Session> {
         use super::bind_fuse;
         let lease = hex(&random::<16>()?);
+        let binding = self.mount(lease.clone())?;
         let source = self.source.try_clone()?;
         let stream = owner
             .scoped_peer()
@@ -320,11 +384,7 @@ impl SingleBinding {
             .name("native-host-bind".into())
             .spawn(move || bind_fuse::serve(stream, &remote, source, writable))?;
         Ok(Session {
-            binding: BindMount {
-                target: self.target.clone(),
-                lease,
-                read_only: self.read_only,
-            },
+            binding,
             writer,
             worker: Some(worker),
         })

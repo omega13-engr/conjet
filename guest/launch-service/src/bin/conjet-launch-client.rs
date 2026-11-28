@@ -35,6 +35,7 @@ fn launch(
     sequence: u64,
 ) -> Result<(), Box<dyn Error>> {
     let request = LaunchRequest {
+        initial_files: Vec::new(),
         boot_id: boot_id.into(),
         sequence,
         operation_id: None,

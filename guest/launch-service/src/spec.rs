@@ -94,6 +94,8 @@ pub struct LaunchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
     pub budget_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_files: Vec<crate::initial_files::InitialFile>,
     pub spec: LaunchSpec,
 }
 
@@ -303,7 +305,12 @@ pub struct BindMount {
     pub target: String,
     pub lease: String,
     pub read_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub file: bool,
 }
+
+pub const BIND_FILE_ENTRY: &str = "source";
+pub const BIND_FILE_LIMIT: u64 = 32 * 1024 * 1024;
 
 fn default_bind_target() -> String {
     "/dataset".into()
@@ -701,6 +708,30 @@ impl LaunchRequest {
             return Err(SpecError::Budget);
         }
         let digest = self.spec.validate_process(search_path)?;
+        if !self.initial_files.is_empty()
+            && (!search_path
+                || self.spec.rootfs_read_only
+                || self.spec.buildkit_worker
+                || self.spec.build_snapshot.is_some()
+                || !crate::initial_files::valid(&self.initial_files)
+                || self.initial_files.iter().any(|file| {
+                    self.spec
+                        .host_binds()
+                        .any(|bind| mount_paths_overlap(&bind.target, &file.target))
+                        || self
+                            .spec
+                            .volume
+                            .as_ref()
+                            .is_some_and(|volume| mount_paths_overlap(&volume.target, &file.target))
+                        || self
+                            .spec
+                            .tmpfs
+                            .iter()
+                            .any(|mount| mount_paths_overlap(&mount.target, &file.target))
+                }))
+        {
+            return Err(SpecError::Volume);
+        }
         if self.spec.buildkit_worker && !self.spec.can_start_buildkit() {
             return Err(SpecError::Identity);
         }
@@ -924,6 +955,7 @@ impl LaunchSpec {
                     || spec.uid != 0
                     || spec.gid != 0
                     || !valid_bind_target(&bind.target)
+                    || (bind.file && !bind.read_only)
                     || handshake::unhex::<16>(&bind.lease).is_err()
             })
         {
@@ -1150,6 +1182,7 @@ mod tests {
 
     fn valid() -> LaunchRequest {
         LaunchRequest {
+            initial_files: Vec::new(),
             boot_id: "42".repeat(16),
             sequence: 1,
             operation_id: None,
@@ -1300,6 +1333,7 @@ mod tests {
                 target: target.into(),
                 lease: format!("{i:032x}"),
                 read_only: false,
+                file: false,
             })
             .collect();
         assert!(spec.validate_exec().is_ok());
