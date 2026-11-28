@@ -424,13 +424,53 @@ pub enum BridgeScope {
     Custom,
     CustomRouted,
     BuiltIn,
+    Additional {
+        subnet: AdditionalBridgeSubnet,
+        routed: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct AdditionalBridgeSubnet(u8);
+
+impl TryFrom<u8> for AdditionalBridgeSubnet {
+    type Error = &'static str;
+
+    fn try_from(subnet: u8) -> Result<Self, Self::Error> {
+        if (2..BridgeScope::SUBNET_COUNT).contains(&subnet) {
+            Ok(Self(subnet))
+        } else {
+            Err("private bridge subnet is outside its reserved range")
+        }
+    }
+}
+
+impl From<AdditionalBridgeSubnet> for u8 {
+    fn from(subnet: AdditionalBridgeSubnet) -> Self {
+        subnet.0
+    }
 }
 
 impl BridgeScope {
+    pub const SUBNET_COUNT: u8 = 8;
+
+    pub fn custom(subnet: u8, routed: bool) -> Option<Self> {
+        match (subnet, routed) {
+            (0, false) => Some(Self::Custom),
+            (0, true) => Some(Self::CustomRouted),
+            (subnet, routed) => Some(Self::Additional {
+                subnet: subnet.try_into().ok()?,
+                routed,
+            }),
+        }
+    }
+
     pub const fn subnet(self) -> u8 {
         match self {
             Self::Custom | Self::CustomRouted => 0,
             Self::BuiltIn => 1,
+            Self::Additional { subnet, .. } => subnet.0,
         }
     }
 
@@ -438,16 +478,44 @@ impl BridgeScope {
         std::net::Ipv4Addr::new(198, 18, self.subnet(), 1)
     }
 
-    pub const fn wire_mode(self) -> &'static str {
+    pub fn wire_mode(self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::Custom => "bridge",
-            Self::CustomRouted => "routed_bridge",
-            Self::BuiltIn => "default_bridge",
+            Self::Custom => "bridge".into(),
+            Self::CustomRouted => "routed_bridge".into(),
+            Self::BuiltIn => "default_bridge".into(),
+            Self::Additional { subnet, routed } => {
+                let mode = if routed { "routed_bridge" } else { "bridge" };
+                format!("{mode}:{}", subnet.0).into()
+            }
+        }
+    }
+
+    fn from_wire_mode(mode: &str) -> Option<Self> {
+        match mode {
+            "bridge" => Some(Self::Custom),
+            "routed_bridge" => Some(Self::CustomRouted),
+            "default_bridge" => Some(Self::BuiltIn),
+            _ => {
+                let (kind, subnet) = mode.split_once(':')?;
+                let routed = match kind {
+                    "bridge" => false,
+                    "routed_bridge" => true,
+                    _ => return None,
+                };
+                let subnet: u8 = subnet.parse().ok()?;
+                Some(Self::Additional {
+                    subnet: subnet.try_into().ok()?,
+                    routed,
+                })
+            }
         }
     }
 
     pub const fn has_default_route(self) -> bool {
-        matches!(self, Self::CustomRouted | Self::BuiltIn)
+        matches!(
+            self,
+            Self::CustomRouted | Self::BuiltIn | Self::Additional { routed: true, .. }
+        )
     }
 }
 
@@ -668,12 +736,7 @@ impl LaunchSpec {
     }
 
     pub fn bridge_scope(&self) -> Option<BridgeScope> {
-        match self.network.as_str() {
-            "bridge" => Some(BridgeScope::Custom),
-            "routed_bridge" => Some(BridgeScope::CustomRouted),
-            "default_bridge" => Some(BridgeScope::BuiltIn),
-            _ => None,
-        }
+        BridgeScope::from_wire_mode(&self.network)
     }
 
     pub(crate) fn fixture_identity(&self) -> bool {
@@ -966,6 +1029,41 @@ fn env_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_bridge_scopes_preserve_wire_identity_and_reject_unallocated_subnets() {
+        assert_eq!(
+            BridgeScope::from_wire_mode("default_bridge"),
+            Some(BridgeScope::BuiltIn)
+        );
+        for subnet in 0..BridgeScope::SUBNET_COUNT {
+            for routed in [false, true] {
+                if subnet == BridgeScope::BuiltIn.subnet() {
+                    assert!(BridgeScope::custom(subnet, routed).is_none());
+                    continue;
+                }
+                let scope = BridgeScope::custom(subnet, routed).unwrap();
+                assert_eq!(scope.subnet(), subnet);
+                assert_eq!(scope.gateway().octets(), [198, 18, subnet, 1]);
+                assert_eq!(scope.has_default_route(), routed);
+                assert_eq!(BridgeScope::from_wire_mode(&scope.wire_mode()), Some(scope));
+                assert_eq!(
+                    serde_json::from_value::<BridgeScope>(serde_json::to_value(scope).unwrap())
+                        .unwrap(),
+                    scope
+                );
+            }
+        }
+        for subnet in [0, 1, BridgeScope::SUBNET_COUNT, u8::MAX] {
+            assert!(BridgeScope::from_wire_mode(&format!("bridge:{subnet}")).is_none());
+            assert!(
+                serde_json::from_value::<BridgeScope>(serde_json::json!({
+                    "additional": {"subnet":subnet, "routed":false}
+                }))
+                .is_err()
+            );
+        }
+    }
 
     fn valid() -> LaunchRequest {
         LaunchRequest {

@@ -224,7 +224,10 @@ enum NetworkOperation {
     Disconnect {
         handle: Handle,
     },
-    Remove,
+    Remove {
+        #[serde(default)]
+        scope: Option<BridgeScope>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -913,7 +916,8 @@ pub(crate) struct FreshFixture {
     ledger: Mutex<Ledger>,
     build_runtime: Mutex<BuildRuntime>,
     build_registry: Mutex<Option<BuildRegistry>>,
-    private_networks: Mutex<[Option<crate::bridge_fixture::NetworkOwner>; 2]>,
+    private_networks:
+        Mutex<[Option<crate::bridge_fixture::NetworkOwner>; BridgeScope::SUBNET_COUNT as usize]>,
     changed: Condvar,
 }
 
@@ -1261,7 +1265,10 @@ impl FreshFixture {
                 "preparation requires no network and at most 32 MiB",
             ));
         }
-        if bridge && !self.oci && (!self.bridge_available || scope == Some(BridgeScope::BuiltIn)) {
+        if bridge
+            && !self.oci
+            && (!self.bridge_available || scope.is_some_and(|scope| scope.subnet() != 0))
+        {
             return Err((
                 "unsupported_option",
                 "private bridge unavailable in this guest",
@@ -2148,17 +2155,22 @@ impl FreshFixture {
             return Err(("busy", "private bridge is draining"));
         }
         let (handle, requested) = match operation {
-            NetworkOperation::Remove => {
+            NetworkOperation::Remove { scope } => {
+                let scope = scope.unwrap_or(BridgeScope::Custom);
+                if scope == BridgeScope::BuiltIn {
+                    return Err(("unsupported_option", "cannot remove the built-in bridge"));
+                }
+                let subnet = scope.subnet();
                 if ledger.active().any(|record| {
                     record
                         .network_scope
                         .as_ref()
-                        .is_some_and(|scope| scope.subnet() == 0)
+                        .is_some_and(|scope| scope.subnet() == subnet)
                         && !record.network_aliases.is_empty()
                 }) {
                     return Err(("busy", "private bridge still owns workloads"));
                 }
-                if let Some(owned) = networks[BridgeScope::Custom.subnet() as usize].take() {
+                if let Some(owned) = networks[subnet as usize].take() {
                     owned
                         .close()
                         .map_err(|_| ("cleanup_failed", "cannot verify bridge removal"))?;

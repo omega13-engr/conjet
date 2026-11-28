@@ -701,6 +701,8 @@
       "acceptance": "Two Compose projects using same service names resolve only their own peers.",
       "test_file": "cases/test_network.py",
       "test_name": "test_project_dns",
+      "support_files": ["cases/support.py", "cases/test_compose.py"],
+      "timeout_seconds": 120,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/294"

@@ -1,17 +1,128 @@
 """Network conformance fixtures and pending contracts."""
 
+from contextlib import contextmanager
 import ipaddress
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
 import unittest
 import uuid
 
 from support import API, alpine, container, exec_command
+from test_compose import compose_command
 
 
 class CompatibilityTests(unittest.TestCase):
     def test_project_dns(self):
-        'DC-051: Two Compose projects using same service names resolve only their own peers.'
-        self.fail('UNIMPLEMENTED DC-051; no runtime compatibility evidence')
+        'DC-051: Two Compose projects with the same service names resolve and connect only to their own peers.'
+        session = self.compatibility
+        prefix = 'conjet-dns-' + uuid.uuid4().hex[:10]
+
+        @contextmanager
+        def project(root, suffix, marker, image):
+            name = f'{prefix}-{suffix}'
+            paths = {service: API + f'/containers/{name}-{service}-1'
+                     for service in ('web', 'client')}
+            network = f'{name}_default'
+            network_path = API + '/networks/' + network
+            root.mkdir()
+            handler = (
+                '#!/bin/sh\n'
+                'while IFS= read -r header && [ "$header" != "$(printf "\\r")" ]; do :; done\n'
+                f'printf "HTTP/1.0 200 OK\\r\\nContent-Length: {len(marker)}\\r\\n\\r\\n{marker}"\n'
+            )
+            (root / 'compose.json').write_text(json.dumps({
+                'services': {
+                    'web': {
+                        'image': image, 'pull_policy': 'never',
+                        'command': ['/bin/sh', '-c',
+                                    'printf %s "$$1" >/tmp/reply && chmod 755 /tmp/reply '
+                                    '&& exec /bin/busybox nc -ll -p 8080 -e /tmp/reply',
+                                    'fixture-web', handler.replace('$', '$$')],
+                    },
+                    'client': {'image': image, 'pull_policy': 'never', 'command': ['/bin/sleep', '120']},
+                },
+                'networks': {'default': {'internal': True}},
+            }))
+            call = compose_command(self, session.connection, root, name, ('-f', 'compose.json'))
+            try:
+                started = call('up', '--detach', '--wait', '--wait-timeout', '12')
+                self.assertEqual(started.returncode, 0, started.stderr)
+                status, raw = session.request('GET', network_path)
+                self.assertEqual(status, 200, raw)
+                net = json.loads(raw)
+                self.assertIs(net['Internal'], True)
+                addresses = {}
+                for service, path in paths.items():
+                    status, raw = session.request('GET', path + '/json')
+                    self.assertEqual(status, 200, raw)
+                    attachments = json.loads(raw)['NetworkSettings']['Networks']
+                    self.assertEqual(list(attachments), [network])
+                    self.assertEqual(attachments[network]['NetworkID'], net['Id'])
+                    addresses[service] = attachments[network]['IPAddress']
+                    self.assertEqual(ipaddress.ip_address(addresses[service]).version, 4)
+                yield name, paths, net['Id'], addresses
+            finally:
+                try:
+                    removed = call('down', '--timeout', '0')
+                    self.assertEqual(removed.returncode, 0, removed.stderr)
+                    for path in paths.values():
+                        self.assertEqual(session.request('GET', path + '/json')[0], 404)
+                    self.assertEqual(session.request('GET', network_path)[0], 404)
+                finally:
+                    for path in paths.values():
+                        status, raw = session.request('DELETE', path + '?force=true')
+                        self.assertIn(status, (204, 404), raw)
+                    status, raw = session.request('DELETE', network_path)
+                    self.assertIn(status, (204, 404), raw)
+
+        def get(path, host):
+            return exec_command(self, session, path, ['/bin/busybox', 'wget', '-q', '-T', '1',
+                                                      '-O', '-', f'http://{host}:8080/'])
+
+        def lookup(path, host):
+            code, out, err = exec_command(self, session, path, [
+                '/bin/busybox', 'nslookup', '-type=A', host,
+            ])
+            answers = [line.partition(b':')[2].strip().decode()
+                       for line in out.partition(b'\n\n')[2].splitlines()
+                       if line.startswith(b'Address:')]
+            return code, answers, out + err
+
+        with TemporaryDirectory(dir=session.connection.root) as temporary, alpine(self, session) as image:
+            root = Path(temporary)
+            markers = ('neutral-project-alpha', 'neutral-project-beta')
+            with project(root / 'alpha', 'alpha', markers[0], image) as alpha:
+                with project(root / 'beta', 'beta', markers[1], image) as beta:
+                    self.assertNotEqual(alpha[2], beta[2])
+                    self.assertNotEqual(alpha[3]['web'], beta[3]['web'])
+                    for marker, local, other in ((markers[0], alpha, beta), (markers[1], beta, alpha)):
+                        client = local[1]['client']
+                        deadline = time.monotonic() + 5
+                        result = get(client, 'web')
+                        while result[0] and time.monotonic() < deadline:
+                            time.sleep(0.1)
+                            result = get(client, 'web')
+                        self.assertEqual(result, (0, marker.encode(), b''))
+                        for host in ('web', local[0] + '-web-1'):
+                            code, answers, detail = lookup(client, host)
+                            self.assertEqual(code, 0, detail)
+                            self.assertIn(local[3]['web'], answers, detail)
+                            self.assertNotIn(other[3]['web'], answers, detail)
+                        code, answers, detail = lookup(client, other[0] + '-web-1')
+                        self.assertNotEqual(code, 0, detail)
+                        self.assertFalse(answers, detail)
+                        self.assertRegex(detail, rb'NXDOMAIN|No answer|SERVFAIL')
+                        code, out, _ = get(client, other[3]['web'])
+                        self.assertNotEqual(code, 0)
+                        self.assertEqual(out, b'')
+                self.assertEqual(get(alpha[1]['client'], 'web'),
+                                 (0, markers[0].encode(), b''))
+
+        session.record({'service_alias_results': list(markers), 'container_aliases_match': True,
+                        'peer_survives_other_network_removal': True,
+                        'cross_project_dns_and_address_blocked': True})
 
     def test_application_dns(self):
         'DC-052: Go gRPC, Node and JVM resolvers connect successfully over sustained requests.'

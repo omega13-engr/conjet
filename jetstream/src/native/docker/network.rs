@@ -31,7 +31,7 @@ impl Network {
         }
     }
 
-    pub(super) fn new(data: &Value, id: String) -> Result<Self, Rejected> {
+    pub(super) fn new(data: &Value, id: String, subnet: u8) -> Result<Self, Rejected> {
         let fields = object(data, "network creation body")?
             .ok_or_else(|| Rejected::bad("expected network creation body"))?;
         options(
@@ -56,11 +56,13 @@ impl Network {
                 "native networking requires the bridge driver",
             ));
         }
-        let scope = match &data["Internal"] {
-            Value::Bool(true) => BridgeScope::Custom,
-            Value::Null | Value::Bool(false) => BridgeScope::CustomRouted,
+        let routed = match &data["Internal"] {
+            Value::Bool(true) => false,
+            Value::Null | Value::Bool(false) => true,
             _ => return Err(Rejected::bad("invalid bridge Internal option")),
         };
+        let scope = BridgeScope::custom(subnet, routed)
+            .ok_or_else(|| Rejected::internal("invalid private bridge subnet"))?;
         if let Some(ipam) = object(&data["IPAM"], "IPAM")? {
             options(ipam, &["Driver"], "IPAM ")?;
             if !matches!(data["IPAM"]["Driver"].as_str(), None | Some("" | "default")) {
@@ -90,7 +92,7 @@ impl Network {
         json!({
             "Name": self.name, "Id": self.id, "Scope":"local", "Driver":"bridge",
             "EnableIPv4":true, "EnableIPv6":false,
-            "Internal":self.scope != BridgeScope::CustomRouted, "Attachable":false,
+            "Internal":self.scope == BridgeScope::BuiltIn || !self.scope.has_default_route(), "Attachable":false,
             "IPAM":{"Driver":"default","Config":[
                 {"Subnet":format!("198.18.{}.0/28", self.scope.subnet()),"Gateway":self.scope.gateway().to_string()}]},
             "Labels":self.labels, "Containers":endpoints
@@ -153,7 +155,7 @@ impl Attachment {
 pub(super) fn configured(
     data: &Value,
     built_in: &Network,
-    custom: Option<&Network>,
+    custom: &[Network],
     name: &str,
 ) -> Result<Option<Attachment>, Rejected> {
     let mode = match &data["HostConfig"]["NetworkMode"] {
@@ -246,10 +248,10 @@ mod tests {
     fn accepts_one_internal_default_ipam_bridge() {
         let body = json!({"Name":"isolated","Driver":"bridge","Internal":true,"IPAM":{"Driver":"default"}});
         let id = "a".repeat(64);
-        let network = Network::new(&body, id.clone()).unwrap();
+        let network = Network::new(&body, id.clone(), 0).unwrap();
         assert!(network.matches(&id[..12]));
         let routed =
-            Network::new(&json!({"Name":"isolated","Internal":false}), id.clone()).unwrap();
+            Network::new(&json!({"Name":"isolated","Internal":false}), id.clone(), 0).unwrap();
         assert_eq!(routed.scope, BridgeScope::CustomRouted);
         assert_eq!(routed.inspect(json!({}))["Internal"], false);
         for invalid in [
@@ -258,7 +260,7 @@ mod tests {
             json!({"Name":"isolated","Internal":true,"IPAM":{"Config":[{"Subnet":"192.0.2.0/24"}]}}),
             json!({"Name":"isolated","Internal":"false"}),
         ] {
-            assert!(Network::new(&invalid, id.clone()).is_err());
+            assert!(Network::new(&invalid, id.clone(), 0).is_err());
         }
     }
 
@@ -266,19 +268,30 @@ mod tests {
     fn rejects_wrong_network_and_duplicate_endpoint_selectors() {
         let id = "a".repeat(64);
         let network =
-            Network::new(&json!({"Name":"isolated","Internal":true}), id.clone()).unwrap();
+            Network::new(&json!({"Name":"isolated","Internal":true}), id.clone(), 0).unwrap();
         let mut request = json!({
             "HostConfig":{"NetworkMode":"isolated"},
             "NetworkingConfig":{"EndpointsConfig":{"isolated":{"Aliases":["service"]}}}
         });
         let built_in = Network::built_in("test");
-        let entry = configured(&request, &built_in, Some(&network), "default")
-            .unwrap()
-            .unwrap();
+        let entry = configured(
+            &request,
+            &built_in,
+            std::slice::from_ref(&network),
+            "default",
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(entry.aliases, ["service"]);
-        assert!(configured(&request, &built_in, None, "default").is_err());
+        assert!(configured(&request, &built_in, &[], "default").is_err());
         request["NetworkingConfig"]["EndpointsConfig"][&id] = json!({});
-        assert!(configured(&request, &built_in, Some(&network), "default").is_err());
+        assert!(configured(
+            &request,
+            &built_in,
+            std::slice::from_ref(&network),
+            "default"
+        )
+        .is_err());
         let two =
             Attachment::new(&network, &json!({"Aliases":["first","second"]}), "default").unwrap();
         assert_eq!(two.aliases, ["first", "second"]);
@@ -294,8 +307,12 @@ mod tests {
     #[test]
     fn resolves_default_modes_only_to_the_built_in_bridge() {
         let built_in = Network::built_in("test");
-        let custom =
-            Network::new(&json!({"Name":"private","Internal":true}), "a".repeat(64)).unwrap();
+        let custom = Network::new(
+            &json!({"Name":"private","Internal":true}),
+            "a".repeat(64),
+            0,
+        )
+        .unwrap();
         for mode in [
             Value::Null,
             json!(""),
@@ -304,13 +321,13 @@ mod tests {
             json!(built_in.id),
         ] {
             let data = json!({"HostConfig":{"NetworkMode":mode}});
-            let attached = configured(&data, &built_in, Some(&custom), "workload")
+            let attached = configured(&data, &built_in, std::slice::from_ref(&custom), "workload")
                 .unwrap()
                 .unwrap();
             assert_eq!(attached.network.scope, BridgeScope::BuiltIn);
         }
         let data = json!({"HostConfig":{"NetworkMode":"bridge"},
             "NetworkingConfig":{"EndpointsConfig":{"private":{}}}});
-        assert!(configured(&data, &built_in, Some(&custom), "workload").is_err());
+        assert!(configured(&data, &built_in, std::slice::from_ref(&custom), "workload").is_err());
     }
 }

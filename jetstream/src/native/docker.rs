@@ -1087,7 +1087,7 @@ struct Ledger {
     execs: VecDeque<Arc<exec::Entry>>,
     poisoned: bool,
     closing: bool,
-    network: Option<network::Network>,
+    networks: Vec<network::Network>,
 }
 
 fn checked_network_address(address: &str, scope: BridgeScope) -> anyhow::Result<String> {
@@ -1455,23 +1455,43 @@ impl Owner {
 
     fn create_network(&self, config: Value) -> Result<Value, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
-        if ledger.closing || ledger.poisoned || ledger.network.is_some() {
+        if ledger.closing || ledger.poisoned {
             return Err(Rejected(
                 409,
-                "private bridge is occupied or unresolved".into(),
+                "private bridges are draining or unresolved".into(),
             ));
         }
+        let subnet = (0..BridgeScope::SUBNET_COUNT)
+            .filter(|subnet| *subnet != BridgeScope::BuiltIn.subnet())
+            .find(|subnet| {
+                ledger
+                    .networks
+                    .iter()
+                    .all(|network| network.scope.subnet() != *subnet)
+            })
+            .ok_or_else(|| Rejected(409, "private bridge capacity is exhausted".into()))?;
         let id =
             hex(&random::<32>()
                 .map_err(|_| Rejected::internal("cannot allocate network identity"))?);
-        ledger.network = Some(network::Network::new(&config, id.clone())?);
+        let network = network::Network::new(&config, id.clone(), subnet)?;
+        if ledger
+            .networks
+            .iter()
+            .any(|other| other.name == network.name)
+        {
+            return Err(Rejected(
+                409,
+                "private bridge name is already in use".into(),
+            ));
+        }
+        ledger.networks.push(network);
         Ok(json!({"Id":id,"Warning":""}))
     }
 
     fn list_networks(&self, filters: &discovery::Filters) -> Value {
         let ledger = self.ledger.lock().unwrap();
         json!(std::iter::once(&self.built_in_bridge)
-            .chain(ledger.network.iter())
+            .chain(&ledger.networks)
             .filter(|network| filters.matches(&network.name, &network.labels))
             .map(|network| network.inspect(json!({})))
             .collect::<Vec<_>>())
@@ -1511,7 +1531,7 @@ impl Owner {
         reference: &str,
     ) -> Option<&'a network::Network> {
         std::iter::once(&self.built_in_bridge)
-            .chain(ledger.network.iter())
+            .chain(&ledger.networks)
             .find(|entry| entry.matches(reference))
     }
 
@@ -1545,32 +1565,31 @@ impl Owner {
                 "the built-in bridge cannot be removed".into(),
             ));
         }
-        if !ledger
-            .network
-            .as_ref()
-            .is_some_and(|network| network.matches(reference))
-        {
-            return Err(Rejected(404, "private bridge was not found".into()));
-        }
+        let index = ledger
+            .networks
+            .iter()
+            .position(|network| network.matches(reference))
+            .ok_or_else(|| Rejected(404, "private bridge was not found".into()))?;
+        let network = &ledger.networks[index];
         if ledger.active.iter().any(|item| {
             item.state()
                 .network
                 .as_ref()
-                .is_some_and(|entry| entry.network.scope.subnet() == 0)
+                .is_some_and(|entry| entry.network.id == network.id)
         }) {
             return Err(Rejected(
                 409,
                 "private bridge still has attached containers".into(),
             ));
         }
-        let reply = self.exchange_network(json!({"action":"remove"}))?;
+        let reply = self.exchange_network(json!({"action":"remove","scope":network.scope}))?;
         if reply["removed"] != true {
             ledger.poisoned = true;
             return Err(Rejected::internal(
                 "bridge removal acknowledgement was invalid",
             ));
         }
-        ledger.network = None;
+        ledger.networks.remove(index);
         Ok(())
     }
 
@@ -2347,7 +2366,7 @@ impl Owner {
         let network = network::configured(
             &config,
             &self.built_in_bridge,
-            ledger.network.as_ref(),
+            &ledger.networks,
             if buildkit_worker { &id[..12] } else { &name },
         )?;
         let replacement = Self::compose_replacement(&ledger, &name, &config, network.as_ref());
