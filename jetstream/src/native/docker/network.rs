@@ -1,12 +1,23 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use anyhow::{ensure, Context};
 use conjet_launch_service::handshake::hex;
 use conjet_launch_service::spec::{valid_service_alias, BridgeScope};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::request::{falsey, name, object, options};
-use super::{Owner, Rejected};
+use super::{container_store, Owner, Rejected};
 
-#[derive(Clone)]
+const FILE: &str = "networks.json";
+const LIMIT: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Network {
     pub id: String,
     pub name: String,
@@ -48,8 +59,7 @@ impl Network {
         )?;
         let name = data["Name"]
             .as_str()
-            .filter(|value| name(value))
-            .filter(|value| !matches!(*value, "none" | "host" | "bridge" | "default"))
+            .filter(|value| valid_custom_name(value))
             .ok_or_else(|| Rejected::bad("invalid private bridge name"))?;
         if !data["Driver"].is_null() && data["Driver"] != "" && data["Driver"] != "bridge" {
             return Err(Rejected::bad(
@@ -98,6 +108,62 @@ impl Network {
             "Labels":self.labels, "Containers":endpoints
         })
     }
+}
+
+fn valid_custom_name(value: &str) -> bool {
+    name(value) && !matches!(value, "none" | "host" | "bridge" | "default")
+}
+
+fn validate_custom(networks: &[Network]) -> anyhow::Result<()> {
+    let mut names = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    let mut subnets = BTreeSet::new();
+    for network in networks {
+        ensure!(
+            valid_custom_name(&network.name) && names.insert(&network.name),
+            "invalid or duplicate saved bridge name"
+        );
+        ensure!(
+            conjet_launch_service::spec::valid_retained_layer_id(&network.id)
+                && ids.insert(&network.id[..12]),
+            "invalid or duplicate saved bridge identity"
+        );
+        ensure!(
+            network.scope != BridgeScope::BuiltIn && subnets.insert(network.scope.subnet()),
+            "invalid or duplicate saved bridge scope"
+        );
+        ensure!(
+            network
+                .labels
+                .as_object()
+                .is_some_and(|labels| labels.values().all(Value::is_string)),
+            "invalid saved bridge labels"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn load(root: &Path) -> anyhow::Result<Vec<Network>> {
+    let path = root.join(FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        result => result?,
+    };
+    let bytes = super::super::oci_stage::read_bounded(root, &path, LIMIT)?;
+    let networks = serde_json::from_slice::<Vec<Network>>(&bytes)
+        .context("invalid saved private bridge file")?;
+    validate_custom(&networks)?;
+    Ok(networks)
+}
+
+pub(super) fn save(root: &Path, networks: &[Network]) -> anyhow::Result<()> {
+    validate_custom(networks)?;
+    let bytes = serde_json::to_vec(networks)?;
+    ensure!(
+        bytes.len() <= LIMIT,
+        "private bridge records exceed capacity"
+    );
+    container_store::atomic_write(root, FILE, &bytes)
 }
 
 impl Attachment {
@@ -150,6 +216,21 @@ impl Attachment {
                "IPAddress":address.unwrap_or(""),
                "IPPrefixLen":address.map_or(0, |_| 28)})
     }
+}
+
+pub(super) fn record_attachment(config: &mut Value, attachment: Option<&Attachment>) {
+    let (mode, networking) = attachment.map_or_else(
+        || ("none", Value::Null),
+        |entry| {
+            let name = entry.network.name.as_str();
+            (
+                name,
+                json!({"EndpointsConfig":{(name):{"Aliases":entry.aliases}}}),
+            )
+        },
+    );
+    config["HostConfig"]["NetworkMode"] = json!(mode);
+    config["NetworkingConfig"] = networking;
 }
 
 pub(super) fn configured(
@@ -302,6 +383,62 @@ mod tests {
             assert!(Attachment::new(&network, &json!({"Aliases":names}), "default").is_err());
         }
         assert!(Attachment::new(&network, &json!({"Aliases":["../outside"]}), "default").is_err());
+    }
+
+    #[test]
+    fn saved_private_bridges_recover_identity_and_reject_overlapping_scopes() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        assert!(load(&root).unwrap().is_empty());
+        let private = Network::new(
+            &json!({"Name":"private","Internal":true,"Labels":{"case":"isolated"}}),
+            "a".repeat(64),
+            0,
+        )
+        .unwrap();
+        let routed = Network::new(
+            &json!({"Name":"routed","Internal":false}),
+            "b".repeat(64),
+            5,
+        )
+        .unwrap();
+        save(&root, &[private.clone(), routed.clone()]).unwrap();
+        let restored = load(&root).unwrap();
+        assert_eq!(restored.len(), 2);
+        for (before, after) in [private, routed].iter().zip(&restored) {
+            assert_eq!(before.inspect(json!({})), after.inspect(json!({})));
+        }
+        let conflicting =
+            Network::new(&json!({"Name":"other","Internal":true}), "c".repeat(64), 5).unwrap();
+        let mut invalid = restored.clone();
+        invalid.push(conflicting);
+        assert!(save(&root, &invalid).is_err());
+        assert_eq!(load(&root).unwrap().len(), 2);
+        save(&root, &[]).unwrap();
+        assert!(load(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn retained_builtin_attachment_uses_name_across_boots() {
+        let prior = Network::built_in("prior");
+        let mut request = json!({
+            "HostConfig":{"NetworkMode":prior.id},
+            "NetworkingConfig":{"EndpointsConfig":{(prior.id.as_str()):{
+                "NetworkID":prior.id,"Aliases":["peer"]}}}
+        });
+        let entry = configured(&request, &prior, &[], "workload").unwrap();
+        record_attachment(&mut request, entry.as_ref());
+        let current = Network::built_in("current");
+        let recovered = configured(&request, &current, &[], "workload")
+            .unwrap()
+            .unwrap();
+        assert_ne!(prior.id, recovered.network.id);
+        assert_eq!(current.id, recovered.network.id);
+        assert_eq!(recovered.aliases, ["peer"]);
+        record_attachment(&mut request, None);
+        assert!(configured(&request, &current, &[], "workload")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -719,6 +719,16 @@
       "acceptance": "Go gRPC, Node and JVM resolvers connect successfully over sustained requests.",
       "test_file": "cases/test_network.py",
       "test_name": "test_application_dns",
+      "support_files": [
+        "cases/image_archives.py",
+        "cases/support.py",
+        "fixtures/dns_clients/go.mod",
+        "fixtures/dns_clients/go.sum",
+        "fixtures/dns_clients/main.go",
+        "fixtures/dns_clients/DnsProbe.java",
+        "fixtures/dns_clients/probe.js"
+      ],
+      "timeout_seconds": 480,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/715"
@@ -905,6 +915,8 @@
       "acceptance": "Named and remote contexts, cache import/export and Bake targets produce expected artifacts.",
       "test_file": "cases/test_build.py",
       "test_name": "test_contexts_bake",
+      "support_files": ["cases/builders.py", "cases/image_archives.py", "cases/support.py"],
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1030,6 +1042,9 @@
       "acceptance": "Application plus PostgreSQL, Redis and reverse proxy serves requests across recreate and engine restart.",
       "test_file": "cases/test_ecosystem.py",
       "test_name": "test_database_stack",
+      "support_files": ["cases/support.py"],
+      "required_restarts": 1,
+      "timeout_seconds": 480,
       "status": "UNTESTED",
       "upstream_issues": []
     },

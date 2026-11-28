@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 import json
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 
 try:
@@ -27,6 +27,33 @@ def alpine(test, session):
 
 
 @contextmanager
+def pinned_image(test, session, repository, digest):
+    repository = 'docker.io/library/' + repository
+    image = repository + '@' + digest
+    path = API + '/images/' + quote(image, safe='')
+    original, raw = session.request('GET', path + '/json')
+    test.assertIn(original, (200, 404), raw)
+    try:
+        if original == 404:
+            pull = type(session)(session.connection.peer(timeout=120))
+            query = urlencode({'fromImage': repository, 'tag': digest, 'platform': 'linux/arm64'})
+            status, raw = pull.request('POST', API + '/images/create?' + query)
+            test.assertEqual(status, 200, raw)
+            test.assertFalse(any('error' in json.loads(line) for line in raw.splitlines()), raw)
+        status, raw = session.request('GET', path + '/json')
+        test.assertEqual(status, 200, raw)
+        info = json.loads(raw)
+        test.assertEqual(info['Architecture'], 'arm64')
+        test.assertTrue(any(item.rsplit('@', 1)[-1] == digest for item in info['RepoDigests']),
+                        info['RepoDigests'])
+        yield image
+    finally:
+        if original == 404:
+            status, raw = session.request('DELETE', path)
+            test.assertIn(status, (200, 404), raw)
+
+
+@contextmanager
 def container(test, session, name, specification):
     path = API + '/containers/' + name
     try:
@@ -46,12 +73,15 @@ def demultiplex(test, data):
         header = data[offset:offset + 8]
         test.assertEqual(len(header), 8)
         stream = header[0]
-        test.assertIn(stream, streams)
         test.assertEqual(header[1:4], b'\0' * 3)
         size = int.from_bytes(header[4:], 'big')
         offset += 8
         test.assertLessEqual(offset + size, len(data))
-        streams[stream].extend(data[offset:offset + size])
+        payload = data[offset:offset + size]
+        if stream == 3:
+            test.fail(f'Docker stream error: {payload[:1024]!r}')
+        test.assertIn(stream, streams)
+        streams[stream].extend(payload)
         offset += size
     return bytes(streams[1]), bytes(streams[2])
 

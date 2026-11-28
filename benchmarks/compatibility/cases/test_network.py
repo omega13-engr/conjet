@@ -1,16 +1,23 @@
 """Network conformance fixtures and pending contracts."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import base64
+import hashlib
+import io
 import ipaddress
 import json
 from pathlib import Path
 import select
+import shutil
+import subprocess
+import tarfile
 from tempfile import TemporaryDirectory
 import time
 import unittest
 import uuid
 
-from support import API, alpine, container, exec_command
+import image_archives
+from support import API, alpine, container, demultiplex, exec_command, pinned_image
 from test_compose import compose_command
 
 
@@ -126,8 +133,137 @@ class CompatibilityTests(unittest.TestCase):
                         'cross_project_dns_and_address_blocked': True})
 
     def test_application_dns(self):
-        'DC-052: Go gRPC, Node and JVM resolvers connect successfully over sustained requests.'
-        self.fail('UNIMPLEMENTED DC-052; no runtime compatibility evidence')
+        'DC-052: Go gRPC, Node and JVM resolvers reach a named service over sustained requests.'
+        session = self.compatibility
+        prefix = 'conjet-dns-clients-' + uuid.uuid4().hex[:12]
+        network = prefix + '-net'
+        network_path = API + '/networks/' + network
+        server_name = 'fixture-dns-server'
+        program = '/tmp/conjet-dns-fixture'
+        source = Path(__file__).resolve().parents[1] / 'fixtures' / 'dns_clients'
+        go_checksum = '37f8aa653cd176147ce89cc8d353b557ca807fbec46a2b74bcd5490182a3736c'
+        verified = {}
+
+        def spec(image, argv, alias=None):
+            endpoint = {'Aliases': [alias]} if alias is not None else {}
+            return {'Image': image, 'Entrypoint': argv[:1], 'Cmd': argv[1:],
+                    'HostConfig': {'NetworkMode': network},
+                    'NetworkingConfig': {'EndpointsConfig': {network: endpoint}}}
+
+        def start(path):
+            status, raw = session.request('POST', path + '/start')
+            self.assertEqual(status, 204, raw)
+
+        with TemporaryDirectory(dir=session.connection.root) as temporary, ExitStack() as resources:
+            root = Path(temporary)
+            home, cache, tool_tmp = (root / name for name in ('home', 'cache', 'tmp'))
+            for directory in (home, cache, tool_tmp):
+                directory.mkdir()
+            for name in ('go.mod', 'go.sum', 'main.go'):
+                shutil.copyfile(source / name, root / name)
+            go, javac = '/opt/homebrew/bin/go', '/opt/homebrew/opt/openjdk@25/bin/javac'
+            env = {'HOME': str(home), 'PATH': '/usr/bin:/bin', 'TMPDIR': str(tool_tmp)}
+            compile_go = subprocess.run([
+                go, 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+                '-ldflags=-s -w -buildid=', '-o', root / 'probe', '.',
+            ], cwd=root, env={
+                **env, 'GOCACHE': str(cache), 'GOENV': 'off', 'GOTOOLCHAIN': 'local',
+                'GOOS': 'linux', 'GOARCH': 'arm64', 'CGO_ENABLED': '0',
+            }, capture_output=True, timeout=150)
+            self.assertEqual(compile_go.returncode, 0, compile_go.stderr)
+            payload = (root / 'probe').read_bytes()
+            self.assertLess(len(payload), 16 * 1024 * 1024)
+            self.assertEqual(hashlib.sha256(payload).hexdigest(), go_checksum)
+            compile_java = subprocess.run([
+                javac, '--release', '21', '-g:none', '-d', root, source / 'DnsProbe.java',
+            ], cwd=root, env=env, capture_output=True, timeout=15)
+            self.assertEqual(compile_java.returncode, 0, compile_java.stderr)
+
+            base = resources.enter_context(alpine(self, session))
+            node = resources.enter_context(pinned_image(
+                self, session, 'node',
+                'sha256:286344ef340c151df65af44a8c8cf2996c1783073d49b88fabcf90a56ea82023'))
+            java = resources.enter_context(pinned_image(
+                self, session, 'eclipse-temurin',
+                'sha256:506274bb45eb6054637f51bd818337a358a04d7b41223810feef596a2d8e6f24'))
+            # Publish an immutable executable before creating the listener; the
+            # worker starts it as PID 1 and the CLI must stop it on removal.
+            (_, config, layers), = image_archives.records(
+                self, image_archives.saved(self, session, base))
+            tag = prefix + ':probe'
+            built = io.BytesIO()
+            with tarfile.open(fileobj=built, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+                entry = tarfile.TarInfo(program.lstrip('/'))
+                entry.mode, entry.size = 0o755, len(payload)
+                archive.addfile(entry, io.BytesIO(payload))
+            layer = built.getvalue()
+            metadata = json.loads(config)
+            metadata['rootfs']['diff_ids'].append('sha256:' + hashlib.sha256(layer).hexdigest())
+            metadata['history'].append({'created_by': 'neutral gRPC and HTTP fixture'})
+            resources.callback(image_archives.clean, self, session, tag)
+            image_archives.load(self, session, image_archives.build_archive(
+                {tag: json.dumps(metadata).encode()}, [*layers, layer]))
+            try:
+                status, raw = session.request('POST', API + '/networks/create',
+                                              {'Name': network, 'Driver': 'bridge', 'Internal': True})
+                self.assertEqual(status, 201, raw)
+                with ExitStack() as workloads:
+                    path, identity = workloads.enter_context(container(self, session, prefix + '-server',
+                        spec(tag, [program, 'serve'], server_name)))
+                    start(path)
+                    deadline = time.monotonic() + 8
+                    while True:
+                        status, raw = session.request('GET', path + '/logs?stdout=true&stderr=true')
+                        self.assertEqual(status, 200, raw)
+                        out, err = demultiplex(self, raw)
+                        if out == b'ready\n':
+                            self.assertEqual(err, b'')
+                            break
+                        self.assertLess(time.monotonic(), deadline, out + err)
+                        time.sleep(0.1)
+                    status, raw = session.request('GET', path + '/json')
+                    self.assertEqual(status, 200, raw)
+                    server = json.loads(raw)
+                    self.assertEqual(server['Id'], identity)
+                    address = server['NetworkSettings']['Networks'][network]['IPAddress']
+                    self.assertEqual(ipaddress.ip_address(address).version, 4)
+
+                    bytecode = base64.b64encode((root / 'DnsProbe.class').read_bytes()).decode()
+                    midpoint = len(bytecode) // 2
+                    java_entrypoint = [
+                        '/bin/sh', '-ec',
+                        'printf "%s%s" "$1" "$2" | /bin/busybox base64 -d >/tmp/DnsProbe.class; '
+                        'shift 2; exec /opt/java/openjdk/bin/java -cp /tmp DnsProbe "$@"',
+                        'fixture', bytecode[:midpoint], bytecode[midpoint:],
+                    ]
+                    clients = (
+                        ('grpc', tag, [program, 'client']),
+                        ('node', node, ['/usr/local/bin/node', '-e',
+                                        (source / 'probe.js').read_text(), '--', 'fixture']),
+                        ('java', java, java_entrypoint),
+                    )
+                    waiting = type(session)(session.connection.peer(timeout=20))
+                    for label, image, argv in clients:
+                        with self.subTest(client=label), container(
+                                self, session, prefix + '-' + label,
+                                spec(image, [*argv, server_name, address])) as (client, _):
+                            start(client)
+                            status, raw = waiting.request('POST', client + '/wait?condition=not-running')
+                            self.assertEqual(status, 200, raw)
+                            exit_code = json.loads(raw)['StatusCode']
+                            status, raw = session.request('GET', client + '/logs?stdout=true&stderr=true')
+                            self.assertEqual(status, 200, raw)
+                            out, err = demultiplex(self, raw)
+                            self.assertEqual((exit_code, out, err), (0, f'{label}=100;dns=verified\n'.encode(), b''))
+                            verified[label] = 100
+            finally:
+                status, raw = session.request('DELETE', network_path)
+                self.assertIn(status, (204, 404), raw)
+        if len(verified) == 3:
+            session.record({'responses': verified,
+                            'actual_ipv4_alias_verified_by_every_resolver': True,
+                            'grpc_missing_service_status_checked': True,
+                            'grpc_arm64_sha256': go_checksum})
 
     def test_network_mutation(self):
         'DC-053: Connect and disconnect first and secondary networks; update aliases and release DNS listeners.'

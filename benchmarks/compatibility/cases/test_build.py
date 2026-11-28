@@ -3,6 +3,7 @@ import base64
 import gzip
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ import uuid
 from builders import BUILDKIT, buildkit
 from guest_probe import compile_probe
 import image_archives
-from support import alpine
+from support import alpine, container, exec_command
 
 
 def scratch_shell(test, session, base, context):
@@ -293,5 +294,145 @@ class CompatibilityTests(unittest.TestCase):
                         'sibling_output_sha256': hashlib.sha256(expected).hexdigest()})
 
     def test_contexts_bake(self):
-        'DC-066: Named and remote contexts, cache import/export and Bake targets produce expected artifacts.'
-        self.fail('UNIMPLEMENTED DC-066; no runtime compatibility evidence')
+        'DC-066: Build with an owned HTTP tar context, local named context, and cache imported on a fresh worker.'
+        session = self.compatibility
+        remote_payload = b'neutral-remote-context\n'
+        local_payload = b'neutral-named-context\n'
+        built_payload = b'neutral-run-cache\n'
+        manifest_payload = b'neutral-bake-manifest\n'
+        remote_recipe = b'FROM scratch\nCOPY remote.txt /remote.txt\n'
+        tarball = io.BytesIO()
+        with tarfile.open(fileobj=tarball, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+            for name, payload in (('Dockerfile', remote_recipe), ('remote.txt', remote_payload)):
+                entry = tarfile.TarInfo(name)
+                entry.size = len(payload)
+                archive.addfile(entry, io.BytesIO(payload))
+        compressed = gzip.compress(tarball.getvalue(), mtime=0)
+        remote_server = r'''
+set -eu
+printf %s "$1" | /bin/busybox base64 -d >/tmp/context.tar.gz
+cat >/tmp/context-response <<'RESPONSE'
+#!/bin/sh
+set -eu
+cr=$(printf '\r')
+IFS= read -r request
+case "$request" in
+    "GET /context.tar.gz HTTP/1."[01]"$cr") body=yes;;
+    "HEAD /context.tar.gz HTTP/1."[01]"$cr") body=no;;
+    *) exit 1;;
+esac
+n=0
+while IFS= read -r header && [ "$header" != "$cr" ]; do
+    n=$((n+1))
+    test "$n" -le 32
+done
+printf 'HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' \
+    "$(wc -c </tmp/context.tar.gz)"
+if [ "$body" = yes ]; then cat /tmp/context.tar.gz; fi
+RESPONSE
+chmod 755 /tmp/context-response
+exec /bin/busybox nc -ll -p 8080 -e /tmp/context-response
+'''
+        result = {}
+
+        def verify(label, output, files):
+            paths = sorted(item.relative_to(output).as_posix()
+                           for item in output.rglob('*') if item.is_file())
+            self.assertEqual(paths, sorted(files))
+            result[label] = {}
+            for name, expected in files.items():
+                data = (output / name).read_bytes()
+                self.assertEqual(data, expected)
+                result[label][name] = hashlib.sha256(data).hexdigest()
+
+        with TemporaryDirectory(dir=session.connection.root) as temporary, alpine(self, session) as image:
+            root = Path(temporary)
+            source, secondary, pull, fresh = (root / name for name in ('context', 'named', 'exporter', 'importer'))
+            for path in (source, secondary, pull, fresh):
+                path.mkdir()
+            scratch_shell(self, session, image, source)
+            (secondary / 'named.txt').write_bytes(local_payload)
+            (source / 'Dockerfile').write_text(
+                'FROM scratch AS seed\n'
+                'COPY busybox /bin/busybox\n'
+                'COPY loader /lib/ld-musl-aarch64.so.1\n'
+                'RUN ["/bin/busybox", "sh", "-c", "echo neutral-run-cache > /run.txt"]\n'
+                'FROM scratch\n'
+                'COPY --from=seed /run.txt /run.txt\n'
+                'COPY --from=more /named.txt /named.txt\n'
+            )
+            cache = root / 'cache'
+            files = {'run.txt': built_payload, 'named.txt': local_payload}
+            with buildkit(self, session, pull, 'contexts-export') as exporter:
+                exporter.build('--build-context', f'more={secondary}', '--cache-to',
+                               f'type=local,dest={cache},mode=max',
+                               '--output', f'type=local,dest={root / "export"}', source)
+                verify('exported', root / 'export', files)
+            self.assertTrue(json.loads((cache / 'index.json').read_bytes())['manifests'])
+
+            name = 'conjet-http-context-' + uuid.uuid4().hex[:12]
+            with buildkit(self, session, fresh, 'contexts-import') as importer, container(
+                self, session, name, {
+                    'Image': image,
+                    'Cmd': ['/bin/sh', '-ec', remote_server, 'fixture', base64.b64encode(compressed).decode()],
+                    'HostConfig': {'NetworkMode': 'bridge'},
+                },
+            ) as (path, _):
+                status, raw = session.request('POST', path + '/start')
+                self.assertEqual(status, 204, raw)
+                status, raw = session.request('GET', path + '/json')
+                self.assertEqual(status, 200, raw)
+                address = ipaddress.IPv4Address(json.loads(raw)['NetworkSettings']['Networks']['bridge']['IPAddress'])
+                self.assertFalse(address.is_global)
+                deadline = time.monotonic() + 8
+                while True:
+                    response = exec_command(self, session, path, [
+                        '/bin/busybox', 'wget', '-q', '-T', '1', '-O', '-', 'http://127.0.0.1:8080/context.tar.gz',
+                    ])
+                    if response[0] == 0:
+                        self.assertEqual(response, (0, compressed, b''))
+                        break
+                    self.assertLess(time.monotonic(), deadline, response)
+                    time.sleep(0.1)
+                remote = root / 'remote'
+                importer.build('--output', f'type=local,dest={remote}',
+                               f'http://{address}:8080/context.tar.gz')
+                verify('remote', remote, {'remote.txt': remote_payload})
+
+                progress = importer.build('--build-context', f'more={secondary}',
+                                          '--cache-from', f'type=local,src={cache}',
+                                          '--output', f'type=local,dest={root / "import"}', source)
+                self.assertIn('importing cache manifest from', progress)
+                run, = re.findall(r'(?m)^#(\d+) \[seed \d+/\d+\] RUN ', progress)
+                self.assertRegex(progress, rf'(?m)^#{run} CACHED\s*$')
+                verify('imported', root / 'import', files)
+
+                (source / 'seed.Dockerfile').write_text('FROM scratch\nCOPY manifest.txt /manifest.txt\n')
+                (source / 'manifest.txt').write_bytes(manifest_payload)
+                (source / 'bundle.Dockerfile').write_text(
+                    'FROM scratch\nCOPY --from=metadata /manifest.txt /manifest.txt\n'
+                    'COPY --from=more /named.txt /named.txt\n'
+                )
+                plan = fresh / 'docker-bake.json'
+                plan.write_text(json.dumps({
+                    'group': {'verify': {'targets': ['bundle', 'manifest']}},
+                    'target': {
+                        'seed': {'context': str(source), 'dockerfile': 'seed.Dockerfile'},
+                        'bundle': {'context': str(source), 'dockerfile': 'bundle.Dockerfile',
+                                   'contexts': {'metadata': 'target:seed', 'more': str(secondary)},
+                                   'output': [f'type=local,dest={root / "bundle"}']},
+                        'manifest': {'inherits': ['seed'], 'output': [f'type=local,dest={root / "manifest"}']},
+                    },
+                }))
+                bundle, manifest = root / 'bundle', root / 'manifest'
+                bundle.mkdir()
+                manifest.mkdir()
+                importer.command('bake', '--progress', 'plain', '--file', str(plan),
+                                 '--allow', f'fs.read={source}', '--allow', f'fs.read={secondary}',
+                                 '--allow', f'fs.write={bundle}', '--allow', f'fs.write={manifest}',
+                                 'verify')
+                verify('bake_bundle', root / 'bundle',
+                       {'manifest.txt': manifest_payload, 'named.txt': local_payload})
+                verify('bake_manifest', root / 'manifest', {'manifest.txt': manifest_payload})
+        session.record({'outputs': result, 'external_cache_used_on_fresh_worker': True,
+                        'worker_manifest': BUILDKIT.split('@', 1)[1]})

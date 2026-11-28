@@ -1131,11 +1131,18 @@ impl Owner {
             .transpose()?
             .unwrap_or_default();
         let retain_containers = native.supervisor_pid.is_some() && store.is_some();
-        let saved_containers = if let Some(store) = store.as_ref().filter(|_| retain_containers) {
-            container_store::load(store.root())?
-        } else {
-            container_store::Records::new()
-        };
+        let state_root = store
+            .as_ref()
+            .filter(|_| retain_containers)
+            .map(registry::Store::root);
+        let saved_containers = state_root
+            .map(container_store::load)
+            .transpose()?
+            .unwrap_or_default();
+        let networks = state_root
+            .map(network::load)
+            .transpose()?
+            .unwrap_or_default();
         let owner = Self {
             memory_bytes: native.identity.memory_mib * 1024 * 1024,
             image,
@@ -1150,13 +1157,18 @@ impl Owner {
             ledger: Mutex::new(Ledger {
                 tags,
                 saved_containers: saved_containers.clone(),
+                networks,
                 ..Ledger::default()
             }),
             store: store.map(Mutex::new),
             exec_peer: Mutex::new(None),
             event_changed: Condvar::new(),
         };
-        for (id, record) in &saved_containers {
+        // Pending Compose replacements can reuse the still-owned endpoint
+        // of an existing container. Restore the original names first.
+        let mut restore_order: Vec<_> = saved_containers.iter().collect();
+        restore_order.sort_by_key(|(_, record)| record.replacement_name.is_some());
+        for (id, record) in restore_order {
             let result = if record.removing {
                 let mut ledger = owner.ledger.lock().unwrap();
                 owner.remove_saved_container(&mut ledger, id)
@@ -1453,6 +1465,28 @@ impl Owner {
         })
     }
 
+    fn publish_networks(
+        &self,
+        ledger: &mut Ledger,
+        networks: Vec<network::Network>,
+    ) -> Result<(), Rejected> {
+        if self.retain_containers {
+            let root = self
+                .archive_root
+                .as_ref()
+                .ok_or_else(|| Rejected::internal("private bridge record store is unavailable"))?;
+            if let Err(error) = network::save(root, &networks) {
+                // A failed directory sync may follow publication of the new record.
+                ledger.poisoned = true;
+                return Err(Rejected::internal(format!(
+                    "cannot save private bridge records: {error:#}"
+                )));
+            }
+        }
+        ledger.networks = networks;
+        Ok(())
+    }
+
     fn create_network(&self, config: Value) -> Result<Value, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
         if ledger.closing || ledger.poisoned {
@@ -1484,7 +1518,9 @@ impl Owner {
                 "private bridge name is already in use".into(),
             ));
         }
-        ledger.networks.push(network);
+        let mut networks = ledger.networks.clone();
+        networks.push(network);
+        self.publish_networks(&mut ledger, networks)?;
         Ok(json!({"Id":id,"Warning":""}))
     }
 
@@ -1559,6 +1595,12 @@ impl Owner {
 
     fn remove_network(&self, reference: &str) -> Result<(), Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
+        if ledger.closing || ledger.poisoned {
+            return Err(Rejected(
+                409,
+                "private bridges are draining or unresolved".into(),
+            ));
+        }
         if self.built_in_bridge.matches(reference) {
             return Err(Rejected(
                 403,
@@ -1589,8 +1631,9 @@ impl Owner {
                 "bridge removal acknowledgement was invalid",
             ));
         }
-        ledger.networks.remove(index);
-        Ok(())
+        let mut networks = ledger.networks.clone();
+        networks.remove(index);
+        self.publish_networks(&mut ledger, networks)
     }
 
     fn change_network(
@@ -1696,6 +1739,17 @@ impl Owner {
             }
         }
         state.network = attachment;
+        if ledger.saved_containers.contains_key(&item.container.id) {
+            let mut records = ledger.saved_containers.clone();
+            let record = records
+                .get_mut(&item.container.id)
+                .expect("saved container");
+            network::record_attachment(&mut record.config, state.network.as_ref());
+            if let Err(error) = self.publish_containers(&mut ledger, records) {
+                ledger.poisoned = true;
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
@@ -2397,7 +2451,7 @@ impl Owner {
             )?;
         }
         let publication = port::RequestedPort::parse(&config)?;
-        if publication.is_some() && network.is_none() {
+        if publication.is_some() && network.is_none() && restored.is_none() {
             return Err(Rejected::bad(
                 "loopback port publication requires a private bridge",
             ));
@@ -2515,13 +2569,7 @@ impl Owner {
             })
             .transpose()?;
         let auto_remove = config["HostConfig"]["AutoRemove"] == true;
-        let retained = self.retain_containers
-            && !auto_remove
-            && !buildkit_worker
-            && bind.is_none()
-            && network
-                .as_ref()
-                .is_none_or(|entry| entry.network.scope == BridgeScope::BuiltIn);
+        let retained = self.retain_containers && !auto_remove && !buildkit_worker && bind.is_none();
         let restart_policy = if buildkit_worker {
             restart_policy::Policy::No
         } else {
@@ -2574,13 +2622,16 @@ impl Owner {
                 .resolve(config["Image"].as_str().expect("validated image"))
                 .to_owned();
             let mut records = ledger.saved_containers.clone();
+            let mut saved_config = config.clone();
+            // Built-in bridge IDs are derived from the guest boot.
+            network::record_attachment(&mut saved_config, network.as_ref());
             records.insert(
                 id.clone(),
                 container_store::Record {
                     name: name.clone(),
                     replacement_name: replacement.as_ref().map(|(_, name)| name.clone()),
                     created,
-                    config: config.clone(),
+                    config: saved_config,
                     inherited_volume,
                     image,
                     generation: 0,
@@ -2762,7 +2813,7 @@ impl Owner {
 
     fn wait_for_network_start(item: &Item) -> Result<(), Rejected> {
         let published = item.published.lock().unwrap().is_some();
-        if !published && item.state().network.is_none() {
+        if item.state().network.is_none() {
             return Ok(());
         }
         let state = item.wait_for(

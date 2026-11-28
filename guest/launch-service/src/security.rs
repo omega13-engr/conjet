@@ -464,6 +464,29 @@ impl WorkloadFilter {
         );
         if policy == WorkloadPolicy::BuildKitWorker {
             let denied = RET_ERRNO | libc::EPERM as u32;
+            // The pinned archive extractor isolates its thread's root and
+            // mount table before unpacking into a worker-owned snapshot.
+            let archive_namespace = [
+                statement(BPF_LOAD_WORD, 20),
+                libc::sock_filter {
+                    code: BPF_JUMP_EQUAL,
+                    k: 0,
+                    jt: 1,
+                    jf: 0,
+                },
+                statement(BPF_RETURN, denied),
+                statement(BPF_LOAD_WORD, 16),
+                next_or_skip((libc::CLONE_FS | libc::CLONE_NEWNS) as u32),
+                statement(BPF_RETURN, RET_ALLOW),
+                statement(BPF_RETURN, denied),
+            ];
+            program.push(libc::sock_filter {
+                code: BPF_JUMP_EQUAL,
+                k: libc::SYS_unshare as u32,
+                jt: 0,
+                jf: archive_namespace.len() as u8,
+            });
+            program.extend(archive_namespace);
             // BuildKit starts its runtime in a new process group. Permit
             // setpgid(0, 0), which can only change the caller's own group.
             let own_process_group = [
@@ -524,6 +547,8 @@ impl WorkloadFilter {
                 libc::SYS_waitid,
                 libc::SYS_mount,
                 libc::SYS_umount2,
+                libc::SYS_pivot_root,
+                libc::SYS_chdir,
             ] {
                 program.push(next_or_skip(syscall as u32));
                 program.push(statement(BPF_RETURN, RET_ALLOW));

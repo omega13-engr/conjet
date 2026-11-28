@@ -107,10 +107,14 @@ pub(super) fn save(root: &Path, records: &Records) -> anyhow::Result<()> {
         records.len() <= CONTAINERS && bytes.len() <= LIMIT,
         "container records exceed capacity"
     );
+    atomic_write(root, FILE, &bytes)
+}
+
+pub(super) fn atomic_write(root: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(root)?;
-    file.write_all(&bytes)?;
+    file.write_all(bytes)?;
     file.as_file().sync_all()?;
-    file.persist(root.join(FILE))?;
+    file.persist(root.join(name))?;
     File::open(root)?.sync_all()?;
     Ok(())
 }
