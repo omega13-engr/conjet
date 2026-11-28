@@ -1909,27 +1909,27 @@ impl Owner {
             None
         } else {
             Some(
-                public_registry::tagged(reference)
+                store
+                    .tagged(reference)
                     .map_err(|error| Rejected::bad(error.to_string()))?,
             )
         };
         let mut tags = ledger.tags.clone();
-        if let Some((repository, tag)) = &tagged {
-            tags.insert(&format!("docker.io/{repository}"), tag, String::new())?;
+        if let Some(reference) = &tagged {
+            tags.insert(&reference.name, reference.tag, String::new())?;
         }
         let image = match &tagged {
-            Some((repository, tag)) => store
-                .prepare_tagged(repository, tag)
-                .map(|(image, _)| image),
+            Some(reference) => store.prepare_tagged(reference),
             None => store.prepare(reference),
         }
         .map_err(|error| Rejected::internal(format!("{error:#}")))?;
         if owned {
             // Keep the verified host image addressable if guest
             // installation fails and the caller needs to remove it.
-            ledger
-                .registry_images
-                .insert(reference.into(), image.metadata.config_digest.clone());
+            ledger.registry_images.insert(
+                image.metadata.reference.clone(),
+                image.metadata.config_digest.clone(),
+            );
             let mut peer = self.scoped_peer()?;
             store
                 .ensure_guest(&mut peer, &image)
@@ -1949,10 +1949,10 @@ impl Owner {
                 install
             })?;
         }
-        if let Some((repository, tag)) = tagged {
+        if let Some(reference) = tagged {
             tags.insert(
-                &format!("docker.io/{repository}"),
-                tag,
+                &reference.name,
+                reference.tag,
                 image.metadata.reference.clone(),
             )?;
             self.publish_tags(&mut ledger, tags)?;

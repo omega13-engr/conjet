@@ -64,10 +64,6 @@ impl Pins {
             .find(|(_, digest)| digest.as_str() == manifest)
             .map(|(name, _)| format!("docker.io/{name}@{manifest}"))
     }
-
-    pub(super) fn manifest_for(&self, repository: &str) -> Option<&str> {
-        self.0.get(repository).map(String::as_str)
-    }
 }
 
 pub(super) fn hub_repository(name: &str) -> Cow<'_, str> {
@@ -85,6 +81,18 @@ pub(super) fn hub_repository(name: &str) -> Cow<'_, str> {
 pub(super) fn pinned(reference: &str) -> anyhow::Result<(Cow<'_, str>, &str)> {
     let (name, digest) = reference.rsplit_once('@').context("missing image digest")?;
     ensure!(super::request::digest(digest), "invalid image digest");
+    let name = match name.rsplit_once(':') {
+        Some((name, tag)) => {
+            ensure!(valid_tag(tag), "invalid Docker Hub tag");
+            name
+        }
+        None => name,
+    };
+    let repository = named(name)?;
+    Ok((repository, digest))
+}
+
+pub(super) fn named(name: &str) -> anyhow::Result<Cow<'_, str>> {
     let explicit_hub = name.starts_with("docker.io/") || name.starts_with("index.docker.io/");
     let name = name
         .strip_prefix("docker.io/")
@@ -98,13 +106,6 @@ pub(super) fn pinned(reference: &str) -> anyhow::Result<(Cow<'_, str>, &str)> {
             );
         }
     }
-    let name = match name.rsplit_once(':') {
-        Some((name, tag)) => {
-            ensure!(valid_tag(tag), "invalid Docker Hub tag");
-            name
-        }
-        None => name,
-    };
     let repository = hub_repository(name);
     ensure!(
         repository.len() <= 200
@@ -116,7 +117,7 @@ pub(super) fn pinned(reference: &str) -> anyhow::Result<(Cow<'_, str>, &str)> {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))),
         "invalid Docker Hub repository"
     );
-    Ok((repository, digest))
+    Ok(repository)
 }
 
 pub(super) fn verified_manifest(body: &[u8], expected: &str) -> anyhow::Result<ResolvedManifest> {
@@ -136,18 +137,6 @@ pub(super) fn valid_tag(tag: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
-pub(super) fn tagged(reference: &str) -> anyhow::Result<(Cow<'_, str>, &str)> {
-    // Validate before passing a component into the Docker Hub URL or token scope.
-    let (name, tag) = reference.rsplit_once(':').unwrap_or((reference, "latest"));
-    let repository = hub_repository(name);
-    ensure!(
-        matches!(repository.as_ref(), "library/alpine" | "moby/buildkit"),
-        "Tagged pulls are limited to Alpine and BuildKit on Docker Hub. Other sources require an immutable SHA-256 digest."
-    );
-    ensure!(valid_tag(tag), "invalid Docker Hub tag");
-    Ok((repository, tag))
-}
-
 const IMAGE_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const DOCKER_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
 const IMAGE_INDEX: &str = "application/vnd.oci.image.index.v1+json";
@@ -159,13 +148,21 @@ pub(super) struct ResolvedManifest {
     pub(super) size: usize,
 }
 
-fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> {
+pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> {
     let document: Value = serde_json::from_slice(body)?;
     ensure!(
         document["schemaVersion"] == 2,
         "unsupported registry schema version"
     );
-    match document["mediaType"].as_str() {
+    // Some v2 manifests omit the redundant media type, but still carry
+    // the config and layer descriptors of a single image.
+    let media_type = document["mediaType"].as_str().or_else(|| {
+        (document["mediaType"].is_null()
+            && document["config"].is_object()
+            && document["layers"].is_array())
+        .then_some(DOCKER_MANIFEST)
+    });
+    match media_type {
         Some(IMAGE_MANIFEST | DOCKER_MANIFEST) => Ok(ResolvedManifest {
             digest: format!("sha256:{:x}", Sha256::digest(body)),
             size: body.len(),
@@ -410,30 +407,30 @@ mod tests {
     }
 
     #[test]
-    fn docker_hub_tag_forms_and_unsafe_components() {
-        for name in [
-            "alpine:3.21",
-            "library/alpine:3.21",
-            "docker.io/alpine:3.21",
-            "index.docker.io/library/alpine:3.21",
+    fn docker_hub_repository_names_validate_before_transport() {
+        for (name, repository) in [
+            ("alpine", "library/alpine"),
+            ("library/alpine", "library/alpine"),
+            ("docker.io/alpine", "library/alpine"),
+            ("index.docker.io/library/alpine", "library/alpine"),
+            ("docker.io/library/busybox", "library/busybox"),
+            ("docker.io/library/golang", "library/golang"),
         ] {
-            let (repository, tag) = tagged(name).unwrap();
-            assert_eq!((repository.as_ref(), tag), ("library/alpine", "3.21"));
+            assert_eq!(named(name).unwrap(), repository);
         }
-        assert_eq!(tagged("alpine").unwrap().1, "latest");
-        for rejected in [
+        for name in [
             "alpine:",
             "alpine:.tag",
             "alpine:tag?x",
             "alpine:tag/path",
             "alpine@sha256:dead",
-            "http://docker.io/alpine:3.21",
-            "localhost/alpine:3.21",
-            "example.com/moby/buildkit:latest",
-            "docker.io/library//alpine:3.21",
-            "docker.io/library/golang:latest",
+            "http://docker.io/alpine",
+            "localhost/alpine",
+            "example.com/moby/buildkit",
+            "docker.io/library//alpine",
+            "docker.io/library/alpine?tag",
         ] {
-            assert!(tagged(rejected).is_err(), "{rejected}");
+            assert!(named(name).is_err(), "{name}");
         }
     }
 

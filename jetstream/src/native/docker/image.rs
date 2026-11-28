@@ -73,20 +73,26 @@ impl Tags {
     ) -> Result<(), Rejected> {
         let tag = if tag.is_empty() { "latest" } else { tag };
         let repository = Self::familiar(repository);
-        let valid_repository = !repository.is_empty()
+        let repository_path = match repository.split_once('/') {
+            Some((authority, path))
+                if authority
+                    .parse::<std::net::SocketAddr>()
+                    .is_ok_and(|address| address.ip().is_loopback() && address.port() > 0) =>
+            {
+                path
+            }
+            _ => repository,
+        };
+        let valid_repository = !repository_path.is_empty()
             && repository.len() <= 200
             && repository != "sha256"
-            && repository.split('/').all(|part| {
+            && repository_path.split('/').all(|part| {
                 part.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
                     && part.bytes().all(|b| {
                         b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
                     })
             });
-        let valid_tag = tag.len() <= 128
-            && tag.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            && tag
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
+        let valid_tag = super::public_registry::valid_tag(tag);
         if !valid_repository || !valid_tag {
             return Err(Rejected::bad("invalid local Docker image tag"));
         }
@@ -183,6 +189,28 @@ mod tests {
         std::fs::remove_file(root.join("tags.json")).unwrap();
         std::os::unix::fs::symlink("missing", root.join("tags.json")).unwrap();
         assert!(Tags::load(&root).is_err());
+    }
+
+    #[test]
+    fn loopback_registry_tags_keep_the_authority_and_retarget_atomically() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let repo = "127.0.0.1:41045/fixture/canary";
+        let tagged = format!("{repo}:mutable");
+        let first = format!("{repo}@sha256:{}", "a".repeat(64));
+        let second = format!("{repo}@sha256:{}", "b".repeat(64));
+        let mut tags = Tags::default();
+        tags.insert(repo, "mutable", first.clone()).unwrap();
+        tags.save(&root).unwrap();
+        assert_eq!(Tags::load(&root).unwrap().resolve(&tagged), first);
+        tags.insert(repo, "mutable", second.clone()).unwrap();
+        tags.save(&root).unwrap();
+        let saved = Tags::load(&root).unwrap();
+        assert_eq!(saved.resolve(&tagged), second);
+        assert_eq!(saved.resolve(&first), first);
+        assert!(tags
+            .insert("127.0.0.1:0/fixture/canary", "mutable", second)
+            .is_err());
     }
 
     #[test]

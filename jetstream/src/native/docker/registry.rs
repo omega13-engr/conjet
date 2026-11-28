@@ -13,6 +13,7 @@ use anyhow::{ensure, Context};
 use conjet_launch_service::handshake::unhex;
 use conjet_launch_service::oci::PackageEncoding;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{archive, client, image, private_directory, public_registry, request, STOP};
 use crate::native::oci_stage;
@@ -45,9 +46,26 @@ struct Reference<'a> {
     origin: Origin,
 }
 
+#[derive(Clone, Copy)]
 enum Origin {
     Loopback(SocketAddr),
     Public,
+}
+
+pub(super) struct Tagged<'a> {
+    pub(super) name: Cow<'a, str>,
+    pub(super) tag: &'a str,
+    repository: Cow<'a, str>,
+    origin: Origin,
+}
+
+impl Reference<'_> {
+    fn canonical(&self, manifest: &str) -> String {
+        match self.origin {
+            Origin::Public => format!("docker.io/{}@{manifest}", self.repository),
+            Origin::Loopback(address) => format!("{address}/{}@{manifest}", self.repository),
+        }
+    }
 }
 
 struct Download {
@@ -213,6 +231,15 @@ impl Store {
                 });
             }
         }
+        let (registry, repository) = self.loopback(name)?;
+        Ok(Reference {
+            repository: repository.into(),
+            manifest,
+            origin: Origin::Loopback(registry),
+        })
+    }
+
+    fn loopback<'a>(&self, name: &'a str) -> anyhow::Result<(SocketAddr, &'a str)> {
         let (authority, repository) = name
             .split_once('/')
             .context("native pull requires the allowlisted registry")?;
@@ -234,10 +261,35 @@ impl Store {
                 }),
             "native pull requires a valid repository at the allowlisted registry"
         );
-        Ok(Reference {
-            repository: repository.into(),
-            manifest,
-            origin: Origin::Loopback(registry),
+        Ok((registry, repository))
+    }
+
+    pub(super) fn tagged<'a>(&self, reference: &'a str) -> anyhow::Result<Tagged<'a>> {
+        let component = reference.rsplit('/').next().context("missing repository")?;
+        let (name, tag) = if component.contains(':') {
+            reference.rsplit_once(':').expect("tag in final component")
+        } else {
+            (reference, "latest")
+        };
+        ensure!(public_registry::valid_tag(tag), "invalid registry tag");
+        if let Ok((address, repository)) = self.loopback(name) {
+            return Ok(Tagged {
+                name: name.into(),
+                tag,
+                repository: repository.into(),
+                origin: Origin::Loopback(address),
+            });
+        }
+        ensure!(
+            self.public.enabled(),
+            "public registry tag pulls are disabled"
+        );
+        let repository = public_registry::named(name)?;
+        Ok(Tagged {
+            name: format!("docker.io/{repository}").into(),
+            tag,
+            repository,
+            origin: Origin::Public,
         })
     }
 
@@ -381,29 +433,25 @@ impl Store {
     }
 
     pub(super) fn get(&self, reference: &str) -> anyhow::Result<Option<Image>> {
-        if self.public.enabled() {
-            if let Ok((repository, pinned)) = public_registry::pinned(reference) {
-                let proof = self.root.join("indexes").join(suffix(pinned)?);
-                if proof.try_exists()? {
-                    let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
-                    let resolved = public_registry::verified_manifest(&bytes, pinned)?;
-                    let child = format!("docker.io/{repository}@{}", resolved.digest);
-                    let mut image = self.get_manifest(&child, &resolved.digest)?;
-                    if let Some(image) = &mut image {
-                        image.metadata.reference = format!("docker.io/{repository}@{pinned}");
-                    }
-                    return Ok(image);
-                }
-            }
-        }
-        let manifest = match reference
+        if let Some(manifest) = reference
             .strip_prefix(archive::LOCAL)
-            .and_then(|r| r.strip_prefix('@'))
+            .and_then(|reference| reference.strip_prefix('@'))
         {
-            Some(manifest) => manifest,
-            None => self.reference(reference)?.manifest,
-        };
-        self.get_manifest(reference, manifest)
+            return self.get_manifest(reference, manifest);
+        }
+        let name = self.reference(reference)?;
+        let proof = self.root.join("indexes").join(suffix(name.manifest)?);
+        if proof.try_exists()? {
+            let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
+            let resolved = public_registry::verified_manifest(&bytes, name.manifest)?;
+            let mut image =
+                self.get_manifest(&name.canonical(&resolved.digest), &resolved.digest)?;
+            if let Some(image) = &mut image {
+                image.metadata.reference = name.canonical(name.manifest);
+            }
+            return Ok(image);
+        }
+        self.get_manifest(reference, name.manifest)
     }
 
     fn get_manifest(&self, reference: &str, manifest: &str) -> anyhow::Result<Option<Image>> {
@@ -667,60 +715,81 @@ impl Store {
         }
         let name = self.reference(reference)?;
         let mut download = self.download()?;
-        if matches!(name.origin, Origin::Public) {
-            self.receive(&name, "manifests", name.manifest, METADATA, &mut download)?;
+        self.receive(&name, "manifests", name.manifest, METADATA, &mut download)?;
+        let resolved = (|| {
             let bytes = oci_stage::read_bounded(
                 &self.root,
                 &self.root.join("blobs/sha256").join(suffix(name.manifest)?),
                 METADATA,
             )?;
             let resolved = public_registry::verified_manifest(&bytes, name.manifest)?;
+            let proof = self.root.join("indexes").join(suffix(name.manifest)?);
             if resolved.digest != name.manifest {
-                let index_path = self.root.join("indexes").join(suffix(name.manifest)?);
                 ensure!(
-                    index_path.try_exists()? || self.root.join("indexes").read_dir()?.count() < 64,
-                    "native public index cache capacity exceeded"
+                    proof.try_exists()? || self.root.join("indexes").read_dir()?.count() < 64,
+                    "native registry index cache capacity exceeded"
                 );
-                let child_ref = format!("docker.io/{}@{}", name.repository, resolved.digest);
-                let child = Reference {
-                    repository: name.repository.clone(),
-                    manifest: &resolved.digest,
-                    origin: Origin::Public,
-                };
-                let mut image =
-                    self.prepare_reference(&child_ref, &child, Some(resolved.size), download)?;
-                if !index_path.try_exists()? {
-                    let mut proof = tempfile::NamedTempFile::new_in(self.root.join("indexes"))?;
-                    proof.write_all(&bytes)?;
-                    proof.as_file().sync_all()?;
-                    proof.persist_noclobber(&index_path)?;
-                    File::open(self.root.join("indexes"))?.sync_all()?;
-                }
-                image.metadata.reference =
-                    format!("docker.io/{}@{}", name.repository, name.manifest);
-                let repository = name.repository.into_owned();
-                self.resolved_public.insert(resolved.digest, repository);
-                return Ok(image);
             }
+            Ok::<_, anyhow::Error>((bytes, resolved, proof))
+        })();
+        let (bytes, resolved, proof) = match resolved {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                for path in download.created {
+                    fs::remove_file(path).context("cannot roll back registry manifest")?;
+                }
+                return Err(error);
+            }
+        };
+        if resolved.digest == name.manifest {
+            return self.prepare_reference(reference, &name, Some(resolved.size), download);
         }
-        self.prepare_reference(reference, &name, None, download)
+        let child = Reference {
+            repository: name.repository.clone(),
+            manifest: &resolved.digest,
+            origin: name.origin,
+        };
+        let mut image = self.prepare_reference(
+            &name.canonical(&resolved.digest),
+            &child,
+            Some(resolved.size),
+            download,
+        )?;
+        if !proof.try_exists()? {
+            let mut pending = tempfile::NamedTempFile::new_in(self.root.join("indexes"))?;
+            pending.write_all(&bytes)?;
+            pending.as_file().sync_all()?;
+            pending.persist_noclobber(&proof)?;
+            File::open(self.root.join("indexes"))?.sync_all()?;
+        }
+        image.metadata.reference = name.canonical(name.manifest);
+        if matches!(name.origin, Origin::Public) {
+            let repository = name.repository.into_owned();
+            self.resolved_public.insert(resolved.digest, repository);
+        }
+        Ok(image)
     }
 
-    pub(super) fn prepare_tagged(
-        &mut self,
-        repository: &str,
-        tag: &str,
-    ) -> anyhow::Result<(Image, bool)> {
-        ensure!(
-            self.public.manifest_for(repository).is_some()
-                && matches!(repository, "library/alpine" | "moby/buildkit")
-                && public_registry::valid_tag(tag),
-            "tagged pulls are disabled for this repository"
-        );
+    pub(super) fn prepare_tagged(&mut self, tagged: &Tagged<'_>) -> anyhow::Result<Image> {
+        if let Origin::Loopback(address) = tagged.origin {
+            let mut raw = Vec::new();
+            let deadline = self.download()?.deadline;
+            receive(
+                address,
+                &format!("/v2/{}/manifests/{}", tagged.repository, tagged.tag),
+                METADATA,
+                deadline,
+                &mut raw,
+            )?;
+            public_registry::resolve_manifest(&raw)?;
+            let digest = format!("sha256:{:x}", Sha256::digest(&raw));
+            return self.prepare(&format!("{}@{digest}", tagged.name));
+        }
+        let repository = &tagged.repository;
         let mut download = self.download()?;
         let token = public_registry::Token::acquire(repository, download.deadline)?;
-        let resolved = token.resolve(repository, tag, download.deadline)?;
-        if repository == "moby/buildkit" && tag == "buildx-stable-1" {
+        let resolved = token.resolve(repository, tagged.tag, download.deadline)?;
+        if repository.as_ref() == "moby/buildkit" && tagged.tag == "buildx-stable-1" {
             ensure!(
                 super::buildkit::approved_manifest(&resolved.digest),
                 "Docker Hub's default BuildKit worker has an unqualified manifest {}",
@@ -728,17 +797,16 @@ impl Store {
             );
         }
         download.token = Some(token);
-        let reference = format!("docker.io/{repository}@{}", resolved.digest);
+        let reference = format!("{}@{}", tagged.name, resolved.digest);
         let name = Reference {
-            repository: repository.into(),
+            repository: repository.clone(),
             manifest: &resolved.digest,
             origin: Origin::Public,
         };
-        let cached = self.path(name.manifest)?.try_exists()?;
         let image = self.prepare_reference(&reference, &name, Some(resolved.size), download)?;
         self.resolved_public
-            .insert(resolved.digest, repository.to_owned());
-        Ok((image, cached))
+            .insert(resolved.digest, repository.to_string());
+        Ok(image)
     }
 
     fn download(&self) -> anyhow::Result<Download> {
@@ -1030,7 +1098,7 @@ fn receive(
 ) -> anyhow::Result<u64> {
     let mut socket = TcpStream::connect_timeout(&address, remaining(deadline)?)?;
     socket.set_write_timeout(Some(remaining(deadline)?))?;
-    write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/octet-stream\r\n\r\n")?;
+    write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/octet-stream\r\n\r\n")?;
     let mut reader = BufReader::new(socket);
     let mut headers = 0usize;
     let mut length = None;
@@ -1089,6 +1157,38 @@ fn receive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tagged_pulls_distinguish_trusted_hub_and_allowlisted_loopback() {
+        use std::os::unix::fs::PermissionsExt;
+        let temporary = tempfile::tempdir().unwrap();
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let address: SocketAddr = "127.0.0.1:41045".parse().unwrap();
+        let mut store = Store::open(
+            root.clone(),
+            root.parent().unwrap(),
+            None,
+            true,
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        let tagged = store
+            .tagged("docker.io/library/busybox:1.36.1-musl")
+            .unwrap();
+        assert_eq!(tagged.name, "docker.io/library/busybox");
+        assert_eq!(tagged.tag, "1.36.1-musl");
+        assert!(matches!(tagged.origin, Origin::Public));
+        assert!(store.tagged("127.0.0.1:41045/fixture/app").is_err());
+        assert!(store.tagged("example.test/fixture/app:latest").is_err());
+        store.use_owned_registry(Some(address));
+        let tagged = store.tagged("127.0.0.1:41045/fixture/app").unwrap();
+        assert_eq!(tagged.name, "127.0.0.1:41045/fixture/app");
+        assert_eq!(tagged.tag, "latest");
+        assert!(matches!(tagged.origin, Origin::Loopback(candidate) if candidate == address));
+        assert!(store.tagged("127.0.0.1:41046/fixture/app:test").is_err());
+        assert!(store.tagged("127.0.0.1:41045/fixture/../app").is_err());
+    }
 
     #[test]
     fn index_identity_survives_reopen_and_rejects_changed_proof() {
@@ -1202,7 +1302,7 @@ mod tests {
                     .unwrap();
                 }
             });
-            let store = Store::open(
+            let mut store = Store::open(
                 root_path.clone(),
                 root_path.parent().unwrap(),
                 Some(address),
@@ -1211,9 +1311,7 @@ mod tests {
             )
             .unwrap();
             let reference = format!("{address}/fixture@{digest}");
-            let parsed = store.reference(&reference).unwrap();
-            let result =
-                store.prepare_reference(&reference, &parsed, None, store.download().unwrap());
+            let result = store.prepare(&reference);
             serve.join().unwrap();
             assert_eq!(result.err().unwrap().to_string(), expected);
             untouched(root.path());

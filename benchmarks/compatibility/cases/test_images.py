@@ -16,13 +16,129 @@ from urllib.parse import quote, urlencode
 import uuid
 
 import image_archives
-from support import API, alpine, container, demultiplex
+from registry_fixture import seed_owned_registry
+from support import API, alpine, container, demultiplex, pinned_image
 
 
 class CompatibilityTests(unittest.TestCase):
     def test_general_references(self):
-        'DC-035: Pull mutable tags and digests from public and private registries; resolve correct platform and immutable identity.'
-        self.fail('UNIMPLEMENTED DC-035; no runtime compatibility evidence')
+        'DC-035: Pull real Docker Hub and private registry tags and immutable arm64 manifests.'
+        session = self.compatibility
+        prefix = 'conjet-registry-tags-' + uuid.uuid4().hex[:12]
+        public = 'docker.io/library/busybox'
+        public_tag = '1.36.1-musl'
+        pinned = 'sha256:2f00809d318560dc1f14d7c10fffd18bfd4dd133b56b04f60fda7f45719b3950'
+        registry_pin = 'sha256:fa647fc1e5d5df7d8d923fb6332aab8e78783f8fca1a1394efb4011f68f5a793'
+        measurements = {}
+
+        def pull(repository, selector):
+            peer = type(session)(session.connection.peer(timeout=80))
+            query = urlencode({'fromImage': repository, 'tag': selector, 'platform': 'linux/arm64'})
+            status, result = peer.request('POST', API + '/images/create?' + query)
+            self.assertEqual(status, 200, result)
+            messages = [json.loads(entry) for entry in result.splitlines()]
+            self.assertTrue(messages)
+            self.assertFalse(any(message.get('error') or message.get('errorDetail')
+                                 for message in messages), messages)
+
+        def inspect(reference):
+            image = image_archives.inspect(self, session, reference)
+            self.assertEqual((image['Os'], image['Architecture']), ('linux', 'arm64'))
+            self.assertRegex(image['Id'], r'^sha256:[0-9a-f]{64}$')
+            return image
+
+        def request(method, path, status, body=None):
+            code, result = session.request(method, path, body)
+            self.assertEqual(code, status, result)
+            return result
+
+        def clean(reference):
+            code, raw = session.request('DELETE', image_archives.image_path(reference))
+            self.assertIn(code, (200, 404), raw)
+
+        with self.subTest(registry='Docker Hub'):
+            mutable, immutable = f'{public}:{public_tag}', f'{public}@{pinned}'
+            self.assertEqual(session.request('GET', image_archives.image_path(mutable) + '/json')[0], 404)
+            try:
+                pull(public, public_tag)
+                tagged = inspect(mutable)
+                pull(public, pinned)
+                exact = inspect(immutable)
+                self.assertEqual(tagged['RootFS'], exact['RootFS'])
+                self.assertTrue(any(ref.endswith('@' + pinned) for ref in exact['RepoDigests']))
+                for label, reference in (('tag', mutable), ('pin', immutable)):
+                    with container(self, session, prefix + '-public-' + label, {
+                            'Image': reference, 'Cmd': ['/bin/busybox', 'echo', 'owned-public'],
+                            'HostConfig': {'NetworkMode': 'none'},
+                    }) as (path, _):
+                        request('POST', path + '/start', 204)
+                        self.assertEqual(json.loads(request('POST', path + '/wait', 200))['StatusCode'], 0)
+                        self.assertEqual(demultiplex(self, request('GET', path + '/logs?stdout=true&stderr=true', 200)),
+                                         (b'owned-public\n', b''))
+                measurements['public_manifest'] = pinned
+            finally:
+                clean(mutable)
+                clean(immutable)
+
+        with self.subTest(registry='owned distribution'):
+            # The seeded images share verified Alpine layers but have distinct
+            # process configurations. Each is a real pull from the owned service.
+            with (alpine(self, session) as base,
+                  pinned_image(self, session, 'registry', registry_pin) as registry):
+                (_, config, layers), = image_archives.records(
+                    self, image_archives.saved(self, session, base))
+                compressed = [blob if blob.startswith(b'\x1f\x8b') else gzip.compress(blob, mtime=0)
+                              for blob in layers]
+                volume = prefix + '-store'
+                request('POST', API + '/volumes/create', 201, {'Name': volume})
+                try:
+                    with container(self, session, prefix, {
+                            'Image': registry, 'ExposedPorts': {'5000/tcp': {}},
+                            'HostConfig': {'NetworkMode': 'bridge',
+                                'Mounts': [{'Type': 'volume', 'Source': volume, 'Target': '/var/lib/registry'}],
+                                'PortBindings': {'5000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': ''}]}},
+                    }) as (path, _):
+                        request('POST', path + '/start', 204)
+                        settings = json.loads(request('GET', path + '/json', 200))['NetworkSettings']
+                        (binding,) = settings['Ports']['5000/tcp']
+                        self.assertEqual(binding['HostIp'], '127.0.0.1')
+                        port = int(binding['HostPort'])
+                        repo = 'conjet-private/canary'
+                        address = f'127.0.0.1:{port}/{repo}'
+                        tag = address + ':mutable'
+                        identities = []
+                        references = []
+                        try:
+                            for version in ('first-image', 'second-image'):
+                                changed = image_archives.variant(config, version)
+                                manifest = seed_owned_registry(self, session, port, repo,
+                                                               'mutable', changed, compressed)
+                                reference = f'{address}@{manifest}'
+                                references.append(reference)
+                                pull(address, 'mutable')
+                                selected = inspect(tag)
+                                self.assertIn(reference, selected['RepoDigests'])
+                                image_archives.runnable(self, session, prefix + '-' + version, tag, version)
+                                pull(address, manifest)
+                                by_digest = inspect(reference)
+                                self.assertEqual(selected['RootFS'], by_digest['RootFS'])
+                                (_, loaded, _), = image_archives.records(
+                                    self, image_archives.saved(self, session, reference))
+                                self.assertEqual(loaded, changed)
+                                identities.append(hashlib.sha256(loaded).hexdigest())
+                            self.assertNotEqual(identities[0], identities[1])
+                            self.assertNotEqual(references[0], references[1])
+                            image_archives.runnable(self, session, prefix + '-old-pin', references[0], 'first-image')
+                            measurements['private_distinct_configs'] = identities
+                        finally:
+                            clean(tag)
+                            for reference in reversed(references):
+                                clean(reference)
+                finally:
+                    code, result = session.request('DELETE', API + '/volumes/' + volume)
+                    self.assertIn(code, (204, 404), result)
+        self.assertEqual(set(measurements), {'public_manifest', 'private_distinct_configs'})
+        session.record(measurements)
 
     def test_auth_null_fields(self):
         'DC-036: SDK authentication with optional null fields works; invalid and expired tokens fail without leaking credentials.'
