@@ -95,7 +95,8 @@ def load_tests():
 
 
 class CaseSession:
-    def __init__(self, connection, restart=None, engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None):
+    def __init__(self, connection, restart=None, engine_rss=None, published_tcp=None,
+                 bind_stager=None, runtime_metrics=None, auth_registry=None):
         self.connection = connection
         self._restart = restart
         self.restarts = 0
@@ -105,6 +106,7 @@ class CaseSession:
         self._published_tcp = published_tcp
         self._bind_stager = bind_stager
         self._runtime_metrics = runtime_metrics
+        self._auth_registry = auth_registry
         self.runtime_measurements = {}
 
     def restart_engine(self):
@@ -145,6 +147,13 @@ class CaseSession:
             raise RuntimeError('launcher did not provide a verified guest loopback relay')
         with channel as stream:
             yield stream
+
+    def auth_registry_fixture(self, config, layers):
+        if self._auth_registry is None:
+            raise RuntimeError('launcher did not reserve a private registry')
+        self.connection.connect()
+        self.connection.close()
+        return self._auth_registry(config, layers)
 
     def bind_fixture_root(self):
         root = self.connection.root
@@ -264,8 +273,9 @@ def ignore_engine_bridge_recreation(inventory):
 
 
 def execute_case(test, connection, timeout, restart=None, engine_rss=None,
-                 published_tcp=None, bind_stager=None, runtime_metrics=None):
-    session = CaseSession(connection, restart, engine_rss, published_tcp, bind_stager, runtime_metrics)
+                 published_tcp=None, bind_stager=None, runtime_metrics=None, auth_registry=None):
+    session = CaseSession(connection, restart, engine_rss, published_tcp, bind_stager, runtime_metrics,
+                          auth_registry)
     row = {'passed': False, 'cleanup': False}
     started = time.monotonic()
 
@@ -337,7 +347,7 @@ def same_engine_new_peer(before, after):
 
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
-                engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None):
+                engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None, auth_registry=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
@@ -375,7 +385,7 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
         prior_restarts = len(transitions)
         row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
                            restart if restart_engine else None, engine_rss, published_tcp, bind_stager,
-                           runtime_metrics)
+                           runtime_metrics, auth_registry)
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False

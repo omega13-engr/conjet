@@ -18,6 +18,7 @@ mod network;
 mod port;
 mod public_registry;
 mod registry;
+mod registry_auth;
 mod registry_push;
 mod request;
 mod restart_policy;
@@ -1911,7 +1912,11 @@ impl Owner {
         Ok(json!({"aux":{"Tag":tag,"Digest":image.manifest,"Size":size}}))
     }
 
-    fn pull_image(&self, reference: &str) -> Result<Value, Rejected> {
+    fn pull_image(
+        &self,
+        reference: &str,
+        credentials: Option<&registry_auth::Credentials>,
+    ) -> Result<Value, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
         let owned = Self::owned_registry(&ledger).is_some_and(|address| {
             reference
@@ -1924,7 +1929,13 @@ impl Owner {
                 "native guest must be idle to pull an image".into(),
             ));
         }
+        let credentials = credentials.filter(|value| !value.is_anonymous());
         if self.boot_reference(reference) {
+            if credentials.is_some() {
+                return Err(Rejected::bad(
+                    "registry credentials require an allowlisted local origin",
+                ));
+            }
             return Ok(json!({"status":"Image is already staged","id":reference}));
         }
         let mut store = self.image_store(&ledger)?;
@@ -1945,10 +1956,19 @@ impl Owner {
             tags.insert(&reference.name, reference.tag, String::new())?;
         }
         let image = match &tagged {
-            Some(reference) => store.prepare_tagged(reference),
-            None => store.prepare(reference),
+            Some(reference) => store.prepare_tagged(reference, credentials),
+            None => store.prepare(reference, credentials),
         }
-        .map_err(|error| Rejected::internal(format!("{error:#}")))?;
+        .map_err(|error| {
+            if error
+                .downcast_ref::<registry_auth::Unauthorized>()
+                .is_some()
+            {
+                Rejected(401, "registry authentication failed".into())
+            } else {
+                Rejected::internal(format!("{error:#}"))
+            }
+        })?;
         if owned {
             // Keep the verified host image addressable if guest
             // installation fails and the caller needs to remove it.

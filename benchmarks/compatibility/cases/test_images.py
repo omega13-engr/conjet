@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import time
@@ -143,8 +144,99 @@ class CompatibilityTests(unittest.TestCase):
         session.record(measurements)
 
     def test_auth_null_fields(self):
-        'DC-036: SDK authentication with optional null fields works; invalid and expired tokens fail without leaking credentials.'
-        self.fail('UNIMPLEMENTED DC-036; no runtime compatibility evidence')
+        'DC-036: Exercise a real SDK pull with null optionals, invalid credentials and an expired bearer token.'
+        session = self.compatibility
+        connection = session.connection
+        repository = 'fixture/token'
+        label = 'conjet-registry-auth-' + uuid.uuid4().hex[:12]
+        marker = 'owned-authenticated-registry-image'
+
+        base_pin = 'sha256:2f00809d318560dc1f14d7c10fffd18bfd4dd133b56b04f60fda7f45719b3950'
+        with (pinned_image(self, session, 'busybox', base_pin) as base,
+              TemporaryDirectory(dir=connection.root) as sdk_home):
+            (_, source_config, layers), = image_archives.records(
+                self, image_archives.saved(self, session, base))
+            image = json.loads(image_archives.variant(source_config, marker))
+            image['config']['Cmd'] = ['/bin/busybox', 'echo', marker]
+            image_config = json.dumps(image, sort_keys=True, separators=(',', ':')).encode()
+            compressed = [layer if layer.startswith(b'\x1f\x8b') else gzip.compress(layer, mtime=0)
+                          for layer in layers]
+            with session.auth_registry_fixture(image_config, compressed) as fixture:
+                address = fixture.authority + '/' + repository
+                tagged = address + ':local'
+                image = image_archives.image_path(tagged)
+                script = Path(__file__).with_name('registry_auth_sdk.py')
+                endpoint = str(connection.endpoint)
+                policy = ('(version 1) (allow default) (deny network-outbound) '
+                          '(allow network-outbound (remote unix-socket (path-literal '
+                          + json.dumps(endpoint) + ')))')
+                malformed = 'invalid-' + uuid.uuid4().hex
+                forbidden = [*fixture.forbidden, malformed]
+
+                def pull(password):
+                    auth = {'username': fixture.username, 'password': password, 'serveraddress': None,
+                            'email': None, 'identitytoken': None, 'registrytoken': None}
+                    connection.connect()
+                    connection.close()
+                    command = subprocess.run(
+                        ['/usr/bin/sandbox-exec', '-p', policy, sys.executable, '-B', script,
+                         'unix://' + endpoint, address, 'local'],
+                        input=json.dumps({'auth': auth, 'forbidden': forbidden}).encode(),
+                        capture_output=True, timeout=60, cwd=sdk_home,
+                        env={'HOME': sdk_home, 'TMPDIR': sdk_home, 'DOCKER_CONFIG': sdk_home,
+                             'PATH': '/usr/bin:/bin'},
+                    )
+                    connection.connect()
+                    connection.close()
+                    for value in forbidden:
+                        self.assertTrue(value.encode() not in command.stdout + command.stderr,
+                                         'SDK process echoed a synthetic credential')
+                    self.assertEqual(command.returncode, 0, 'pinned Docker SDK pull process failed')
+                    result = json.loads(command.stdout)
+                    self.assertIs(result['credential_echoed'], False)
+                    return result
+
+                def absent():
+                    status, body = session.request('GET', image + '/json')
+                    self.assertEqual(status, 404, 'failed authenticated pull published an image')
+                    for value in forbidden:
+                        self.assertTrue(value.encode() not in body, 'engine echoed a synthetic credential')
+
+                try:
+                    absent()
+                    for password, witness in ((malformed, 'denied_basic'),
+                                              (fixture.expired_password, 'denied_expired')):
+                        first = len(fixture.measurements)
+                        failure = pull(password)
+                        self.assertIn(failure['status'], ('error', 401, 403, 500))
+                        self.assertIs(failure['authentication_failure'], True, fixture.measurements[first:])
+                        self.assertIn(witness, fixture.measurements[first:])
+                        absent()
+
+                    first = len(fixture.measurements)
+                    valid = pull(fixture.valid_password)
+                    self.assertEqual(valid, {'status': None, 'credential_echoed': False,
+                                             'authentication_failure': False})
+                    measurements = fixture.measurements[first:]
+                    self.assertIn('issued_live', measurements)
+                    self.assertIn('accepted_live', measurements)
+                    details = image_archives.inspect(self, session, tagged)
+                    self.assertIn(address + '@' + fixture.manifest_digest, details['RepoDigests'])
+                    (_, saved_config, _), = image_archives.records(
+                        self, image_archives.saved(self, session, tagged))
+                    expected_config = hashlib.sha256(image_config).hexdigest()
+                    self.assertEqual(hashlib.sha256(saved_config).hexdigest(), expected_config)
+                    self.assertIn(details['Id'], ('sha256:' + expected_config, fixture.manifest_digest))
+                    image_archives.runnable(self, session, label, tagged, marker)
+                finally:
+                    image_archives.clean(self, session, tagged)
+                    immutable = image_archives.image_path(address + '@' + fixture.manifest_digest)
+                    status, raw = session.request('DELETE', immutable)
+                    self.assertIn(status, (200, 404), raw)
+                    self.assertEqual(session.request('GET', immutable + '/json')[0], 404)
+        session.record({'sdk': 'docker-py/7.1.0', 'null_fields_pull_ran_image': True,
+                        'invalid_basic_denied': True, 'expired_bearer_denied': True,
+                        'synthetic_credentials_echoed': False})
 
     def test_registry_tls(self):
         'DC-037: Custom CA and proxy paths work; untrusted certificates and cross-origin credential forwarding are rejected.'

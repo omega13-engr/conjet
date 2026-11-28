@@ -91,22 +91,31 @@ fn mount_entry<'a>(
     id: &str,
 ) -> Option<SnapshotMount<'a>> {
     let mountpoint = format!("{}/{id}/rootfs", snapshotter.executor());
+    identified_mount(mountinfo, mount_id)
+        .and_then(|(point, entry)| (point == mountpoint).then_some(entry))
+}
+
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+fn identified_mount(mountinfo: &str, mount_id: u64) -> Option<(&str, SnapshotMount<'_>)> {
     mountinfo.lines().find_map(|line| {
         let (location, filesystem) = line.split_once(" - ")?;
         let mut fields = location.split_ascii_whitespace();
         (fields.next()?.parse::<u64>().ok()? == mount_id).then_some(())?;
         let parent = fields.next()?.parse().ok()?;
         let root = fields.nth(1)?;
-        (fields.next()? == mountpoint).then_some(())?;
+        let mountpoint = fields.next()?;
         let mut fields = filesystem.split_ascii_whitespace();
         let kind = fields.next()?;
         fields.next()?;
-        Some(SnapshotMount {
-            parent,
-            root,
-            filesystem: kind,
-            options: fields.next()?,
-        })
+        Some((
+            mountpoint,
+            SnapshotMount {
+                parent,
+                root,
+                filesystem: kind,
+                options: fields.next()?,
+            },
+        ))
     })
 }
 
@@ -192,7 +201,8 @@ pub(crate) mod guest {
     use std::path::Path;
 
     use super::{
-        MARKER, Snapshot, Snapshotter, mount_entry, overlay_layers, snapshot_leaf, valid_id,
+        MARKER, Snapshot, Snapshotter, identified_mount, mount_entry, numeric_leaf, overlay_layers,
+        snapshot_leaf, valid_id,
     };
     use crate::spec::{GID_BASE, UID_BASE, VolumeMount};
 
@@ -283,6 +293,52 @@ pub(crate) mod guest {
         _layer_descriptors: Vec<File>,
     }
 
+    pub(crate) struct WorkerMountScope<'a> {
+        pub(crate) root: &'a File,
+        pub(crate) pidfd: &'a OwnedFd,
+        pub(crate) mountinfo: &'a str,
+        pub(crate) volume_name: &'a str,
+        pub(crate) snapshotter: Snapshotter,
+    }
+
+    fn open_mounted_path(root: &File, relative: &str) -> io::Result<File> {
+        let mut parts = relative.split('/').peekable();
+        let mut current = root.try_clone()?;
+        while let Some(component) = parts.next() {
+            if matches!(component, "" | "." | "..")
+                || component.bytes().any(|byte| byte.is_ascii_control())
+            {
+                return Err(io::Error::other("invalid owned BuildKit mount component"));
+            }
+            let component = CString::new(component)?;
+            let fd = unsafe {
+                libc::openat(
+                    current.as_raw_fd(),
+                    component.as_ptr(),
+                    libc::O_PATH
+                        | libc::O_CLOEXEC
+                        | libc::O_NOFOLLOW
+                        | (if parts.peek().is_some() {
+                            libc::O_DIRECTORY
+                        } else {
+                            0
+                        }),
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            current = unsafe { File::from_raw_fd(fd) };
+        }
+        let info = current.metadata()?;
+        if !info.is_file() && !info.is_dir() {
+            return Err(io::Error::other(
+                "BuildKit mount source is not a regular file or directory",
+            ));
+        }
+        Ok(current)
+    }
+
     impl LiveBundle {
         pub(crate) fn default_home(&self, uid: u32) -> io::Result<String> {
             crate::image_account::home(&self.root, uid)
@@ -298,6 +354,101 @@ pub(crate) mod guest {
                 live_worker: true,
                 supplementary_groups: None,
             })
+        }
+
+        pub(super) fn pin_data_source(
+            &self,
+            source: &super::bundle::DataSource,
+            scope: &WorkerMountScope<'_>,
+        ) -> io::Result<(OwnedFd, bool)> {
+            use super::bundle::DataSource;
+
+            let snapshots_prefix = format!(
+                "{}/snapshots/snapshots/",
+                scope.snapshotter.worker_directory(),
+            );
+            let from_cache = |relative: &str| -> io::Result<File> {
+                let snapshot = relative
+                    .strip_prefix(&snapshots_prefix)
+                    .and_then(|path| path.split('/').next())
+                    .and_then(numeric_leaf);
+                if snapshot.is_none() {
+                    return Err(io::Error::other(
+                        "BuildKit mount is outside the owned snapshot tree",
+                    ));
+                }
+                let source = open_mounted_path(&self.cache, relative)?;
+                if source.metadata()?.dev() != self.cache.metadata()?.dev()
+                    || mount_id(&source)? != mount_id(&self.cache)?
+                {
+                    return Err(io::Error::other("BuildKit mount crosses the cache lease"));
+                }
+                Ok(source)
+            };
+
+            let source = match source {
+                DataSource::Snapshot(relative) => from_cache(relative)?,
+                DataSource::Temporary(relative) => {
+                    let path = format!("tmp/{relative}");
+                    let source = open_mounted_path(scope.root, &path)?;
+                    let point = format!("/{path}");
+                    let (mountpoint, entry) = identified_mount(scope.mountinfo, mount_id(&source)?)
+                        .ok_or_else(|| {
+                            io::Error::other("BuildKit temporary mount has no kernel identity")
+                        })?;
+                    let suffix = point
+                        .strip_prefix(mountpoint)
+                        .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+                        .ok_or_else(|| {
+                            io::Error::other("BuildKit temporary mount location changed")
+                        })?;
+                    if !mountpoint.starts_with("/tmp/buildkit-mount") {
+                        return Err(io::Error::other(
+                            "BuildKit temporary path is not a staged snapshot",
+                        ));
+                    }
+                    if entry.filesystem == "overlay" && scope.snapshotter == Snapshotter::Overlay {
+                        let layers = overlay_layers(entry.options).ok_or_else(|| {
+                            io::Error::other("invalid staged BuildKit overlay layers")
+                        })?;
+                        if entry.root != "/" || !is_overlay(&source)? {
+                            return Err(io::Error::other(
+                                "invalid staged BuildKit overlay identity",
+                            ));
+                        }
+                        let snapshots =
+                            open_mounted_path(&self.cache, snapshots_prefix.trim_end_matches('/'))?;
+                        let _layers = overlay_descriptors(&self.cache, &snapshots, layers)?;
+                        let namespace = crate::exec_fixture::target_mount_namespace(scope.pidfd)?;
+                        let tree = clone_worker_overlay(&namespace, &source)?;
+                        return Ok((tree, source.metadata()?.is_dir()));
+                    }
+                    if entry.filesystem != "ext4" {
+                        return Err(io::Error::other(
+                            "unsupported staged BuildKit snapshot filesystem",
+                        ));
+                    }
+                    let volume = format!("/volumes/{}/", scope.volume_name);
+                    let owned = entry.root.strip_prefix(&volume).ok_or_else(|| {
+                        io::Error::other("BuildKit temporary mount is outside the owned volume")
+                    })?;
+                    let lease = from_cache(&format!("{owned}{suffix}"))?;
+                    let live = source.metadata()?;
+                    let pinned = lease.metadata()?;
+                    if (live.dev(), live.ino()) != (pinned.dev(), pinned.ino()) {
+                        return Err(io::Error::other(
+                            "BuildKit temporary snapshot inode changed",
+                        ));
+                    }
+                    lease
+                }
+                DataSource::Tmpfs(_) => {
+                    return Err(io::Error::other(
+                        "tmpfs does not have a BuildKit source lease",
+                    ));
+                }
+            };
+            Ok((clone_tree(&source)?, source.metadata()?.is_dir()))
         }
 
         pub(crate) fn clone_root(&self, pidfd: &OwnedFd) -> io::Result<OwnedFd> {

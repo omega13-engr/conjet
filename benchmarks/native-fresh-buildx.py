@@ -2,6 +2,8 @@
 """Qualify stock Buildx and Compose against a fresh package on macOS."""
 
 import argparse
+from contextlib import nullcontext
+from functools import partial
 import hashlib
 import http.client
 import json
@@ -17,9 +19,10 @@ import time
 import urllib.request
 from pathlib import Path
 
+from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, production_sockets
-from compatibility.run import record_lane
+from compatibility.run import record_lane, selection
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / 'fixtures/fresh-buildx'
@@ -77,7 +80,7 @@ def pull_boundary(path):
         return {'status': reply.status, 'body': reply.read(65536).decode()}
 
 
-def qualify(args, root, report):
+def qualify(args, root, report, token_server=None):
     app = root / 'Conjet.app'
     shutil.copytree(args.app, app, symlinks=True)
     tools = app / 'Contents/Resources/ConjetTools'
@@ -97,6 +100,8 @@ def qualify(args, root, report):
     env = {'HOME': str(home), 'CONJET_HOME': str(home), 'DOCKER_CONFIG': str(config),
            'DOCKER_HOST': host, 'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
            'CONJET_DISABLE_MENU_BAR_APP': '1', 'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
+    if token_server is not None:
+        env['CONJET_NATIVE_QUALIFICATION'] = f'compatibility-registry:{token_server.server_port}'
     if args.memory_mib != 2048:
         (home / 'config.toml').write_text(
             f'[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\ndisk_gib = 16\ncpus = 2\nmemory_mib = {args.memory_mib}\nbackend = "hvf-experimental"\n')
@@ -227,8 +232,9 @@ def qualify(args, root, report):
                     LAUNCH['daemon_request'](control, proc.pid, 'vm-stop', timeout=30)
                     return DockerConnection(endpoint, root, client.forbidden, start())
 
+                auth_registry = partial(token_registry, token_server) if token_server else None
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
-                                   restart_engine=restart_engine)
+                                   restart_engine=restart_engine, auth_registry=auth_registry)
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))
@@ -574,8 +580,12 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        with tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root:
-            qualify(args, Path(root), report)
+        profile = args.compatibility_profile
+        with_registry = profile and any(case['id'] == 'DC-036' for case in selection(profile))
+        registry_context = reserve_registry() if with_registry else nullcontext()
+        with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
+              registry_context as token_server):
+            qualify(args, Path(root), report, token_server)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)
         report['passed'] = False

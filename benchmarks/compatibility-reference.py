@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import signal
 import stat
@@ -13,6 +14,7 @@ import subprocess
 import tempfile
 import time
 
+from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, SCRATCH, production_sockets, sha256
 from compatibility.run import record_lane
@@ -233,6 +235,37 @@ ssh:
                         'verified_files': len(created), 'guest_leaf_removed': True,
                     })
 
+            @contextmanager
+            def auth_registry(config, layers):
+                with (reserve_registry() as server,
+                      tempfile.TemporaryDirectory(dir=root, prefix='registry-') as owned):
+                    logfile = Path(owned) / 'ssh.log'
+
+                    def allocated_port():
+                        parsed = re.search(rb'Allocated port ([0-9]+) for remote forward',
+                                           logfile.read_bytes())
+                        return int(parsed[1]) if parsed else None
+
+                    with logfile.open('x') as stream:
+                        forward = subprocess.Popen([
+                            ssh, '-F', ssh_config, '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
+                            '-o', 'ExitOnForwardFailure=yes', '-N', '-R',
+                            f'127.0.0.1:0:127.0.0.1:{server.server_port}', 'lima-r',
+                        ], env=env, stdout=stream, stderr=stream)
+                        try:
+                            wait_ready(forward, allocated_port, time.monotonic() + 15,
+                                       'private registry reverse relay')
+                            port = allocated_port()
+                            if port is None or not 1024 <= port <= 65535:
+                                raise RuntimeError('reference registry relay returned an invalid port')
+                            with token_registry(server, config, layers, advertised_port=port) as registry:
+                                yield registry
+                        finally:
+                            terminate(forward)
+                            if forward.poll() is None:
+                                raise RuntimeError('reference registry relay was not reaped')
+                report['registry_relay_cleanup'] = not logfile.parent.exists()
+
             def restart_engine():
                 previous = stop_daemon()
                 terminate(proxy)
@@ -271,7 +304,7 @@ ssh:
                                                       restart_engine=restart_engine, engine_rss=engine_rss,
                                                       published_tcp=published_tcp,
                                                       bind_stager=stage_bind_fixtures,
-                                                      runtime_metrics=runtime_metrics)
+                                                      runtime_metrics=runtime_metrics, auth_registry=auth_registry)
             if args.direct_egress_ip:
                 config = root / 'docker-config'
                 config.mkdir(mode=0o700)

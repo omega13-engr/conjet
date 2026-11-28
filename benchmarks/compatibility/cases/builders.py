@@ -47,7 +47,7 @@ def buildkit(test, session, root, label):
     env = {'HOME': str(root), 'PATH': '/usr/bin:/bin', 'DOCKER_CONFIG': str(config)}
     host, selected = ('--host', endpoint), ('--context', context)
 
-    def call(selector, *arguments, timeout=25, redact=()):
+    def call(selector, *arguments, timeout=25, redact=(), expected_exit=0):
         connection.connect()
         connection.close()
         result = subprocess.run(
@@ -62,7 +62,7 @@ def buildkit(test, session, root, label):
         detail = output
         for value in redact:
             detail = detail.replace(value, '[redacted]')
-        test.assertEqual(result.returncode, 0, detail)
+        test.assertEqual(result.returncode, expected_exit, detail)
         return output
 
     call(host, 'context', 'create', context, '--docker', f'host={endpoint}')
@@ -84,8 +84,9 @@ def buildkit(test, session, root, label):
             return ('build', '--builder', name, '--platform', 'linux/arm64',
                     '--network', 'none', '--progress', 'plain', *arguments)
 
-        def build(*arguments, timeout=30, redact=()):
-            return call(selected, 'buildx', *build_args(arguments), timeout=timeout, redact=redact)
+        def build(*arguments, timeout=30, redact=(), expected_exit=0):
+            return call(selected, 'buildx', *build_args(arguments), timeout=timeout, redact=redact,
+                        expected_exit=expected_exit)
 
         def command(operation, *arguments):
             return call(selected, 'buildx', operation, '--builder', name, *arguments)

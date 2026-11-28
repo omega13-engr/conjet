@@ -31,6 +31,7 @@ struct Request {
     close: bool,
     tcp_upgrade: bool,
     websocket_accept: Option<String>,
+    registry_auth: Option<super::registry_auth::Credentials>,
 }
 
 type Result<T> = std::result::Result<T, Rejected>;
@@ -416,6 +417,7 @@ fn parse(
             .unwrap_or(path)
             .strip_prefix("/images/")
             .is_some_and(|path| path.ends_with("/push"));
+    let pull = method == "POST" && matches!(path, "/v1.44/images/create" | "/images/create");
     let spooled = load || copy || build;
     let accepts_body = matches!(method, "POST" | "PUT");
     let body_limit = if load {
@@ -437,6 +439,7 @@ fn parse(
     let mut websocket_key = None;
     let mut websocket_version = None;
     let mut push_auth = false;
+    let mut registry_auth = None;
     let websocket_route = method == "GET"
         && path
             .strip_prefix("/v1.44")
@@ -457,6 +460,17 @@ fn parse(
                 ));
             }
             push_auth = true;
+        }
+        if pull && key.eq_ignore_ascii_case("x-registry-auth") {
+            if registry_auth.is_some() {
+                return Err(Rejected::bad(
+                    "duplicate Docker registry authentication header",
+                ));
+            }
+            registry_auth = Some(
+                super::registry_auth::Credentials::decode(value)
+                    .map_err(|error| Rejected::bad(error.to_string()))?,
+            );
         }
         if key.eq_ignore_ascii_case("transfer-encoding") {
             if !accepts_body || chunked || !value.eq_ignore_ascii_case("chunked") {
@@ -603,6 +617,7 @@ fn parse(
         close,
         tcp_upgrade: connection_upgrade && tcp_upgrade,
         websocket_accept,
+        registry_auth,
     }))
 }
 
@@ -614,6 +629,7 @@ fn header(writer: &mut UnixStream, status: u16, lines: &str) -> io::Result<()> {
         204 => "No Content",
         304 => "Not Modified",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         408 => "Request Timeout",
         409 => "Conflict",
@@ -1138,7 +1154,10 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                         format!("{from}{separator}{tag}")
                     },
                 );
-            let mut reply = Reply::json(200, owner.pull_image(&reference)?);
+            let mut reply = Reply::json(
+                200,
+                owner.pull_image(&reference, request.registry_auth.as_ref())?,
+            );
             reply.data.push(b'\n');
             reply
         }

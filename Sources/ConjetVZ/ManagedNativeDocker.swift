@@ -302,13 +302,23 @@ final class ManagedNativeDocker {
     private enum Qualification: Equatable {
         case coldPublicBuild
         case registry(UInt16)
+        case compatibilityRegistry(UInt16)
         case pressure
 
-        var coldImageStore: Bool { self != .pressure }
+        var coldImageStore: Bool {
+            switch self {
+            case .coldPublicBuild, .registry: true
+            case .compatibilityRegistry, .pressure: false
+            }
+        }
 
         var registryArguments: [String] {
-            guard case .registry(let port) = self else { return [] }
-            return ["--registry", "127.0.0.1:\(port)"]
+            switch self {
+            case .registry(let port), .compatibilityRegistry(let port):
+                ["--registry", "127.0.0.1:\(port)"]
+            case .coldPublicBuild, .pressure:
+                []
+            }
         }
 
         static func read(paths: ConjetPaths, state: URL) throws -> Self? {
@@ -332,8 +342,20 @@ final class ManagedNativeDocker {
                   docker.path.hasPrefix(workspace.path + "/"),
                   isPrivateScratch(workspace),
                   isPrivateScratch(paths.home),
-                  isPrivateScratch(docker),
-                  lstat(state.path, &stateInfo) == -1 && errno == ENOENT else {
+                  isPrivateScratch(docker) else {
+                throw ConjetError.invalidArgument("Native qualification requires a private ExternalSSD profile and Docker configuration")
+            }
+            let fresh = lstat(state.path, &stateInfo) == -1 && errno == ENOENT
+            if mode.hasPrefix("compatibility-registry:"),
+               let value = mode.split(separator: ":", maxSplits: 1).last,
+               let port = UInt16(value), port >= 1024 {
+                guard state.path == paths.runDirectory.appendingPathComponent("native-data").path,
+                      fresh || (isPrivateScratch(state.deletingLastPathComponent()) && isPrivateScratch(state)) else {
+                    throw ConjetError.invalidArgument("Native registry qualification requires an owned private engine state")
+                }
+                return .compatibilityRegistry(port)
+            }
+            guard fresh else {
                 throw ConjetError.invalidArgument("Native qualification requires a fresh private ExternalSSD profile and Docker configuration")
             }
             switch mode {

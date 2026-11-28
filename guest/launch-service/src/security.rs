@@ -462,6 +462,14 @@ impl WorkloadFilter {
             policy,
             WorkloadPolicy::BuildKitWorker | WorkloadPolicy::BuildKitControl
         );
+        if unix {
+            // Git uses access checks for optional configuration files. Let
+            // the kernel report absence or permissions inside the worker.
+            for syscall in [libc::SYS_faccessat, libc::SYS_faccessat2] {
+                program.push(next_or_skip(syscall as u32));
+                program.push(statement(BPF_RETURN, RET_ALLOW));
+            }
+        }
         if policy == WorkloadPolicy::BuildKitWorker {
             let denied = RET_ERRNO | libc::EPERM as u32;
             // The pinned archive extractor isolates its thread's root and
@@ -477,6 +485,10 @@ impl WorkloadFilter {
                 statement(BPF_RETURN, denied),
                 statement(BPF_LOAD_WORD, 16),
                 next_or_skip((libc::CLONE_FS | libc::CLONE_NEWNS) as u32),
+                statement(BPF_RETURN, RET_ALLOW),
+                // BuildKit's Git subprocess gives its calling thread a
+                // private cwd and umask before starting the owned child.
+                next_or_skip(libc::CLONE_FS as u32),
                 statement(BPF_RETURN, RET_ALLOW),
                 statement(BPF_RETURN, denied),
             ];
@@ -510,7 +522,7 @@ impl WorkloadFilter {
                 jf: own_process_group.len() as u8,
             });
             program.extend(own_process_group);
-            // The pinned launcher gives its child SIGKILL on parent death.
+            // The launcher and Git subprocess arrange to exit on parent death.
             let parent_death = [
                 statement(BPF_LOAD_WORD, 16),
                 libc::sock_filter {
@@ -522,6 +534,8 @@ impl WorkloadFilter {
                 statement(BPF_RETURN, denied),
                 statement(BPF_LOAD_WORD, 24),
                 next_or_skip(libc::SIGKILL as u32),
+                statement(BPF_RETURN, RET_ALLOW),
+                next_or_skip(libc::SIGTERM as u32),
                 statement(BPF_RETURN, RET_ALLOW),
                 statement(BPF_RETURN, denied),
             ];

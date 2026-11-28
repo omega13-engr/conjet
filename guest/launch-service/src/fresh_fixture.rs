@@ -3547,7 +3547,7 @@ impl FreshFixture {
         )
         .map_err(|reason| ("unsupported_option", reason))?;
         let spec = &mut intake.spec;
-        if intake.metadata.is_none() {
+        if intake.inherit_worker_network {
             let proxy = format!(
                 "http://{}:{}",
                 BridgeScope::BuiltIn.gateway(),
@@ -3601,7 +3601,25 @@ impl FreshFixture {
             )
         })?
         .with_session_mounts(&root, &pidfd, &intake)
-        .map_err(|reason| ("invalid_spec", reason))?;
+        .map_err(|reason| ("invalid_spec", reason))?
+        .with_data_mounts(
+            &bundle,
+            crate::build_snapshot::guest::WorkerMountScope {
+                root: &root,
+                pidfd: &pidfd,
+                mountinfo: &mountinfo,
+                volume_name: &volume.name,
+                snapshotter,
+            },
+            &intake,
+        )
+        .map_err(|error| {
+            eprintln!("BuildKit RUN data mount verification failed: {error}");
+            (
+                "invalid_spec",
+                "could not pin verified BuildKit RUN data mount",
+            )
+        })?;
         Ok((
             intake.spec,
             WorkerBuild {

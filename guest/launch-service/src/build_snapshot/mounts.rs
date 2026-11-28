@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 
 use crate::security::checked;
 
-use super::bundle::{LiveBundleSpec, MAX_SESSION_MOUNTS, SessionKind, SessionMount, SessionTarget};
+use super::bundle::{
+    DataSource, LiveBundleSpec, MAX_DATA_MOUNTS, MAX_SESSION_MOUNTS, SessionKind, SessionMount,
+    SessionTarget, valid_data_target,
+};
 
 const SAFE: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
 const FSOPEN_CLOEXEC: libc::c_uint = 1;
@@ -88,6 +91,7 @@ pub(crate) struct Sources {
     tracing: WorkerFile,
     metadata: Option<WorkerFile>,
     session: Vec<(SessionTarget, WorkerFile)>,
+    data: Vec<RunMount<OwnedFd>>,
     null: File,
     devices: [File; 5],
 }
@@ -118,34 +122,85 @@ impl WorkerFile {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RunMount<Fd> {
+    target: String,
+    kind: RunMountKind<Fd>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+enum RunMountKind<Fd> {
+    Bind {
+        tree: Fd,
+        directory: bool,
+    },
+    Tmpfs {
+        bytes: Option<u64>,
+        read_only: bool,
+        no_exec: bool,
+    },
+}
+
+impl<Fd> RunMount<Fd> {
+    fn map_fd<Other, Error>(
+        &self,
+        map: impl FnOnce(&Fd) -> Result<Other, Error>,
+    ) -> Result<RunMount<Other>, Error> {
+        let kind = match &self.kind {
+            RunMountKind::Bind { tree, directory } => RunMountKind::Bind {
+                tree: map(tree)?,
+                directory: *directory,
+            },
+            RunMountKind::Tmpfs {
+                bytes,
+                read_only,
+                no_exec,
+            } => RunMountKind::Tmpfs {
+                bytes: *bytes,
+                read_only: *read_only,
+                no_exec: *no_exec,
+            },
+        };
+        Ok(RunMount {
+            target: self.target.clone(),
+            kind,
+        })
+    }
+}
+
 pub(crate) struct LiveMounts {
     pub(crate) root: OwnedFd,
     hosts: OwnedFd,
     resolver: OwnedFd,
     tracing: OwnedFd,
-    network: OwnedFd,
+    network: Option<OwnedFd>,
     metadata: Option<OwnedFd>,
     session: Vec<(SessionTarget, OwnedFd)>,
+    data: Vec<RunMount<OwnedFd>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct InheritedMounts {
     standard: Vec<i32>,
+    network: Option<i32>,
     session: Vec<(SessionTarget, i32)>,
+    #[serde(default)]
+    data: Vec<RunMount<i32>>,
 }
 
 impl LiveMounts {
     pub(crate) fn inherits_network(&self) -> bool {
-        self.metadata.is_none()
+        self.network.is_some()
     }
 
     pub(crate) fn enter_network(&self) -> io::Result<bool> {
-        if self.metadata.is_some() {
+        let Some(network) = &self.network else {
             return Ok(false);
-        }
+        };
         // An OCI RUN without a network namespace inherits its verified worker's
         // network, never the supervisor's or host's network.
-        checked(unsafe { libc::setns(self.network.as_raw_fd(), libc::CLONE_NEWNET) })?;
+        checked(unsafe { libc::setns(network.as_raw_fd(), libc::CLONE_NEWNET) })?;
         Ok(true)
     }
 
@@ -160,15 +215,19 @@ impl LiveMounts {
         Ok(Self {
             root,
             hosts: live_source(executor, &CString::new(bundle.hosts.as_str())?, false)?,
-            resolver: live_source(executor, c"resolv.conf", false)?,
+            resolver: live_source(executor, bundle.resolver, false)?,
             tracing: live_source(cache, c"otel-grpc.sock", true)?,
-            network: crate::exec_fixture::target_network(worker_pidfd)?.into(),
+            network: bundle
+                .inherit_worker_network
+                .then(|| crate::exec_fixture::target_network(worker_pidfd).map(OwnedFd::from))
+                .transpose()?,
             metadata: bundle
                 .metadata
                 .as_deref()
                 .map(|name| metadata_source(worker_root, worker_pidfd, name))
                 .transpose()?,
             session: Vec::new(),
+            data: Vec::new(),
         })
     }
 
@@ -182,28 +241,89 @@ impl LiveMounts {
         Ok(self)
     }
 
+    pub(crate) fn with_data_mounts(
+        mut self,
+        bundle: &super::guest::LiveBundle,
+        ownership: super::guest::WorkerMountScope<'_>,
+        intake: &LiveBundleSpec,
+    ) -> io::Result<Self> {
+        self.data = intake
+            .data
+            .iter()
+            .map(|mount| {
+                let kind = match &mount.source {
+                    DataSource::Tmpfs(bytes) => RunMountKind::Tmpfs {
+                        bytes: *bytes,
+                        read_only: mount.read_only,
+                        no_exec: mount.no_exec,
+                    },
+                    source => {
+                        let (tree, directory) = bundle.pin_data_source(source, &ownership)?;
+                        let attr_set = libc::MOUNT_ATTR_NOSUID
+                            | libc::MOUNT_ATTR_NODEV
+                            | (if mount.read_only {
+                                libc::MOUNT_ATTR_RDONLY
+                            } else {
+                                0
+                            })
+                            | (if mount.no_exec {
+                                libc::MOUNT_ATTR_NOEXEC
+                            } else {
+                                0
+                            });
+                        super::guest::set_mount_attributes(
+                            &tree,
+                            &libc::mount_attr {
+                                attr_set,
+                                attr_clr: 0,
+                                propagation: 0,
+                                userns_fd: 0,
+                            },
+                        )?;
+                        RunMountKind::Bind { tree, directory }
+                    }
+                };
+                Ok(RunMount {
+                    target: mount.target.clone(),
+                    kind,
+                })
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(self)
+    }
+
     pub(crate) fn transfer(&self) -> io::Result<(Vec<i32>, String)> {
         let mut standard = vec![
             self.root.as_raw_fd(),
             self.hosts.as_raw_fd(),
             self.resolver.as_raw_fd(),
             self.tracing.as_raw_fd(),
-            self.network.as_raw_fd(),
         ];
         if let Some(metadata) = &self.metadata {
             standard.push(metadata.as_raw_fd());
         }
         let transfer = InheritedMounts {
             standard,
+            network: self.network.as_ref().map(AsRawFd::as_raw_fd),
             session: self
                 .session
                 .iter()
                 .map(|(target, fd)| (target.clone(), fd.as_raw_fd()))
                 .collect(),
+            data: self
+                .data
+                .iter()
+                .map(|mount| mount.map_fd(|fd| Ok::<_, io::Error>(fd.as_raw_fd())))
+                .collect::<io::Result<_>>()?,
         };
         let encoded = serde_json::to_string(&transfer).map_err(io::Error::other)?;
         let mut descriptors = transfer.standard;
+        descriptors.extend(transfer.network);
         descriptors.extend(transfer.session.iter().map(|(_, fd)| *fd));
+        descriptors.extend(transfer.data.iter().filter_map(|mount| match mount.kind {
+            RunMountKind::Bind { tree, .. } => Some(tree),
+            RunMountKind::Tmpfs { .. } => None,
+        }));
         Ok((descriptors, encoded))
     }
 
@@ -220,9 +340,21 @@ impl LiveMounts {
             .ok_or_else(|| io::Error::other("invalid live build mount descriptor list"))?;
         let InheritedMounts {
             standard: fds,
+            network,
             session,
+            data,
         } = serde_json::from_str(configured).map_err(io::Error::other)?;
-        if !(5..=6).contains(&fds.len())
+        if !(4..=5).contains(&fds.len())
+            || (fds.len() == 5 && network.is_some())
+            || data.len() > MAX_DATA_MOUNTS
+            || data.iter().enumerate().any(|(index, mount)| {
+                !valid_data_target(&mount.target)
+                    || data[..index]
+                        .iter()
+                        .any(|other| crate::spec::mount_paths_overlap(&mount.target, &other.target))
+                    || matches!(&mount.kind, RunMountKind::Tmpfs { bytes: Some(bytes), .. }
+                        if !(1..=crate::spec::MAX_MEMORY_BYTES).contains(bytes))
+            })
             || session.len() > MAX_SESSION_MOUNTS
             || session.iter().enumerate().any(|(index, (target, _))| {
                 target.kind().is_none()
@@ -236,10 +368,14 @@ impl LiveMounts {
             ));
         }
         let (root, hosts, resolver, tracing) = (fds[0], fds[1], fds[2], fds[3]);
-        let network = fds[4];
-        let metadata = fds.get(5).copied();
+        let metadata = fds.get(4).copied();
         let mut distinct = fds;
+        distinct.extend(network);
         distinct.extend(session.iter().map(|(_, fd)| *fd));
+        distinct.extend(data.iter().filter_map(|mount| match mount.kind {
+            RunMountKind::Bind { tree, .. } => Some(tree),
+            RunMountKind::Tmpfs { .. } => None,
+        }));
         distinct.sort_unstable();
         if distinct[0] <= 2 || distinct.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(io::Error::other(
@@ -256,11 +392,21 @@ impl LiveMounts {
                 hosts: OwnedFd::from_raw_fd(hosts),
                 resolver: OwnedFd::from_raw_fd(resolver),
                 tracing: OwnedFd::from_raw_fd(tracing),
-                network: OwnedFd::from_raw_fd(network),
+                network: network.map(|fd| OwnedFd::from_raw_fd(fd)),
                 metadata: metadata.map(|fd| OwnedFd::from_raw_fd(fd)),
                 session: session
                     .into_iter()
                     .map(|(target, fd)| (target, OwnedFd::from_raw_fd(fd)))
+                    .collect(),
+                data: data
+                    .iter()
+                    .map(|mount| {
+                        mount
+                            .map_fd(|fd| {
+                                Ok::<_, std::convert::Infallible>(OwnedFd::from_raw_fd(*fd))
+                            })
+                            .expect("inherited data mount has a verified descriptor")
+                    })
                     .collect(),
             }
         }))
@@ -280,6 +426,11 @@ impl LiveMounts {
                 .session
                 .iter()
                 .map(|(target, fd)| Ok((target.clone(), WorkerFile::Detached(fd.try_clone()?))))
+                .collect::<io::Result<_>>()?,
+            data: self
+                .data
+                .iter()
+                .map(|mount| mount.map_fd(OwnedFd::try_clone))
                 .collect::<io::Result<_>>()?,
             null: File::open("/dev/null")?,
             devices: crate::sandbox_fixture::standard_devices()?,
@@ -514,6 +665,7 @@ impl MountPlan {
             tracing: WorkerFile::Bind(self.tracing.reopen()?),
             metadata: None,
             session: Vec::new(),
+            data: Vec::new(),
             null: File::open("/dev/null")?,
             devices: crate::sandbox_fixture::standard_devices()?,
         })
@@ -586,6 +738,46 @@ impl Sources {
         for (target, source) in self.session {
             source.mount(&mount_file_target(root, target.path())?)?;
         }
+        for mount in self.data {
+            let relative = mount
+                .target
+                .strip_prefix('/')
+                .expect("validated RUN mount target");
+            match mount.kind {
+                RunMountKind::Bind {
+                    tree,
+                    directory: is_directory,
+                } => {
+                    let target = if is_directory {
+                        directory(root, relative)?
+                    } else {
+                        mount_file_target(root, relative)?
+                    };
+                    WorkerFile::Detached(tree).mount(&target)?;
+                }
+                RunMountKind::Tmpfs {
+                    bytes,
+                    read_only,
+                    no_exec,
+                } => {
+                    let target = directory(root, relative)?;
+                    let flags = libc::MS_NOSUID
+                        | libc::MS_NODEV
+                        | (if read_only { libc::MS_RDONLY } else { 0 })
+                        | (if no_exec { libc::MS_NOEXEC } else { 0 });
+                    let options = bytes
+                        .map(|bytes| CString::new(format!("size={bytes}")))
+                        .transpose()?;
+                    attach(
+                        Some(c"tmpfs"),
+                        &target,
+                        Some(c"tmpfs"),
+                        flags,
+                        options.as_deref(),
+                    )?;
+                }
+            }
+        }
         let root_path = CString::new(root.as_os_str().as_bytes())?;
         crate::sandbox_fixture::mount_standard_devices(&root_path, self.devices)?;
         for (name, target) in [
@@ -632,8 +824,10 @@ impl Sources {
 }
 
 fn mount_file_target(root: &Path, path: &str) -> io::Result<PathBuf> {
-    let (parent, name) = path.rsplit_once('/').expect("fixed worker mount");
-    let target = directory(root, parent)?.join(name);
+    let target = match path.rsplit_once('/') {
+        Some((parent, name)) => directory(root, parent)?.join(name),
+        None => root.join(path),
+    };
     match OpenOptions::new()
         .write(true)
         .create_new(true)

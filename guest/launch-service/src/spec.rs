@@ -1092,13 +1092,10 @@ impl LaunchSpec {
         }
         if spec.uid >= ID_MAP_WIDTH
             || spec.gid >= ID_MAP_WIDTH
-            || spec.build_snapshot.as_ref().is_some_and(|snapshot| {
-                if snapshot.live_worker {
-                    (spec.uid != 0 || spec.gid != 0) && !spec.fixture_identity()
-                } else {
-                    !spec.fixture_identity()
-                }
-            })
+            || spec
+                .build_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| !snapshot.live_worker && !spec.fixture_identity())
             || spec.account.as_ref().is_some_and(|account| {
                 !search_path
                     || spec.build_snapshot.is_some()

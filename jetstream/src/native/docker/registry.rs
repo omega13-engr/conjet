@@ -15,7 +15,9 @@ use conjet_launch_service::oci::PackageEncoding;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{archive, client, image, private_directory, public_registry, request, STOP};
+use super::{
+    archive, client, image, private_directory, public_registry, registry_auth, request, STOP,
+};
 use crate::native::oci_stage;
 
 const MAX_STORED: u64 = 256 * 1024 * 1024;
@@ -68,11 +70,17 @@ impl Reference<'_> {
     }
 }
 
-struct Download {
+struct Download<'a> {
     free: u64,
     created: Vec<PathBuf>,
     deadline: Instant,
     token: Option<public_registry::Token>,
+    local: Option<LocalAuth<'a>>,
+}
+
+struct LocalAuth<'a> {
+    credentials: &'a registry_auth::Credentials,
+    authorization: Option<String>,
 }
 
 fn incomplete_entry(name: &str) -> bool {
@@ -204,7 +212,7 @@ impl Store {
         Ok(store)
     }
 
-    fn reference<'s>(&'s self, reference: &'s str) -> anyhow::Result<Reference<'s>> {
+    fn reference<'s>(&self, reference: &'s str) -> anyhow::Result<Reference<'s>> {
         let (name, manifest) = reference
             .rsplit_once('@')
             .context("native pull requires a pinned registry digest")?;
@@ -217,7 +225,7 @@ impl Store {
                 .map(String::as_str)
         }) {
             return Ok(Reference {
-                repository: repository.into(),
+                repository: Cow::Owned(repository.to_owned()),
                 manifest,
                 origin: Origin::Public,
             });
@@ -709,12 +717,42 @@ impl Store {
         result.map(|()| Some(created))
     }
 
-    pub(super) fn prepare(&mut self, reference: &str) -> anyhow::Result<Image> {
-        if let Some(image) = self.get(reference)? {
-            return Ok(image);
+    pub(super) fn prepare(
+        &mut self,
+        reference: &str,
+        credentials: Option<&registry_auth::Credentials>,
+    ) -> anyhow::Result<Image> {
+        if credentials.is_none() {
+            if let Some(image) = self.get(reference)? {
+                return Ok(image);
+            }
         }
         let name = self.reference(reference)?;
-        let mut download = self.download()?;
+        let mut download = self.download(name.origin, credentials)?;
+        if let (Origin::Loopback(address), Some(_)) = (name.origin, &download.local) {
+            let mut proof = Vec::new();
+            receive_local(
+                address,
+                &name.repository,
+                &format!("/v2/{}/manifests/{}", name.repository, name.manifest),
+                METADATA,
+                &mut download,
+                &mut proof,
+            )?;
+            public_registry::verified_manifest(&proof, name.manifest)?;
+            if let Some(image) = self.get(reference)? {
+                return Ok(image);
+            }
+        }
+        self.prepare_digest(reference, name, download)
+    }
+
+    fn prepare_digest(
+        &mut self,
+        reference: &str,
+        name: Reference<'_>,
+        mut download: Download<'_>,
+    ) -> anyhow::Result<Image> {
         self.receive(&name, "manifests", name.manifest, METADATA, &mut download)?;
         let resolved = (|| {
             let bytes = oci_stage::read_bounded(
@@ -770,23 +808,36 @@ impl Store {
         Ok(image)
     }
 
-    pub(super) fn prepare_tagged(&mut self, tagged: &Tagged<'_>) -> anyhow::Result<Image> {
+    pub(super) fn prepare_tagged(
+        &mut self,
+        tagged: &Tagged<'_>,
+        credentials: Option<&registry_auth::Credentials>,
+    ) -> anyhow::Result<Image> {
+        let mut download = self.download(tagged.origin, credentials)?;
         if let Origin::Loopback(address) = tagged.origin {
             let mut raw = Vec::new();
-            let deadline = self.download()?.deadline;
-            receive(
+            receive_local(
                 address,
+                &tagged.repository,
                 &format!("/v2/{}/manifests/{}", tagged.repository, tagged.tag),
                 METADATA,
-                deadline,
+                &mut download,
                 &mut raw,
             )?;
             public_registry::resolve_manifest(&raw)?;
             let digest = format!("sha256:{:x}", Sha256::digest(&raw));
-            return self.prepare(&format!("{}@{digest}", tagged.name));
+            let reference = format!("{}@{digest}", tagged.name);
+            if let Some(image) = self.get(&reference)? {
+                return Ok(image);
+            }
+            let name = Reference {
+                repository: tagged.repository.clone(),
+                manifest: &digest,
+                origin: tagged.origin,
+            };
+            return self.prepare_digest(&reference, name, download);
         }
         let repository = &tagged.repository;
-        let mut download = self.download()?;
         let token = public_registry::Token::acquire(repository, download.deadline)?;
         let resolved = token.resolve(repository, tagged.tag, download.deadline)?;
         if repository.as_ref() == "moby/buildkit" && tagged.tag == "buildx-stable-1" {
@@ -846,7 +897,23 @@ impl Store {
         Ok(encoded.len())
     }
 
-    fn download(&self) -> anyhow::Result<Download> {
+    fn download<'a>(
+        &self,
+        origin: Origin,
+        credentials: Option<&'a registry_auth::Credentials>,
+    ) -> anyhow::Result<Download<'a>> {
+        let local = if let Some(credentials) = credentials {
+            let Origin::Loopback(address) = origin else {
+                anyhow::bail!("registry credentials require an allowlisted local origin");
+            };
+            credentials.validate_origin(address)?;
+            Some(LocalAuth {
+                credentials,
+                authorization: credentials.bearer_header(),
+            })
+        } else {
+            None
+        };
         let seconds = if self.encoding == PackageEncoding::DiskV2 {
             110
         } else {
@@ -857,6 +924,7 @@ impl Store {
             created: Vec::new(),
             deadline: Instant::now() + Duration::from_secs(seconds),
             token: None,
+            local,
         })
     }
 
@@ -865,7 +933,7 @@ impl Store {
         reference: &str,
         name: &Reference<'_>,
         manifest_size: Option<usize>,
-        mut download: Download,
+        mut download: Download<'_>,
     ) -> anyhow::Result<Image> {
         if let Some(image) = self.get_manifest(reference, name.manifest)? {
             return Ok(image);
@@ -942,7 +1010,7 @@ impl Store {
         kind: &str,
         digest: &str,
         bound: usize,
-        download: &mut Download,
+        download: &mut Download<'_>,
     ) -> anyhow::Result<()> {
         let expected = suffix(digest)?;
         let file = self.root.join("blobs/sha256").join(expected);
@@ -958,11 +1026,12 @@ impl Store {
         let bound = bound.min(download.free as usize);
         let mut pending = tempfile::NamedTempFile::new_in(file.parent().expect("blob parent"))?;
         let size = match name.origin {
-            Origin::Loopback(address) => receive(
+            Origin::Loopback(address) => receive_local(
                 address,
+                &name.repository,
                 &format!("/v2/{}/{kind}/{digest}", name.repository),
                 bound,
-                download.deadline,
+                download,
                 &mut pending,
             )?,
             Origin::Public => {
@@ -1126,19 +1195,116 @@ pub(super) fn remaining(deadline: Instant) -> anyhow::Result<Duration> {
     Ok(remaining.min(IO_TIMEOUT))
 }
 
-fn receive(
+fn receive_local(
     address: SocketAddr,
+    repository: &str,
     path: &str,
     bound: usize,
-    deadline: Instant,
+    download: &mut Download<'_>,
     target: &mut impl Write,
 ) -> anyhow::Result<u64> {
+    let deadline = download.deadline;
+    let mut response = local_request(
+        address,
+        path,
+        download
+            .local
+            .as_ref()
+            .and_then(|auth| auth.authorization.as_deref()),
+        deadline,
+    )?;
+    if response.status == 401 {
+        let auth = download
+            .local
+            .as_mut()
+            .filter(|auth| auth.authorization.is_none())
+            .ok_or(registry_auth::Unauthorized)?;
+        let challenge = response
+            .challenge
+            .as_deref()
+            .ok_or(registry_auth::Unauthorized)?;
+        let header = match registry_auth::Challenge::parse(challenge, address, repository)? {
+            registry_auth::Challenge::Basic => auth.credentials.basic_header()?,
+            registry_auth::Challenge::Bearer { request_target } => {
+                let basic = auth.credentials.basic_header()?;
+                let token_response =
+                    local_request(address, &request_target, Some(&basic), deadline)?;
+                let mut raw = Vec::new();
+                token_response.read(16 * 1024, deadline, &mut raw)?;
+                let document: Value = serde_json::from_slice(&raw)
+                    .map_err(|_| anyhow::anyhow!("invalid registry token response"))?;
+                let token = document["token"]
+                    .as_str()
+                    .or_else(|| document["access_token"].as_str())
+                    .filter(|value| registry_auth::valid_token(value))
+                    .context("registry token response is missing a usable bearer token")?;
+                format!("Bearer {token}")
+            }
+        };
+        response = local_request(address, path, Some(&header), deadline)?;
+        if response.status == 200 {
+            auth.authorization = Some(header);
+        }
+    }
+    response.read(bound, deadline, target)
+}
+
+struct LocalResponse {
+    reader: BufReader<TcpStream>,
+    status: u16,
+    length: Option<usize>,
+    challenge: Option<String>,
+}
+
+impl LocalResponse {
+    fn read(
+        mut self,
+        bound: usize,
+        deadline: Instant,
+        target: &mut impl Write,
+    ) -> anyhow::Result<u64> {
+        if matches!(self.status, 401 | 403) {
+            return Err(registry_auth::Unauthorized.into());
+        }
+        ensure!(self.status == 200, "registry request failed");
+        let length = self
+            .length
+            .filter(|length| *length <= bound)
+            .context("registry blob is missing its length or exceeds its bound")?;
+        let mut written = 0;
+        let mut buffer = [0; 8192];
+        while written < length {
+            self.reader
+                .get_ref()
+                .set_read_timeout(Some(remaining(deadline)?))?;
+            let count = buffer.len().min(length - written);
+            let read = self.reader.read(&mut buffer[..count])?;
+            ensure!(read > 0, "registry blob transfer was interrupted");
+            target.write_all(&buffer[..read])?;
+            written += read;
+        }
+        Ok(written as u64)
+    }
+}
+
+fn local_request(
+    address: SocketAddr,
+    path: &str,
+    authorization: Option<&str>,
+    deadline: Instant,
+) -> anyhow::Result<LocalResponse> {
     let mut socket = TcpStream::connect_timeout(&address, remaining(deadline)?)?;
     socket.set_write_timeout(Some(remaining(deadline)?))?;
-    write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/octet-stream\r\n\r\n")?;
+    write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/octet-stream\r\n")?;
+    if let Some(header) = authorization {
+        write!(socket, "Authorization: {header}\r\n")?;
+    }
+    socket.write_all(b"\r\n")?;
     let mut reader = BufReader::new(socket);
     let mut headers = 0usize;
+    let mut status = None;
     let mut length = None;
+    let mut challenge = None;
     loop {
         reader
             .get_ref()
@@ -1152,10 +1318,17 @@ fn receive(
             "invalid registry HTTP headers"
         );
         if headers == 0 {
+            let mut fields = line.splitn(3, ' ');
             ensure!(
-                line.starts_with("HTTP/1.1 200 ") || line.starts_with("HTTP/1.0 200 "),
-                "registry request failed"
+                matches!(fields.next(), Some("HTTP/1.0" | "HTTP/1.1")),
+                "invalid registry status line"
             );
+            status = fields
+                .next()
+                .filter(|value| value.len() == 3)
+                .and_then(|value| value.parse::<u16>().ok())
+                .filter(|status| (100..600).contains(status));
+            ensure!(status.is_some(), "invalid registry status code");
         } else if line == "\r\n" {
             break;
         } else {
@@ -1168,27 +1341,29 @@ fn receive(
             );
             if key.eq_ignore_ascii_case("content-length") {
                 ensure!(length.is_none(), "duplicate registry content length");
-                length = Some(value.trim().parse::<usize>()?);
+                length = Some(
+                    value
+                        .trim()
+                        .parse::<usize>()
+                        .map_err(|_| anyhow::anyhow!("invalid registry content length"))?,
+                );
+            }
+            if key.eq_ignore_ascii_case("www-authenticate") {
+                ensure!(
+                    challenge.is_none(),
+                    "duplicate registry authentication challenge"
+                );
+                challenge = Some(value.trim().to_owned());
             }
         }
         headers += read;
     }
-    let length = length
-        .filter(|length| *length <= bound)
-        .context("registry blob is missing its length or exceeds its bound")?;
-    let mut written = 0;
-    let mut buffer = [0; 8192];
-    while written < length {
-        reader
-            .get_ref()
-            .set_read_timeout(Some(remaining(deadline)?))?;
-        let count = buffer.len().min(length - written);
-        let read = reader.read(&mut buffer[..count])?;
-        ensure!(read > 0, "registry blob transfer was interrupted");
-        target.write_all(&buffer[..read])?;
-        written += read;
-    }
-    Ok(written as u64)
+    Ok(LocalResponse {
+        reader,
+        status: status.context("registry status is missing")?,
+        length,
+        challenge,
+    })
 }
 
 #[cfg(test)]
@@ -1348,7 +1523,7 @@ mod tests {
             )
             .unwrap();
             let reference = format!("{address}/fixture@{digest}");
-            let result = store.prepare(&reference);
+            let result = store.prepare(&reference, None);
             serve.join().unwrap();
             assert_eq!(result.err().unwrap().to_string(), expected);
             untouched(root.path());

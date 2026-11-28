@@ -28,7 +28,7 @@ def alpine(test, session):
 
 @contextmanager
 def pinned_image(test, session, repository, digest):
-    repository = 'docker.io/library/' + repository
+    repository = 'docker.io/' + (repository if '/' in repository else 'library/' + repository)
     image = repository + '@' + digest
     path = API + '/images/' + quote(image, safe='')
     original, raw = session.request('GET', path + '/json')

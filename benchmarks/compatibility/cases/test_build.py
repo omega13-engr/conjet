@@ -48,8 +48,288 @@ def scratch_shell(test, session, base, context):
 
 class CompatibilityTests(unittest.TestCase):
     def test_dockerfile(self):
-        'DC-060: Test each pinned Dockerfile instruction and flag through separate parametrized fixtures, including multi-stage and ignore rules.'
-        self.fail('UNIMPLEMENTED DC-060; no runtime compatibility evidence')
+        'DC-060: Compare separately solved recipes against the frontend bundled in the pinned BuildKit worker.'
+        session = self.compatibility
+        prefix = 'conjet-dockerfile-' + uuid.uuid4().hex[:12]
+        tag = prefix + ':result'
+        shell = (
+            'FROM scratch\n'
+            'COPY busybox /bin/busybox\n'
+            'COPY loader /lib/ld-musl-aarch64.so.1\n'
+            'SHELL ["/bin/busybox", "sh", "-c"]\n'
+        )
+        expected = {}
+        with (TemporaryDirectory(dir=session.connection.root) as temporary, alpine(self, session) as base,
+              pinned_image(self, session, 'alpine/git', 'sha256:03f286375fb0275390265d6204d5c3aacc5a07851da77746e9ada894fb656c1e') as git_image):
+            root = Path(temporary)
+            source = root / 'context'
+            source.mkdir()
+            scratch_shell(self, session, base, source)
+            (source / 'payload').write_bytes(b'fixture-payload\n')
+            (source / 'ignored').write_bytes(b'fixture-never-copied\n')
+            (source / 'ignore-case.Dockerfile.dockerignore').write_text(
+                '*\n!payload\n!ignored\nignored\n')
+            with tarfile.open(source / 'fixture.tar', mode='w', format=tarfile.USTAR_FORMAT) as archive:
+                member = tarfile.TarInfo('expanded')
+                member.size = len(b'fixture-archive\n')
+                archive.addfile(member, io.BytesIO(b'fixture-archive\n'))
+
+            with buildkit(self, session, root, 'dockerfile') as kit:
+                def export(label, dockerfile, files, *options):
+                    recipe = source / (label + '.Dockerfile')
+                    recipe.write_text(dockerfile)
+                    output = root / label
+                    kit.build('--file', recipe, '--output', f'type=local,dest={output}',
+                              *options, source)
+                    paths = {item.relative_to(output).as_posix()
+                             for item in output.rglob('*') if item.is_file()}
+                    self.assertEqual(paths, set(files))
+                    hashes = {}
+                    for name, data in files.items():
+                        actual = (output / name).read_bytes()
+                        self.assertEqual(actual, data)
+                        hashes[name] = hashlib.sha256(actual).hexdigest()
+                    expected[label] = hashes
+                    return output
+
+                for label, recipe, files, options in (
+                    ('from-arg-env',
+                     'ARG STAGE=linux/arm64\nFROM --platform=${STAGE} scratch AS compile\n'
+                     + shell.split('\n', 1)[1] +
+                     'ARG PREFIX=default\nENV FIXTURE=${PREFIX}-env\n'
+                     'RUN printf "%s\\n" "$FIXTURE" >/app.txt\n'
+                     'FROM scratch\nCOPY --from=compile /app.txt /app.txt\n',
+                     {'app.txt': b'passing-env\n'}, ('--build-arg', 'PREFIX=passing')),
+                    ('copy-chown-chmod-link',
+                     shell.replace('FROM scratch\n', 'FROM scratch AS verify\n', 1) +
+                     'COPY --link --chown=1234:2345 --chmod=0640 payload /payload\n'
+                     'RUN /bin/busybox stat -c "%u:%g:%a" /payload >/proof\n'
+                     'FROM scratch\nCOPY --from=verify /proof /proof\n',
+                     {'proof': b'1234:2345:640\n'}, ()),
+                    ('add-archive',
+                     shell.replace('FROM scratch\n', 'FROM scratch AS verify\n', 1) +
+                     'ADD --link --chown=1001:1002 --chmod=0644 fixture.tar /content/\n'
+                     'RUN /bin/busybox stat -c "%u:%g:%a" /content/expanded >/proof\n'
+                     'FROM scratch\nCOPY --from=verify /content/expanded /content/expanded\n'
+                     'COPY --from=verify /proof /proof\n',
+                     {'content/expanded': b'fixture-archive\n', 'proof': b'1001:1002:644\n'}, ()),
+                    ('unpacked-disabled',
+                     'FROM scratch\nADD --unpack=false fixture.tar /fixture.tar\n',
+                     {'fixture.tar': (source / 'fixture.tar').read_bytes()}, ()),
+                    ('ignore-case',
+                     'FROM scratch\nCOPY . /\n',
+                     {'payload': b'fixture-payload\n'}, ()),
+                    ('heredoc-workdir-user-run',
+                     shell.replace('FROM scratch\n', 'FROM scratch AS build\n', 1) +
+                     'WORKDIR /workspace\nCOPY <<EOF /hello\n' 'hello-heredoc\nEOF\n'
+                     'RUN /bin/busybox chmod 777 /workspace\n'
+                     'USER 1234:2345\n'
+                     'RUN --network=none ["/bin/busybox", "sh", "-c", "/bin/busybox id -u > identity; /bin/busybox id -g >> identity; pwd >> identity; /bin/busybox cat /hello >> identity"]\n'
+                     'FROM scratch\nCOPY --from=build /workspace/identity /proof\n',
+                     {'proof': b'1234\n2345\n/workspace\nhello-heredoc\n'}, ()),
+                    ('run-bind-cache-tmpfs',
+                     shell.replace('FROM scratch\n', 'FROM scratch AS build\n', 1) +
+                     'RUN --mount=type=bind,source=payload,target=/input '
+                     '--mount=type=cache,id=dockerfile-meta,target=/fixture-cache,sharing=locked '
+                     '--mount=type=tmpfs,target=/volatile,size=65536 '
+                     'if (printf overwrite >/input) 2>/dev/null; then exit 73; fi; '
+                     '/bin/busybox cat /input >/fixture-cache/result; '
+                     '/bin/busybox cat /fixture-cache/result >/volatile/result; '
+                     '/bin/busybox cat /volatile/result >/out\n'
+                     'RUN --mount=type=cache,id=dockerfile-meta,target=/fixture-cache,sharing=locked '
+                     'test ! -e /volatile/result; exec /bin/busybox cmp /out /fixture-cache/result\n'
+                     'FROM scratch\nCOPY --from=build /out /out\n',
+                     {'out': b'fixture-payload\n'}, ()),
+                ):
+                    with self.subTest(recipe=label):
+                        export(label, recipe, files, *options)
+
+                def owned_address(path):
+                    status, raw = session.request('POST', path + '/start')
+                    self.assertEqual(status, 204, raw)
+                    status, raw = session.request('GET', path + '/json')
+                    self.assertEqual(status, 200, raw)
+                    address = ipaddress.IPv4Address(json.loads(raw)['NetworkSettings']['Networks']['bridge']['IPAddress'])
+                    self.assertTrue(address.is_private)
+                    return address
+
+                compressed = gzip.compress((source / 'fixture.tar').read_bytes(), mtime=0)
+                encoded = base64.b64encode(compressed).decode()
+                source_digest = 'sha256:' + hashlib.sha256(compressed).hexdigest()
+                http_script = r'''
+set -eu
+printf %s "$1" | /bin/busybox base64 -d >/tmp/context.tar.gz
+cat >/tmp/response <<'RESPONSE'
+#!/bin/sh
+set -eu
+cr=$(printf '\r')
+IFS= read -r request
+case "$request" in
+    "GET /data.tar.gz HTTP/1."[01]"$cr") send=yes;;
+    "HEAD /data.tar.gz HTTP/1."[01]"$cr") send=no;;
+    *) exit 1;;
+esac
+count=0
+while IFS= read -r header && [ "$header" != "$cr" ]; do
+    count=$((count+1))
+    test "$count" -le 32
+done
+printf 'HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' "$(wc -c </tmp/context.tar.gz)"
+if [ "$send" = yes ]; then cat /tmp/context.tar.gz; fi
+RESPONSE
+chmod 755 /tmp/response
+exec /bin/busybox nc -ll -p 18080 -e /tmp/response
+'''
+                server = {'Image': base, 'Cmd': ['/bin/sh', '-ec', http_script, 'source', encoded],
+                          'HostConfig': {'NetworkMode': 'bridge'}}
+                with container(self, session, prefix + '-http', server) as (path, _):
+                    address = owned_address(path)
+                    url = f'http://{address}:18080/data.tar.gz'
+                    export('run-network-modes',
+                           shell.replace('FROM scratch\n', 'FROM scratch AS build\n', 1) +
+                           f'RUN --network=default /bin/busybox wget -Y off -q -T 2 -O /allowed {url}\n'
+                           'RUN --network=none '
+                           f'if /bin/busybox wget -Y off -q -T 2 -O /denied {url}; then exit 73; fi; '
+                           'test ! -s /denied\n'
+                           'FROM scratch\nCOPY --from=build /allowed /data.tar.gz\n',
+                           {'data.tar.gz': compressed}, '--network', 'default')
+                    export('run-host-with-entitlement',
+                           shell.replace('FROM scratch\n', 'FROM scratch AS build\n', 1) +
+                           f'RUN --network=host /bin/busybox wget -Y off -q -T 2 -O /data.tar.gz {url}\n'
+                           'FROM scratch\nCOPY --from=build /data.tar.gz /data.tar.gz\n',
+                           {'data.tar.gz': compressed}, '--allow', 'network.host')
+                    export('verified-remote-unpack',
+                           f'FROM scratch\nADD --checksum={source_digest} --unpack=true {url} /verified/\n',
+                           {'verified/expanded': b'fixture-archive\n'})
+                    export('verified-remote-bytes',
+                           f'FROM scratch\nADD --checksum={source_digest} {url} /data.tar.gz\n',
+                           {'data.tar.gz': compressed})
+                    recipe = source / 'bad-checksum.Dockerfile'
+                    recipe.write_text(f'FROM scratch\nADD --checksum=sha256:{"1" * 64} {url} /proof\n')
+                    reject = root / 'bad-checksum'
+                    result = kit.build('--file', recipe, '--output', f'type=local,dest={reject}',
+                                       source, expected_exit=1)
+                    self.assertRegex(result.lower(), r'(checksum|digest).*(mismatch|expected|match)')
+                    self.assertFalse(reject.exists())
+                    expected['changed-checksum'] = {'rejected': 'digest mismatch'}
+
+                git_script = r'''
+set -eu
+git init -q -b fixture /tmp/source
+cd /tmp/source
+printf 'neutral repository\n' >marker
+git add marker
+git -c user.name=Fixture -c user.email=fixture@example.test commit -qm fixture
+git clone -q --bare /tmp/source /tmp/fixture.git
+cat >/tmp/upload <<'UPLOAD'
+#!/bin/sh
+set -eu
+length=$(dd bs=1 count=4 2>/dev/null)
+case "$length" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) exit 1;;
+esac
+count=$((0x$length - 4))
+request='git-upload-pack /fixture.git'
+test "$count" -ge "${#request}"
+test "$count" -le 512
+test "$(dd bs=1 count="${#request}" 2>/dev/null)" = "$request"
+dd bs=1 count="$((count - ${#request}))" of=/dev/null 2>/dev/null
+exec git upload-pack --strict /tmp/fixture.git
+UPLOAD
+chmod 755 /tmp/upload
+exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
+'''
+                with container(self, session, prefix + '-git', {
+                        'Image': git_image, 'Entrypoint': ['/bin/sh', '-ec'], 'Cmd': [git_script],
+                        'HostConfig': {'NetworkMode': 'bridge', 'Tmpfs': {'/git': 'size=1048576'}},
+                }) as (path, _):
+                    address = owned_address(path)
+                    deadline = time.monotonic() + 8
+                    while True:
+                        code, out, err = exec_command(self, session, path, ['git', '-C', '/tmp/fixture.git',
+                                                                              'rev-parse', 'fixture'])
+                        if code == 0:
+                            break
+                        self.assertLess(time.monotonic(), deadline, out + err)
+                        time.sleep(0.1)
+                    commit = out.decode().strip()
+                    self.assertRegex(commit, r'^[0-9a-f]{40}$')
+                    url = f'git://{address}:9418/fixture.git#fixture'
+                    proof = shell.replace('FROM scratch\n', 'FROM scratch AS proof\n', 1)
+                    export('git-kept',
+                           proof + f'ADD --keep-git-dir=true --checksum={commit} {url} /src/\n'
+                           'RUN test -s /src/.git/HEAD\n'
+                           'FROM scratch\nCOPY --from=proof /src/marker /proof\n',
+                           {'proof': b'neutral repository\n'})
+                    export('git-excluded',
+                           proof + f'ADD --keep-git-dir=false {url} /src/\n'
+                           'RUN test ! -e /src/.git\n'
+                           'FROM scratch\nCOPY --from=proof /src/marker /proof\n',
+                           {'proof': b'neutral repository\n'})
+
+                blocked = (
+                    ('unknown-mount', 'RUN --mount=type=never-normalized true', 'unsupported mount type'),
+                    ('unknown-network', 'RUN --network=missing true', 'invalid network mode'),
+                    ('host-network-without-entitlement', 'RUN --network=host true', 'network.host'),
+                    ('missing-secret', 'RUN --mount=type=secret,id=absent,required=true true', 'secret absent'),
+                    ('missing-agent', 'RUN --mount=type=ssh,id=absent,required=true true', 'ssh'),
+                    ('copy-parents-labs', 'COPY --parents payload /content/', 'unknown flag: --parents'),
+                    ('copy-exclude-labs', 'COPY --exclude=ignored . /content/', 'unknown flag: --exclude'),
+                    ('add-exclude-labs', 'ADD --exclude=ignored . /content/', 'unknown flag: --exclude'),
+                    ('rootful-insecure-run', 'RUN --security=insecure true', 'unknown flag: --security'),
+                    ('missing-device', 'RUN --device=fixture.local/device=absent,required=true true',
+                     'device'),
+                )
+                for label, line, diagnostic in blocked:
+                    with self.subTest(recipe=label):
+                        path = source / (label + '.Dockerfile')
+                        path.write_text(shell + line + '\n')
+                        output = root / (label + '-no-artifact')
+                        refusal = kit.build('--file', path, '--output', f'type=local,dest={output}',
+                                            source, expected_exit=1)
+                        self.assertIn(diagnostic, refusal.lower())
+                        self.assertFalse(output.exists())
+                        expected[label] = {'rejected': diagnostic}
+
+                metadata = source / 'metadata.Dockerfile'
+                metadata.write_text(shell.replace('FROM scratch\n', 'FROM scratch AS base\n', 1) +
+                    'MAINTAINER Neutral Fixture\n'
+                    'ONBUILD COPY payload /trigger\n'
+                    'FROM base AS runtime\n'
+                    'ENV FIXTURE=metadata\nLABEL org.example.test=metadata\n'
+                    'USER 1001:1002\nWORKDIR /\n'
+                    'VOLUME ["/data"]\nEXPOSE 8080/tcp 9090/udp\nSTOPSIGNAL SIGUSR2\n'
+                    'HEALTHCHECK --interval=3s --timeout=4s --start-period=6s '
+                    '--start-interval=1s --retries=5 CMD ["/bin/busybox", "true"]\n'
+                    'ENTRYPOINT ["/bin/busybox", "echo"]\nCMD ["metadata-default"]\n')
+                try:
+                    kit.build('--file', metadata, '--target', 'runtime', '--load', '--tag', tag, source)
+                    _, image_config, _ = image_archives.records(
+                        self, image_archives.saved(self, session, tag))[0]
+                    image = json.loads(image_config)
+                    self.assertEqual(image.get('author'), 'Neutral Fixture')
+                    config = image['config']
+                    options = {
+                        'Env': 'FIXTURE=metadata', 'Labels': {'org.example.test': 'metadata'},
+                        'User': '1001:1002', 'WorkingDir': '/',
+                        'Volumes': {'/data': {}}, 'ExposedPorts': {'8080/tcp': {}, '9090/udp': {}},
+                        'StopSignal': 'SIGUSR2', 'Shell': ['/bin/busybox', 'sh', '-c'],
+                        'Healthcheck': {'Test': ['CMD', '/bin/busybox', 'true'],
+                                        'Interval': 3_000_000_000, 'Timeout': 4_000_000_000,
+                                        'StartPeriod': 6_000_000_000, 'StartInterval': 1_000_000_000,
+                                        'Retries': 5},
+                        'Entrypoint': ['/bin/busybox', 'echo'], 'Cmd': ['metadata-default'],
+                    }
+                    self.assertIn(options.pop('Env'), config['Env'])
+                    self.assertEqual({key: config[key] for key in options}, options)
+                    export('onbuild-trigger', metadata.read_text() +
+                           'FROM scratch\nCOPY --from=runtime /trigger /trigger\n',
+                           {'trigger': b'fixture-payload\n'})
+                finally:
+                    image_archives.clean(self, session, tag)
+        session.record({'output_sha256': expected, 'docker_image_config_checked': True,
+                        'worker_manifest': BUILDKIT.rsplit('@', 1)[1]})
 
     def test_cache_invalidation(self):
         'DC-061: Unchanged, source-only and dependency changes reuse only valid cache; outputs have expected checksums.'

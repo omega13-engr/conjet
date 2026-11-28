@@ -86,11 +86,29 @@ pub(super) struct SessionMount {
     pub(super) kind: SessionKind,
 }
 
+pub(super) const MAX_DATA_MOUNTS: usize = 8;
+
+pub(super) struct DataMount {
+    pub(super) target: String,
+    pub(super) source: DataSource,
+    pub(super) read_only: bool,
+    pub(super) no_exec: bool,
+}
+
+pub(super) enum DataSource {
+    Snapshot(String),
+    Temporary(String),
+    Tmpfs(Option<u64>),
+}
+
 pub(crate) struct LiveBundleSpec {
     pub(crate) spec: LaunchSpec,
     pub(crate) hosts: String,
+    pub(crate) resolver: &'static std::ffi::CStr,
+    pub(crate) inherit_worker_network: bool,
     pub(crate) metadata: Option<String>,
     pub(super) session: Vec<SessionMount>,
+    pub(super) data: Vec<DataMount>,
 }
 
 pub(crate) fn parse(
@@ -156,6 +174,37 @@ pub(crate) fn parse(
     })
 }
 
+fn mapped_live_user(bundle: &Value, snapshot: &mut Snapshot) -> Result<(u32, u32), &'static str> {
+    let user = bundle
+        .get("process")
+        .and_then(|process| process.get("user"))
+        .and_then(Value::as_object)
+        .ok_or("missing live BuildKit user")?;
+    let mapped_id = |id: &Value| {
+        id.as_u64()
+            .filter(|id| *id < u64::from(crate::spec::ID_MAP_WIDTH))
+            .map(|id| id as u32)
+    };
+    let uid = user
+        .get("uid")
+        .and_then(mapped_id)
+        .ok_or("invalid build UID")?;
+    let gid = user
+        .get("gid")
+        .and_then(mapped_id)
+        .ok_or("invalid build GID")?;
+    let mut groups = user
+        .get("additionalGids")
+        .and_then(Value::as_array)
+        .filter(|groups| groups.len() <= 128)
+        .and_then(|groups| groups.iter().map(mapped_id).collect::<Option<Vec<_>>>())
+        .ok_or("invalid build supplementary groups")?;
+    groups.sort_unstable();
+    groups.dedup();
+    snapshot.supplementary_groups = Some(groups);
+    Ok((uid, gid))
+}
+
 pub(crate) fn parse_live(
     bytes: &[u8],
     mut snapshot: Snapshot,
@@ -168,28 +217,20 @@ pub(crate) fn parse_live(
     }
     let mut bundle: Value =
         serde_json::from_slice(bytes).map_err(|_| "invalid live BuildKit bundle JSON")?;
-    let groups = bundle["process"]["user"]["additionalGids"]
-        .as_array()
-        .filter(|groups| groups.len() <= 128)
-        .and_then(|groups| {
-            groups
-                .iter()
-                .map(|gid| {
-                    gid.as_u64()
-                        .filter(|gid| *gid < crate::spec::ID_MAP_WIDTH as u64)
-                        .map(|gid| gid as u32)
-                })
-                .collect::<Option<Vec<_>>>()
-        });
+    let identity = mapped_live_user(&bundle, &mut snapshot)?;
     let session = session_mounts(&mut bundle)?;
-    let metadata = frontend(&mut bundle)?;
-    if bundle["process"]["user"]["uid"] == 0 && bundle["process"]["user"]["gid"] == 0 {
-        let mut groups = groups.ok_or("invalid build supplementary groups")?;
-        groups.sort_unstable();
-        groups.dedup();
-        snapshot.supplementary_groups = Some(groups);
-        bundle["process"]["user"]["additionalGids"] = serde_json::json!(LIVE_GROUPS);
+    let data = data_mounts(&mut bundle, snapshotter, &session)?;
+    let network = live_network_namespace(&bundle)?;
+    let metadata = frontend(&mut bundle, network)?;
+    if metadata.is_some() && !data.is_empty() {
+        return Err("the frontend request cannot borrow RUN data mounts");
     }
+    // Compare the same pinned policy after validating the mapped identity.
+    // Unknown fields remain in the policy comparison.
+    bundle["process"]["user"]["uid"] = 0.into();
+    bundle["process"]["user"]["gid"] = 0.into();
+    bundle["process"]["user"]["additionalGids"] = serde_json::json!(LIVE_GROUPS);
+
     let executor = snapshotter.executor();
     let root = format!("{executor}/{}/rootfs", snapshot.id);
     if bundle["root"]["path"].as_str() != Some(root.as_str()) {
@@ -202,26 +243,18 @@ pub(crate) fn parse_live(
         .filter(|suffix| valid_id(suffix))
         .ok_or("live BuildKit hosts source changed")?;
     let hosts = format!("hosts.{hosts}");
-    let fixture = serde_json::json!({
-        "uid":WORKLOAD_UID, "gid":WORKLOAD_GID, "additionalGids":[WORKLOAD_GID],
-    });
-    let process_user = bundle
-        .get_mut("process")
-        .and_then(|process| process.get_mut("user"));
-    let identity = if let Some(process_user) = process_user.filter(|value| **value == fixture) {
-        // This pinned numeric identity carries only its own primary group.
-        // Compare the remaining OCI fields against the same rootless preset.
-        *process_user = serde_json::json!({"uid":0, "gid":0, "additionalGids":LIVE_GROUPS});
-        (WORKLOAD_UID, WORKLOAD_GID)
-    } else {
-        (0, 0)
-    };
     let mut spec = process_spec(&mut bundle, snapshot, image_digest, identity)?;
     spec.open_stdin = metadata.is_some();
-    let resolver = format!("{executor}/resolv.conf");
-    if bundle["mounts"][5]["source"].as_str() != Some(resolver.as_str()) {
-        return Err("live BuildKit resolver source changed");
-    }
+    let resolver = match bundle["mounts"][5]["source"]
+        .as_str()
+        .and_then(|source| source.strip_prefix(executor)?.strip_prefix('/'))
+    {
+        Some("resolv.conf") => c"resolv.conf",
+        // BuildKit admits network.host with its entitlement. Its two
+        // resolver files are bound to the same verified worker lease.
+        Some("resolv-host.conf") if network.is_none() => c"resolv-host.conf",
+        _ => return Err("live BuildKit resolver source changed"),
+    };
     // Bind the dynamic paths to the verified lease before comparing all
     // remaining requested OCI semantics against the pinned rootless preset.
     bundle["root"]["path"] = "<root>".into();
@@ -238,15 +271,187 @@ pub(crate) fn parse_live(
             .ok_or("missing live BuildKit bind flags")?;
         options.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
     }
-    if policy_sha256(&mut bundle)? != live_policy(worker_image)? {
-        return Err("unsupported live BuildKit OCI preset");
+    let expected = live_policy(worker_image)?;
+    if policy_sha256(&mut bundle)? != expected {
+        // The pinned providers differ only by a fresh network namespace.
+        // Keep that intent for launch and compare the remaining OCI policy.
+        let namespaces = bundle["linux"]["namespaces"]
+            .as_array_mut()
+            .ok_or("missing live BuildKit namespaces")?;
+        if let Some(index) = network.filter(|_| metadata.is_none()) {
+            namespaces.remove(index);
+        } else if let Some(index) = namespaces.iter().position(|n| n["type"] == "cgroup") {
+            namespaces.insert(index, serde_json::json!({"type":"network"}));
+        }
+        if policy_sha256(&mut bundle)? != expected {
+            return Err("unsupported live BuildKit OCI preset");
+        }
     }
     Ok(LiveBundleSpec {
         spec,
         hosts,
+        resolver,
+        inherit_worker_network: network.is_none(),
         metadata,
         session,
+        data,
     })
+}
+
+pub(super) fn valid_data_target(target: &str) -> bool {
+    crate::spec::valid_bind_target(target)
+        && [
+            "/etc/hosts",
+            "/etc/resolv.conf",
+            "/run/config/buildkit/metadata",
+            "/run/secrets",
+            "/run/buildkit",
+        ]
+        .into_iter()
+        .all(|other| !crate::spec::mount_paths_overlap(target, other))
+}
+
+fn data_mounts(
+    bundle: &mut Value,
+    snapshotter: Snapshotter,
+    session: &[SessionMount],
+) -> Result<Vec<DataMount>, &'static str> {
+    use crate::spec::mount_paths_overlap;
+    use std::collections::BTreeSet;
+
+    let mounts = bundle["mounts"]
+        .as_array_mut()
+        .ok_or("missing build mounts")?;
+    let mut data: Vec<DataMount> = Vec::new();
+    let cache = format!("{}/snapshots/snapshots/", snapshotter.worker_directory());
+    let mut index = 7;
+    while index < mounts.len() {
+        let mount = &mounts[index];
+        let Some(target) = mount["destination"].as_str() else {
+            index += 1;
+            continue;
+        };
+        if matches!(
+            target,
+            "/dev/otel-grpc.sock" | "/run/config/buildkit/metadata"
+        ) {
+            index += 1;
+            continue;
+        }
+        if data.len() >= MAX_DATA_MOUNTS
+            || !valid_data_target(target)
+            || data
+                .iter()
+                .any(|other| mount_paths_overlap(&other.target, target))
+            || session
+                .iter()
+                .any(|other| mount_paths_overlap(&format!("/{}", other.target.path()), target))
+            || mount.as_object().is_none_or(|fields| fields.len() != 4)
+        {
+            return Err("invalid BuildKit RUN mount destination");
+        }
+        let source = mount["source"]
+            .as_str()
+            .ok_or("missing BuildKit RUN mount source")?;
+        let options = mount["options"]
+            .as_array()
+            .ok_or("missing BuildKit RUN mount options")?;
+        let flags: BTreeSet<_> = options.iter().filter_map(Value::as_str).collect();
+        if flags.len() != options.len() || (flags.contains("ro") && flags.contains("rw")) {
+            return Err("invalid BuildKit RUN mount flags");
+        }
+        let source = match mount["type"].as_str() {
+            Some("bind") => {
+                let bind_count =
+                    usize::from(flags.contains("bind")) + usize::from(flags.contains("rbind"));
+                if bind_count != 1
+                    || flags.iter().any(|flag| {
+                        !matches!(
+                            *flag,
+                            "bind"
+                                | "rbind"
+                                | "ro"
+                                | "rw"
+                                | "nodev"
+                                | "nosuid"
+                                | "noexec"
+                                | "relatime"
+                                | "noatime"
+                                | "nodiratime"
+                                | "rprivate"
+                                | "private"
+                        )
+                    })
+                {
+                    return Err("unsupported BuildKit RUN bind flags");
+                }
+                parse_data_source(source, &cache)?
+            }
+            Some("tmpfs") if source == "tmpfs" => {
+                let mut size = None;
+                for flag in flags.iter().copied() {
+                    if matches!(flag, "nosuid" | "nodev" | "noexec" | "ro" | "rw") {
+                        continue;
+                    }
+                    let bytes = flag
+                        .strip_prefix("size=")
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .filter(|value| (1..=crate::spec::MAX_MEMORY_BYTES).contains(value))
+                        .ok_or("invalid BuildKit RUN tmpfs size or flags")?;
+                    if size.replace(bytes).is_some() {
+                        return Err("duplicate BuildKit RUN tmpfs size");
+                    }
+                }
+                DataSource::Tmpfs(size)
+            }
+            _ => return Err("unsupported BuildKit RUN mount type"),
+        };
+        data.push(DataMount {
+            target: target.to_owned(),
+            source,
+            read_only: flags.contains("ro"),
+            no_exec: flags.contains("noexec"),
+        });
+        mounts.remove(index);
+    }
+    Ok(data)
+}
+
+fn parse_data_source(source: &str, cache: &str) -> Result<DataSource, &'static str> {
+    let valid_path = |value: &str| {
+        value.len() <= 4096
+            && value.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && !part.bytes().any(|byte| byte.is_ascii_control())
+            })
+    };
+    if let Some(relative) = source
+        .strip_prefix("/var/lib/buildkit/")
+        .or_else(|| source.strip_prefix("/run/conjet/buildkit/worker/"))
+        .filter(|relative| valid_path(relative))
+        .filter(|relative| {
+            relative
+                .strip_prefix(cache)
+                .and_then(|path| path.split('/').next())
+                .is_some_and(decimal)
+        })
+    {
+        return Ok(DataSource::Snapshot(relative.to_owned()));
+    }
+    if let Some(relative) = source
+        .strip_prefix("/tmp/")
+        .filter(|relative| valid_path(relative))
+        .filter(|relative| {
+            relative
+                .split('/')
+                .next()
+                .and_then(|part| part.strip_prefix("buildkit-mount"))
+                .is_some_and(decimal)
+        })
+    {
+        return Ok(DataSource::Temporary(relative.to_owned()));
+    }
+    Err("BuildKit RUN bind source is outside its owned snapshots")
 }
 
 fn decimal(s: &str) -> bool {
@@ -345,9 +550,25 @@ fn session_mounts(bundle: &mut Value) -> Result<Vec<SessionMount>, &'static str>
     Ok(captured)
 }
 
+fn live_network_namespace(bundle: &Value) -> Result<Option<usize>, &'static str> {
+    let namespaces = bundle["linux"]["namespaces"]
+        .as_array()
+        .ok_or("missing live BuildKit namespaces")?;
+    let mut network = None;
+    for (index, namespace) in namespaces.iter().enumerate() {
+        if namespace["type"] == "network"
+            && (*namespace != serde_json::json!({"type":"network"})
+                || network.replace(index).is_some())
+        {
+            return Err("live BuildKit cannot join a specified network namespace");
+        }
+    }
+    Ok(network)
+}
+
 // Interpret only the frontend differences whose semantics the launcher enforces.
 // The remaining policy must still match the verified worker generation exactly.
-fn frontend(bundle: &mut Value) -> Result<Option<String>, &'static str> {
+fn frontend(bundle: &mut Value, network: Option<usize>) -> Result<Option<String>, &'static str> {
     let Some(mounts) = bundle["mounts"].as_array_mut() else {
         return Err("missing build mounts");
     };
@@ -382,21 +603,10 @@ fn frontend(bundle: &mut Value) -> Result<Option<String>, &'static str> {
     if bundle["process"]["user"] != serde_json::json!({"uid":0,"gid":0,"additionalGids":[0]}) {
         return Err("unsupported frontend identity");
     }
-    bundle["process"]["user"]["additionalGids"] = serde_json::json!(LIVE_GROUPS);
     let namespaces = bundle["linux"]["namespaces"]
         .as_array_mut()
         .ok_or("missing frontend namespaces")?;
-    if namespaces.iter().filter(|n| n["type"] == "network").count() != 1 {
-        return Err("missing isolated frontend network");
-    }
-    let index = namespaces
-        .iter()
-        .position(|n| n["type"] == "network")
-        .unwrap();
-    if namespaces[index] != serde_json::json!({"type":"network"}) {
-        return Err("frontend cannot join another network namespace");
-    }
-    namespaces.remove(index);
+    namespaces.remove(network.ok_or("missing isolated frontend network")?);
     Ok(Some(source))
 }
 
@@ -479,7 +689,11 @@ mod tests {
         };
         let mut bundle = serde_json::json!({
             "root": {"path": format!("{executor}/nativeRun/rootfs")},
-            "process": {"args": ["/bin/true"], "env": [], "cwd": "/"},
+            "linux": {"namespaces": []},
+            "process": {
+                "args": ["/bin/true"], "env": [], "cwd": "/",
+                "user": {"uid":0, "gid":0, "additionalGids":[0]},
+            },
             "mounts": [
                 null, null, null, null, null,
                 {"source": format!("{executor}/resolv.conf"), "options": ["ro"]},
@@ -538,14 +752,20 @@ mod tests {
         let LiveBundleSpec {
             spec,
             hosts,
+            resolver,
+            inherit_worker_network,
             metadata,
             session,
+            data,
         } = parse(&value).unwrap();
         assert!(spec.open_stdin);
+        assert!(!inherit_worker_network);
         assert_eq!(spec.network, "none");
         assert_eq!(hosts, "hosts.test");
+        assert_eq!(resolver, c"resolv.conf");
         assert_eq!(metadata.as_deref(), Some("buildkit-metadata1778057692"));
         assert!(session.is_empty());
+        assert!(data.is_empty());
         spec.validate_exec().unwrap();
         for pointer in [
             "/mounts/7/source",
@@ -564,6 +784,46 @@ mod tests {
         let mut invalid = value.clone();
         invalid["linux"]["namespaces"][4]["path"] = "/proc/1/ns/net".into();
         assert!(parse(&invalid).is_err());
+    }
+
+    #[test]
+    fn live_run_preserves_only_the_pinned_worker_or_a_fresh_network() {
+        let (mut value, snapshot) = frontend_bundle();
+        value["mounts"].as_array_mut().unwrap().remove(7);
+        let parse = |value: &Value| {
+            parse_live(
+                &serde_json::to_vec(value).unwrap(),
+                snapshot.clone(),
+                crate::spec::BUILDKIT_CONFIG,
+                crate::spec::BUILDKIT_DEFAULT_CONFIG,
+                Snapshotter::Native,
+            )
+        };
+        assert!(!parse(&value).unwrap().inherit_worker_network);
+        let mut inherited = value.clone();
+        inherited["linux"]["namespaces"]
+            .as_array_mut()
+            .unwrap()
+            .remove(4);
+        assert!(parse(&inherited).unwrap().inherit_worker_network);
+        inherited["mounts"][5]["source"] =
+            format!("{}/resolv-host.conf", Snapshotter::Native.executor()).into();
+        assert_eq!(parse(&inherited).unwrap().resolver, c"resolv-host.conf");
+        let mut isolated_with_host_resolver = value.clone();
+        isolated_with_host_resolver["mounts"][5]["source"] =
+            inherited["mounts"][5]["source"].clone();
+        assert!(parse(&isolated_with_host_resolver).is_err());
+        inherited["mounts"][5]["source"] = "/etc/resolv.conf".into();
+        assert!(parse(&inherited).is_err());
+
+        let mut duplicate = value.clone();
+        duplicate["linux"]["namespaces"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"type":"network"}));
+        assert!(parse(&duplicate).is_err());
+        value["linux"]["namespaces"][4]["path"] = "/proc/1/ns/net".into();
+        assert!(parse(&value).is_err());
     }
 
     #[test]
@@ -620,15 +880,79 @@ mod tests {
     }
 
     #[test]
-    fn root_run_preserves_image_groups_within_the_user_mapping() {
+    fn run_mounts_require_owned_sources_and_nonoverlapping_workload_paths() {
+        let (mut bundle, snapshot) = frontend_bundle();
+        bundle["mounts"].as_array_mut().unwrap().remove(7);
+        bundle["linux"]["namespaces"]
+            .as_array_mut()
+            .unwrap()
+            .remove(4);
+        bundle["process"]["user"]["additionalGids"] = serde_json::json!([0]);
+        bundle["mounts"].as_array_mut().unwrap().extend([
+            serde_json::json!({
+                "type":"bind", "destination":"/input", "source":"/tmp/buildkit-mount765/payload",
+                "options":["rbind","ro","nosuid","nodev"],
+            }),
+            serde_json::json!({
+                "type":"bind", "destination":"/cache",
+                "source":"/var/lib/buildkit/runc-native/snapshots/snapshots/42",
+                "options":["rbind","rw"],
+            }),
+            serde_json::json!({
+                "type":"tmpfs", "destination":"/volatile", "source":"tmpfs",
+                "options":["nosuid","size=65536"],
+            }),
+        ]);
+        let parse = |bundle: &Value| {
+            parse_live(
+                &serde_json::to_vec(bundle).unwrap(),
+                snapshot.clone(),
+                crate::spec::BUILDKIT_CONFIG,
+                crate::spec::BUILDKIT_DEFAULT_CONFIG,
+                Snapshotter::Native,
+            )
+        };
+        let LiveBundleSpec { data, .. } = parse(&bundle).unwrap();
+        assert!(
+            matches!(&data[0].source, DataSource::Temporary(path) if path == "buildkit-mount765/payload")
+        );
+        assert!(data[0].read_only);
+        assert!(
+            matches!(&data[1].source, DataSource::Snapshot(path) if path == "runc-native/snapshots/snapshots/42")
+        );
+        assert!(!data[1].read_only);
+        assert!(matches!(data[2].source, DataSource::Tmpfs(Some(65536))));
+        for (pointer, changed) in [
+            ("/mounts/8/source", serde_json::json!("/proc/1/root/etc")),
+            (
+                "/mounts/8/source",
+                serde_json::json!("/tmp/buildkit-mount765/../outside"),
+            ),
+            ("/mounts/8/destination", serde_json::json!("/run")),
+            ("/mounts/9/destination", serde_json::json!("/input/nested")),
+            ("/mounts/10/options/1", serde_json::json!("size=4294967296")),
+        ] {
+            let mut invalid = bundle.clone();
+            *invalid.pointer_mut(pointer).unwrap() = changed;
+            assert!(parse(&invalid).is_err(), "accepted {pointer}");
+        }
+    }
+
+    #[test]
+    fn live_run_preserves_the_mapped_user_and_image_groups() {
         let (mut value, snapshot) = frontend_bundle();
         value["mounts"].as_array_mut().unwrap().remove(7);
         value["linux"]["namespaces"]
             .as_array_mut()
             .unwrap()
             .remove(4);
-        for groups in [serde_json::json!([0]), serde_json::json!([0, 42, 65534])] {
-            value["process"]["user"]["additionalGids"] = groups.clone();
+        for (uid, gid, groups) in [
+            (0, 0, serde_json::json!([0])),
+            (0, 0, serde_json::json!([0, 42, 65534])),
+            (1234, 2345, serde_json::json!([42, 2345])),
+        ] {
+            value["process"]["user"] =
+                serde_json::json!({"uid":uid,"gid":gid,"additionalGids":groups});
             let LiveBundleSpec { spec, metadata, .. } = parse_live(
                 &serde_json::to_vec(&value).unwrap(),
                 snapshot.clone(),
@@ -637,6 +961,7 @@ mod tests {
                 Snapshotter::Native,
             )
             .unwrap();
+            assert_eq!((spec.uid, spec.gid), (uid, gid));
             assert!(!spec.open_stdin);
             assert!(metadata.is_none());
             assert_eq!(
