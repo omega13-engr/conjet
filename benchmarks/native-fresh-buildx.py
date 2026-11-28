@@ -19,6 +19,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from compatibility.bounded_disk import NativeDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, production_sockets
@@ -228,8 +229,12 @@ def qualify(args, root, report, token_server=None):
                 for path in sorted(native_core.rglob('*')) if path.is_file()
             }
             if args.compatibility_profile:
-                def restart_engine():
+                bounded_disk = NativeDisk(home, report)
+
+                def restart_engine(maintenance=None):
                     LAUNCH['daemon_request'](control, proc.pid, 'vm-stop', timeout=30)
+                    if maintenance is not None:
+                        bounded_disk.transition(maintenance)
                     return DockerConnection(endpoint, root, client.forbidden, start())
 
                 auth_registry = partial(token_registry, token_server) if token_server else None

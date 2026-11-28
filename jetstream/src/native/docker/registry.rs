@@ -91,6 +91,13 @@ pub(super) struct Image {
     pub(super) metadata: request::Image,
     receipt: Value,
     pub(super) manifest: String,
+    fresh_manifest: bool,
+    fresh_index: Option<NewIndex>,
+}
+
+struct NewIndex {
+    proof: PathBuf,
+    downloaded_manifest: Option<String>,
 }
 
 fn suffix(digest: &str) -> anyhow::Result<&str> {
@@ -473,6 +480,8 @@ impl Store {
             metadata,
             receipt,
             manifest: manifest.to_owned(),
+            fresh_manifest: false,
+            fresh_index: None,
         }))
     }
 
@@ -510,6 +519,8 @@ impl Store {
                 metadata: request::Image::new(reference, receipt.clone())?,
                 receipt,
                 manifest,
+                fresh_manifest: false,
+                fresh_index: None,
             });
         }
         Ok(images)
@@ -787,6 +798,11 @@ impl Store {
             manifest: &resolved.digest,
             origin: name.origin,
         };
+        let index_blob = self.root.join("blobs/sha256").join(suffix(name.manifest)?);
+        let downloaded_manifest = download
+            .created
+            .contains(&index_blob)
+            .then(|| name.manifest.to_owned());
         let mut image = self.prepare_reference(
             &name.canonical(&resolved.digest),
             &child,
@@ -799,6 +815,10 @@ impl Store {
             pending.as_file().sync_all()?;
             pending.persist_noclobber(&proof)?;
             File::open(self.root.join("indexes"))?.sync_all()?;
+            image.fresh_index = Some(NewIndex {
+                proof,
+                downloaded_manifest,
+            });
         }
         image.metadata.reference = name.canonical(name.manifest);
         if matches!(name.origin, Origin::Public) {
@@ -989,8 +1009,11 @@ impl Store {
                 &self.path(name.manifest)?,
                 self.encoding,
             )?;
-            self.get_manifest(reference, name.manifest)?
-                .context("published OCI receipt is missing")
+            let mut image = self
+                .get_manifest(reference, name.manifest)?
+                .context("published OCI receipt is missing")?;
+            image.fresh_manifest = true;
+            Ok(image)
         })();
         if results.is_err() && !self.path(name.manifest)?.try_exists()? {
             for path in download.created {
@@ -1145,7 +1168,6 @@ impl Store {
         peer: &mut client::Connection,
         image: Image,
     ) -> anyhow::Result<u64> {
-        let removed = Self::references(&image.receipt)?;
         if self.installed.contains_key(&image.metadata.config_digest) {
             // Another manifest can share the same config and the installed root.
             let mut keep = false;
@@ -1166,6 +1188,35 @@ impl Store {
                 self.remove_guest_root(peer, &image.metadata.config_digest)?;
             }
         }
+        self.remove_cached_image(&image)
+    }
+
+    pub(super) fn rollback_full_pull(&mut self, image: &Image) -> anyhow::Result<()> {
+        if let Some(index) = &image.fresh_index {
+            fs::remove_file(&index.proof).context("cannot roll back registry index")?;
+        }
+        if image.fresh_manifest {
+            ensure!(
+                !self.installed.contains_key(&image.metadata.config_digest),
+                "cannot roll back an installed registry image"
+            );
+            self.remove_cached_image(image)?;
+        }
+        if let Some(digest) = image
+            .fresh_index
+            .as_ref()
+            .and_then(|index| index.downloaded_manifest.as_deref())
+        {
+            if !self.inventory()?.contains(digest) {
+                let path = self.root.join("blobs/sha256").join(suffix(digest)?);
+                fs::remove_file(path).context("cannot roll back registry index blob")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_cached_image(&mut self, image: &Image) -> anyhow::Result<u64> {
+        let removed = Self::references(&image.receipt)?;
         let retired = self
             .root
             .join("images")
@@ -1460,6 +1511,69 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("digest mismatch"));
+    }
+
+    #[test]
+    fn full_pull_retracts_only_new_manifest_and_blobs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = tempfile::tempdir().unwrap();
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let mut store = Store::open(
+            root.clone(),
+            root.parent().unwrap(),
+            None,
+            true,
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        let digest = |digit: &str| format!("sha256:{}", digit.repeat(64));
+        let existing = digest("a");
+        let published = digest("b");
+        let config = digest("c");
+        let index = digest("d");
+        let blob = |id: &str| root.join("blobs/sha256").join(suffix(id).unwrap());
+        for id in [&existing, &published, &config, &index] {
+            fs::write(blob(id), b"test blob").unwrap();
+        }
+        for manifest in [&existing, &published] {
+            let path = store.path(manifest).unwrap();
+            fs::create_dir(&path).unwrap();
+            fs::write(
+                path.join("receipt.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "manifest_digest":manifest,"config_digest":config,"layers":[],"process":{}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        let proof = root.join("indexes").join(suffix(&index).unwrap());
+        fs::write(&proof, b"test proof").unwrap();
+        let image = |store: &Store, id: &str| {
+            store
+                .get_manifest(&format!("{}@{id}", archive::LOCAL), id)
+                .unwrap()
+                .unwrap()
+        };
+
+        store.rollback_full_pull(&image(&store, &existing)).unwrap();
+        assert!(image(&store, &existing).manifest == existing);
+
+        let mut new_image = image(&store, &published);
+        new_image.fresh_manifest = true;
+        new_image.fresh_index = Some(NewIndex {
+            proof: proof.clone(),
+            downloaded_manifest: Some(index.clone()),
+        });
+        store.rollback_full_pull(&new_image).unwrap();
+        assert!(!store.path(&published).unwrap().exists());
+        assert!(!blob(&published).exists());
+        assert!(!blob(&index).exists());
+        assert!(!proof.exists());
+        assert!(store.path(&existing).unwrap().is_dir());
+        assert!(blob(&existing).is_file() && blob(&config).is_file());
     }
 
     #[test]

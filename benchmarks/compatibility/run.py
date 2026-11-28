@@ -17,16 +17,18 @@ import time
 import unittest
 
 if __package__:
+    from .bounded_disk import ENTER, LEAVE, SIZE_MIB
     from .identity import SCRATCH, sha256
     from .workloads import ensure_alpine
 else:
+    from bounded_disk import ENTER, LEAVE, SIZE_MIB
     from identity import SCRATCH, sha256
     from workloads import ensure_alpine
 
 HERE = Path(__file__).resolve().parent
 MATRIX = HERE / 'matrix.json'
 MAX_CASE_TIMEOUT_SECONDS = 9 * 60 * 60
-RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py')
+RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py', 'bounded_disk.py')
 RESOURCE_LISTS = {
     'containers': ('/containers/json?all=1', None, 'Id'),
     'images': ('/images/json?all=1', None, 'Id'),
@@ -109,11 +111,21 @@ class CaseSession:
         self._auth_registry = auth_registry
         self.runtime_measurements = {}
 
-    def restart_engine(self):
+    def restart_engine(self, maintenance=None):
         if self._restart is None:
             raise RuntimeError('launcher did not provide verified engine restart')
-        self.connection = self._restart()
+        self.connection = self._restart() if maintenance is None else self._restart(maintenance)
         self.restarts += 1
+
+    @contextmanager
+    def bounded_disk_fixture(self, mebibytes):
+        if mebibytes != SIZE_MIB:
+            raise ValueError('invalid bounded disk size')
+        self.restart_engine(ENTER)
+        try:
+            yield
+        finally:
+            self.restart_engine(LEAVE)
 
     def request(self, method, path, body=None):
         payload = json.dumps(body).encode() if body is not None else None
@@ -365,12 +377,14 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
     seeded = ensure_alpine(CaseSession(connection))
     transitions = []
 
-    def restart():
+    def restart(maintenance=None):
         nonlocal connection, live
+        if maintenance is not None and (case['id'] != 'DC-014' or maintenance not in (ENTER, LEAVE)):
+            raise ValueError('unexpected engine maintenance operation')
         if connection.capture(executable) != live:
             raise RuntimeError('Docker endpoint changed before the fixture restart')
         previous = live
-        connection = restart_engine()
+        connection = restart_engine() if maintenance is None else restart_engine(maintenance)
         live = connection.capture(executable)
         if not same_engine_new_peer(previous, live):
             raise RuntimeError('restart did not restore the same engine in a new process')

@@ -199,7 +199,15 @@
       "test_file": "cases/test_lifecycle.py",
       "test_name": "test_disk_full_recovery",
       "status": "UNTESTED",
-      "upstream_issues": []
+      "upstream_issues": [],
+      "support_files": [
+        "cases/support.py",
+        "cases/image_archives.py",
+        "cases/registry_fixture.py",
+        "bounded_disk.py"
+      ],
+      "required_restarts": 3,
+      "timeout_seconds": 300
     },
     {
       "id": "DC-015",

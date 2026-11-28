@@ -636,6 +636,7 @@ fn header(writer: &mut UnixStream, status: u16, lines: &str) -> io::Result<()> {
         413 => "Content Too Large",
         500 => "Internal Server Error",
         501 => "Not Implemented",
+        super::INSUFFICIENT_STORAGE => "Insufficient Storage",
         _ => "Error",
     };
     write!(

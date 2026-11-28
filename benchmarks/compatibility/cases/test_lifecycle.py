@@ -1,7 +1,9 @@
 """Lifecycle conformance fixtures and pending contracts."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import gzip
 import hashlib
+import http.client
 import json
 import re
 from threading import Barrier
@@ -10,7 +12,9 @@ import unittest
 from urllib.parse import quote, urlencode
 import uuid
 
-from support import API, alpine, container, demultiplex, exec_command
+import image_archives
+from registry_fixture import request as registry_request, seed_owned_registry
+from support import API, alpine, container, demultiplex, exec_command, pinned_image
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -438,4 +442,139 @@ while :; do sleep 0.04; done""",
 
     def test_disk_full_recovery(self):
         'DC-014: Fill isolated disk during write and pull; reclaim owned data; restart and verify recovery and original checksums.'
-        self.fail('UNIMPLEMENTED DC-014; no runtime compatibility evidence')
+        session = self.compatibility
+        label = 'conjet-disk-recovery-' + uuid.uuid4().hex[:12]
+        repo, tag = 'fixture/disk-recovery', 'target'
+        registry_pin = 'sha256:fa647fc1e5d5df7d8d923fb6332aab8e78783f8fca1a1394efb4011f68f5a793'
+        volumes = {'data': label + '-data', 'registry': label + '-registry'}
+        durable = b'owned persistent disk bytes\n'
+        hash_line = hashlib.sha256(durable).hexdigest().encode() + b'\n'
+        failure = b'no space left on device'
+
+        def checked(method, path, expected, body=None):
+            status, data = session.request(method, path, body)
+            self.assertIn(status, (expected,) if type(expected) is int else expected, data[:1024])
+            return data
+
+        def mount(volume, path):
+            return {'Type': 'volume', 'Source': volumes[volume], 'Target': path}
+
+        def inspect(path):
+            return json.loads(checked('GET', path + '/json', 200))
+
+        def port(path):
+            (binding,) = inspect(path)['NetworkSettings']['Ports']['5000/tcp']
+            self.assertEqual(binding['HostIp'], '127.0.0.1')
+            return int(binding['HostPort'])
+
+        def execute(path, line):
+            return exec_command(self, session, path, ['/bin/sh', '-ec', line])
+
+        def pull(host_port, manifest):
+            source = f'127.0.0.1:{host_port}/{repo}'
+            route = API + '/images/create?' + urlencode({'fromImage': source, 'tag': manifest,
+                                                        'platform': 'linux/arm64'})
+            witness = type(session)(session.connection.peer(timeout=70))
+            return source + '@' + manifest, witness.request('POST', route)
+
+        def verify_registry(host_port, manifest):
+            deadline = time.monotonic() + 12
+            while True:
+                try:
+                    status, headers, raw = registry_request(
+                        session, host_port, 'GET', f'/v2/{repo}/manifests/{manifest}',
+                        accept='application/vnd.docker.distribution.manifest.v2+json',
+                    )
+                    if status == 200:
+                        self.assertEqual(headers.get('Docker-Content-Digest'), manifest)
+                        self.assertEqual('sha256:' + hashlib.sha256(raw).hexdigest(), manifest)
+                        return
+                except (OSError, http.client.HTTPException):
+                    pass
+                self.assertLess(time.monotonic(), deadline, 'owned registry did not restore its manifest')
+                time.sleep(0.1)
+
+        # Both launchers must provision this real, owned filesystem and return
+        # an endpoint for the same engine artifact. No host filesystem is filled.
+        with session.bounded_disk_fixture(mebibytes=320):
+            with alpine(self, session) as base, pinned_image(self, session, 'registry', registry_pin) as registry:
+                try:
+                    for owned in volumes.values():
+                        checked('POST', API + '/volumes/create', 201, {'Name': owned})
+                    (_, original, layers), = image_archives.records(self, image_archives.saved(self, session, base))
+                    fixture_image = image_archives.variant(original, 'disk-pull-recovered')
+                    compressed = [layer if layer.startswith(b'\x1f\x8b') else gzip.compress(layer, mtime=0)
+                                  for layer in layers]
+                    with container(self, session, label + '-registry', {
+                            'Image': registry, 'ExposedPorts': {'5000/tcp': {}},
+                            'HostConfig': {'NetworkMode': 'bridge',
+                                'Mounts': [mount('registry', '/var/lib/registry')],
+                                'PortBindings': {'5000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': ''}]}},
+                    }) as (registry_path, registry_id):
+                        checked('POST', registry_path + '/start', 204)
+                        first_port = port(registry_path)
+                        manifest = seed_owned_registry(self, session, first_port, repo, tag,
+                                                       fixture_image, compressed)
+                        initializer = (
+                            'umask 077; printf "%s\\n" "owned persistent disk bytes" >/owned/proof; '
+                            'if /bin/busybox dd if=/dev/zero of=/owned/fill bs=1048576 count=352; '
+                            'then exit 72; fi; printf "%s\\n" full-disk-writer'
+                        )
+                        settings = {'Image': base, 'HostConfig': {'NetworkMode': 'none',
+                                     'Mounts': [mount('data', '/owned')]}}
+                        read = '/bin/busybox sha256sum /owned/proof | /bin/busybox cut -d " " -f1'
+                        with container(self, session, label + '-filler', {
+                                **settings, 'Cmd': ['/bin/sleep', '180'],
+                        }) as (writer, _):
+                            checked('POST', writer + '/start', 204)
+                            failed_pull = None
+                            try:
+                                # The full filesystem may also back the engine's logs.
+                                code, stdout, stderr = execute(writer, initializer)
+                                self.assertEqual((code, stdout), (0, b'full-disk-writer\n'))
+                                self.assertIn(failure, stderr.lower())
+                                self.assertEqual(execute(writer, read), (0, hash_line, b''))
+                                attempt, (status, data) = pull(first_port, manifest)
+                                failed_pull = attempt
+                                if status == 200:
+                                    messages = [json.loads(row) for row in data.splitlines()]
+                                    self.assertTrue(any(item.get('error') for item in messages), data[:1024])
+                                else:
+                                    self.assertIn(status, (500, 507), data[:1024])
+                                self.assertIn(failure, data.lower())
+                                absent, raw = session.request('GET', image_archives.image_path(attempt) + '/json')
+                                self.assertEqual(absent, 404, raw[:1024])
+                                failed_pull = None
+                            finally:
+                                self.assertEqual(execute(writer, 'rm -f /owned/fill; /bin/busybox sync'), (0, b'', b''))
+                                if failed_pull is not None:
+                                    checked('DELETE', image_archives.image_path(failed_pull), (200, 404))
+                            self.assertEqual(execute(writer, read), (0, hash_line, b''))
+                        checked('POST', registry_path + '/stop?t=1', 204)
+                        session.restart_engine()
+                        self.assertEqual(inspect(registry_path)['Id'], registry_id)
+                        with container(self, session, label + '-recovered', {
+                                **settings, 'Cmd': ['/bin/sleep', '60'],
+                        }) as (recovered, _):
+                            checked('POST', recovered + '/start', 204)
+                            self.assertEqual(execute(recovered, read), (0, hash_line, b''))
+                        checked('POST', registry_path + '/start', 204)
+                        recovered_port = port(registry_path)
+                        verify_registry(recovered_port, manifest)
+                        target = f'127.0.0.1:{recovered_port}/{repo}@{manifest}'
+                        try:
+                            recovered_ref, (status, raw) = pull(recovered_port, manifest)
+                            self.assertEqual(recovered_ref, target)
+                            self.assertEqual(status, 200, raw[:1024])
+                            self.assertFalse(any('error' in json.loads(line) for line in raw.splitlines()), raw[:1024])
+                            selected = image_archives.inspect(self, session, target)
+                            self.assertIn(target, selected['RepoDigests'])
+                            image_archives.runnable(self, session, label + '-image', target, 'disk-pull-recovered')
+                        finally:
+                            checked('DELETE', image_archives.image_path(target), (200, 404))
+                finally:
+                    for name in volumes.values():
+                        checked('DELETE', API + '/volumes/' + name, (204, 404))
+        session.record({'write_enospc': True, 'pull_enospc': True, 'volume_restarted_and_retained': True,
+                        'registry_manifest_retained': True, 'image_by_digest_after_reclaim': True,
+                        'volume_sha256': hash_line.decode().strip()})

@@ -906,6 +906,8 @@ fn worker_observation_recovers_transport_loss_without_accepting_invalid_replies(
     )));
 }
 
+const INSUFFICIENT_STORAGE: u16 = 507;
+
 #[derive(Debug)]
 struct Rejected(u16, String);
 
@@ -915,6 +917,17 @@ impl Rejected {
     }
     fn internal(message: impl Into<String>) -> Self {
         Self(500, message.into())
+    }
+
+    fn guest(error: anyhow::Error) -> Self {
+        if matches!(error.downcast_ref::<WireError>(),
+            Some(WireError::PeerError(code))
+                if code == conjet_launch_service::wire::IMAGE_STORAGE_FULL)
+        {
+            Self(INSUFFICIENT_STORAGE, "no space left on device".into())
+        } else {
+            Self::internal(format!("{error:#}"))
+        }
     }
 }
 
@@ -1344,7 +1357,7 @@ impl Owner {
                 native.pool.clear();
             }
         }
-        result.map_err(|error| Rejected::internal(format!("{error:#}")))
+        result.map_err(Rejected::guest)
     }
 
     fn scoped_peer(&self) -> Result<client::Connection, Rejected> {
@@ -2046,17 +2059,12 @@ impl Owner {
                 Rejected::internal(format!("{error:#}"))
             }
         })?;
-        if owned {
-            // Keep the verified host image addressable if guest
-            // installation fails and the caller needs to remove it.
-            ledger.registry_images.insert(
-                image.metadata.reference.clone(),
-                image.metadata.config_digest.clone(),
-            );
-            let mut peer = self.scoped_peer()?;
-            store
-                .ensure_guest(&mut peer, &image)
-                .map_err(|error| Rejected::internal(format!("{error:#}")))?;
+        let install = if owned {
+            self.scoped_peer().and_then(|mut peer| {
+                store
+                    .ensure_guest(&mut peer, &image)
+                    .map_err(Rejected::guest)
+            })
         } else {
             // This pull owns an idle guest. Host-staged images keep their identity
             // and can reinstall their guest roots on demand after an eviction.
@@ -2070,8 +2078,21 @@ impl Owner {
                     return store.ensure_guest(peer, &image);
                 }
                 install
+            })
+        };
+        if matches!(&install, Err(Rejected(INSUFFICIENT_STORAGE, _))) {
+            // ENOSPC confirms the guest did not publish the image. A lost
+            // response can have a different outcome, so keep it reconcilable.
+            store.rollback_full_pull(&image).map_err(|error| {
+                Rejected::internal(format!("cannot roll back a full registry pull: {error:#}"))
             })?;
+        } else if owned {
+            ledger.registry_images.insert(
+                image.metadata.reference.clone(),
+                image.metadata.config_digest.clone(),
+            );
         }
+        install?;
         if let Some(reference) = tagged {
             tags.insert(
                 &reference.name,

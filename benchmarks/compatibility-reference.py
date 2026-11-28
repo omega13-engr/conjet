@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 
+from compatibility.bounded_disk import ReferenceDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, SCRATCH, production_sockets, sha256
@@ -266,10 +267,14 @@ ssh:
                                 raise RuntimeError('reference registry relay was not reaped')
                 report['registry_relay_cleanup'] = not logfile.parent.exists()
 
-            def restart_engine():
+            bounded_disk = ReferenceDisk(guest, report)
+
+            def restart_engine(maintenance=None):
                 previous = stop_daemon()
                 terminate(proxy)
                 socket.unlink(missing_ok=True)
+                if maintenance is not None:
+                    bounded_disk.transition(maintenance)
                 start_daemon()
                 current = daemon_pid()
                 if current == previous:
