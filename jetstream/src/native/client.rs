@@ -12,7 +12,7 @@ use clap::{Args, ValueEnum};
 use conjet_launch_service::handshake::{hex, host, random, unhex, Key};
 use conjet_launch_service::socket::{read_key, Stream};
 use conjet_launch_service::spec::{
-    LaunchRequest, LaunchSpec, NATIVE_LIMITS, WORKLOAD_GID, WORKLOAD_UID,
+    ExecOverrides, LaunchRequest, LaunchSpec, NATIVE_LIMITS, WORKLOAD_GID, WORKLOAD_UID,
 };
 use conjet_launch_service::wire::{
     Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT, COPY_UPLOAD_CAPABILITY,
@@ -303,13 +303,18 @@ impl Connection {
         mut self,
         handle: &Value,
         argv: &[String],
+        overrides: &ExecOverrides,
         budget_ms: u64,
     ) -> anyhow::Result<Stream> {
         let deadline = Instant::now() + Duration::from_millis(budget_ms) + Duration::from_secs(5);
+        let mut request = json!({"handle":handle,"argv":argv,"budget_ms":budget_ms});
+        if !overrides.is_empty() {
+            request["overrides"] = json!(overrides);
+        }
         let response = self.exchange(
             Kind::ExecStream,
             Kind::ExecStream,
-            &json!({"handle":handle,"argv":argv,"budget_ms":budget_ms}),
+            &request,
             Duration::from_secs(2),
         )?;
         ensure!(

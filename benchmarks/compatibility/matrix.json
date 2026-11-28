@@ -1056,6 +1056,8 @@
       "acceptance": "Open a pinned development fixture with mounts, non-root user, exec and rebuild; verify file edits.",
       "test_file": "cases/test_ecosystem.py",
       "test_name": "test_devcontainers",
+      "support_files": ["cases/builders.py", "cases/image_archives.py", "cases/support.py"],
+      "timeout_seconds": 420,
       "status": "UNTESTED",
       "upstream_issues": []
     },

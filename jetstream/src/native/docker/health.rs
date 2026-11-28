@@ -148,9 +148,8 @@ pub(super) fn probe(owner: &Owner, item: &Item, generation: u64, handle: &Value)
     let healthy = exec::execute(
         owner,
         handle.clone(),
-        &config.argv,
+        (&config.argv, None),
         [false, false],
-        None,
         None,
         config.budget_ms,
     )

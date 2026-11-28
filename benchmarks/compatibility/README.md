@@ -100,3 +100,17 @@ root. Prepare the remaining dependencies with the following layout.
   Restore `clients/dc074/NetworkProbe.csproj` with the checked-in lockfile
   and `NUGET_PACKAGES=$sdk/nuget`. The fixture restores from that local
   cache and disables build servers.
+
+DC-075 uses Dev Container CLI 0.80.3. Install the pinned client under
+the same private ExternalSSD SDK root and point the harness at its
+entry point.
+
+```sh
+npm install --prefix "$sdk_root/devcontainer" --ignore-scripts --save-exact @devcontainers/cli@0.80.3
+export CONJET_COMPAT_DEVCONTAINER_CLI="$sdk_root/devcontainer/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js"
+```
+
+The fixture checks the entry point digest, builds against the locally
+verified arm64 base and limits the CLI to the isolated Docker socket.
+It exercises build, up and exec as UID 1234 and GID 2345 and checks
+that the workspace edit survives a new image and container.

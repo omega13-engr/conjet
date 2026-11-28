@@ -117,6 +117,8 @@ struct Exec {
     budget_ms: u64,
     argv: Vec<String>,
     #[serde(default)]
+    overrides: crate::spec::ExecOverrides,
+    #[serde(default)]
     tty: bool,
     #[serde(default)]
     console_id: Option<String>,
@@ -140,6 +142,8 @@ struct ExecStream {
     handle: Handle,
     budget_ms: u64,
     argv: Vec<String>,
+    #[serde(default)]
+    overrides: crate::spec::ExecOverrides,
 }
 
 #[derive(Deserialize)]
@@ -648,6 +652,7 @@ impl Ledger {
         &self,
         handle: &Handle,
         argv: Vec<String>,
+        overrides: &crate::spec::ExecOverrides,
     ) -> Result<(LaunchSpec, OwnedFd, [u8; 16]), Failure> {
         let record = self
             .record(&handle.workload_id)
@@ -666,8 +671,15 @@ impl Ledger {
             .ok_or(("not_running", "native exec requires a live OCI process"))?;
         let mut spec = spec.clone();
         spec.set_exec_argv(argv);
-        spec.validate_exec()
-            .map_err(|_| ("invalid_spec", "invalid native exec argv"))?;
+        if spec.buildkit_worker && !overrides.is_empty() {
+            return Err((
+                "invalid_spec",
+                "cannot override BuildKit control exec defaults",
+            ));
+        }
+        spec.apply_exec_overrides(overrides)
+            .and_then(|()| spec.validate_exec())
+            .map_err(|_| ("invalid_spec", "invalid native exec process options"))?;
         let pidfd = pidfd
             .try_clone()
             .map_err(|_| ("busy", "cannot retain native exec target"))?;
@@ -2372,7 +2384,7 @@ impl FreshFixture {
             if ledger.closing || ledger.exec_streams >= 2 {
                 return Err(("busy", "native exec stream slots are occupied"));
             }
-            let target = ledger.exec_target(&request.handle, request.argv)?;
+            let target = ledger.exec_target(&request.handle, request.argv, &request.overrides)?;
             if request.budget_ms > crate::wire::EXEC_STREAM_BUDGET_MS
                 && !crate::spec::buildkit_control_exec(&target.0.image_digest, &target.0.argv)
             {
@@ -3035,7 +3047,8 @@ impl FreshFixture {
                 if guard.closing || guard.exec_active || guard.exec_output.is_some() {
                     return Err(("busy", "the native exec slot is already owned"));
                 }
-                let (spec, target, id) = guard.exec_target(&request.handle, request.argv)?;
+                let (spec, target, id) =
+                    guard.exec_target(&request.handle, request.argv, &request.overrides)?;
                 guard.exec_active = true;
                 drop(guard);
                 let publish = |master: &crate::pty::Master| {

@@ -99,7 +99,7 @@ pub(super) fn options(
     Ok(())
 }
 
-fn strings(value: &Value) -> Result<Vec<String>, Rejected> {
+pub(super) fn strings(value: &Value) -> Result<Vec<String>, Rejected> {
     let values = value
         .as_array()
         .ok_or_else(|| Rejected::bad("expected an array of strings"))?;

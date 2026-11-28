@@ -6,14 +6,15 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use conjet_launch_service::handshake::{hex, random, unhex};
-use conjet_launch_service::spec::{buildkit_control_exec, LaunchSpec};
+use conjet_launch_service::spec::{buildkit_control_exec, ExecOverrides, LaunchSpec};
 use conjet_launch_service::wire::{
     read_exec_stream, write_exec_input, write_exec_stream, Kind, WireError,
-    BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_CHUNK, EXEC_STREAM_INPUT,
+    BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_BUDGET_MS, EXEC_STREAM_CHUNK,
+    EXEC_STREAM_INPUT,
 };
 use serde_json::{json, Value};
 
-use super::{client, Item, Owner, Rejected, CHUNK};
+use super::{client, request, Item, Owner, Rejected, CHUNK};
 
 const CAPACITY: usize = 32;
 const BUDGET_MS: u64 = 2000;
@@ -29,11 +30,16 @@ pub(super) enum Start {
     AlreadyStarted(String),
 }
 
+struct Invocation {
+    argv: Vec<String>,
+    overrides: ExecOverrides,
+}
+
 pub(super) struct Entry {
     id: String,
     container: Arc<Item>,
     generation: u64,
-    argv: Vec<String>,
+    invocation: Invocation,
     output: [bool; 2],
     tty: bool,
     stdin: bool,
@@ -46,7 +52,7 @@ pub(super) struct Result {
     pub(super) error: Option<String>,
 }
 
-fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Vec<String>, Rejected> {
+fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Invocation, Rejected> {
     let options = value
         .as_object()
         .ok_or_else(|| Rejected::bad("expected a Docker exec request"))?;
@@ -61,8 +67,9 @@ fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Vec<Stri
             "Privileged" | "Detach" => value.is_null() || value == false,
             "ConsoleSize" => value.is_null() || value == &json!([0, 0]),
             "Tty" => value.is_null() || value.is_boolean(),
-            "User" | "WorkingDir" | "DetachKeys" | "detachKeys" => value.is_null() || value == "",
-            "Env" => value.is_null() || value.as_array().is_some_and(Vec::is_empty),
+            "User" | "WorkingDir" => value.is_null() || value.is_string(),
+            "DetachKeys" | "detachKeys" => value.is_null() || value == "",
+            "Env" => value.is_null() || value.is_array(),
             _ => false,
         };
         if !supported {
@@ -80,16 +87,46 @@ fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Vec<Stri
         serde_json::from_value(value["Cmd"].clone())
             .map_err(|_| Rejected::bad("exec requires an argv array"))?,
     );
-    spec.validate_exec()
+    if let Some(user) = value["User"].as_str().filter(|user| !user.is_empty()) {
+        if user != format!("{}:{}", spec.uid, spec.gid)
+            && !(user == "root" && spec.uid == 0 && spec.gid == 0)
+        {
+            return Err(Rejected::bad(
+                "native exec user must match the container identity",
+            ));
+        }
+    }
+    let overrides = ExecOverrides {
+        environment: value
+            .get("Env")
+            .filter(|env| !env.is_null())
+            .map(request::strings)
+            .transpose()?
+            .unwrap_or_default(),
+        working_directory: value["WorkingDir"]
+            .as_str()
+            .filter(|cwd| !cwd.is_empty())
+            .map(str::to_owned),
+    };
+    if spec.buildkit_worker && !overrides.is_empty() {
+        return Err(Rejected::bad(
+            "cannot override BuildKit control exec defaults",
+        ));
+    }
+    spec.apply_exec_overrides(&overrides)
+        .and_then(|()| spec.validate_exec())
         .map_err(|error| Rejected::bad(error.to_string()))?;
-    Ok(spec.argv)
+    Ok(Invocation {
+        argv: spec.argv,
+        overrides,
+    })
 }
 
 impl Entry {
     fn open(
         item: Arc<Item>,
         generation: u64,
-        argv: Vec<String>,
+        invocation: Invocation,
         data: &Value,
     ) -> std::result::Result<Self, Rejected> {
         let id = hex(&random::<32>().map_err(|_| Rejected::internal("cannot allocate exec ID"))?);
@@ -97,7 +134,7 @@ impl Entry {
             id,
             container: item,
             generation,
-            argv,
+            invocation,
             output: [data["AttachStdout"] == true, data["AttachStderr"] == true],
             tty: data["Tty"] == true,
             stdin: data["AttachStdin"] == true,
@@ -114,16 +151,6 @@ impl Entry {
         self.stdin
     }
 
-    pub(super) fn streaming(&self) -> bool {
-        self.stdin
-            && buildkit_control_exec(
-                self.container.container.spec["image_digest"]
-                    .as_str()
-                    .unwrap_or_default(),
-                &self.argv,
-            )
-    }
-
     pub(super) fn inspect(&self) -> Value {
         let state = self.state.lock().unwrap();
         let spec = &self.container.container.spec;
@@ -132,7 +159,8 @@ impl Entry {
             "ID":self.id, "ContainerID":self.container.container.id,
             "Running":matches!(*state, State::Submitted),
             "ExitCode":match *state {State::Finished(code)=>Some(code), _=>None},
-            "ProcessConfig":{"entrypoint":self.argv[0],"arguments":self.argv[1..],"tty":self.tty,"user":user},
+            "ProcessConfig":{"entrypoint":self.invocation.argv[0],"arguments":self.invocation.argv[1..],
+                "tty":self.tty,"user":user},
             "OpenStdin":self.stdin, "OpenStdout":self.output[0], "OpenStderr":self.output[1],
         })
     }
@@ -267,7 +295,7 @@ impl Entry {
         }
     }
 
-    pub(super) fn run(&self, owner: &Owner, handle: Value, stdin: Option<&[u8]>) -> Result {
+    pub(super) fn run(&self, owner: &Owner, handle: Value) -> Result {
         let enabled = if self.tty {
             [self.output[0] || self.output[1], false]
         } else {
@@ -276,10 +304,9 @@ impl Entry {
         let result = execute(
             owner,
             handle,
-            &self.argv,
+            (&self.invocation.argv, Some(&self.invocation.overrides)),
             enabled,
             self.tty.then_some(self.id.as_str()),
-            stdin,
             BUDGET_MS,
         );
         let (status, reply) = match result {
@@ -299,11 +326,24 @@ impl Entry {
     ) -> anyhow::Result<()> {
         let result = (|| {
             let startup = Instant::now() + Duration::from_millis(500);
+            let digest = self.container.container.spec["image_digest"]
+                .as_str()
+                .unwrap_or_default();
+            let budget_ms = if buildkit_control_exec(digest, &self.invocation.argv) {
+                BUILDKIT_EXEC_BUDGET_MS
+            } else {
+                EXEC_STREAM_BUDGET_MS
+            };
             let mut guest = loop {
                 let opened = owner
                     .scoped_peer()
                     .map_err(|error| anyhow::anyhow!(error.1))?
-                    .exec_stream(handle, &self.argv, BUILDKIT_EXEC_BUDGET_MS);
+                    .exec_stream(
+                        handle,
+                        &self.invocation.argv,
+                        &self.invocation.overrides,
+                        budget_ms,
+                    );
                 match opened {
                     Err(error)
                         if matches!(error.downcast_ref::<WireError>(), Some(WireError::PeerError(code))
@@ -370,10 +410,9 @@ impl Entry {
 pub(super) fn execute(
     owner: &Owner,
     handle: Value,
-    argv: &[String],
+    process: (&[String], Option<&ExecOverrides>),
     enabled: [bool; 2],
     console_id: Option<&str>,
-    stdin: Option<&[u8]>,
     budget_ms: u64,
 ) -> std::result::Result<(i64, Result), String> {
     let deadline = Instant::now() + Duration::from_millis(budget_ms);
@@ -403,13 +442,14 @@ pub(super) fn execute(
         *control = Some(candidate);
     }
     let connected = control.as_mut().expect("exec peer");
+    let (argv, overrides) = process;
     let mut request = json!({"handle":handle,"budget_ms":budget_ms,"argv":argv});
+    if let Some(overrides) = overrides.filter(|settings| !settings.is_empty()) {
+        request["overrides"] = json!(overrides);
+    }
     if let Some(id) = console_id {
         request["tty"] = json!(true);
         request["console_id"] = json!(id);
-    }
-    if let Some(stdin) = stdin {
-        request["stdin"] = json!(base64::engine::general_purpose::STANDARD.encode(stdin));
     }
     let reply = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -545,7 +585,7 @@ impl Owner {
         item: Arc<Item>,
         data: Value,
     ) -> std::result::Result<Value, Rejected> {
-        let argv = apply_defaults(&data, &item.container.spec)?;
+        let invocation = apply_defaults(&data, &item.container.spec)?;
         let mut ledger = self.ledger.lock().unwrap();
         ledger.execs.retain(|entry| {
             if !matches!(*entry.state.lock().unwrap(), State::Created) {
@@ -579,7 +619,7 @@ impl Owner {
                 return Err(Rejected(409, "native exec capacity is occupied".into()));
             }
         }
-        let entry = Arc::new(Entry::open(item, generation, argv, &data)?);
+        let entry = Arc::new(Entry::open(item, generation, invocation, &data)?);
         let receipt = json!({"Id":entry.id});
         ledger.execs.push_back(entry);
         Ok(receipt)
@@ -621,8 +661,22 @@ mod tests {
                 "AttachStderr": true,
                 "ConsoleSize": null,
             });
-            assert_eq!(apply_defaults(&request, &spec).unwrap(), ["/bin/true"]);
+            assert_eq!(apply_defaults(&request, &spec).unwrap().argv, ["/bin/true"]);
         }
+        let request = json!({
+            "Cmd": ["/bin/true"],
+            "Env": ["TERM=conjet", "MODE=fixture"],
+            "WorkingDir": "/tmp",
+            "User": "0:0",
+        });
+        let parsed = apply_defaults(&request, &spec).unwrap();
+        assert_eq!(
+            parsed.overrides.environment,
+            ["TERM=conjet", "MODE=fixture"]
+        );
+        assert_eq!(parsed.overrides.working_directory.as_deref(), Some("/tmp"));
+        let ambiguous = json!({"Cmd":["/bin/true"],"Env":["TERM=a","TERM=b"]});
+        assert!(apply_defaults(&ambiguous, &spec).is_err());
         let unsupported =
             json!({"Container":"sdk-metadata", "Cmd":["/bin/true"], "Privileged":true});
         assert!(apply_defaults(&unsupported, &spec).is_err());

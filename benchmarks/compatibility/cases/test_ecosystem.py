@@ -1,16 +1,21 @@
 """Ecosystem conformance fixtures and pending contracts."""
 
 from contextlib import ExitStack, contextmanager
+import gzip
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from urllib.parse import urlencode
 import uuid
 
+from builders import buildkit
+import image_archives
 from sdk_clients import clients
 from support import API, alpine, container, exec_command, pinned_image
 
@@ -81,8 +86,195 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/response
                         'exec_exit': 19, 'sdk_removal_verified': True})
 
     def test_devcontainers(self):
-        'DC-075: Open a pinned development fixture with mounts, non-root user, exec and rebuild; verify file edits.'
-        self.fail('UNIMPLEMENTED DC-075; no runtime compatibility evidence')
+        'DC-075: Launch, edit, rebuild and reopen with the pinned Dev Container CLI.'
+        session = self.compatibility
+        connection = session.connection
+        prefix = 'conjet-devcontainer-' + uuid.uuid4().hex[:12]
+        image = prefix + ':local'
+        cli_location = os.environ.get('CONJET_COMPAT_DEVCONTAINER_CLI')
+        self.assertTrue(cli_location, 'provide Dev Container CLI 0.80.3 via CONJET_COMPAT_DEVCONTAINER_CLI')
+        cli = Path(cli_location).resolve(strict=True)
+        self.assertTrue(cli.is_relative_to(connection.root.parent))
+        with cli.open('rb') as source:
+            self.assertEqual(hashlib.file_digest(source, 'sha256').hexdigest(),
+                             'e2626f9f8905195a3e37bff307fe604c1237ce26f42f558d4055c1432e253fdb')
+        mounted = b'workspace input\n'
+        revised = b'changed by non-root\n'
+        path = API + '/containers/' + prefix
+
+        with (TemporaryDirectory(dir=connection.root) as scratch,
+              TemporaryDirectory(dir=session.bind_fixture_root(), prefix='develop-') as source,
+              alpine(self, session) as base):
+            work = Path(scratch)
+            source = Path(source)
+            source.chmod(0o777)
+            seed = source / 'tracked.txt'
+            seed.write_bytes(mounted)
+            seed.chmod(0o644)
+            context = work / 'build'
+            context.mkdir()
+            (context / 'passwd').write_text('root:x:0:0:root:/root:/bin/sh\nfixture:x:1234:2345:Fixture:/home/fixture:/bin/sh\n')
+            (context / 'group').write_text('root:x:0:\nfixture:x:2345:\n')
+            for filename in ('passwd', 'group'):
+                (context / filename).chmod(0o644)
+            home_contents = context / 'home'
+            home_contents.mkdir()
+            home_marker = home_contents / 'fixture-home'
+            home_marker.write_bytes(b'owned container home\n')
+            home_marker.chmod(0o644)
+            local_base = prefix + '-base'
+            (context / 'Dockerfile').write_text(
+                f'FROM {local_base}\n'
+                'COPY passwd /etc/passwd\nCOPY group /etc/group\n'
+                'COPY release /release\n'
+                'COPY --chown=1234:2345 home/ /home/fixture/\n'
+                'WORKDIR /workspace\n'
+            )
+            layout = work / 'base-layout'
+            blobs = layout / 'blobs' / 'sha256'
+            blobs.mkdir(parents=True)
+            (_, base_config, layers), = image_archives.records(
+                self, image_archives.saved(self, session, base))
+
+            def encode(model):
+                return json.dumps(model, separators=(',', ':')).encode()
+
+            def insert(payload, media_type):
+                digest = hashlib.sha256(payload).hexdigest()
+                (blobs / digest).write_bytes(payload)
+                return {'digest': 'sha256:' + digest, 'mediaType': media_type, 'size': len(payload)}
+
+            config_type = 'application/vnd.oci.image.config.v1+json'
+            layer_type = 'application/vnd.oci.image.layer.v1.tar+gzip'
+            manifest_type = 'application/vnd.oci.image.manifest.v1+json'
+            index_type = 'application/vnd.oci.image.index.v1+json'
+            packed = []
+            for layer, diff in zip(layers, json.loads(base_config)['rootfs']['diff_ids'], strict=True):
+                compressed = layer.startswith(b'\x1f\x8b')
+                contents = gzip.decompress(layer) if compressed else layer
+                self.assertEqual('sha256:' + hashlib.sha256(contents).hexdigest(), diff)
+                packed.append(insert(layer if compressed else gzip.compress(contents, mtime=0), layer_type))
+            model = {'schemaVersion': 2, 'mediaType': manifest_type,
+                     'config': insert(base_config, config_type), 'layers': packed}
+            base_descriptor = insert(encode(model), manifest_type)
+            descriptor = {**base_descriptor, 'platform': {'os': 'linux', 'architecture': 'arm64'}}
+            (layout / 'oci-layout').write_text('{"imageLayoutVersion":"1.0.0"}')
+            (layout / 'index.json').write_bytes(encode(
+                {'schemaVersion': 2, 'mediaType': index_type, 'manifests': [descriptor]}))
+
+            @contextmanager
+            def inspectable_base():
+                query = urlencode({'repo': local_base, 'tag': 'latest'})
+                status, raw = session.request('POST', image_archives.image_path(base) + '/tag?' + query)
+                self.assertEqual(status, 201, raw)
+                try:
+                    yield
+                finally:
+                    image_archives.clean(self, session, local_base + ':latest')
+
+            workspace = work / 'workspace'
+            workspace.mkdir()
+            build_file = work / 'build-spec' / 'devcontainer.json'
+            build_file.parent.mkdir()
+            build_file.write_text(json.dumps({'build': {
+                'context': str(context), 'dockerfile': str(context / 'Dockerfile'),
+                'options': ['--build-context',
+                            f"{local_base}=oci-layout://{layout}@{base_descriptor['digest']}"],
+            }}))
+            config = work / 'devcontainer.json'
+            config.write_text(json.dumps({
+                'image': image, 'workspaceFolder': '/workspace',
+                'workspaceMount': f'type=bind,source={source},target=/workspace',
+                'containerUser': '1234:2345', 'remoteUser': '1234:2345',
+                'updateRemoteUserUID': False, 'userEnvProbe': 'none',
+                'runArgs': ['--name=' + prefix, '--network=none'],
+            }))
+            label = 'dev.conjet.fixture=' + prefix
+            endpoint = str(connection.endpoint)
+            policy = ('(version 1) (allow default) (deny network-outbound) '
+                      '(allow network-outbound (remote unix-socket (path-literal '
+                      + json.dumps(endpoint) + ')))')
+
+            with (inspectable_base(), buildkit(self, session, work, 'devcontainer') as kit,
+                  session.stage_bind_fixtures([seed])):
+                home = work / 'home'
+                home.mkdir()
+                env = {'PATH': '/opt/homebrew/bin:/usr/bin:/bin', 'HOME': str(home), 'TMPDIR': scratch,
+                       'DOCKER_HOST': 'unix://' + endpoint, 'DOCKER_CONFIG': str(work / 'docker-config'),
+                       'BUILDX_BUILDER': kit.name}
+
+                def call(operation, *arguments):
+                    connection.connect()
+                    connection.close()
+                    result = subprocess.run(
+                        ['/usr/bin/sandbox-exec', '-p', policy, '/opt/homebrew/bin/node', cli, operation,
+                         '--workspace-folder', workspace, '--docker-path', '/opt/homebrew/bin/docker',
+                         *arguments], cwd=work, env=env, capture_output=True, timeout=85,
+                    )
+                    connection.connect()
+                    connection.close()
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    return result.stdout
+
+                def lifecycle(release, *, rebuild=False):
+                    proof_file = context / 'release'
+                    proof_file.write_bytes(release)
+                    proof_file.chmod(0o644)
+                    args = ('--no-cache',) if rebuild else ()
+                    built = call('build', '--config', build_file, '--image-name', image, *args)
+                    self.assertEqual(json.loads(built.splitlines()[-1])['outcome'], 'success')
+                    loaded = image_archives.inspect(self, session, image)
+                    flags = ('--remove-existing-container',) if rebuild else ()
+                    up = call('up', '--config', config, '--id-label', label,
+                              '--mount-workspace-git-root=false', *flags)
+                    model = json.loads(up.splitlines()[-1])
+                    self.assertEqual(model['outcome'], 'success')
+                    status, raw = session.request('GET', path + '/json')
+                    self.assertEqual(status, 200, raw)
+                    container = json.loads(raw)
+                    self.assertEqual((container['Id'], container['Image'], container['State']['Running']),
+                                     (model['containerId'], loaded['Id'], True))
+                    (mount,) = container['Mounts']
+                    self.assertEqual((mount['Source'], mount['Destination'], mount['RW']),
+                                     (str(source), '/workspace', True))
+                    return container
+
+                def execute(container, script):
+                    return call('exec', '--config', config, '--container-id', container['Id'],
+                                '--', '/bin/sh', '-ec', script)
+
+                try:
+                    first = lifecycle(b'baseline image\n')
+                    proof = execute(first, 'id -u; id -g; pwd; cat /release tracked.txt; '
+                                    'test "$(cat /home/fixture/fixture-home)" = "owned container home"; '
+                                    'touch /home/fixture/nonroot-writable')
+                    self.assertEqual(proof, b'1234\n2345\n/workspace\nbaseline image\n' + mounted)
+                    self.assertEqual(execute(first, "printf 'changed by non-root\\n' > change.tmp; "
+                                             "mv change.tmp edited.txt; cat edited.txt"), revised)
+                    if session.connection.server_version['platform'] == 'Conjet Native OCI':
+                        self.assertEqual((source / 'edited.txt').read_bytes(), revised)
+                    status, raw = session.request('POST', image_archives.image_path(image)
+                                                  + '/tag?' + urlencode({'repo': prefix, 'tag': 'baseline'}))
+                    self.assertEqual(status, 201, raw)
+                    rebuilt = lifecycle(b'rebuilt image\n', rebuild=True)
+                    self.assertNotEqual(rebuilt['Id'], first['Id'])
+                    self.assertNotEqual(rebuilt['Image'], first['Image'])
+                    self.assertEqual(session.request('GET', API + '/containers/' + first['Id'] + '/json')[0], 404)
+                    proof = execute(rebuilt, 'id -u; id -g; pwd; cat /release tracked.txt edited.txt')
+                    self.assertEqual(proof, b'1234\n2345\n/workspace\nrebuilt image\n' + mounted + revised)
+                finally:
+                    status, _ = session.request('GET', path + '/json')
+                    if status == 200:
+                        self.assertEqual(exec_command(self, session, path,
+                                         ['/bin/rm', '-f', '/workspace/edited.txt', '/workspace/change.tmp']),
+                                         (0, b'', b''))
+                    status, raw = session.request('DELETE', path + '?force=true')
+                    self.assertIn(status, (204, 404), raw)
+                    image_archives.clean(self, session, image)
+                    image_archives.clean(self, session, prefix + ':baseline')
+        session.record({'cli': '0.80.3', 'uid_gid': '1234:2345', 'workspace_rw': True,
+                        'rebuild_replaced_container_and_image': True,
+                        'edit_sha256_after_recreate': hashlib.sha256(revised).hexdigest()})
 
     def test_database_stack(self):
         'DC-076: Exercise a live reverse proxy, application, PostgreSQL and Redis across recreation and engine restart.'

@@ -147,26 +147,6 @@ fn copy_body(
     Ok(())
 }
 
-fn read_exec_stdin(reader: &mut BufReader<UnixStream>) -> io::Result<Vec<u8>> {
-    use conjet_launch_service::wire::EXEC_STDIN_LIMIT;
-    let deadline = Instant::now() + READ_TIMEOUT;
-    let mut buffer = [0; EXEC_STDIN_LIMIT + 1];
-    let mut consumed = 0;
-    while consumed <= EXEC_STDIN_LIMIT {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::Error::other("native exec stdin deadline elapsed"));
-        }
-        reader.get_ref().set_read_timeout(Some(remaining))?;
-        let count = reader.read(&mut buffer[consumed..])?;
-        if count == 0 {
-            return Ok(buffer[..consumed].to_vec());
-        }
-        consumed += count;
-    }
-    Err(io::Error::other("native exec stdin exceeds 4096 bytes"))
-}
-
 #[cfg(test)]
 mod framing_tests {
     use super::*;
@@ -2021,7 +2001,7 @@ pub(super) fn serve(
                         break;
                     }
                 };
-                if entry.streaming() {
+                if entry.stdin() {
                     if let Err(error) = entry.run_stream(owner, &handle, &mut reader, &mut stream) {
                         send_frame(&mut stream, 3, error.to_string().as_bytes())?;
                     }
@@ -2029,14 +2009,7 @@ pub(super) fn serve(
                 }
                 // Upgrade clients switch readers at the header boundary. Write
                 // the handshake before starting the guest process, as Docker does.
-                let result = if entry.stdin() {
-                    match read_exec_stdin(&mut reader) {
-                        Ok(input) => entry.run(owner, handle, Some(&input)),
-                        Err(error) => entry.fail(error.to_string()),
-                    }
-                } else {
-                    entry.run(owner, handle, None)
-                };
+                let result = entry.run(owner, handle);
                 if entry.tty() {
                     stream.write_all(&result.output[0])?;
                     if let Some(error) = result.error {

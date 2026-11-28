@@ -13,6 +13,21 @@ pub const ID_MAP_WIDTH: u32 = 65_536;
 pub const SERVICE_CGROUP: &str = "conjet-services.slice";
 pub const MAPPED_IDS_CAPABILITY: &str = "native_oci_mapped_ids_v1";
 pub const VOLUME_TARGET: &str = "/data";
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecOverrides {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+}
+
+impl ExecOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.environment.is_empty() && self.working_directory.is_none()
+    }
+}
 pub const REDIS_CONFIG: &str =
     "sha256:eab78b9649d5ca8b91192621c91136c9c1465a81338fb686fbc02bac4dd851ae";
 pub const REGISTRY_CONFIG: &str =
@@ -856,6 +871,26 @@ impl LaunchSpec {
 
     pub fn validate_exec(&self) -> Result<[u8; 32], SpecError> {
         self.validate_process(true)
+    }
+
+    pub fn apply_exec_overrides(&mut self, overrides: &ExecOverrides) -> Result<(), SpecError> {
+        let mut names = HashSet::with_capacity(overrides.environment.len());
+        for entry in &overrides.environment {
+            let (key, _) = entry.split_once('=').ok_or(SpecError::Environment)?;
+            if !env_name(key) || !names.insert(key) {
+                return Err(SpecError::Environment);
+            }
+        }
+        self.env.retain(|entry| {
+            !entry
+                .split_once('=')
+                .is_some_and(|(key, _)| names.contains(key))
+        });
+        self.env.extend(overrides.environment.iter().cloned());
+        if let Some(cwd) = &overrides.working_directory {
+            self.cwd.clone_from(cwd);
+        }
+        Ok(())
     }
 
     pub fn set_exec_argv(&mut self, argv: Vec<String>) {
