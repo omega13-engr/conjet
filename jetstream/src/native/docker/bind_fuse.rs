@@ -9,7 +9,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use conjet_launch_service::socket::Stream;
-use conjet_launch_service::spec::{BIND_FILE_ENTRY, BIND_FILE_LIMIT, GID_BASE, UID_BASE};
+use conjet_launch_service::spec::{
+    BIND_FILE_ENTRY, BIND_FILE_LIMIT, GID_BASE, ID_MAP_WIDTH, UID_BASE,
+};
 
 use super::bind::{component, open_at};
 
@@ -19,6 +21,7 @@ const TRANSFER: usize = 64 * 1024;
 const REQUEST_LIMIT: usize = TRANSFER + 4096;
 const NODE_LIMIT: usize = 512;
 const HANDLE_LIMIT: usize = 32;
+const IDENTITY_XATTR: &CStr = c"com.conjet.bind.identity";
 const HOST_FLAGS: libc::c_int = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
 
 fn word(bytes: &[u8], offset: usize) -> io::Result<u32> {
@@ -60,6 +63,8 @@ fn linux_errno(error: &io::Error) -> i32 {
         Some(libc::ENOTDIR) => 20,
         Some(libc::EISDIR) => 21,
         Some(libc::EROFS) => 30,
+        Some(libc::EINVAL) => 22,
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP) => 95,
         Some(libc::ESTALE) => 116,
         Some(libc::ENOSYS) => 38,
         Some(libc::ENOSPC) => 28,
@@ -72,6 +77,77 @@ fn linux_errno(error: &io::Error) -> i32 {
             io::ErrorKind::Unsupported => 38,
             _ => 5,
         },
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Identity {
+    uid: u32,
+    gid: u32,
+}
+
+impl Identity {
+    const ROOT: Self = Self {
+        uid: UID_BASE,
+        gid: GID_BASE,
+    };
+
+    fn mapped(uid: u32, gid: u32) -> io::Result<Self> {
+        if !(UID_BASE..UID_BASE + ID_MAP_WIDTH).contains(&uid)
+            || !(GID_BASE..GID_BASE + ID_MAP_WIDTH).contains(&gid)
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Self { uid, gid })
+    }
+
+    fn read(file: &File) -> io::Result<Self> {
+        let mut bytes = [0u8; 8];
+        let length = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                IDENTITY_XATTR.as_ptr(),
+                bytes.as_mut_ptr().cast(),
+                bytes.len(),
+                0,
+                0,
+            )
+        };
+        if length < 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ENOATTR | libc::ENOTSUP | libc::EOPNOTSUPP) => Ok(Self::ROOT),
+                _ => Err(error),
+            };
+        }
+        if length as usize != bytes.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Self::mapped(word(&bytes, 0)?, word(&bytes, 4)?)
+    }
+
+    fn write(self, file: &File) -> io::Result<()> {
+        if self.uid == UID_BASE && self.gid == GID_BASE {
+            return Ok(());
+        }
+        let mut bytes = [0u8; 8];
+        put_word(&mut bytes, 0, self.uid);
+        put_word(&mut bytes, 4, self.gid);
+        let result = unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                IDENTITY_XATTR.as_ptr(),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                0,
+                libc::XATTR_CREATE,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
 }
 
@@ -134,7 +210,12 @@ impl Files {
         Ok(info)
     }
 
-    fn entry(&mut self, name: CString, info: &Metadata) -> io::Result<(u64, Vec<u8>)> {
+    fn entry(
+        &mut self,
+        name: CString,
+        info: &Metadata,
+        identity: Identity,
+    ) -> io::Result<(u64, Vec<u8>)> {
         let existing = self
             .nodes
             .iter()
@@ -158,7 +239,7 @@ impl Files {
         let mut out = vec![0; 128];
         put_wide(&mut out, 0, id);
         put_wide(&mut out, 8, id);
-        attr(&mut out[40..], id, info);
+        attr(&mut out[40..], id, info, identity);
         Ok((id, out))
     }
 
@@ -239,25 +320,78 @@ impl Files {
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
-    fn dispatch(&mut self, opcode: u32, node: u64, body: &[u8]) -> io::Result<Vec<u8>> {
+    fn rename(&mut self, before: CString, after: CString, exclusive: bool) -> io::Result<()> {
+        self.require_write()?;
+        let source = self.open_source(&before, libc::O_RDONLY)?;
+        let inode = self.regular(&source)?.ino();
+        match self.open_source(&after, libc::O_RDONLY) {
+            Ok(target) => {
+                self.regular(&target)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let fd = self.root.as_raw_fd();
+        let rename = unsafe {
+            if exclusive {
+                libc::renameatx_np(fd, before.as_ptr(), fd, after.as_ptr(), libc::RENAME_EXCL)
+            } else {
+                libc::renameat(fd, before.as_ptr(), fd, after.as_ptr())
+            }
+        };
+        if rename != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for node in self.nodes.values_mut() {
+            if node.inode == inode && node.name == before {
+                node.name.clone_from(&after);
+            }
+        }
+        Ok(())
+    }
+
+    fn dispatch(
+        &mut self,
+        opcode: u32,
+        node: u64,
+        body: &[u8],
+        request_owner: Identity,
+    ) -> io::Result<Vec<u8>> {
         match opcode {
             1 if node == ROOT => {
                 // FUSE_LOOKUP
                 let name = name(body)?;
                 let file = self.open_source(&name, libc::O_RDONLY)?;
                 let info = self.regular(&file)?;
-                self.entry(name, &info).map(|(_, entry)| entry)
+                let identity = if self.single_file {
+                    Identity::ROOT
+                } else {
+                    Identity::read(&file)?
+                };
+                self.entry(name, &info, identity).map(|(_, entry)| entry)
             }
             3 => {
                 // FUSE_GETATTR
-                let info = if node == ROOT {
-                    self.root.metadata()?
+                let reopened;
+                let file = if node == ROOT {
+                    &self.root
+                } else if word(body, 0).is_ok_and(|flags| flags & 1 != 0) {
+                    &self
+                        .opened(node, body.get(8..).ok_or(io::ErrorKind::InvalidData)?)?
+                        .file
                 } else {
-                    self.reopen(node, libc::O_RDONLY)?.metadata()?
+                    reopened = self.reopen(node, libc::O_RDONLY)?;
+                    &reopened
+                };
+                let info = file.metadata()?;
+                let identity = if node == ROOT || self.single_file {
+                    Identity::ROOT
+                } else {
+                    Identity::read(file)?
                 };
                 let mut out = vec![0; 104];
                 let attributes = &mut out[16..];
-                attr(attributes, node, &info);
+                attr(attributes, node, &info, identity);
                 if self.single_file && node == ROOT {
                     put_wide(attributes, 8, 0);
                     put_wide(attributes, 16, 0);
@@ -265,6 +399,44 @@ impl Files {
                     put_word(attributes, 64, 2);
                 }
                 Ok(out)
+            }
+            10 if node == ROOT => {
+                // FUSE_UNLINK
+                self.require_write()?;
+                let name = name(body)?;
+                let file = self.open_source(&name, libc::O_RDONLY)?;
+                self.regular(&file)?;
+                if unsafe { libc::unlinkat(self.root.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(Vec::new())
+            }
+            12 | 45 if node == ROOT => {
+                // FUSE_RENAME and FUSE_RENAME2 within this owned directory.
+                if wide(body, 0)? != ROOT {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let (offset, exclusive) = if opcode == 45 {
+                    let flags = word(body, 8)?;
+                    if flags & !1 != 0 {
+                        return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+                    }
+                    (16, flags == 1)
+                } else {
+                    (8, false)
+                };
+                let names = body.get(offset..).ok_or(io::ErrorKind::InvalidData)?;
+                let boundary = names
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .ok_or(io::ErrorKind::InvalidInput)?
+                    + 1;
+                self.rename(
+                    name(&names[..boundary])?,
+                    name(&names[boundary..])?,
+                    exclusive,
+                )?;
+                Ok(Vec::new())
             }
             14 => {
                 // FUSE_OPEN
@@ -342,14 +514,37 @@ impl Files {
                 let (flags, write) = self.flags(word(body, 0)?)?;
                 let mode = (word(body, 4)? & 0o777) as libc::mode_t;
                 let name = name(body.get(16..).ok_or(io::ErrorKind::InvalidData)?)?;
+                let identity = Identity::mapped(request_owner.uid, request_owner.gid)?;
                 let file = open_at(
                     &self.root,
                     &name,
                     HOST_FLAGS | flags | libc::O_CREAT | libc::O_EXCL,
                     mode,
                 )?;
-                let info = self.regular(&file)?;
-                let (node, mut entry) = self.entry(name, &info)?;
+                // The kernel has already applied the guest umask.
+                let result = (|| {
+                    if unsafe { libc::fchmod(file.as_raw_fd(), mode) } != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    identity.write(&file)?;
+                    let info = self.regular(&file)?;
+                    self.entry(name.clone(), &info, identity)
+                })();
+                let (node, mut entry) = match result {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        if self
+                            .open_source(&name, libc::O_RDONLY)
+                            .ok()
+                            .and_then(|current| current.metadata().ok())
+                            .zip(file.metadata().ok())
+                            .is_some_and(|(current, created)| current.ino() == created.ino())
+                        {
+                            unsafe { libc::unlinkat(self.root.as_raw_fd(), name.as_ptr(), 0) };
+                        }
+                        return Err(error);
+                    }
+                };
                 entry.extend(self.handle(file, node, write)?);
                 Ok(entry)
             }
@@ -359,7 +554,7 @@ impl Files {
     }
 }
 
-fn attr(out: &mut [u8], id: u64, info: &Metadata) {
+fn attr(out: &mut [u8], id: u64, info: &Metadata, identity: Identity) {
     put_wide(out, 0, id);
     put_wide(out, 8, info.size());
     put_wide(out, 16, info.blocks());
@@ -371,8 +566,8 @@ fn attr(out: &mut [u8], id: u64, info: &Metadata) {
     put_word(out, 56, info.ctime_nsec() as u32);
     put_word(out, 60, info.mode() & 0o170777);
     put_word(out, 64, info.nlink().min(u32::MAX as u64) as u32);
-    put_word(out, 68, UID_BASE);
-    put_word(out, 72, GID_BASE);
+    put_word(out, 68, identity.uid);
+    put_word(out, 72, identity.gid);
     put_word(out, 80, 4096);
 }
 
@@ -419,7 +614,11 @@ pub(super) fn serve(
         } // FORGET, BATCH_FORGET
         let unique = wide(&buffer, 8)?;
         let node = wide(&buffer, 16)?;
-        let result = files.dispatch(opcode, node, &buffer[REQUEST_HEADER..length]);
+        let request_owner = Identity {
+            uid: word(&buffer, 24)?,
+            gid: word(&buffer, 28)?,
+        };
+        let result = files.dispatch(opcode, node, &buffer[REQUEST_HEADER..length], request_owner);
         let (payload, error) = match result {
             Ok(payload) => (payload, 0),
             Err(error) => (Vec::new(), -linux_errno(&error)),
@@ -441,6 +640,46 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn directory_create_and_rename_preserve_guest_identity_and_host_mode() {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(scratch.path().join("untouched"), b"host").unwrap();
+        let root = File::open(scratch.path()).unwrap();
+        let mut files = Files::new(root.try_clone().unwrap(), true).unwrap();
+        let user = Identity::mapped(UID_BASE + 1234, GID_BASE + 2345).unwrap();
+        let mut create = vec![0; 16];
+        put_word(&mut create, 0, 2);
+        put_word(&mut create, 4, 0o640);
+        create.extend_from_slice(b"draft\0");
+        let created = files.dispatch(35, ROOT, &create, user).unwrap();
+        assert_eq!(word(&created, 40 + 68).unwrap(), user.uid);
+        assert_eq!(word(&created, 40 + 72).unwrap(), user.gid);
+        assert_eq!(word(&created, 40 + 60).unwrap() & 0o777, 0o640);
+
+        let node = wide(&created, 0).unwrap();
+        let mut rename = vec![0; 16];
+        put_wide(&mut rename, 0, ROOT);
+        put_word(&mut rename, 8, 1);
+        rename.extend_from_slice(b"draft\0final\0");
+        files.dispatch(45, ROOT, &rename, user).unwrap();
+        let attr = files.dispatch(3, node, &[], user).unwrap();
+        assert_eq!(word(&attr, 16 + 68).unwrap(), user.uid);
+        assert!(!scratch.path().join("draft").exists());
+
+        let mut other = Files::new(root, false).unwrap();
+        let renamed = other.dispatch(1, ROOT, b"final\0", Identity::ROOT).unwrap();
+        assert_eq!(word(&renamed, 40 + 68).unwrap(), user.uid);
+        assert_eq!(word(&renamed, 40 + 72).unwrap(), user.gid);
+        assert_eq!(fs::read(scratch.path().join("untouched")).unwrap(), b"host");
+        assert_eq!(
+            other
+                .dispatch(10, ROOT, b"final\0", Identity::ROOT)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EROFS)
+        );
+    }
+
+    #[test]
     fn a_read_only_file_exports_one_leaf_and_follows_the_owned_inode() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("owned");
@@ -448,31 +687,44 @@ mod tests {
         let source = File::open(&path).unwrap();
         assert!(Files::new(source.try_clone().unwrap(), true).is_err());
         let mut files = Files::new(source, false).unwrap();
-        let root = files.dispatch(3, ROOT, &[]).unwrap();
+        let root = files.dispatch(3, ROOT, &[], Identity::ROOT).unwrap();
         assert_eq!(word(&root, 16 + 60).unwrap() & 0o170000, 0o040000);
-        assert!(files.dispatch(1, ROOT, b"other\0").is_err());
+        assert!(files.dispatch(1, ROOT, b"other\0", Identity::ROOT).is_err());
 
-        let entry = files.dispatch(1, ROOT, b"source\0").unwrap();
+        let entry = files
+            .dispatch(1, ROOT, b"source\0", Identity::ROOT)
+            .unwrap();
         let node = wide(&entry, 0).unwrap();
         assert_eq!(word(&entry, 40 + 60).unwrap() & 0o170000, 0o100000);
         assert_eq!(
             files
-                .dispatch(14, node, &1u32.to_le_bytes())
+                .dispatch(14, node, &1u32.to_le_bytes(), Identity::ROOT)
                 .unwrap_err()
                 .raw_os_error(),
             Some(libc::EROFS)
         );
-        let opened = files.dispatch(14, node, &0u32.to_le_bytes()).unwrap();
+        let opened = files
+            .dispatch(14, node, &0u32.to_le_bytes(), Identity::ROOT)
+            .unwrap();
         assert_eq!(word(&opened, 8).unwrap(), 1);
         let mut read = [0; 40];
         put_wide(&mut read, 0, wide(&opened, 0).unwrap());
         put_word(&mut read, 16, 64);
-        assert_eq!(files.dispatch(15, node, &read).unwrap(), b"first");
+        assert_eq!(
+            files.dispatch(15, node, &read, Identity::ROOT).unwrap(),
+            b"first"
+        );
         fs::write(&path, b"updated").unwrap();
-        assert_eq!(files.dispatch(15, node, &read).unwrap(), b"updated");
+        assert_eq!(
+            files.dispatch(15, node, &read, Identity::ROOT).unwrap(),
+            b"updated"
+        );
         let replacement = scratch.path().join("replacement");
         fs::write(&replacement, b"new inode").unwrap();
         fs::rename(replacement, path).unwrap();
-        assert_eq!(files.dispatch(15, node, &read).unwrap(), b"updated");
+        assert_eq!(
+            files.dispatch(15, node, &read, Identity::ROOT).unwrap(),
+            b"updated"
+        );
     }
 }

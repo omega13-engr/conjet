@@ -67,6 +67,7 @@ fn line(
     reader: &mut BufReader<UnixStream>,
     left: &mut usize,
     deadline: Instant,
+    accept_bare_lf: bool,
 ) -> Result<Option<String>> {
     let mut bytes = Vec::new();
     loop {
@@ -95,6 +96,7 @@ fn line(
         if consumed.is_some() {
             let bytes = bytes
                 .strip_suffix(b"\r\n")
+                .or_else(|| bytes.strip_suffix(b"\n").filter(|_| accept_bare_lf))
                 .ok_or_else(|| Rejected::bad("malformed HTTP line"))?;
             return String::from_utf8(bytes.to_vec())
                 .map(Some)
@@ -182,6 +184,14 @@ mod framing_tests {
     }
 
     #[test]
+    fn log_chunks_keep_http_and_docker_framing_separate() {
+        let mut wire = Vec::new();
+        send_log_chunk(&mut wire, false, 2, b"err\n").unwrap();
+        send_log_chunk(&mut wire, true, 1, b"raw\n").unwrap();
+        assert_eq!(wire, b"c\r\n\x02\0\0\0\0\0\0\x04err\n\r\n4\r\nraw\n\r\n");
+    }
+
+    #[test]
     fn disconnected_stream_releases_darwin_slot_but_half_close_preserves_output() {
         let (client, server) = UnixStream::pair().unwrap();
         client.shutdown(Shutdown::Write).unwrap();
@@ -211,6 +221,29 @@ mod framing_tests {
             request(b"POST /containers/create?name=a&name=b HTTP/1.1\r\n\r\n");
         assert!(matches!(parse(&mut reader, None),
             Err(Rejected(400, message)) if message == "duplicate query option"));
+    }
+
+    #[test]
+    fn sdk_header_line_endings_and_container_removal_booleans() {
+        let (mut reader, _client) = request(
+            b"GET /v1.44/_ping HTTP/1.1\r\nUser-Agent: Docker.DotNet\r\nHost: d.sock:80\nConnection: close\n\r\n",
+        );
+        let ping = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(ping.path, "/v1.44/_ping");
+        assert!(ping.close);
+        for (term, want) in [
+            ("False", false),
+            ("True", true),
+            ("TRUE", true),
+            ("0", false),
+        ] {
+            assert_eq!(parse_boolean(Some(&term.into())).unwrap(), want);
+        }
+        assert!(parse_boolean(Some(&"no".into())).is_err());
+        let (mut reader, _client) = request(
+            b"POST /volumes/create HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\n{}\r\n0\r\n\r\n",
+        );
+        assert!(matches!(parse(&mut reader, None), Err(Rejected(400, _))));
     }
 
     #[test]
@@ -289,7 +322,7 @@ fn header_field(header: &str) -> Result<(&str, &str)> {
 fn read_trailers(reader: &mut BufReader<UnixStream>, deadline: Instant) -> Result<()> {
     let mut budget = MAX_HEADERS;
     loop {
-        let trailer = line(reader, &mut budget, deadline)?
+        let trailer = line(reader, &mut budget, deadline, false)?
             .ok_or_else(|| Rejected::bad("incomplete HTTP trailers"))?;
         if trailer.is_empty() {
             return Ok(());
@@ -320,7 +353,7 @@ fn copy_chunks(
     // Bound framing overhead independently of the decoded body.
     let mut framing = 1024 * 1024;
     loop {
-        let size = line(reader, &mut framing, deadline)?
+        let size = line(reader, &mut framing, deadline, false)?
             .ok_or_else(|| Rejected::bad("missing Docker body chunk"))?;
         if size.is_empty() || size.len() > 16 || !size.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Rejected::bad("invalid Docker body chunk size"));
@@ -338,7 +371,7 @@ fn copy_chunks(
         }
         copy_body(reader, writer, count, deadline)?;
         budget -= count;
-        if line(reader, &mut framing, deadline)?.as_deref() != Some("") {
+        if line(reader, &mut framing, deadline, false)?.as_deref() != Some("") {
             return Err(Rejected::bad("invalid Docker body chunk terminator"));
         }
     }
@@ -350,7 +383,7 @@ fn parse(
 ) -> Result<Option<Request>> {
     let mut left = MAX_HEADERS;
     let deadline = Instant::now() + READ_TIMEOUT;
-    let Some(first) = line(reader, &mut left, deadline)? else {
+    let Some(first) = line(reader, &mut left, deadline, true)? else {
         return Ok(None);
     };
     let mut fields = first.split(' ');
@@ -402,7 +435,7 @@ fn parse(
             .strip_prefix("/containers/")
             .is_some_and(|path| path.ends_with("/attach/ws"));
     loop {
-        let header = line(reader, &mut left, deadline)?
+        let header = line(reader, &mut left, deadline, true)?
             .ok_or_else(|| Rejected::bad("incomplete HTTP headers"))?;
         if header.is_empty() {
             break;
@@ -653,6 +686,14 @@ fn stop_grace(query: &BTreeMap<String, String>) -> Result<u64> {
     })
 }
 
+fn parse_boolean(value: Option<&String>) -> Result<bool> {
+    match value.map(String::as_str) {
+        None | Some("0" | "f" | "F" | "false" | "False" | "FALSE") => Ok(false),
+        Some("1" | "t" | "T" | "true" | "True" | "TRUE") => Ok(true),
+        _ => Err(Rejected::bad("invalid Docker boolean query value")),
+    }
+}
+
 fn disabled(value: Option<&String>) -> bool {
     value.map_or(true, |value| matches!(value.as_str(), "0" | "false"))
 }
@@ -763,11 +804,13 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 .map_err(|_| Rejected::bad("invalid Docker request object"))?;
             verify_create_options(&config, &request.create_options)?;
             if let Some(fields) = config.as_object_mut() {
-                for field in ["name", "platform"] {
+                for (field, option) in
+                    [("name", "name"), ("Name", "name"), ("platform", "platform")]
+                {
                     if let Some(value) = fields.remove(field) {
                         if !value.is_null()
                             && !value.as_str().is_some_and(|value| {
-                                query.get(field).is_some_and(|query| query == value)
+                                query.get(option).is_some_and(|query| query == value)
                             })
                         {
                             return Err(Rejected::bad(
@@ -812,10 +855,10 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             reply
         }
         ("GET", "/events") => {
-            return Ok(Action::Events(super::events::Subscription::parse(query)?))
+            return Ok(Action::Events(super::events::Subscription::parse(query)?));
         }
         ("GET", "/networks") if query.keys().all(|key| key == "filters") => {
-            let filters = super::discovery::Filters::parse(query.get("filters"))?;
+            let filters = super::discovery::Filters::networks(query.get("filters"))?;
             Reply::json(200, owner.list_networks(&filters))
         }
         ("POST", "/networks/create") => {
@@ -865,10 +908,12 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             match (method, operation) {
                 ("GET", "")
                     if query.iter().all(|(name, value)| {
-                        (name == "verbose" && disabled(Some(value)))
-                            || (name == "scope" && value.is_empty())
+                        name == "verbose" || (name == "scope" && value.is_empty())
                     }) =>
                 {
+                    // A standalone private bridge already includes all live
+                    // endpoints in inspect output, including verbose queries.
+                    parse_boolean(query.get("verbose"))?;
                     Reply::json(200, owner.inspect_network(&reference)?)
                 }
                 ("DELETE", "") if query.is_empty() => {
@@ -1271,17 +1316,33 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
         ("GET", "logs") => {
             if !disabled(query.get("timestamps"))
                 || !disabled(query.get("details"))
-                || ["since", "until"]
-                    .iter()
-                    .any(|key| query.get(*key).is_some_and(|value| value != "0"))
+                || query.get("until").is_some_and(|value| value != "0")
             {
                 return Err(Rejected::bad(
-                    "log time, duration and formatting filters are unsupported",
+                    "log duration and formatting filters are unsupported",
                 ));
+            }
+            let state = item.state();
+            if let Some(since) = query.get("since") {
+                let earliest = super::events::epoch_ns(since)
+                    .ok_or_else(|| Rejected::bad("invalid Docker log start timestamp"))?;
+                // A request at or before the generation start includes all
+                // output of this generation without filtering individual frames.
+                if earliest != 0
+                    && state
+                        .started_at
+                        .as_deref()
+                        .and_then(super::events::parse_daemon_time)
+                        .is_none_or(|start| earliest > start)
+                {
+                    return Err(Rejected::bad(
+                        "log time after workload start is unsupported",
+                    ));
+                }
             }
             let tail = query
                 .get("tail")
-                .filter(|value| value.as_str() != "all")
+                .filter(|value| !matches!(value.as_str(), "" | "all" | "-1"))
                 .map(|value| {
                     value
                         .parse::<usize>()
@@ -1291,7 +1352,8 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             let enabled = ["stdout", "stderr"]
                 .map(|name| query.get(name).is_none() || !disabled(query.get(name)));
             let follow = !disabled(query.get("follow"));
-            let generation = item.state().generation;
+            let generation = state.generation;
+            drop(state);
             return Ok(Action::Logs(item, enabled, generation, follow, tail));
         }
         ("GET", "json") => {
@@ -1349,20 +1411,12 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             reply
         }
         ("DELETE", "") => {
-            if !disabled(query.get("link"))
-                || query
-                    .get("v")
-                    .is_some_and(|value| !matches!(value.as_str(), "0" | "1" | "false" | "true"))
-            {
+            if parse_boolean(query.get("link"))? {
                 return Err(Rejected::bad("unsupported container removal options"));
             }
-            owner.remove(
-                &item,
-                query
-                    .get("force")
-                    .is_some_and(|value| matches!(value.as_str(), "1" | "true")),
-            )?;
-            if !disabled(query.get("v")) && item.container.anonymous_volume {
+            let volumes = parse_boolean(query.get("v"))?;
+            owner.remove(&item, parse_boolean(query.get("force"))?)?;
+            if volumes && item.container.anonymous_volume {
                 let volume = item.container.volume.as_ref().expect("anonymous volume");
                 match owner.remove_volume(&volume.name) {
                     Ok(()) | Err(Rejected(404 | 409, _)) => {}
@@ -1606,12 +1660,23 @@ pub(super) fn client_disconnected(stream: &UnixStream) -> bool {
     ready > 0 && socket.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
 }
 
-fn send_frame(writer: &mut UnixStream, kind: u8, data: &[u8]) -> io::Result<()> {
+fn send_frame(writer: &mut impl Write, kind: u8, data: &[u8]) -> io::Result<()> {
     let mut frame = [0; 8];
     frame[0] = kind;
     frame[4..].copy_from_slice(&(data.len() as u32).to_be_bytes());
     writer.write_all(&frame)?;
     writer.write_all(data)
+}
+
+fn send_log_chunk(writer: &mut impl Write, tty: bool, kind: u8, data: &[u8]) -> io::Result<()> {
+    let size = data.len() + if tty { 0 } else { 8 };
+    write!(writer, "{size:x}\r\n")?;
+    if tty {
+        writer.write_all(data)?;
+    } else {
+        send_frame(writer, kind, data)?;
+    }
+    writer.write_all(b"\r\n")
 }
 
 fn await_request(reader: &BufReader<UnixStream>) -> io::Result<bool> {
@@ -1686,10 +1751,14 @@ pub(super) fn serve(
                 break;
             }
             Ok(Action::Archive(mut spool)) => {
-                header(&mut stream, 200, &format!(
-                    "Content-Type: application/x-tar\r\nContent-Length: {}\r\nConnection: close\r\n",
-                    spool.metadata()?.len()
-                ))?;
+                header(
+                    &mut stream,
+                    200,
+                    &format!(
+                        "Content-Type: application/x-tar\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        spool.metadata()?.len()
+                    ),
+                )?;
                 io::copy(&mut spool, &mut stream)?;
                 break;
             }
@@ -1699,9 +1768,13 @@ pub(super) fn serve(
                     .map(File::metadata)
                     .transpose()?
                     .map_or(0, |info| info.len());
-                header(&mut stream, 200, &format!(
-                    "Content-Type: application/x-tar\r\nContent-Length: {bytes}\r\nX-Docker-Container-Path-Stat: {stat}\r\nConnection: close\r\n"
-                ))?;
+                header(
+                    &mut stream,
+                    200,
+                    &format!(
+                        "Content-Type: application/x-tar\r\nContent-Length: {bytes}\r\nX-Docker-Container-Path-Stat: {stat}\r\nConnection: close\r\n"
+                    ),
+                )?;
                 if let Some(spool) = &mut spool {
                     io::copy(spool, &mut stream)?;
                 }
@@ -1737,9 +1810,13 @@ pub(super) fn serve(
                     None
                 };
                 if let Some(accept) = websocket {
-                    header(&mut stream, 101, &format!(
-                        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n"
-                    ))?;
+                    header(
+                        &mut stream,
+                        101,
+                        &format!(
+                            "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n"
+                        ),
+                    )?;
                     let socket = super::websocket::Socket::new(reader)?;
                     std::thread::scope(|tasks| -> io::Result<()> {
                         let channel = stream.try_clone()?;
@@ -1836,19 +1913,23 @@ pub(super) fn serve(
                     &mut stream,
                     200,
                     &format!(
-                        "Connection: close\r\nContent-Type: {}\r\n",
+                        "Connection: close\r\nTransfer-Encoding: chunked\r\nContent-Type: {}\r\n",
                         output_type(&item)
                     ),
                 )?;
-                send_output(
+                let peer = stream.try_clone()?;
+                let tty = item.container.config["Tty"] == true;
+                output_frames(
                     &item,
                     streams,
                     generation,
                     follow,
                     tail,
                     [0; 2],
-                    &mut stream,
+                    || client_disconnected(&peer),
+                    |kind, data| send_log_chunk(&mut stream, tty, kind, data),
                 )?;
+                stream.write_all(b"0\r\n\r\n")?;
                 break;
             }
             Ok(Action::Events(subscription)) => {

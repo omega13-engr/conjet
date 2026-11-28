@@ -239,42 +239,50 @@ pub(super) fn configured(
     custom: &[Network],
     name: &str,
 ) -> Result<Option<Attachment>, Rejected> {
-    let mode = match &data["HostConfig"]["NetworkMode"] {
-        Value::Null => "bridge",
-        Value::String(mode) if matches!(mode.as_str(), "" | "default") => "bridge",
-        Value::String(mode) => mode,
+    let explicit = match &data["HostConfig"]["NetworkMode"] {
+        Value::Null => None,
+        Value::String(mode) if matches!(mode.as_str(), "" | "default") => None,
+        Value::String(mode) => Some(mode.as_str()),
         _ => return Err(Rejected::bad("invalid Docker network mode")),
     };
-    if mode == "none" {
+    if explicit == Some("none") {
         return Ok(None);
     }
-    let network = std::iter::once(built_in)
-        .chain(custom)
-        .find(|network| network.matches(mode))
-        .ok_or_else(|| Rejected::bad("unknown private bridge or unsupported network mode"))?;
     let config = &data["NetworkingConfig"];
     if let Some(fields) = object(config, "networking configuration")? {
         options(fields, &["EndpointsConfig"], "networking ")?;
     }
     let endpoints = object(&config["EndpointsConfig"], "network endpoints")?;
-    let mut endpoint = &Value::Null;
-    if let Some(endpoints) = endpoints {
+    let single_endpoint = if let Some(endpoints) = endpoints {
         if endpoints.len() > 1 {
             return Err(Rejected::bad(
                 "only one private bridge endpoint is supported",
             ));
         }
-        for (reference, data) in endpoints {
-            if !network.matches(reference)
-                && !(network.scope == BridgeScope::BuiltIn && reference == "default")
-            {
-                return Err(Rejected::bad(
-                    "only one private bridge endpoint is supported",
-                ));
-            }
-            endpoint = data;
+        endpoints.iter().next()
+    } else {
+        None
+    };
+    let mode = explicit
+        .or_else(|| single_endpoint.map(|(reference, _)| reference.as_str()))
+        .filter(|mode| *mode != "default")
+        .unwrap_or("bridge");
+    let network = std::iter::once(built_in)
+        .chain(custom)
+        .find(|network| network.matches(mode))
+        .ok_or_else(|| Rejected::bad("unknown private bridge or unsupported network mode"))?;
+    let endpoint = if let Some((reference, data)) = single_endpoint {
+        if !network.matches(reference)
+            && !(network.scope == BridgeScope::BuiltIn && reference == "default")
+        {
+            return Err(Rejected::bad(
+                "only one private bridge endpoint is supported",
+            ));
         }
-    }
+        data
+    } else {
+        &Value::Null
+    };
     let mut attachment = Attachment::new(network, endpoint, name)?;
     let labels = &data["Labels"];
     attachment.alias_project = match (
@@ -343,6 +351,30 @@ mod tests {
         ] {
             assert!(Network::new(&invalid, id.clone(), 0).is_err());
         }
+    }
+
+    #[test]
+    fn sole_sdk_endpoint_selects_owned_bridge_when_network_mode_is_implicit() {
+        let built_in = Network::built_in("test");
+        let id = "a".repeat(64);
+        let network =
+            Network::new(&json!({"Name":"fixture","Internal":true}), id.clone(), 0).unwrap();
+        let custom = std::slice::from_ref(&network);
+        for mode in [Value::Null, json!(""), json!("default")] {
+            let data = json!({"HostConfig":{"NetworkMode":mode},
+            "NetworkingConfig":{"EndpointsConfig":{"fixture":{
+                "NetworkID":id, "Aliases":["peer"]
+            }}}});
+            let attached = configured(&data, &built_in, custom, "default")
+                .unwrap()
+                .unwrap();
+            assert_eq!(attached.network.id, id);
+            assert_eq!(attached.aliases, ["peer"]);
+        }
+        let wrong = json!({"NetworkingConfig":{"EndpointsConfig":{"fixture":{
+            "NetworkID":built_in.id, "Aliases":["peer"]
+        }}}});
+        assert!(configured(&wrong, &built_in, custom, "default").is_err());
     }
 
     #[test]

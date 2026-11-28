@@ -20,5 +20,11 @@ pub struct Admission {
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     pub owned: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub idle_services: usize,
     pub pending: Vec<Admission>,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }

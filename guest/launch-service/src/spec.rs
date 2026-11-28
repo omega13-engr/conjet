@@ -10,6 +10,7 @@ pub const WORKLOAD_GID: u32 = 65_532;
 pub const UID_BASE: u32 = 100_000;
 pub const GID_BASE: u32 = 100_000;
 pub const ID_MAP_WIDTH: u32 = 65_536;
+pub const SERVICE_CGROUP: &str = "conjet-services.slice";
 pub const MAPPED_IDS_CAPABILITY: &str = "native_oci_mapped_ids_v1";
 pub const VOLUME_TARGET: &str = "/data";
 pub const REDIS_CONFIG: &str =
@@ -138,6 +139,8 @@ pub struct LaunchSpec {
     pub limits: ResourceLimits,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub docker_resource_defaults: bool,
+    #[serde(default)]
+    pub service_cgroup: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub docker_default_capabilities: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -952,10 +955,8 @@ impl LaunchSpec {
             || mounts.iter().any(|bind| {
                 !search_path
                     || spec.volume.is_some()
-                    || spec.uid != 0
-                    || spec.gid != 0
                     || !valid_bind_target(&bind.target)
-                    || (bind.file && !bind.read_only)
+                    || (bind.file && (!bind.read_only || spec.uid != 0 || spec.gid != 0))
                     || handshake::unhex::<16>(&bind.lease).is_err()
             })
         {
@@ -1046,6 +1047,11 @@ impl LaunchSpec {
         }
         if (spec.docker_default_capabilities || spec.docker_net_admin)
             && (!search_path || spec.build_snapshot.is_some() || spec.buildkit_worker)
+        {
+            return Err(SpecError::Identity);
+        }
+        if spec.service_cgroup
+            && (!search_path || spec.buildkit_worker || spec.build_snapshot.is_some())
         {
             return Err(SpecError::Identity);
         }
@@ -1218,6 +1224,7 @@ mod tests {
                     memory_swap_bytes: None,
                 },
                 docker_resource_defaults: false,
+                service_cgroup: false,
                 docker_default_capabilities: false,
                 docker_net_admin: false,
                 syscall_denials: Vec::new(),

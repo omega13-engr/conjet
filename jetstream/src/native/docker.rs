@@ -1543,7 +1543,7 @@ impl Owner {
         let ledger = self.ledger.lock().unwrap();
         json!(std::iter::once(&self.built_in_bridge)
             .chain(&ledger.networks)
-            .filter(|network| filters.matches(&network.name, &network.labels))
+            .filter(|network| filters.matches_network(&network.name, &network.id, &network.labels))
             .map(|network| network.inspect(json!({})))
             .collect::<Vec<_>>())
     }
@@ -2544,10 +2544,19 @@ impl Owner {
         {
             spec["redis_bootstrap"] = json!(true);
         }
-        if bind.is_some() && (spec["uid"] != 0 || spec["gid"] != 0 || !spec["account"].is_null()) {
-            return Err(Rejected::bad(
-                "isolated host binds require the mapped root identity",
-            ));
+        if let Some(bind) = &bind {
+            if !spec["account"].is_null()
+                || ((spec["uid"] != 0 || spec["gid"] != 0)
+                    && bind
+                        .preview()
+                        .map_err(|error| Rejected::internal(error.to_string()))?
+                        .iter()
+                        .any(|mount| mount.file))
+            {
+                return Err(Rejected::bad(
+                    "host bind directories require a numeric identity and file binds require mapped root",
+                ));
+            }
         }
         if !spec["tmpfs"].is_null() {
             serde_json::from_value::<conjet_launch_service::spec::LaunchSpec>(spec.clone())

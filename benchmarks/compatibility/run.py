@@ -95,7 +95,7 @@ def load_tests():
 
 
 class CaseSession:
-    def __init__(self, connection, restart=None, engine_rss=None, published_tcp=None, bind_stager=None):
+    def __init__(self, connection, restart=None, engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None):
         self.connection = connection
         self._restart = restart
         self.restarts = 0
@@ -104,6 +104,8 @@ class CaseSession:
         self._engine_rss = engine_rss
         self._published_tcp = published_tcp
         self._bind_stager = bind_stager
+        self._runtime_metrics = runtime_metrics
+        self.runtime_measurements = {}
 
     def restart_engine(self):
         if self._restart is None:
@@ -181,6 +183,25 @@ class CaseSession:
             with self._bind_stager(paths):
                 yield
 
+    def runtime_sampler(self):
+        from core_metrics import native_sampler
+
+        if self._runtime_metrics is None:
+            if self.connection.server_version.get('platform') != 'Conjet Native OCI':
+                raise RuntimeError('launcher did not provide reference runtime telemetry')
+            source = native_sampler(self.connection)
+        else:
+            source = self._runtime_metrics
+
+        def sample(label):
+            if label in self.runtime_measurements:
+                raise ValueError('runtime telemetry sample name is already recorded')
+            observation = source()
+            self.runtime_measurements[label] = json.loads(json.dumps(observation, allow_nan=False))
+            return observation
+
+        return sample
+
     def sample_engine_rss(self, label):
         if label in self.measurements:
             raise ValueError('engine RSS sample name is already recorded')
@@ -243,8 +264,8 @@ def ignore_engine_bridge_recreation(inventory):
 
 
 def execute_case(test, connection, timeout, restart=None, engine_rss=None,
-                 published_tcp=None, bind_stager=None):
-    session = CaseSession(connection, restart, engine_rss, published_tcp, bind_stager)
+                 published_tcp=None, bind_stager=None, runtime_metrics=None):
+    session = CaseSession(connection, restart, engine_rss, published_tcp, bind_stager, runtime_metrics)
     row = {'passed': False, 'cleanup': False}
     started = time.monotonic()
 
@@ -291,6 +312,8 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
         row['elapsed_seconds'] = time.monotonic() - started
         if session.measurements:
             row['engine_rss_bytes'] = session.measurements
+        if session.runtime_measurements:
+            row['runtime_measurements'] = session.runtime_measurements
     return row
 
 
@@ -314,7 +337,7 @@ def same_engine_new_peer(before, after):
 
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
-                engine_rss=None, published_tcp=None, bind_stager=None):
+                engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
@@ -351,7 +374,8 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
             raise RuntimeError(f"fixture changed before running {case['id']}")
         prior_restarts = len(transitions)
         row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
-                           restart if restart_engine else None, engine_rss, published_tcp, bind_stager)
+                           restart if restart_engine else None, engine_rss, published_tcp, bind_stager,
+                           runtime_metrics)
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False

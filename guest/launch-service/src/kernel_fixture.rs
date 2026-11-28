@@ -31,6 +31,10 @@ pub(crate) fn cgroup_paths(id: &str, oci: bool) -> (PathBuf, String) {
     }
 }
 
+fn service_parent(root: &Path) -> PathBuf {
+    root.join("conjet.slice").join(crate::spec::SERVICE_CGROUP)
+}
+
 pub(crate) fn build_cgroup_path(owner: &str) -> PathBuf {
     Path::new(CORE_CGROUP_MOUNT)
         .join(format!("{CGROUP_ROOT}-{owner}"))
@@ -365,8 +369,13 @@ fn run(
     let scope = match build_owner {
         Some(owner) => build_cgroup_path(owner),
         None => {
+            let parent = if process.is_some_and(|spec| spec.service_cgroup) {
+                service_parent(&mount_path)
+            } else {
+                mount_path.clone()
+            };
             let controllers = if process.is_some()
-                && std::fs::read_to_string(mount_path.join("cgroup.controllers"))?
+                && std::fs::read_to_string(parent.join("cgroup.controllers"))?
                     .split_ascii_whitespace()
                     .any(|name| name == "cpuset")
             {
@@ -375,7 +384,7 @@ fn run(
                 CONTROLLERS
             };
             prepare_cgroup_scope(
-                &mount_path,
+                &parent,
                 &root_name,
                 if prepared { "prepared" } else { "active" },
                 controllers,
@@ -1138,7 +1147,16 @@ impl Drop for CgroupMount {
 }
 
 pub(crate) fn recover_cgroup(id: [u8; 16], oci: bool) -> io::Result<()> {
-    let (mount, root_name) = cgroup_paths(&handshake::hex(&id), oci);
+    let id = handshake::hex(&id);
+    let (mount, root_name) = cgroup_paths(&id, oci);
+    if oci {
+        // The helper may already have released its private cgroupfs mount.
+        // The service hierarchy still exposes the exact journal-owned subtree.
+        recover_workload_tree(
+            &service_parent(Path::new(CORE_CGROUP_MOUNT)).join(&root_name),
+            &id,
+        )?;
+    }
     match mount.symlink_metadata() {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => return Err(io::Error::other("invalid fixture cgroup mountpoint")),
@@ -1149,26 +1167,29 @@ pub(crate) fn recover_cgroup(id: [u8; 16], oci: bool) -> io::Result<()> {
     let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     security::checked(unsafe { libc::fstatfs(directory.as_raw_fd(), filesystem.as_mut_ptr()) })?;
     if i128::from(unsafe { filesystem.assume_init() }.f_type) == CGROUP2_SUPER_MAGIC {
-        let root = mount.join(root_name);
-        let workloads = root.join("workloads");
-        for name in ["active", "prepared"] {
-            let scope = workloads.join(name);
-            let leaf = scope.join(handshake::hex(&id));
-            recover_cgroup_leaf(&leaf)?;
-            if scope.try_exists()? {
-                std::fs::remove_dir(scope)?;
-            }
-        }
-        for path in [&workloads, &root] {
-            if path.try_exists()? {
-                std::fs::remove_dir(path)?;
-            }
-        }
+        recover_workload_tree(&mount.join(root_name), &id)?;
         drop(directory);
         let target = CString::new(mount.as_os_str().as_bytes())?;
         security::checked(unsafe { libc::umount(target.as_ptr()) })?;
     }
     std::fs::remove_dir(mount)
+}
+
+fn recover_workload_tree(root: &Path, id: &str) -> io::Result<()> {
+    let workloads = root.join("workloads");
+    for name in ["active", "prepared"] {
+        let scope = workloads.join(name);
+        recover_cgroup_leaf(&scope.join(id))?;
+        if scope.try_exists()? {
+            std::fs::remove_dir(scope)?;
+        }
+    }
+    for path in [workloads.as_path(), root] {
+        if path.try_exists()? {
+            std::fs::remove_dir(path)?;
+        }
+    }
+    Ok(())
 }
 
 fn recover_cgroup_leaf(path: &Path) -> io::Result<()> {
@@ -1229,9 +1250,14 @@ pub(crate) fn cgroup_effective_limits(dir: &Path) -> io::Result<(serde_json::Val
     Ok((limits, active))
 }
 
-pub(crate) fn cgroup_scope(id: &str, prepared: bool, oci: bool) -> PathBuf {
+pub(crate) fn cgroup_scope(id: &str, prepared: bool, oci: bool, service: bool) -> PathBuf {
     let (mount, root) = cgroup_paths(id, oci);
-    mount
+    let parent = if service {
+        service_parent(&mount)
+    } else {
+        mount
+    };
+    parent
         .join(root)
         .join("workloads")
         .join(if prepared { "prepared" } else { "active" })

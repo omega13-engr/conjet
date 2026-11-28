@@ -2,6 +2,7 @@
 import base64
 import gzip
 import hashlib
+import http.client
 import io
 import ipaddress
 import json
@@ -15,12 +16,13 @@ import tarfile
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from urllib.parse import urlencode
 import uuid
 
 from builders import BUILDKIT, buildkit
 from guest_probe import compile_probe
 import image_archives
-from support import alpine, container, exec_command
+from support import API, alpine, container, exec_command, pinned_image
 
 
 def scratch_shell(test, session, base, context):
@@ -218,8 +220,164 @@ class CompatibilityTests(unittest.TestCase):
         self.fail('UNIMPLEMENTED DC-063; no runtime compatibility evidence')
 
     def test_outputs(self):
-        'DC-064: Load, OCI, local and registry outputs preserve identity; built image is immediately inspectable and runnable.'
-        self.fail('UNIMPLEMENTED DC-064; no runtime compatibility evidence')
+        'DC-064: Independently verify local, Docker load, OCI archive and private registry outputs.'
+        session = self.compatibility
+        prefix = 'conjet-output-' + uuid.uuid4().hex[:12]
+        tagged = prefix + ':local'
+        repository = 'fixture/output'
+        marker = b'conjet-export-proof\n'
+        registry_pin = 'sha256:fa647fc1e5d5df7d8d923fb6332aab8e78783f8fca1a1394efb4011f68f5a793'
+
+        def digest(data):
+            return 'sha256:' + hashlib.sha256(data).hexdigest()
+
+        def request(method, path, expected, body=None):
+            status, raw = session.request(method, path, body)
+            self.assertEqual(status, expected, raw)
+            return raw
+
+        def blob_payload(archive, descriptor):
+            value = descriptor['digest']
+            self.assertRegex(value, r'^sha256:[0-9a-f]{64}$')
+            entry = archive.getmember('blobs/sha256/' + value[7:])
+            self.assertTrue(entry.isfile())
+            self.assertLessEqual(entry.size, 16 * 1024 * 1024)
+            raw = archive.extractfile(entry).read()
+            self.assertEqual(len(raw), descriptor['size'])
+            self.assertEqual(digest(raw), value)
+            return raw
+
+        def registry_get(port, path, expected):
+            with session.published_tcp(port) as stream:
+                channel = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+                channel.sock = stream
+                try:
+                    channel.request('GET', path, headers={'Connection': 'close', 'Accept':
+                        'application/vnd.oci.image.manifest.v1+json, '
+                        'application/vnd.docker.distribution.manifest.v2+json'})
+                    with channel.getresponse() as response:
+                        self.assertEqual(response.status, expected)
+                        body = response.read(16 * 1024 * 1024 + 1)
+                        self.assertLessEqual(len(body), 16 * 1024 * 1024)
+                        return body, response.getheader('Docker-Content-Digest')
+                finally:
+                    channel.close()
+
+        with (TemporaryDirectory(dir=session.connection.root) as temporary, alpine(self, session) as base,
+              pinned_image(self, session, 'registry', registry_pin) as registry_image):
+            root = Path(temporary)
+            context = root / 'context'
+            context.mkdir()
+            scratch_shell(self, session, base, context)
+            (context / 'proof').write_bytes(marker)
+            for name in ('proof', 'busybox', 'loader'):
+                os.utime(context / name, (0, 0))
+            (context / 'Dockerfile').write_text(
+                'FROM scratch\nCOPY busybox /bin/busybox\nCOPY loader /lib/ld-musl-aarch64.so.1\n'
+                'COPY proof /proof\nCMD ["/bin/busybox", "cat", "/proof"]\n'
+            )
+            options = ('--provenance=false', '--sbom=false', '--build-arg', 'SOURCE_DATE_EPOCH=0')
+            with buildkit(self, session, root, 'output') as kit:
+                local = root / 'local'
+                kit.build(*options, '--output', f'type=local,dest={local}', context)
+                files = {path.relative_to(local).as_posix(): path.read_bytes()
+                         for path in local.rglob('*') if path.is_file()}
+                self.assertEqual(files, {'bin/busybox': (context / 'busybox').read_bytes(),
+                    'lib/ld-musl-aarch64.so.1': (context / 'loader').read_bytes(), 'proof': marker})
+
+                oci = root / 'output.tar'
+                kit.build(*options, '--output', f'type=oci,dest={oci}', context)
+                with tarfile.open(oci, 'r:') as archive:
+                    index = json.load(archive.extractfile('index.json'))
+                    (platform,) = index['manifests']
+                    self.assertEqual(platform['platform'], {'architecture': 'arm64', 'os': 'linux'})
+                    manifest = json.loads(blob_payload(archive, platform))
+                    configuration = blob_payload(archive, manifest['config'])
+                    diffids = []
+                    for descriptor in manifest['layers']:
+                        data = blob_payload(archive, descriptor)
+                        self.assertTrue(descriptor['mediaType'].endswith('+gzip'))
+                        diffids.append(digest(gzip.decompress(data)))
+                    config = json.loads(configuration)
+                    self.assertEqual(config['rootfs']['diff_ids'], diffids)
+                    self.assertEqual(config['config']['Cmd'], ['/bin/busybox', 'cat', '/proof'])
+
+                try:
+                    kit.build(*options, '--load', '--tag', tagged, context)
+                    loaded = image_archives.inspect(self, session, tagged)
+                    self.assertRegex(loaded['Id'], r'^sha256:[0-9a-f]{64}$')
+                    (_, saved_config, _), = image_archives.records(
+                        self, image_archives.saved(self, session, tagged))
+                    self.assertEqual(digest(saved_config), manifest['config']['digest'])
+                    self.assertEqual(loaded['RootFS']['Layers'], diffids)
+                    image_archives.runnable(self, session, prefix + '-loaded', tagged, marker.decode().strip())
+                finally:
+                    image_archives.clean(self, session, tagged)
+                self.assertEqual(session.request('GET', image_archives.image_path(tagged) + '/json')[0], 404)
+
+                volume = prefix + '-store'
+                request('POST', '/v1.44/volumes/create', 201, {'Name': volume})
+                port_key = '5000/tcp'
+                try:
+                    with container(self, session, prefix + '-registry', {
+                            'Image': registry_image, 'ExposedPorts': {port_key: {}},
+                            'HostConfig': {'NetworkMode': 'bridge',
+                                'Mounts': [{'Type': 'volume', 'Source': volume, 'Target': '/var/lib/registry'}],
+                                'PortBindings': {port_key: [{'HostIp': '127.0.0.1', 'HostPort': ''}]}},
+                    }) as (registry, _):
+                        request('POST', registry + '/start', 204)
+                        net = json.loads(request('GET', registry + '/json', 200))['NetworkSettings']
+                        guest = ipaddress.IPv4Address(net['Networks']['bridge']['IPAddress'])
+                        self.assertTrue(guest.is_private)
+                        (binding,) = net['Ports'][port_key]
+                        self.assertEqual(binding['HostIp'], '127.0.0.1')
+                        port = int(binding['HostPort'])
+                        deadline = time.monotonic() + 12
+                        while True:
+                            try:
+                                registry_get(port, '/v2/', 200)
+                                break
+                            except (OSError, http.client.HTTPException):
+                                self.assertLess(time.monotonic(), deadline, 'registry did not become ready')
+                                time.sleep(0.15)
+
+                        name = f'{guest}:5000/{repository}:result'
+                        kit.build(*options, '--output',
+                                  f'type=image,name={name},push=true,registry.insecure=true,oci-mediatypes=true',
+                                  context, timeout=50)
+                        address = f'127.0.0.1:{port}/{repository}'
+                        payload, actual = registry_get(port, f'/v2/{repository}/manifests/result', 200)
+                        self.assertEqual(actual, digest(payload))
+                        self.assertEqual(actual, platform['digest'])
+                        remote = json.loads(payload)
+                        self.assertEqual(remote['config'], manifest['config'])
+                        self.assertEqual(remote['layers'], manifest['layers'])
+                        for descriptor in (remote['config'], *remote['layers']):
+                            body, _ = registry_get(port, f'/v2/{repository}/blobs/' + descriptor['digest'], 200)
+                            self.assertEqual((digest(body), len(body)), (descriptor['digest'], descriptor['size']))
+                        reference = f'{address}@{actual}'
+                        pull = type(session)(session.connection.peer(timeout=55))
+                        try:
+                            query = urlencode({'fromImage': address, 'tag': actual, 'platform': 'linux/arm64'})
+                            status, raw = pull.request('POST', '/v1.44/images/create?' + query)
+                            self.assertEqual(status, 200, raw)
+                            self.assertFalse(any(json.loads(line).get('error') for line in raw.splitlines()), raw)
+                            pulled = image_archives.inspect(self, session, reference)
+                            self.assertRegex(pulled['Id'], r'^sha256:[0-9a-f]{64}$')
+                            self.assertIn(reference, pulled['RepoDigests'])
+                            (_, saved_config, _), = image_archives.records(
+                                self, image_archives.saved(self, session, reference))
+                            self.assertEqual(digest(saved_config), manifest['config']['digest'])
+                            self.assertEqual(pulled['RootFS']['Layers'], diffids)
+                            image_archives.runnable(self, session, prefix + '-pulled', reference, marker.decode().strip())
+                        finally:
+                            image_archives.clean(self, session, reference)
+                finally:
+                    status, raw = session.request('DELETE', '/v1.44/volumes/' + volume)
+                    self.assertIn(status, (204, 404), raw)
+        session.record({'exports': ['docker-load', 'oci', 'local', 'registry'],
+                        'same_config_and_layers_verified': True, 'same_oci_manifest_at_registry': True,
+                        'runnable_marker_sha256': digest(marker)})
 
     def test_cancel_concurrent(self):
         'DC-065: An interrupted RUN releases its cache references while a sibling solves and the full cache remains usable.'

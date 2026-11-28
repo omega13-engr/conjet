@@ -4,17 +4,81 @@ from contextlib import ExitStack, contextmanager
 import hashlib
 import http.client
 import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
 import time
 import unittest
 import uuid
 
-from support import API, container, exec_command, pinned_image
+from sdk_clients import clients
+from support import API, alpine, container, exec_command, pinned_image
 
 
 class CompatibilityTests(unittest.TestCase):
     def test_testcontainers(self):
-        'DC-074: Run pinned Java, Node, Python, Go and .NET fixtures including readiness, exec, networks and cleanup.'
-        self.fail('UNIMPLEMENTED DC-074; no runtime compatibility evidence')
+        'DC-074: Exercise five pinned Testcontainers clients against actual workloads and private networks.'
+        session = self.compatibility
+        connection = session.connection
+
+        start = r'''
+set -eu
+cat >/tmp/response <<'RESPONSE'
+#!/bin/sh
+set -eu
+IFS= read -r request
+test "$request" = conjet-fixture-request
+printf 'conjet-sdk-canary\n'
+RESPONSE
+chmod 755 /tmp/response
+echo conjet-fixture-ready
+exec /bin/busybox nc -ll -p 18080 -e /tmp/response
+'''
+        check = "printf 'conjet-fixture-request\\n' | /bin/busybox nc -w 1 fixture-peer 18080; exit 19"
+        results = {}
+
+        with alpine(self, session) as image, TemporaryDirectory(dir=connection.root) as temporary:
+            scratch = Path(temporary)
+            for language, version, command, additions in clients(self, scratch):
+                with self.subTest(client=language):
+                    prefix = 'conjet-tc-' + language + '-' + uuid.uuid4().hex[:12]
+                    endpoint = str(connection.endpoint)
+                    policy = ('(version 1) (allow default) (deny network-outbound) '
+                              '(allow network-outbound (remote unix-socket (path-literal '
+                              + json.dumps(endpoint) + ')))')
+                    targets = [API + '/containers/' + prefix + '-client',
+                               API + '/containers/' + prefix + '-server',
+                               API + '/networks/' + prefix + '-net']
+                    env = {'HOME': str(scratch), 'TMPDIR': str(scratch),
+                           'DOCKER_CONFIG': str(scratch / 'docker-config'),
+                           'DOCKER_HOST': 'unix://' + endpoint, 'DOCKER_API_VERSION': '1.44',
+                           'TESTCONTAINERS_RYUK_DISABLED': 'true', 'TESTCONTAINERS_CHECKS_DISABLE': 'true',
+                           'PATH': '/opt/homebrew/bin:/usr/bin:/bin', **additions}
+                    try:
+                        connection.connect()
+                        connection.close()
+                        probe = subprocess.run(
+                            ['/usr/bin/sandbox-exec', '-p', policy, *command, image, prefix, start, check],
+                            cwd=scratch, env=env, text=True, capture_output=True, timeout=80,
+                        )
+                        connection.connect()
+                        connection.close()
+                        self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+                        self.assertEqual(probe.stdout.splitlines().count('fixture-complete'), 1,
+                                         probe.stdout + probe.stderr)
+                        for path in targets:
+                            code, raw = session.request('GET', path + ('/json' if '/containers/' in path else ''))
+                            self.assertEqual(code, 404, raw)
+                        results[language] = version
+                    finally:
+                        for path in targets:
+                            code, raw = session.request(
+                                'DELETE', path + ('?force=true' if '/containers/' in path else ''))
+                            self.assertIn(code, (204, 404), raw)
+        self.assertEqual(set(results), {'java', 'node', 'python', 'go', 'dotnet'})
+        session.record({'clients': results, 'readiness_log_verified': True,
+                        'private_alias_response_sha256': hashlib.sha256(b'conjet-sdk-canary\n').hexdigest(),
+                        'exec_exit': 19, 'sdk_removal_verified': True})
 
     def test_devcontainers(self):
         'DC-075: Open a pinned development fixture with mounts, non-root user, exec and rebuild; verify file edits.'

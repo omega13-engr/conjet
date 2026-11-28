@@ -582,7 +582,7 @@ pub fn run_helper(
     let cgroup = if worker.is_dir() {
         worker
     } else {
-        crate::kernel_fixture::cgroup_scope(&workload, false, true)
+        crate::kernel_fixture::cgroup_scope(&workload, false, true, spec.service_cgroup)
     };
     crate::cgroups::write_control(&cgroup, "cgroup.procs", "0")?;
     security::prepare_open_files(security::BUILDKIT_OPEN_FILES)?;

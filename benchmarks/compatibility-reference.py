@@ -222,6 +222,7 @@ ssh:
                         guest('chmod', mode, str(source))
                         if guest('sha256sum', str(source)).split()[0] != sha256(source):
                             raise RuntimeError('reference bind fixture copy changed')
+                    guest('chmod', f'{stat.S_IMODE(parent.stat().st_mode):o}', str(parent))
                     yield
                 finally:
                     for source in reversed(created):
@@ -257,10 +258,20 @@ ssh:
             if not report['rootful']:
                 raise RuntimeError('reference Docker socket is not root-owned')
             if args.profile:
+                from compatibility.cases.core_metrics import linux_counters
+
+                def runtime_metrics():
+                    return {'linux': linux_counters(
+                        guest('cat', '/proc/meminfo', timeout=5),
+                        guest('cat', '/proc/pressure/memory', timeout=5),
+                        guest('cat', '/proc/vmstat', timeout=5),
+                    )}
+
                 report['compatibility'] = record_lane(args.profile, client, ssh, report['identity'],
                                                       restart_engine=restart_engine, engine_rss=engine_rss,
                                                       published_tcp=published_tcp,
-                                                      bind_stager=stage_bind_fixtures)
+                                                      bind_stager=stage_bind_fixtures,
+                                                      runtime_metrics=runtime_metrics)
             if args.direct_egress_ip:
                 config = root / 'docker-config'
                 config.mkdir(mode=0o700)

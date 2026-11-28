@@ -257,6 +257,7 @@ impl Image {
                 "LogConfig",
                 "MemorySwappiness",
                 "CapDrop",
+                "CgroupParent",
                 "CapAdd",
                 "SecurityOpt",
                 "ReadonlyRootfs",
@@ -357,6 +358,12 @@ impl Image {
         {
             return Err(Rejected::bad("invalid native stdin options"));
         }
+        let service_cgroup = match &host["CgroupParent"] {
+            Value::Null => false,
+            Value::String(name) if name.is_empty() => false,
+            Value::String(name) if name == conjet_launch_service::spec::SERVICE_CGROUP => true,
+            _ => return Err(Rejected::bad("unsupported Docker cgroup parent")),
+        };
         let limits = resource_limits(host)?;
         let spec = LaunchSpec {
             retained_layer: None,
@@ -384,6 +391,7 @@ impl Image {
             build_snapshot: None,
             limits,
             docker_resource_defaults: limits.has_unlimited(),
+            service_cgroup,
             docker_default_capabilities: host["CapDrop"] != json!(["ALL"]),
             docker_net_admin,
             syscall_denials,

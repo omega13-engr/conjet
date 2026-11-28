@@ -422,6 +422,7 @@ fn process_spec(
         rootfs_read_only: false,
         container_init: false,
         docker_resource_defaults: live,
+        service_cgroup: false,
         docker_default_capabilities: false,
         docker_net_admin: false,
         syscall_denials: Vec::new(),

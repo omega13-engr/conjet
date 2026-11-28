@@ -76,3 +76,27 @@ export CONJET_COMPAT_TESTCONTAINERS_PACKAGE="$sdk_root/node/node_modules/testcon
 
 The fixture limits Node socket connections to the verified lane endpoint.
 The harness owns cleanup of the named containers and network.
+
+DC-074 exercises Testcontainers for Java 2.0.2, Node 12.2.2, Python 4.13.2,
+Go 0.40.0, and .NET 4.9.0. Both launchers use the same SDKs and execute
+the checked-in clients under a sandbox that allows only the launcher's
+private Docker Unix socket. The clients verify readiness, a real private
+network request, the exec result, and SDK-owned resource removal.
+
+Use a private directory with mode 0700 under the existing ExternalSSD SDK
+root. Set `CONJET_COMPAT_TESTCONTAINERS_SDK_ROOT` to that directory.
+Keep the Node installation described above in the same ExternalSSD SDK
+root. Prepare the remaining dependencies with the following layout.
+
+- Resolve `clients/dc074/pom.xml` using Maven with
+  `-Dmaven.repo.local=$sdk/java-repository` and write the classpath to
+  `$sdk/java/classpath`.
+- Install `testcontainers==4.13.2` and `docker==7.1.0` into
+  `$sdk/python` with the same Python interpreter used for the launchers.
+- Resolve the checked-in Go module and checksum files with
+  `GOPATH=$sdk/go-path`. The live fixture builds with the locked module
+  checksums and uses only the cached dependencies.
+- Extract the verified macOS arm64 .NET 8 SDK into `$sdk/dotnet`.
+  Restore `clients/dc074/NetworkProbe.csproj` with the checked-in lockfile
+  and `NUGET_PACKAGES=$sdk/nuget`. The fixture restores from that local
+  cache and disables build servers.

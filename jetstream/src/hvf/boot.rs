@@ -2994,10 +2994,11 @@ impl HvfBootRunner {
                 if native_observation.is_some() {
                     core_memory_controller.note_runtime_ready(now, &shared);
                 }
-                // Missing or expired observations keep the VM in the active
-                // policy. Only an authenticated empty ledger can arm shrink.
-                let active = native_observation.is_none_or(|(_, owned, _)| owned > 0);
-                native_workload_seen |= native_observation.is_some_and(|(_, owned, _)| owned > 0);
+                // Missing observations keep full capacity. Authenticated idle
+                // services still occupy ledger slots and need separate measured
+                // service-cgroup feedback before Core can adjust their target.
+                let active = native_observation.is_none_or(|(_, active, _)| active > 0);
+                native_workload_seen |= native_observation.is_some_and(|(_, active, _)| active > 0);
                 if last_native_active != Some(active) {
                     last_native_active = Some(active);
                     if active {

@@ -9,24 +9,37 @@ pub(super) struct Filters {
     names: Vec<String>,
     labels: Vec<String>,
     statuses: Vec<String>,
+    ids: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Volumes,
+    Containers,
+    Networks,
 }
 
 impl Filters {
     pub(super) fn parse(encoded: Option<&String>) -> Result<Self, Rejected> {
-        Self::parse_for(encoded, false)
+        Self::parse_for(encoded, Scope::Volumes)
     }
 
     pub(super) fn containers(encoded: Option<&String>) -> Result<Self, Rejected> {
-        Self::parse_for(encoded, true)
+        Self::parse_for(encoded, Scope::Containers)
     }
 
-    fn parse_for(encoded: Option<&String>, containers: bool) -> Result<Self, Rejected> {
+    pub(super) fn networks(encoded: Option<&String>) -> Result<Self, Rejected> {
+        Self::parse_for(encoded, Scope::Networks)
+    }
+
+    fn parse_for(encoded: Option<&String>, scope: Scope) -> Result<Self, Rejected> {
         let mut result = Self::default();
         for (key, values) in parse_filters(encoded)? {
             match key.as_str() {
                 "name" => result.names = values,
                 "label" => result.labels = values,
-                "status" if containers => {
+                "id" if scope == Scope::Networks => result.ids = values,
+                "status" if scope == Scope::Containers => {
                     if values.iter().any(|status| {
                         !matches!(
                             status.as_str(),
@@ -59,6 +72,11 @@ impl Filters {
         } else {
             self.statuses.iter().any(|filter| filter == status)
         }
+    }
+
+    pub(super) fn matches_network(&self, name: &str, id: &str, labels: &Value) -> bool {
+        (self.ids.is_empty() || self.ids.iter().any(|filter| id.starts_with(filter)))
+            && self.matches(name, labels)
     }
 
     pub(super) fn matches(&self, name: &str, labels: &Value) -> bool {
@@ -139,6 +157,17 @@ mod tests {
         assert!(!filters.matches("shared", &json!({"project":"alpha"})));
         assert!(!filters.matches("shared-other", &json!({"project":"alpha","service":"app"})));
         assert!(Filters::parse(Some(&r#"{"unimplemented":["true"]}"#.into())).is_err());
+    }
+
+    #[test]
+    fn network_id_filter_selects_the_exact_sdk_network_and_supports_prefixes() {
+        let query = json!({"id":["123abc"], "label":["suite=fixture"]}).to_string();
+        let filters = Filters::networks(Some(&query)).unwrap();
+        let labels = json!({"suite":"fixture"});
+        assert!(filters.matches_network("owned", "123abc456def", &labels));
+        assert!(!filters.matches_network("other", "456def123abc", &labels));
+        assert!(!filters.matches_network("owned", "123abc456def", &json!({"suite":"other"})));
+        assert!(Filters::containers(Some(&query)).is_err());
     }
 
     #[test]

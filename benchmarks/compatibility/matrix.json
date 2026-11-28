@@ -444,6 +444,8 @@
       "acceptance": "Database stays healthy through idle reclaim then a workload burst; verify growth and data integrity.",
       "test_file": "cases/test_core.py",
       "test_name": "test_idle_burst",
+      "support_files": ["cases/support.py", "cases/core_metrics.py"],
+      "timeout_seconds": 330,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/891"
@@ -637,6 +639,8 @@
       "acceptance": "Host create, atomic save, rename and delete emit events and trigger application reload.",
       "test_file": "cases/test_storage.py",
       "test_name": "test_host_file_events",
+      "support_files": ["cases/support.py", "cases/test_compose.py"],
+      "timeout_seconds": 140,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/531"
@@ -651,6 +655,8 @@
       "acceptance": "Parallel non-root creates and renames preserve permission semantics without intermittent EACCES.",
       "test_file": "cases/test_storage.py",
       "test_name": "test_host_permissions",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 150,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/796"
@@ -678,6 +684,8 @@
       "acceptance": "Bind ExternalSSD paths with spaces and Unicode; distinguish host case sensitivity from guest volume behavior.",
       "test_file": "cases/test_storage.py",
       "test_name": "test_mount_paths",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 100,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -889,6 +897,8 @@
       "acceptance": "Load, OCI, local and registry outputs preserve identity; built image is immediately inspectable and runnable.",
       "test_file": "cases/test_build.py",
       "test_name": "test_outputs",
+      "support_files": ["cases/support.py", "cases/builders.py", "cases/image_archives.py"],
+      "timeout_seconds": 420,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1022,6 +1032,8 @@
       "acceptance": "Run pinned Java, Node, Python, Go and .NET fixtures including readiness, exec, networks and cleanup.",
       "test_file": "cases/test_ecosystem.py",
       "test_name": "test_testcontainers",
+      "support_files": ["cases/support.py", "cases/sdk_clients.py", "clients/dc074/network-probe.cjs", "clients/dc074/network_probe.py", "clients/dc074/NetworkProbe.java", "clients/dc074/pom.xml", "clients/dc074/go.mod", "clients/dc074/go.sum", "clients/dc074/main.go", "clients/dc074/NetworkProbe.csproj", "clients/dc074/Program.cs", "clients/dc074/packages.lock.json"],
+      "timeout_seconds": 600,
       "status": "UNTESTED",
       "upstream_issues": []
     },

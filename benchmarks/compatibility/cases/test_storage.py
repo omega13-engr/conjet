@@ -1,16 +1,24 @@
 """Storage conformance fixtures and pending contracts."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 import hashlib
 import io
 import json
+import os
+from pathlib import Path
+import select
 import tarfile
+from tempfile import TemporaryDirectory
+import time
 import unittest
 from urllib.parse import urlencode
 import uuid
 
 import image_archives
 from guest_probe import compile_probe
-from support import API, alpine, container, exec_command
+from support import API, alpine, container, demultiplex, exec_command
+from test_compose import compose_command
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -246,12 +254,210 @@ class CompatibilityTests(unittest.TestCase):
                         'contents_only_export': True, 'archive_file_sha256': checksum})
 
     def test_host_file_events(self):
-        'DC-046: Host create, atomic save, rename and delete emit events and trigger application reload.'
-        self.fail('UNIMPLEMENTED DC-046; no runtime compatibility evidence')
+        'DC-046: Host file events lead Compose Watch to reload the existing application process.'
+        session = self.compatibility
+        prefix = 'conjet-file-events-' + uuid.uuid4().hex[:12]
+        path = API + '/containers/' + prefix + '-app-1'
+        service = r'''
+set -eu
+mkdir -m 755 /tmp/watched
+reload() {
+    printf reload
+    for file in /tmp/watched/*; do
+        test -f "$$file" || continue
+        checksum=$$(/usr/bin/sha256sum "$$file")
+        printf ' %s=%s' "$${file##*/}" "$${checksum%% *}"
+    done
+    printf '\n'
+}
+trap reload USR1
+echo ready
+while :; do /bin/sleep 0.1; done
+'''
+        with TemporaryDirectory(dir=session.connection.root) as temporary, alpine(self, session) as image:
+            root = Path(temporary)
+            watched = root / 'watched'
+            watched.mkdir()
+            spec = root / 'compose.json'
+            spec.write_text(json.dumps({'services': {'app': {
+                'image': image, 'pull_policy': 'never', 'network_mode': 'none', 'user': '1234:2345',
+                'command': ['/bin/sh', '-ec', service],
+                'develop': {'watch': [{'path': './watched', 'target': '/tmp/watched',
+                    'action': 'sync+exec', 'ignore': ['.atomic-*'],
+                    'exec': {'command': ['/bin/sh', '-ec', 'kill -USR1 1']}}]},
+            }}}))
+            call = compose_command(self, session.connection, root, prefix, ['-f', spec])
+            spawn = compose_command(self, session.connection, root, prefix, ['-f', spec], foreground=True)
+
+            def output():
+                status, raw = session.request('GET', path + '/logs?stdout=true&stderr=true')
+                self.assertEqual(status, 200, raw)
+                stdout, stderr = demultiplex(self, raw)
+                self.assertEqual(stderr, b'')
+                return stdout.splitlines()
+
+            def inspect():
+                status, raw = session.request('GET', path + '/json')
+                self.assertEqual(status, 200, raw)
+                model = json.loads(raw)
+                self.assertIs(model['State']['Running'], True)
+                return model['Id'], model['State']['StartedAt']
+
+            transcript = root / 'watch.log'
+            source = watched / 'source.txt'
+            replacement = watched / '.atomic-save'
+            renamed = watched / 'renamed.txt'
+            first, second = b'created\n', b'replacement\n'
+
+            def atomic_save():
+                replacement.write_bytes(second)
+                replacement.replace(source)
+
+            def encoded(name, data):
+                return f'reload {name}={hashlib.sha256(data).hexdigest()}'.encode()
+
+            expected = (
+                ('create', lambda: source.write_bytes(first), encoded(source.name, first)),
+                ('atomic_save', atomic_save, encoded(source.name, second)),
+                ('rename', lambda: source.rename(renamed), encoded(renamed.name, second)),
+                ('delete', renamed.unlink, b'reload'),
+            )
+            results = {}
+            try:
+                up = call('up', '--detach')
+                self.assertEqual(up.returncode, 0, up.stdout + up.stderr)
+                started = inspect()
+                limit = time.monotonic() + 8
+                while b'ready' not in output():
+                    self.assertLess(time.monotonic(), limit)
+                    time.sleep(0.1)
+
+                with spawn(transcript, 'watch', '--no-up', 'app') as watcher, closing(select.kqueue()) as queue:
+                    fd = os.open(watched, os.O_EVTONLY | os.O_CLOEXEC)
+                    try:
+                        queue.control([select.kevent(fd, filter=select.KQ_FILTER_VNODE,
+                            flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR, fflags=select.KQ_NOTE_WRITE)], 0)
+                        deadline = time.monotonic() + 10
+                        while 'Watch enabled' not in transcript.read_text():
+                            self.assertIsNone(watcher.poll(), transcript.read_text())
+                            self.assertLess(time.monotonic(), deadline, transcript.read_text())
+                            time.sleep(0.1)
+                        for name, mutate, contents in expected:
+                            self.assertFalse(queue.control(None, 1, 0), 'unexpected directory write')
+                            previous = len(output())
+                            mutate()
+                            events = queue.control(None, 1, 3)
+                            self.assertTrue(events and events[0].fflags & select.KQ_NOTE_WRITE, name)
+                            deadline = time.monotonic() + 14
+                            while contents not in (next_lines := output())[previous:]:
+                                self.assertIsNone(watcher.poll(), transcript.read_text())
+                                self.assertLess(time.monotonic(), deadline, (next_lines, transcript.read_text()))
+                                time.sleep(0.12)
+                            self.assertEqual(inspect(), started)
+                            results[name] = contents.decode()
+                    finally:
+                        os.close(fd)
+                    self.assertNotIn('Error handling changed files', transcript.read_text())
+            finally:
+                down = call('down', '--timeout', '0')
+                self.assertEqual(down.returncode, 0, down.stdout + down.stderr)
+                self.assertEqual(session.request('GET', path + '/json')[0], 404)
+        session.record({'host_event_to_reload': results, 'same_application_process': True})
 
     def test_host_permissions(self):
-        'DC-047: Parallel non-root creates and renames preserve permission semantics without intermittent EACCES.'
-        self.fail('UNIMPLEMENTED DC-047; no runtime compatibility evidence')
+        'DC-047: Concurrent unprivileged workloads create and rename owned host files with exact POSIX modes.'
+        session = self.compatibility
+        prefix = 'conjet-permissions-' + uuid.uuid4().hex[:12]
+
+        def start(path):
+            status, raw = session.request('POST', path + '/start')
+            self.assertEqual(status, 204, raw)
+
+        with TemporaryDirectory(prefix='workspace-', dir=session.bind_fixture_root()) as temporary:
+            root = Path(temporary)
+            guard = root / 'guard'
+            guard.write_bytes(b'root-only-guard\n')
+            guard.chmod(0o400)
+            root.chmod(0o777)
+            with alpine(self, session) as image, session.stage_bind_fixtures([guard]):
+                base = {
+                    'Image': image, 'HostConfig': {'NetworkMode': 'none', 'Mounts': [
+                        {'Type': 'bind', 'Source': str(root), 'Target': '/owned'}]},
+                }
+                names = ['owned-' + str(worker) + '-' + str(index)
+                         for worker in (1, 2) for index in range(16)]
+
+                def payload(worker):
+                    return (
+                        'set -eu; umask 027; cd /owned; test ! -r guard; '
+                        f'printf ready >owned-{worker}-ready; '
+                        f'n=0; until test -e owned-{3-worker}-ready; do '
+                        'test "$n" -lt 120; n=$((n+1)); sleep 0.05; done; '
+                        f'test ! -w owned-{3-worker}-ready; '
+                        f'n=0; while [ "$n" -lt 16 ]; do f=owned-{worker}-$n; '
+                        f'printf "{worker}:%s\\n" "$n" >"$f.tmp"; /bin/mv "$f.tmp" "$f"; '
+                        f'test "$(/bin/busybox stat -c %u:%g:%a "$f")" = 123{worker}:234{worker}:640; '
+                        'n=$((n+1)); done; echo complete'
+                    )
+
+                def verify_exit(path):
+                    peer = type(session)(session.connection.peer(timeout=15))
+                    status, raw = peer.request('POST', path + '/wait?condition=not-running')
+                    self.assertEqual(status, 200, raw)
+                    log_status, log = peer.request('GET', path + '/logs?stdout=true&stderr=true')
+                    self.assertEqual(log_status, 200, log)
+                    self.assertEqual((json.loads(raw)['StatusCode'], *demultiplex(self, log)),
+                                     (0, b'complete\n', b''))
+
+                try:
+                    with ExitStack() as started:
+                        paths = [started.enter_context(container(self, session, prefix + '-' + str(worker),
+                                 {**base, 'User': f'123{worker}:234{worker}',
+                                  'Cmd': ['/bin/sh', '-ec', payload(worker)]}))[0]
+                                 for worker in (1, 2)]
+                        # Give each simultaneous start an independent verified socket.
+                        def run(path):
+                            peer = type(session)(session.connection.peer(timeout=12))
+                            status, raw = peer.request('POST', path + '/start')
+                            self.assertEqual(status, 204, raw)
+                            verify_exit(path)
+
+                        with ThreadPoolExecutor(max_workers=2) as workers:
+                            running = [workers.submit(run, path) for path in paths]
+                            for result in running:
+                                result.result(timeout=22)
+                    with container(self, session, prefix + '-inspect',
+                                   {**base, 'Cmd': ['/bin/sleep', '20']}) as (reader, _):
+                        start(reader)
+                        expected = ''.join(f'{worker}:{index}\n' for worker in (1, 2) for index in range(16)).encode()
+                        actual = bytearray()
+                        for start_index in range(0, len(names), 8):
+                            args = ['/bin/cat', *('/owned/' + name for name in names[start_index:start_index + 8])]
+                            code, output, errors = exec_command(self, session, reader, args)
+                            self.assertEqual((code, errors), (0, b''))
+                            actual.extend(output)
+                        self.assertEqual(actual, expected)
+                        self.assertEqual(exec_command(self, session, reader, ['/bin/cat', '/owned/guard']),
+                                         (0, b'root-only-guard\n', b''))
+                        native = session.connection.server_version['platform'] == 'Conjet Native OCI'
+                        if native:
+                            for name, row in zip(names, expected.splitlines(keepends=True), strict=True):
+                                file = root / name
+                                self.assertEqual(file.read_bytes(), row)
+                                self.assertEqual(file.stat().st_mode & 0o777, 0o640)
+                finally:
+                    with container(self, session, prefix + '-cleanup',
+                                   {**base, 'Cmd': ['/bin/sleep', '20']}) as (cleaner, _):
+                        start(cleaner)
+                        paths = ['/owned/' + name + suffix for name in names for suffix in ('', '.tmp')]
+                        paths.extend(('/owned/owned-1-ready', '/owned/owned-2-ready'))
+                        # Keep each exec body below the managed RPC argument count.
+                        for index in range(0, len(paths), 12):
+                            self.assertEqual(exec_command(self, session, cleaner,
+                                             ['/bin/rm', '-f', *paths[index:index + 12]]), (0, b'', b''))
+        session.record({'non_root_workers': 2, 'create_rename_mode': '0640',
+                        'exact_files': 32, 'private_file_unreadable': True,
+                        'content_sha256': hashlib.sha256(expected).hexdigest()})
 
     def test_filesystem_metadata(self):
         'DC-048: Exercise xattrs, hardlinks, sparse files, locking and fsync on supported mount types.'
@@ -328,8 +534,73 @@ class CompatibilityTests(unittest.TestCase):
                         expected_hash.decode(), 'neutral_probe_sha256': checksum})
 
     def test_mount_paths(self):
-        'DC-049: Bind ExternalSSD paths with spaces and Unicode; distinguish host case sensitivity from guest volume behavior.'
-        self.fail('UNIMPLEMENTED DC-049; no runtime compatibility evidence')
+        'DC-049: Bind ExternalSSD paths with spaces and Unicode; distinguish host and guest volume case behavior.'
+        session = self.compatibility
+        label = 'conjet-bind-case-' + uuid.uuid4().hex[:12]
+        name = 'Résumé Alpha.txt'
+        alternate = 'résumé ALPHA.txt'
+        content = b'owned Unicode bind content\n'
+        checksum = hashlib.sha256(content).hexdigest().encode()
+        volume = API + '/volumes/' + label
+
+        def checked(method, path, status, body=None):
+            code, raw = session.request(method, path, body)
+            self.assertEqual(code, status, raw)
+            return raw
+
+        with TemporaryDirectory(prefix='Bureau Étude ', dir=session.bind_fixture_root()) as temporary:
+            parent = Path(temporary)
+            source = parent / name
+            source.write_bytes(content)
+            source.chmod(0o644)
+            # Determine case folding on this exact ExternalSSD directory.
+            host_folds_case = (parent / alternate).exists()
+            if host_folds_case:
+                self.assertTrue(source.samefile(parent / alternate))
+            with alpine(self, session) as image, session.stage_bind_fixtures([source]):
+                try:
+                    checked('POST', API + '/volumes/create', 201, {'Name': label})
+                    owned_mount = {'Type': 'bind', 'Source': str(parent),
+                                   'Target': '/owned', 'ReadOnly': True}
+                    with container(self, session, label + '-bind', {
+                            'Image': image, 'Cmd': ['/bin/sleep', '30'],
+                            'HostConfig': {'NetworkMode': 'none', 'Mounts': [owned_mount]},
+                    }) as (path, _):
+                        checked('POST', path + '/start', 204)
+                        state = json.loads(checked('GET', path + '/json', 200))
+                        by_destination = {entry['Destination']: entry for entry in state['Mounts']}
+                        self.assertEqual(by_destination['/owned']['Source'], str(parent))
+                        self.assertIs(by_destination['/owned']['RW'], False)
+                        exact, other = f'/owned/{name}', f'/owned/{alternate}'
+                        result = exec_command(self, session, path, ['/usr/bin/sha256sum', exact])
+                        self.assertEqual(result, (0, checksum + b'  ' + exact.encode() + b'\n', b''))
+                        code, out, err = exec_command(self, session, path, ['/bin/cat', other])
+                        native = session.connection.server_version['platform'] == 'Conjet Native OCI'
+                        if native and host_folds_case:
+                            self.assertEqual((code, out, err), (0, content, b''))
+                        else:
+                            self.assertEqual((code, out), (1, b''))
+                            self.assertIn(b'No such file or directory', err)
+                    guest_mount = {'Type': 'volume', 'Source': label, 'Target': '/data'}
+                    with container(self, session, label + '-volume', {
+                            'Image': image, 'Cmd': ['/bin/sleep', '30'],
+                            'HostConfig': {'NetworkMode': 'none', 'Mounts': [guest_mount]},
+                    }) as (path, _):
+                        checked('POST', path + '/start', 204)
+                        state = json.loads(checked('GET', path + '/json', 200))
+                        (mount,) = state['Mounts']
+                        self.assertEqual((mount['Type'], mount['Destination'], mount['RW']),
+                                         ('volume', '/data', True))
+                        script = ('set -eu; printf upper >/data/Example; printf lower >/data/example; '
+                                  'test ! /data/Example -ef /data/example; '
+                                  'cat /data/Example /data/example')
+                        self.assertEqual(exec_command(self, session, path, ['/bin/sh', '-c', script]),
+                                         (0, b'upperlower', b''))
+                finally:
+                    status, raw = session.request('DELETE', volume)
+                    self.assertIn(status, (204, 404), raw)
+        session.record({'bound_unicode_path_sha256': checksum.decode(), 'space_and_unicode_source': True,
+                        'bind_read_only': True, 'external_ssd_case_insensitive': host_folds_case, 'volume_distinct_bytes': True})
 
     def test_tmpfs_options(self):
         'DC-050: Tmpfs size, UID, GID and mode apply even when image target directory is absent.'

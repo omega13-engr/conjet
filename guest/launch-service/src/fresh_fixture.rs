@@ -464,6 +464,7 @@ struct Record {
     build_parent: Option<String>,
     buildkit_worker: bool,
     buildkit_registry: bool,
+    service_cgroup: bool,
     core_admission_deadline: Option<Instant>,
     cancelled: bool,
     terminate_requested: Option<u8>,
@@ -488,7 +489,7 @@ impl Record {
         if self.buildkit_worker {
             return crate::kernel_fixture::build_cgroup_path(id);
         }
-        crate::kernel_fixture::cgroup_scope(id, self.slot.is_some(), oci)
+        crate::kernel_fixture::cgroup_scope(id, self.slot.is_some(), oci, self.service_cgroup)
     }
 
     fn pending_core_admission(&self, now: Instant) -> bool {
@@ -819,6 +820,22 @@ impl Ledger {
         observing: bool,
     ) -> crate::core_admission::Observation {
         let owned = self.active().count();
+        // A service is eligible for Core's measured working-set policy once its
+        // process is running. Start, termination, cleanup and live guest calls
+        // still hold the ordinary full-capacity admission policy.
+        let idle_services =
+            if self.exec_active || self.exec_streams > 0 || self.archive_downloads > 0 {
+                0
+            } else {
+                self.active()
+                    .filter(|record| {
+                        record.service_cgroup
+                            && record.phase == Phase::Running
+                            && !record.cancelled
+                            && record.terminate_requested.is_none()
+                    })
+                    .count()
+            };
         let pending = self
             .records
             .iter_mut()
@@ -835,7 +852,11 @@ impl Ledger {
                 }
             })
             .collect();
-        crate::core_admission::Observation { owned, pending }
+        crate::core_admission::Observation {
+            owned,
+            idle_services,
+            pending,
+        }
     }
 
     fn has_pending_core_admission(&self, now: Instant) -> bool {
@@ -1504,6 +1525,7 @@ impl FreshFixture {
             build_parent: live.as_ref().map(|build| build.owner.clone()),
             buildkit_worker: spec.buildkit_worker,
             buildkit_registry: spec.buildkit_registry(),
+            service_cgroup: spec.service_cgroup,
             core_admission_deadline: self.core_admission.then_some(deadline),
             cancelled: false,
             terminate_requested: None,

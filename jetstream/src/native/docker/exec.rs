@@ -58,7 +58,8 @@ fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Vec<Stri
             "Container" | "containerId" => value.is_string(),
             "AttachStdout" | "AttachStderr" => value.is_boolean(),
             "AttachStdin" => value.is_null() || value.is_boolean(),
-            "Privileged" => value.is_null() || value == false,
+            "Privileged" | "Detach" => value.is_null() || value == false,
+            "ConsoleSize" => value.is_null() || value == &json!([0, 0]),
             "Tty" => value.is_null() || value.is_boolean(),
             "User" | "WorkingDir" | "DetachKeys" | "detachKeys" => value.is_null() || value == "",
             "Env" => value.is_null() || value.as_array().is_some_and(Vec::is_empty),
@@ -618,6 +619,7 @@ mod tests {
                 "Cmd": ["/bin/true"],
                 "AttachStdout": true,
                 "AttachStderr": true,
+                "ConsoleSize": null,
             });
             assert_eq!(apply_defaults(&request, &spec).unwrap(), ["/bin/true"]);
         }
