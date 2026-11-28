@@ -803,6 +803,12 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 "SystemTime":super::events::daemon_time()?,
                 "OSType":"linux","Architecture":"aarch64","NCPU":super::super::session::NATIVE_VCPU_COUNT,"MemTotal":owner.memory_bytes,
                 "Containers":owner.ledger.lock().unwrap().active.len(),"Driver":BACKEND,
+                "ExperimentalBuild":false,
+                "SecurityOptions":["name=seccomp,profile=builtin"],
+                // Docker's userns option means opt-out via UsernsMode=host.
+                // Conjet's per-workload mappings are always enforced.
+                "ConjetCapabilities":{"RootlessEngine":false,"CheckpointRestore":false,
+                    "MappedWorkloadUsers":true},
             }),
         ),
         ("POST", "/containers/create") => {
@@ -1157,6 +1163,17 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
         return Err(Rejected::bad("invalid Docker container identifier"));
     }
     let item = owner.lookup(id)?;
+    if matches!((method, action), ("GET" | "POST", "checkpoints"))
+        || (method == "DELETE" && action.starts_with("checkpoints/"))
+        || (method == "POST"
+            && action == "start"
+            && (query.contains_key("checkpoint") || query.contains_key("checkpoint-dir")))
+    {
+        return Err(Rejected(
+            501,
+            "native checkpoint and restore are unsupported".into(),
+        ));
+    }
     let allowed_query: &[&str] = match (method, action) {
         ("HEAD" | "GET", "archive") => &["path"],
         ("PUT", "archive") => &["path", "noOverwriteDirNonDir", "copyUIDGID"],

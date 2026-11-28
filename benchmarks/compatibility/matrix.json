@@ -1225,6 +1225,7 @@
       "acceptance": "Rootless and checkpoint restore require separate declared capability fixtures; unsupported modes remain explicit.",
       "test_file": "cases/test_advanced.py",
       "test_name": "test_rootless_checkpoint",
+      "support_files": ["cases/support.py"],
       "status": "UNTESTED",
       "upstream_issues": []
     }

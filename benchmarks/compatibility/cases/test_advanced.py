@@ -192,5 +192,81 @@ class CompatibilityTests(unittest.TestCase):
                         'missing_cdi_device_refused_before_start': True, 'cpu_control': marker.decode()})
 
     def test_rootless_checkpoint(self):
-        'DC-088: Rootless and checkpoint restore require separate declared capability fixtures; unsupported modes remain explicit.'
-        self.fail('UNIMPLEMENTED DC-088; no runtime compatibility evidence')
+        'DC-088: Independently verify rootless declaration and checkpoint refusal with a live control.'
+        session = self.compatibility
+        candidate = session.connection.server_version['platform'] == 'Conjet Native OCI'
+        status, raw = session.request('GET', API + '/info')
+        self.assertEqual(status, 200, raw)
+        info = json.loads(raw)
+        verified = set()
+        with self.subTest(capability='rootless'):
+            self.assertIsInstance(info['SecurityOptions'], list)
+            options = {option.split(',', 1)[0] for option in info['SecurityOptions']}
+            self.assertNotIn('name=rootless', options)
+            if candidate:
+                self.assertIs(info['ConjetCapabilities']['RootlessEngine'], False)
+                self.assertIs(info['ConjetCapabilities']['MappedWorkloadUsers'], True)
+            verified.add('rootless')
+
+        with self.subTest(capability='checkpoint'):
+            marker = 'checkpoint-control-' + uuid.uuid4().hex[:12]
+            checkpoint = marker + '-state'
+            with alpine(self, session) as image, container(self, session, marker, {
+                    'Image': image, 'Cmd': ['/bin/sleep', '120'],
+                    'HostConfig': {'NetworkMode': 'none'},
+            }) as (target, identity):
+                def state():
+                    status, raw = session.request('GET', target + '/json')
+                    self.assertEqual(status, 200, raw)
+                    data = json.loads(raw)
+                    self.assertEqual(data['Id'], identity)
+                    return data['State']
+
+                def unsupported(status, raw):
+                    if candidate:
+                        self.assertEqual(status, 501, raw)
+                        self.assertIn('checkpoint', json.loads(raw)['message'].lower())
+                    else:
+                        self.assertIn(status, (400, 403, 404, 500, 501), raw)
+                        self.assertRegex(json.loads(raw)['message'].lower(),
+                                         r'checkpoint|experimental|page not found')
+
+                before = state()
+                self.assertIs(before['Running'], False)
+                self.assertTrue(before['StartedAt'].startswith('0001-01-01'))
+                unsupported(*session.request('POST', target + '/start?checkpoint=' + checkpoint))
+                self.assertEqual(state(), before)
+                status, raw = session.request('POST', target + '/start')
+                self.assertEqual(status, 204, raw)
+                self.assertEqual(exec_command(self, session, target, ['/bin/echo', marker]),
+                                 (0, (marker + '\n').encode(), b''))
+                active = state()
+                self.assertIs(active['Running'], True)
+                code, output, error = exec_command(self, session, target,
+                                                     ['/bin/cat', '/proc/self/uid_map'])
+                self.assertEqual((code, error), (0, b''), output)
+                (container_uid, mapped_uid, width), = [list(map(int, row.split()))
+                                                       for row in output.splitlines()]
+                self.assertEqual(container_uid, 0)
+                if candidate:
+                    self.assertGreater(mapped_uid, 0)
+                    self.assertGreaterEqual(width, 65536)
+                else:
+                    self.assertEqual((mapped_uid, width), (0, 4294967295))
+                for method, route, body in (
+                    ('POST', '/checkpoints', {'CheckpointID': checkpoint, 'Exit': True}),
+                    ('GET', '/checkpoints', None),
+                    ('DELETE', '/checkpoints/' + checkpoint, None),
+                ):
+                    unsupported(*session.request(method, target + route, body))
+                self.assertEqual(state(), active)
+                self.assertEqual(exec_command(self, session, target, ['/bin/echo', marker]),
+                                 (0, (marker + '\n').encode(), b''))
+            self.assertIs(info['ExperimentalBuild'], False)
+            if candidate:
+                self.assertIs(info['ConjetCapabilities']['CheckpointRestore'], False)
+            verified.add('checkpoint')
+        if verified == {'rootless', 'checkpoint'}:
+            session.record({'selected_engine_rootless': False, 'selected_engine_checkpoint': False,
+                            'checkpoint_restore_refused_before_start': True,
+                            'checkpoint_snapshot_left_process_unchanged': True})
