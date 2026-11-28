@@ -2,9 +2,13 @@
 
 import hashlib
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 import uuid
+from urllib.parse import urlencode
 
+from builders import buildkit
 from guest_probe import compile_probe
 from support import API, alpine, container, demultiplex, exec_command
 
@@ -269,5 +273,73 @@ class CompatibilityTests(unittest.TestCase):
         self.fail('UNIMPLEMENTED DC-024; no runtime compatibility evidence')
 
     def test_privileged_devices(self):
-        'DC-025: Verify supported privileged and device access remains within VM boundary; unsupported requests fail explicitly.'
-        self.fail('UNIMPLEMENTED DC-025; no runtime compatibility evidence')
+        'DC-025: Safe virtual devices work and the pinned BuildKit worker starts within the disposable guest.'
+        session = self.compatibility
+        tag = 'conjet-devices-' + uuid.uuid4().hex[:12]
+
+        def mapped(source, target):
+            return {'PathOnHost': source, 'PathInContainer': target, 'CgroupPermissions': 'rw'}
+
+        with alpine(self, session) as image:
+            base = {'Image': image, 'Cmd': ['/bin/sleep', '120'],
+                    'HostConfig': {'NetworkMode': 'none'}}
+            with container(self, session, tag + '-mapped', {
+                **base, 'HostConfig': {**base['HostConfig'], 'Devices': [
+                    mapped('/dev/zero', '/dev/fixture-zero'),
+                    mapped('/dev/null', '/dev/fixture-null'),
+                ]},
+            }) as (path, _):
+                status, raw = session.request('POST', path + '/start')
+                self.assertEqual(status, 204, raw)
+                self.assertEqual(exec_command(self, session, path, [
+                    '/bin/busybox', 'stat', '-c', '%t:%T', '/dev/fixture-zero', '/dev/fixture-null',
+                ]), (0, b'1:5\n1:3\n', b''))
+                self.assertEqual(exec_command(self, session, path, [
+                    '/bin/busybox', 'head', '-c', '16', '/dev/fixture-zero',
+                ]), (0, b'\0' * 16, b''))
+                self.assertEqual(exec_command(self, session, path, [
+                    '/bin/sh', '-c', 'printf controlled-fixture >/dev/fixture-null',
+                ]), (0, b'', b''))
+
+            def rejected_device(source, suffix):
+                name = tag + '-' + suffix
+                path = API + '/containers/' + name
+                try:
+                    status, raw = session.request('POST', API + '/containers/create?' + urlencode({'name': name}), {
+                        **base, 'HostConfig': {**base['HostConfig'], 'Devices': [
+                            mapped(source, '/dev/fixture-absent'),
+                        ]},
+                    })
+                    if status == 201:
+                        status, raw = session.request('POST', path + '/start')
+                    self.assertIn(status, (400, 404, 500), raw)
+                    self.assertRegex(json.loads(raw)['message'], r'device|no such file')
+                finally:
+                    status, raw = session.request('DELETE', path + '?force=true')
+                    self.assertIn(status, (204, 404), raw)
+
+            rejected_device('/dev/conjet-fixture-absent', 'missing')
+            with TemporaryDirectory(dir=session.connection.root) as scratch:
+                host_canary = Path(scratch) / 'host-only'
+                data = b'neutral device boundary marker'
+                host_canary.write_bytes(data)
+                rejected_device(str(host_canary), 'host-only')
+                self.assertEqual(host_canary.read_bytes(), data)
+
+        with TemporaryDirectory(dir=session.connection.root) as scratch:
+            before = set(session.resources()['containers'])
+            with buildkit(self, session, Path(scratch), 'device-privileged'):
+                worker, = set(session.resources()['containers']) - before
+                path = API + '/containers/' + worker
+                status, raw = session.request('GET', path + '/json')
+                self.assertEqual(status, 200, raw)
+                inspected = json.loads(raw)
+                self.assertIs(inspected['HostConfig']['Privileged'], True)
+                self.assertIs(inspected['State']['Running'], True)
+                code, out, err = exec_command(self, session, path, ['buildctl', 'debug', 'workers'])
+                self.assertEqual(code, 0, err)
+                self.assertIn(b'linux/arm64', out)
+            self.assertEqual(set(session.resources()['containers']), before)
+        session.record({'pseudo_devices': ['zero', 'null'], 'bytes_read': 16,
+                        'invalid_and_host_only_sources_rejected': True,
+                        'privileged_worker_platform': 'linux/arm64'})

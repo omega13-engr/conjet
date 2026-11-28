@@ -45,6 +45,7 @@ pub(crate) struct Sandbox {
     filter: WorkloadFilter,
     resolver: Option<std::net::Ipv4Addr>,
     standard_devices: bool,
+    device_aliases: Vec<crate::spec::DeviceAlias>,
     stdin: File,
     tty: bool,
     volume: Vec<FileBinding>,
@@ -95,6 +96,16 @@ pub(crate) fn standard_devices() -> io::Result<[File; 5]> {
 }
 
 pub(crate) fn mount_standard_devices(root: &CStr, devices: [File; 5]) -> io::Result<()> {
+    mount_devices(root, &devices, &[])
+}
+
+fn mount_devices(
+    root: &CStr,
+    devices: &[File; 5],
+    aliases: &[crate::spec::DeviceAlias],
+) -> io::Result<()> {
+    use crate::spec::StandardDevice;
+
     let directory = Path::new(std::ffi::OsStr::from_bytes(root.to_bytes())).join("dev");
     match directory.symlink_metadata() {
         Ok(metadata) if metadata.is_dir() => {}
@@ -102,10 +113,7 @@ pub(crate) fn mount_standard_devices(root: &CStr, devices: [File; 5]) -> io::Res
         Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&directory)?,
         Err(error) => return Err(error),
     }
-    for (name, file) in ["null", "zero", "full", "random", "urandom"]
-        .into_iter()
-        .zip(devices)
-    {
+    let mount = |name: &str, file: &File| -> io::Result<()> {
         let target_path = directory.join(name);
         match File::create_new(&target_path) {
             Ok(_) => {}
@@ -133,13 +141,27 @@ pub(crate) fn mount_standard_devices(root: &CStr, devices: [File; 5]) -> io::Res
                 libc::MS_BIND | libc::MS_REMOUNT | libc::MS_NOSUID | libc::MS_NOEXEC,
                 std::ptr::null(),
             )
-        })?;
+        })
+    };
+    for (device, file) in StandardDevice::ALL.into_iter().zip(devices) {
+        mount(device.name(), file)?;
+    }
+    for alias in aliases {
+        let index = StandardDevice::ALL
+            .into_iter()
+            .position(|device| device.name() == alias.source.name())
+            .expect("known standard device");
+        mount(&alias.name, &devices[index])?;
     }
     Ok(())
 }
 
-fn prepare_container_devices(root: &CStr, devices: [File; 5]) -> io::Result<()> {
-    mount_standard_devices(root, devices)?;
+fn prepare_container_devices(
+    root: &CStr,
+    devices: [File; 5],
+    aliases: &[crate::spec::DeviceAlias],
+) -> io::Result<()> {
+    mount_devices(root, &devices, aliases)?;
     let directory = Path::new(std::ffi::OsStr::from_bytes(root.to_bytes())).join("dev");
     for (name, target) in [
         ("fd", "/proc/self/fd"),
@@ -588,6 +610,7 @@ impl Sandbox {
                     .and_then(|spec| spec.bridge_scope())
                     .map(|scope| scope.gateway()),
                 standard_devices: oci.is_some_and(|spec| spec.build_snapshot.is_none()),
+                device_aliases: oci.map_or_else(Vec::new, |spec| spec.device_aliases.clone()),
                 tty: oci.is_some_and(|spec| spec.tty),
                 stdin: match stdin {
                     Some(stdin) => stdin,
@@ -800,7 +823,7 @@ impl Sandbox {
         if let Some(devices) = devices {
             step(
                 "native standard devices",
-                prepare_container_devices(&self.new_root, devices),
+                prepare_container_devices(&self.new_root, devices, &self.device_aliases),
             )?;
         }
         if let Some(worker) = worker {

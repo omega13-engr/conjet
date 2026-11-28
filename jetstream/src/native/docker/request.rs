@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 
 use anyhow::{ensure, Context};
 use conjet_launch_service::handshake::unhex;
-use conjet_launch_service::spec::TmpfsMount;
 use conjet_launch_service::spec::{
     parse_cpu_set, Account, CpuBandwidth, LaunchSpec, OpenFilesLimit, ResourceLimits,
     CPU_PERIOD_US, WORKLOAD_GID, WORKLOAD_UID,
 };
 use conjet_launch_service::spec::{DeniedSyscall, SyscallDenial, MAX_SYSCALL_DENIALS};
+use conjet_launch_service::spec::{DeviceAlias, StandardDevice, TmpfsMount};
 use serde_json::{json, Map, Value};
 
 use super::Rejected;
@@ -261,6 +261,7 @@ impl Image {
                 "SecurityOpt",
                 "ReadonlyRootfs",
                 "Tmpfs",
+                "Devices",
                 "Init",
             ],
             "HostConfig ",
@@ -379,6 +380,7 @@ impl Image {
             bind: None,
             binds: Vec::new(),
             tmpfs: tmpfs_mounts(&host["Tmpfs"])?,
+            device_aliases: device_aliases(&host["Devices"])?,
             build_snapshot: None,
             limits,
             docker_resource_defaults: limits.has_unlimited(),
@@ -397,6 +399,46 @@ impl Image {
         serde_json::to_value(spec)
             .map_err(|_| Rejected::internal("cannot encode native process spec"))
     }
+}
+
+fn device_aliases(value: &Value) -> Result<Vec<DeviceAlias>, Rejected> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let entries = value
+        .as_array()
+        .filter(|entries| entries.len() <= DeviceAlias::MAX)
+        .ok_or_else(|| Rejected::bad("invalid Docker device mappings"))?;
+    entries
+        .iter()
+        .map(|entry| {
+            let fields = object(entry, "device mapping")?
+                .ok_or_else(|| Rejected::bad("invalid Docker device mapping"))?;
+            options(
+                fields,
+                &["PathOnHost", "PathInContainer", "CgroupPermissions"],
+                "device ",
+            )?;
+            let source = entry["PathOnHost"]
+                .as_str()
+                .and_then(StandardDevice::from_path)
+                .ok_or_else(|| Rejected::bad("unsupported native device source"))?;
+            let name = entry["PathInContainer"]
+                .as_str()
+                .and_then(|path| path.strip_prefix("/dev/"))
+                .filter(|name| DeviceAlias::valid_name(name))
+                .ok_or_else(|| Rejected::bad("unsupported native device alias target"))?;
+            if entry["CgroupPermissions"] != "rw" {
+                return Err(Rejected::bad(
+                    "native device aliases require rw permissions",
+                ));
+            }
+            Ok(DeviceAlias {
+                source,
+                name: name.into(),
+            })
+        })
+        .collect()
 }
 
 fn tmpfs_mounts(value: &Value) -> Result<Vec<TmpfsMount>, Rejected> {
@@ -681,6 +723,29 @@ fn resources(host: &Value) -> Result<ResourceLimits, Rejected> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aliases_are_limited_to_verified_guest_pseudo_devices() {
+        let mut mapping = json!([{
+            "PathOnHost":"/dev/null", "PathInContainer":"/dev/fixture", "CgroupPermissions":"rw"
+        }]);
+        let aliases = device_aliases(&mapping).unwrap();
+        assert_eq!(aliases[0].source.name(), "null");
+        assert_eq!(aliases[0].name, "fixture");
+        for (key, invalid) in [
+            ("PathOnHost", "/tmp/regular-file"),
+            ("PathOnHost", "/dev/unknown"),
+            ("PathInContainer", "/etc/fixture"),
+            ("PathInContainer", "/dev/../fixture"),
+            ("PathInContainer", "/dev/pts"),
+            ("PathInContainer", "/dev/zero"),
+            ("CgroupPermissions", "rwm"),
+        ] {
+            let original = std::mem::replace(&mut mapping[0][key], json!(invalid));
+            assert!(device_aliases(&mapping).is_err(), "{key}={invalid}");
+            mapping[0][key] = original;
+        }
+    }
 
     #[test]
     fn parses_explicit_and_omitted_docker_limits_without_clamping() {

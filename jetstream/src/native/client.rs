@@ -647,6 +647,7 @@ fn execute(
         bind: None,
         binds: Vec::new(),
         tmpfs: Vec::new(),
+        device_aliases: Vec::new(),
         build_snapshot: None,
         limits: NATIVE_LIMITS,
     };

@@ -129,6 +129,8 @@ pub struct LaunchSpec {
     pub binds: Vec<BindMount>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tmpfs: Vec<TmpfsMount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_aliases: Vec<DeviceAlias>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_snapshot: Option<crate::build_snapshot::Snapshot>,
     pub limits: ResourceLimits,
@@ -152,6 +154,69 @@ pub struct LaunchSpec {
     pub redis_bootstrap: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub buildkit_worker: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandardDevice {
+    Null,
+    Zero,
+    Full,
+    Random,
+    Urandom,
+}
+
+impl StandardDevice {
+    pub const ALL: [Self; 5] = [
+        Self::Null,
+        Self::Zero,
+        Self::Full,
+        Self::Random,
+        Self::Urandom,
+    ];
+
+    pub fn from_path(path: &str) -> Option<Self> {
+        let name = path.strip_prefix("/dev/")?;
+        Self::ALL.into_iter().find(|device| device.name() == name)
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::Zero => "zero",
+            Self::Full => "full",
+            Self::Random => "random",
+            Self::Urandom => "urandom",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceAlias {
+    pub source: StandardDevice,
+    pub name: String,
+}
+
+impl DeviceAlias {
+    pub const MAX: usize = StandardDevice::ALL.len();
+
+    pub fn valid_name(name: &str) -> bool {
+        let mut bytes = name.bytes();
+        name.len() <= 64
+            && bytes
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphanumeric())
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+            && ![
+                "fd", "stdin", "stdout", "stderr", "shm", "tty", "ptmx", "pts", "console", "net",
+                "mqueue",
+            ]
+            .contains(&name)
+            && !StandardDevice::ALL
+                .iter()
+                .any(|device| device.name() == name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -575,6 +640,8 @@ pub enum SpecError {
     Network,
     #[error("requested native volume identity is invalid")]
     Volume,
+    #[error("requested native device alias is outside the supported scope")]
+    Device,
     #[error("invalid native build snapshot identity or incompatible mounts")]
     BuildSnapshot,
     #[error("resource limits exceed the native launch profile")]
@@ -766,6 +833,22 @@ impl LaunchSpec {
 
     fn validate_process(&self, search_path: bool) -> Result<[u8; 32], SpecError> {
         let spec = self;
+        if spec.device_aliases.len() > DeviceAlias::MAX
+            || (!spec.device_aliases.is_empty()
+                && (!search_path || spec.build_snapshot.is_some() || spec.buildkit_worker))
+            || spec
+                .device_aliases
+                .iter()
+                .enumerate()
+                .any(|(index, device)| {
+                    !DeviceAlias::valid_name(&device.name)
+                        || spec.device_aliases[..index]
+                            .iter()
+                            .any(|other| other.name == device.name)
+                })
+        {
+            return Err(SpecError::Device);
+        }
         if spec.tmpfs.len() > TmpfsMount::MAX_MOUNTS
             || (!spec.tmpfs.is_empty()
                 && (!search_path || spec.build_snapshot.is_some() || spec.buildkit_worker))
@@ -1090,6 +1173,7 @@ mod tests {
                 bind: None,
                 binds: Vec::new(),
                 tmpfs: Vec::new(),
+                device_aliases: Vec::new(),
                 build_snapshot: None,
                 limits: ResourceLimits {
                     memory_bytes: MIN_MEMORY_BYTES,

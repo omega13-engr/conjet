@@ -345,6 +345,8 @@
       "acceptance": "Verify supported privileged and device access remains within VM boundary; unsupported requests fail explicitly.",
       "test_file": "cases/test_security.py",
       "test_name": "test_privileged_devices",
+      "support_files": ["cases/support.py", "cases/builders.py"],
+      "timeout_seconds": 240,
       "status": "UNTESTED",
       "upstream_issues": []
     },
