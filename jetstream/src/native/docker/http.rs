@@ -814,22 +814,34 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 "ConjetContainerCapacity":super::CONTAINERS,
             }),
         ),
-        ("GET", "/info") if query.is_empty() => Reply::json(
-            200,
-            json!({
-                "SystemTime":super::events::daemon_time()?,
-                "OSType":"linux","Architecture":"aarch64","NCPU":super::super::session::NATIVE_VCPU_COUNT,"MemTotal":owner.memory_bytes,
-                "Containers":owner.ledger.lock().unwrap().active.len(),"Driver":BACKEND,
-                "ExperimentalBuild":false,
-                "SecurityOptions":["name=seccomp,profile=builtin"],
-                // Docker's userns option means opt-out via UsernsMode=host.
-                // Conjet's per-workload mappings are always enforced.
-                "ConjetCapabilities":{"RootlessEngine":false,"CheckpointRestore":false,
-                    "MappedWorkloadUsers":true,"ManagedPlugins":false},
-                "Plugins":{"Volume":["local"],"Network":["bridge"],"Log":[]},
-                "LoggingDriver":"conjet",
-            }),
-        ),
+        ("GET", "/info") if query.is_empty() => {
+            let containers = owner.ledger.lock().unwrap().active.clone();
+            let (mut running, mut paused, mut stopped) = (0, 0, 0);
+            for item in &containers {
+                match item.state().status() {
+                    "running" | "restarting" => running += 1,
+                    "paused" => paused += 1,
+                    _ => stopped += 1,
+                }
+            }
+            Reply::json(
+                200,
+                json!({
+                    "SystemTime":super::events::daemon_time()?,
+                    "OSType":"linux","Architecture":"aarch64","NCPU":super::super::session::NATIVE_VCPU_COUNT,"MemTotal":owner.memory_bytes,
+                    "Containers":containers.len(),"ContainersRunning":running,
+                    "ContainersPaused":paused,"ContainersStopped":stopped,"Driver":BACKEND,
+                    "ExperimentalBuild":false,
+                    "SecurityOptions":["name=seccomp,profile=builtin"],
+                    // Docker's userns option means opt-out via UsernsMode=host.
+                    // Conjet's per-workload mappings are always enforced.
+                    "ConjetCapabilities":{"RootlessEngine":false,"CheckpointRestore":false,
+                        "MappedWorkloadUsers":true,"ManagedPlugins":false},
+                    "Plugins":{"Volume":["local"],"Network":["bridge"],"Log":[]},
+                    "LoggingDriver":"conjet",
+                }),
+            )
+        }
         ("GET", "/plugins") => {
             if query.keys().any(|key| key != "filters") {
                 return Err(Rejected::bad("invalid Docker plugin query"));

@@ -6,7 +6,7 @@ import hashlib
 import http.client
 import json
 import re
-from threading import Barrier
+from threading import Barrier, Event
 import time
 import unittest
 from urllib.parse import quote, urlencode
@@ -437,8 +437,76 @@ while :; do sleep 0.04; done""",
             self.assertTrue(all(status in (200, 204, 404) for status in removed), removed)
 
     def test_lost_guest_reply(self):
-        'DC-013: Drop a guest reply; request times out and unrelated info and cancellation remain responsive.'
-        self.fail('UNIMPLEMENTED DC-013; no runtime compatibility evidence')
+        'DC-013: Suppress one owned guest exec reply and verify its deadline, independent info and cancellation, then recovery.'
+        session = self.compatibility
+        label = 'conjet-missing-exec-reply-' + uuid.uuid4().hex[:12]
+        command = ['/bin/echo', 'conjet-owned-daemon-reply']
+        sent = Event()
+
+        def checked(method, path, expected, body=None):
+            code, data = session.request(method, path, body)
+            self.assertEqual(code, expected, data)
+            return json.loads(data) if data else None
+
+        def request_without_reply(path):
+            peer = session.connection.peer(timeout=3)
+            started = time.monotonic()
+            try:
+                peer.request('POST', path, headers={'Content-Type': 'application/json'},
+                             body=b'{"Detach":false,"Tty":false}')
+                sent.set()
+                with peer.getresponse() as reply:
+                    data = reply.read(1025)
+                    if reply.status in (408, 504) and re.search(rb'deadline|timed? ?out', data, re.I):
+                        return time.monotonic() - started
+                    if reply.status == 200 and data.startswith(b'\x03\0\0\0'):
+                        frame_length = int.from_bytes(data[4:8], 'big')
+                        if len(data) == 8 + frame_length and re.search(rb'deadline|timed? ?out', data[8:], re.I):
+                            return time.monotonic() - started
+                    raise AssertionError('suspended guest request completed without a timeout')
+            except TimeoutError:
+                return time.monotonic() - started
+            finally:
+                peer.close()
+
+        with alpine(self, session) as image, ExitStack() as resources:
+            specification = {'Image': image, 'Cmd': ['/bin/sleep', '45'],
+                             'HostConfig': {'NetworkMode': 'none'}}
+            slow, _ = resources.enter_context(container(self, session, label + '-slow', specification))
+            cancel, _ = resources.enter_context(container(self, session, label + '-cancel', specification))
+            for path in (slow, cancel):
+                checked('POST', path + '/start', 204)
+            owned = checked('GET', slow + '/json', 200)
+            entry = checked('POST', slow + '/exec', 201, {
+                'Cmd': command, 'AttachStdout': True, 'AttachStderr': True, 'Tty': False,
+            })
+            with session.suppress_guest_exec_reply(owned['Id'], owned['State'].get('Pid'), command):
+                with ThreadPoolExecutor(max_workers=1) as workers:
+                    pending = workers.submit(request_without_reply, API + '/exec/' + entry['Id'] + '/start')
+                    self.assertTrue(sent.wait(1), 'owned blocked request was never sent')
+                    before = time.monotonic()
+                    info = checked('GET', API + '/info', 200)
+                    for key in ('Containers', 'ContainersRunning', 'ContainersPaused', 'ContainersStopped'):
+                        self.assertIs(type(info[key]), int)
+                    self.assertEqual(info['Containers'], info['ContainersRunning'] +
+                                     info['ContainersPaused'] + info['ContainersStopped'])
+                    self.assertGreaterEqual(info['ContainersRunning'], 2)
+                    checked('POST', cancel + '/kill?signal=KILL', 204)
+                    self.assertEqual(checked('POST', cancel + '/wait?condition=not-running', 200)['StatusCode'], 137)
+                    state = checked('GET', cancel + '/json', 200)['State']
+                    self.assertFalse(state['Running'])
+                    self.assertEqual(state['ExitCode'], 137)
+                    after = checked('GET', API + '/info', 200)
+                    self.assertEqual(after['Containers'], info['Containers'])
+                    self.assertEqual(after['ContainersRunning'], info['ContainersRunning'] - 1)
+                    self.assertEqual(after['ContainersStopped'], info['ContainersStopped'] + 1)
+                    self.assertLess(time.monotonic() - before, 2)
+                    self.assertFalse(pending.done(), 'fault window ended before the independent operations')
+                    self.assertTrue(2 <= pending.result(timeout=4) < 4.5)
+            self.assertEqual(exec_command(self, session, slow, command),
+                             (0, b'conjet-owned-daemon-reply\n', b''))
+        session.record({'missing_reply_observed_before_deadline': True, 'independent_info_responsive': True,
+                        'independent_stop_and_exit_observed': True, 'target_exec_recovers': True})
 
     def test_disk_full_recovery(self):
         'DC-014: Fill isolated disk during write and pull; reclaim owned data; restart and verify recovery and original checksums.'

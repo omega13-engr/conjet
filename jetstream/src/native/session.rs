@@ -90,6 +90,9 @@ pub(super) struct Options {
     /// Enable the bounded service pressure fixture on this diagnostic boot.
     #[arg(long, requires = "core_dynamic_memory")]
     core_pressure_fixture: bool,
+    /// Suppress one completed diagnostic exec reply in an isolated managed boot.
+    #[arg(long, requires = "core_dynamic_memory")]
+    lost_exec_reply_fixture: bool,
     /// Exclusively leased ext4 disk for the isolated native Core guest.
     #[arg(long, requires = "core_dynamic_memory")]
     volume_disk: Option<PathBuf>,
@@ -112,6 +115,7 @@ struct MemoryHelpers {
     reclaimd: Vec<u8>,
     core_admission: bool,
     core_pressure_fixture: bool,
+    lost_exec_reply_fixture: bool,
     trace_core_admission: bool,
 }
 
@@ -333,6 +337,15 @@ pub(super) fn serve(
                     .is_some_and(|root| { root.starts_with(super::docker::COMPARISON_SCRATCH) })),
         "the Core pressure fixture can share a volume disk only in a managed qualification profile"
     );
+    ensure!(
+        !options.lost_exec_reply_fixture
+            || (parent.is_some()
+                && docker_root.is_some_and(|root| {
+                    root.starts_with(super::docker::COMPARISON_SCRATCH)
+                        && root.canonicalize().ok().as_deref() == Some(root)
+                })),
+        "lost-reply fixtures require a private managed qualification profile"
+    );
     let kernel_expected = unhex::<64>(&options.kernel_sha512).context("invalid kernel SHA-512")?;
     let expected = unhex::<32>(&options.sha256).context("invalid executable SHA-256")?;
     let (workload, oci, image_digest) = if let Some(path) = options.oci_package {
@@ -381,6 +394,7 @@ pub(super) fn serve(
                 reclaimd,
                 core_admission: options.core_dynamic_memory,
                 core_pressure_fixture: options.core_pressure_fixture,
+                lost_exec_reply_fixture: options.lost_exec_reply_fixture,
                 trace_core_admission: options.trace_core_admission,
             })
         })
@@ -950,6 +964,17 @@ fn build_archive(
         if helpers.trace_core_admission {
             append(
                 core_admission::TRACE_MARKER.trim_start_matches('/'),
+                0o100400,
+                &[],
+                0,
+                0,
+                0,
+                0,
+            )?;
+        }
+        if helpers.lost_exec_reply_fixture {
+            append(
+                core_admission::LOST_EXEC_REPLY_MARKER.trim_start_matches('/'),
                 0o100400,
                 &[],
                 0,

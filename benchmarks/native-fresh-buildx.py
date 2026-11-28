@@ -23,6 +23,7 @@ from compatibility.bounded_disk import NativeDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, production_sockets
+from compatibility.lost_reply import configure_native, native_probe
 from compatibility.run import record_lane, selection
 
 HERE = Path(__file__).resolve().parent
@@ -103,6 +104,11 @@ def qualify(args, root, report, token_server=None):
            'CONJET_DISABLE_MENU_BAR_APP': '1', 'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
     if token_server is not None:
         env['CONJET_NATIVE_QUALIFICATION'] = f'compatibility-registry:{token_server.server_port}'
+    lost_reply = None
+    if args.compatibility_profile and any(case['id'] == 'DC-013'
+                                          for case in selection(args.compatibility_profile)):
+        configure_native(env)
+        lost_reply = native_probe(Path(__file__), report)
     if args.memory_mib != 2048:
         (home / 'config.toml').write_text(
             f'[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\ndisk_gib = 16\ncpus = 2\nmemory_mib = {args.memory_mib}\nbackend = "hvf-experimental"\n')
@@ -239,7 +245,8 @@ def qualify(args, root, report, token_server=None):
 
                 auth_registry = partial(token_registry, token_server) if token_server else None
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
-                                   restart_engine=restart_engine, auth_registry=auth_registry)
+                                   restart_engine=restart_engine, auth_registry=auth_registry,
+                                   lost_reply=lost_reply)
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))

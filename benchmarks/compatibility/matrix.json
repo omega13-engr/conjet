@@ -187,7 +187,12 @@
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/948"
-      ]
+      ],
+      "support_files": [
+        "cases/support.py",
+        "lost_reply.py"
+      ],
+      "timeout_seconds": 60
     },
     {
       "id": "DC-014",

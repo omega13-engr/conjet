@@ -18,6 +18,7 @@ from compatibility.bounded_disk import ReferenceDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, SCRATCH, production_sockets, sha256
+from compatibility.lost_reply import reference_probe
 from compatibility.run import record_lane
 
 
@@ -309,7 +310,8 @@ ssh:
                                                       restart_engine=restart_engine, engine_rss=engine_rss,
                                                       published_tcp=published_tcp,
                                                       bind_stager=stage_bind_fixtures,
-                                                      runtime_metrics=runtime_metrics, auth_registry=auth_registry)
+                                                      runtime_metrics=runtime_metrics, auth_registry=auth_registry,
+                                                      lost_reply=reference_probe(guest, remote_dir, report))
             if args.direct_egress_ip:
                 config = root / 'docker-config'
                 config.mkdir(mode=0o700)

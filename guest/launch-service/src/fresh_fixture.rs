@@ -974,6 +974,7 @@ pub(crate) struct FreshFixture {
     oci: bool,
     core_admission: bool,
     core_pressure_fixture: bool,
+    lost_exec_reply: Option<AtomicBool>,
     trace_benchmark: bool,
     trace_core_latency: bool,
     bridge_available: bool,
@@ -1098,6 +1099,9 @@ impl FreshFixture {
         let core_admission = oci && Path::new(crate::core_admission::MARKER).try_exists()?;
         let core_pressure_fixture =
             core_admission && Path::new(crate::core_admission::PRESSURE_MARKER).try_exists()?;
+        let lost_exec_reply = (core_admission
+            && Path::new(crate::core_admission::LOST_EXEC_REPLY_MARKER).try_exists()?)
+        .then(|| AtomicBool::new(false));
         let trace_core_latency =
             core_admission && Path::new(crate::core_admission::TRACE_MARKER).try_exists()?;
         let image_digest = if let Some(digest) = oci_marker {
@@ -1175,6 +1179,7 @@ impl FreshFixture {
             oci,
             core_admission,
             core_pressure_fixture,
+            lost_exec_reply,
             trace_benchmark,
             trace_core_latency,
             bridge_available,
@@ -2972,20 +2977,21 @@ impl FreshFixture {
                         }),
                     ));
                 }
-                Ok((
-                    Kind::Inspect,
-                    json!({
-                        "boot_id": boot,
-                        "image_digest": self.image_digest,
-                        "last_sequence": guard.highest_sequence,
-                        "workload": guard.records.back().map(Record::state),
-                        "installed_images": guard.images.snapshot(),
-                        "disk_image_store": crate::image_store::disk_store_enabled(),
-                        "exec_active": guard.exec_active,
-                        "exec_streams": guard.exec_streams,
-                        "active_workloads": guard.active().map(Record::state).collect::<Vec<_>>(),
-                    }),
-                ))
+                let mut public = json!({
+                    "boot_id": boot,
+                    "image_digest": self.image_digest,
+                    "last_sequence": guard.highest_sequence,
+                    "workload": guard.records.back().map(Record::state),
+                    "installed_images": guard.images.snapshot(),
+                    "disk_image_store": crate::image_store::disk_store_enabled(),
+                    "exec_active": guard.exec_active,
+                    "exec_streams": guard.exec_streams,
+                    "active_workloads": guard.active().map(Record::state).collect::<Vec<_>>(),
+                });
+                if let Some(dropped) = &self.lost_exec_reply {
+                    public["lost_exec_reply_observed"] = json!(dropped.load(Ordering::Acquire));
+                }
+                Ok((Kind::Inspect, public))
             }
             Kind::Image if self.oci => {
                 let request: image_store::Request = parse(frame)?;
@@ -3555,6 +3561,18 @@ impl FreshFixture {
         connection: ConnectionId,
     ) -> Result<(), WireError> {
         let reply = self.operation(&frame, boot, connection);
+        if let Some(dropped) = &self.lost_exec_reply
+            && frame.kind == Kind::Exec
+            && matches!(&reply, Ok((Kind::Exec, state)) if state["exit_code"] == 0)
+            && frame
+                .decode::<Exec>()
+                .is_ok_and(|request| request.argv == ["/bin/echo", "conjet-owned-daemon-reply"])
+            && !dropped.swap(true, Ordering::AcqRel)
+        {
+            // The successful exec has completed. Returning without its frame
+            // leaves the caller to detect the missing reply on this connection.
+            return Ok(());
+        }
         stream.deadline(Some(Instant::now() + Duration::from_secs(2)));
         match reply {
             Ok((kind, reply)) => Frame::write(stream, kind, frame.id, &reply),
