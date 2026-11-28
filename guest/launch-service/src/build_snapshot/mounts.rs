@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use crate::security::checked;
 
+use super::bundle::{LiveBundleSpec, MAX_SESSION_MOUNTS, SessionKind, SessionMount, SessionTarget};
+
 const SAFE: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
 const FSOPEN_CLOEXEC: libc::c_uint = 1;
 const FSCONFIG_CMD_CREATE: libc::c_uint = 6;
@@ -85,6 +87,7 @@ pub(crate) struct Sources {
     resolver: WorkerFile,
     tracing: WorkerFile,
     metadata: Option<WorkerFile>,
+    session: Vec<(SessionTarget, WorkerFile)>,
     null: File,
     devices: [File; 5],
 }
@@ -122,6 +125,13 @@ pub(crate) struct LiveMounts {
     tracing: OwnedFd,
     network: OwnedFd,
     metadata: Option<OwnedFd>,
+    session: Vec<(SessionTarget, OwnedFd)>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct InheritedMounts {
+    standard: Vec<i32>,
+    session: Vec<(SessionTarget, i32)>,
 }
 
 impl LiveMounts {
@@ -143,25 +153,37 @@ impl LiveMounts {
         root: OwnedFd,
         executor: &File,
         cache: &File,
-        hosts: &str,
         worker_root: &File,
         worker_pidfd: &OwnedFd,
-        metadata: Option<&str>,
+        bundle: &LiveBundleSpec,
     ) -> io::Result<Self> {
         Ok(Self {
             root,
-            hosts: live_source(executor, &CString::new(hosts)?, false)?,
+            hosts: live_source(executor, &CString::new(bundle.hosts.as_str())?, false)?,
             resolver: live_source(executor, c"resolv.conf", false)?,
             tracing: live_source(cache, c"otel-grpc.sock", true)?,
             network: crate::exec_fixture::target_network(worker_pidfd)?.into(),
-            metadata: metadata
+            metadata: bundle
+                .metadata
+                .as_deref()
                 .map(|name| metadata_source(worker_root, worker_pidfd, name))
                 .transpose()?,
+            session: Vec::new(),
         })
     }
 
-    pub(crate) fn descriptors(&self) -> Vec<i32> {
-        let mut fds = vec![
+    pub(crate) fn with_session_mounts(
+        mut self,
+        worker_root: &File,
+        worker_pidfd: &OwnedFd,
+        bundle: &LiveBundleSpec,
+    ) -> Result<Self, &'static str> {
+        self.session = session_sources(worker_root, worker_pidfd, &bundle.session)?;
+        Ok(self)
+    }
+
+    pub(crate) fn transfer(&self) -> io::Result<(Vec<i32>, String)> {
+        let mut standard = vec![
             self.root.as_raw_fd(),
             self.hosts.as_raw_fd(),
             self.resolver.as_raw_fd(),
@@ -169,9 +191,20 @@ impl LiveMounts {
             self.network.as_raw_fd(),
         ];
         if let Some(metadata) = &self.metadata {
-            fds.push(metadata.as_raw_fd());
+            standard.push(metadata.as_raw_fd());
         }
-        fds
+        let transfer = InheritedMounts {
+            standard,
+            session: self
+                .session
+                .iter()
+                .map(|(target, fd)| (target.clone(), fd.as_raw_fd()))
+                .collect(),
+        };
+        let encoded = serde_json::to_string(&transfer).map_err(io::Error::other)?;
+        let mut descriptors = transfer.standard;
+        descriptors.extend(transfer.session.iter().map(|(_, fd)| *fd));
+        Ok((descriptors, encoded))
     }
 
     pub(crate) fn inherited(required: bool) -> io::Result<Option<Self>> {
@@ -182,14 +215,22 @@ impl LiveMounts {
         let Some(configured) = configured else {
             return Ok(None);
         };
-        let fds = configured
+        let configured = configured
             .to_str()
-            .ok_or_else(|| io::Error::other("invalid live build mount descriptor list"))?
-            .split(',')
-            .map(str::parse::<i32>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(io::Error::other)?;
-        if !(5..=6).contains(&fds.len()) {
+            .ok_or_else(|| io::Error::other("invalid live build mount descriptor list"))?;
+        let InheritedMounts {
+            standard: fds,
+            session,
+        } = serde_json::from_str(configured).map_err(io::Error::other)?;
+        if !(5..=6).contains(&fds.len())
+            || session.len() > MAX_SESSION_MOUNTS
+            || session.iter().enumerate().any(|(index, (target, _))| {
+                target.kind().is_none()
+                    || session[..index]
+                        .iter()
+                        .any(|(other, _)| other.path() == target.path())
+            })
+        {
             return Err(io::Error::other(
                 "wrong number of live build mount descriptors",
             ));
@@ -198,6 +239,7 @@ impl LiveMounts {
         let network = fds[4];
         let metadata = fds.get(5).copied();
         let mut distinct = fds;
+        distinct.extend(session.iter().map(|(_, fd)| *fd));
         distinct.sort_unstable();
         if distinct[0] <= 2 || distinct.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(io::Error::other(
@@ -216,6 +258,10 @@ impl LiveMounts {
                 tracing: OwnedFd::from_raw_fd(tracing),
                 network: OwnedFd::from_raw_fd(network),
                 metadata: metadata.map(|fd| OwnedFd::from_raw_fd(fd)),
+                session: session
+                    .into_iter()
+                    .map(|(target, fd)| (target, OwnedFd::from_raw_fd(fd)))
+                    .collect(),
             }
         }))
     }
@@ -230,10 +276,108 @@ impl LiveMounts {
                 .as_ref()
                 .map(|fd| fd.try_clone().map(WorkerFile::Detached))
                 .transpose()?,
+            session: self
+                .session
+                .iter()
+                .map(|(target, fd)| Ok((target.clone(), WorkerFile::Detached(fd.try_clone()?))))
+                .collect::<io::Result<_>>()?,
             null: File::open("/dev/null")?,
             devices: crate::sandbox_fixture::standard_devices()?,
         })
     }
+}
+
+fn open_worker_path(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn session_sources(
+    root: &File,
+    pidfd: &OwnedFd,
+    mounts: &[SessionMount],
+) -> Result<Vec<(SessionTarget, OwnedFd)>, &'static str> {
+    if mounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tmp = open_worker_path(root, c"tmp", libc::O_DIRECTORY)
+        .map_err(|_| "could not open BuildKit worker tmp")?;
+    let mount_id = |file: &File| {
+        super::guest::mount_id(file).map_err(|_| "could not identify BuildKit session filesystem")
+    };
+    let tmp_mount = mount_id(&tmp)?;
+    let namespace = crate::exec_fixture::target_mount_namespace(pidfd)
+        .map_err(|_| "could not pin BuildKit worker mount namespace")?;
+    mounts
+        .iter()
+        .map(|mount| {
+            let directory_name = CString::new(mount.directory.as_str())
+                .map_err(|_| "invalid BuildKit session directory name")?;
+            let source_name = CString::new(mount.file.as_str())
+                .map_err(|_| "invalid BuildKit session file name")?;
+            let directory = open_worker_path(&tmp, &directory_name, libc::O_DIRECTORY)
+                .map_err(|_| "could not open BuildKit session directory")?;
+            let source = open_worker_path(&directory, &source_name, 0)
+                .map_err(|_| "could not open BuildKit session source")?;
+            let info = source
+                .metadata()
+                .map_err(|_| "could not stat BuildKit session source")?;
+            let directory_info = directory
+                .metadata()
+                .map_err(|_| "could not stat BuildKit session directory")?;
+            let source_mount = mount_id(&source)?;
+            if source_mount != mount_id(&directory)? || info.nlink() != 1 {
+                return Err("BuildKit session source is outside its mount or has extra links");
+            }
+            let valid = match mount.kind {
+                SessionKind::Secret => {
+                    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+                    checked(unsafe { libc::fstatfs(source.as_raw_fd(), fs.as_mut_ptr()) })
+                        .map_err(|_| "could not verify BuildKit secret filesystem")?;
+                    let fs = unsafe { fs.assume_init() };
+                    fs.f_type == 0x0102_1994 // TMPFS_MAGIC
+                        && source_mount != tmp_mount
+                        && info.is_file()
+                        && info.len() <= 500 * 1024
+                        && info.mode() & 0o7777 == 0o400
+                }
+                SessionKind::SshAgent => {
+                    if source_mount != tmp_mount {
+                        return Err("BuildKit SSH socket is outside the worker tmp mount");
+                    }
+                    if directory_info.mode() & 0o7777 != 0o711 {
+                        return Err("unexpected BuildKit SSH socket directory mode");
+                    }
+                    info.file_type().is_socket() && info.mode() & 0o7777 == 0o600
+                }
+            };
+            if !valid {
+                return Err(match mount.kind {
+                    SessionKind::Secret => "unexpected BuildKit secret file or filesystem",
+                    SessionKind::SshAgent => "unexpected BuildKit SSH socket type or mode",
+                });
+            }
+            if info.uid() != crate::spec::UID_BASE
+                || info.gid() != crate::spec::GID_BASE
+                || directory_info.uid() != crate::spec::UID_BASE
+            {
+                return Err("unexpected BuildKit session source owner");
+            }
+            let tree = super::guest::clone_worker_overlay(&namespace, &source)
+                .map_err(|_| "could not clone BuildKit session mount")?;
+            restrict_tree(&tree).map_err(|_| "could not restrict BuildKit session mount")?;
+            Ok((mount.target.clone(), tree))
+        })
+        .collect()
 }
 
 fn metadata_source(root: &File, pidfd: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
@@ -241,54 +385,20 @@ fn metadata_source(root: &File, pidfd: &OwnedFd, name: &str) -> io::Result<Owned
     if suffix.is_empty() || suffix.len() > 32 || !suffix.bytes().all(|b| b.is_ascii_digit()) {
         return Err(io::Error::other("invalid owned metadata directory"));
     }
-    let open = |parent: &File, name: &CStr| -> io::Result<File> {
-        let fd = unsafe {
-            libc::openat(
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(unsafe { File::from_raw_fd(fd) })
-    };
-    let tmp = open(root, c"tmp")?;
-    let source = open(&tmp, &CString::new(name)?)?;
+    let tmp = open_worker_path(root, c"tmp", libc::O_DIRECTORY)?;
+    let source = open_worker_path(&tmp, &CString::new(name)?, libc::O_DIRECTORY)?;
     let info = source.metadata()?;
     if info.uid() != crate::spec::UID_BASE || info.dev() != tmp.metadata()?.dev() {
         return Err(io::Error::other("frontend metadata ownership changed"));
     }
     let namespace = crate::exec_fixture::target_mount_namespace(pidfd)?;
     let tree = super::guest::clone_worker_overlay(&namespace, &source)?;
-    super::guest::set_mount_attributes(
-        &tree,
-        &libc::mount_attr {
-            attr_set: libc::MOUNT_ATTR_RDONLY
-                | libc::MOUNT_ATTR_NOSUID
-                | libc::MOUNT_ATTR_NODEV
-                | libc::MOUNT_ATTR_NOEXEC,
-            attr_clr: 0,
-            propagation: 0,
-            userns_fd: 0,
-        },
-    )?;
+    restrict_tree(&tree)?;
     Ok(tree)
 }
 
 fn live_source(directory: &File, name: &CStr, socket: bool) -> io::Result<OwnedFd> {
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let file = unsafe { File::from_raw_fd(fd) };
+    let file = open_worker_path(directory, name, 0)?;
     let metadata = file.metadata()?;
     let valid_type = if socket {
         metadata.file_type().is_socket()
@@ -303,8 +413,13 @@ fn live_source(directory: &File, name: &CStr, socket: bool) -> io::Result<OwnedF
         return Err(io::Error::other("unexpected live worker source identity"));
     }
     let tree = super::guest::clone_tree(&file)?;
+    restrict_tree(&tree)?;
+    Ok(tree)
+}
+
+fn restrict_tree(tree: &OwnedFd) -> io::Result<()> {
     super::guest::set_mount_attributes(
-        &tree,
+        tree,
         &libc::mount_attr {
             attr_set: libc::MOUNT_ATTR_RDONLY
                 | libc::MOUNT_ATTR_NOSUID
@@ -314,8 +429,7 @@ fn live_source(directory: &File, name: &CStr, socket: bool) -> io::Result<OwnedF
             propagation: 0,
             userns_fd: 0,
         },
-    )?;
-    Ok(tree)
+    )
 }
 
 pub(crate) struct MountPlan {
@@ -399,6 +513,7 @@ impl MountPlan {
             resolver: WorkerFile::Bind(self.resolver.reopen()?),
             tracing: WorkerFile::Bind(self.tracing.reopen()?),
             metadata: None,
+            session: Vec::new(),
             null: File::open("/dev/null")?,
             devices: crate::sandbox_fixture::standard_devices()?,
         })
@@ -467,6 +582,9 @@ impl Sources {
         }
         if let Some(metadata) = self.metadata {
             metadata.mount(&directory(root, "run/config/buildkit/metadata")?)?;
+        }
+        for (target, source) in self.session {
+            source.mount(&mount_file_target(root, target.path())?)?;
         }
         let root_path = CString::new(root.as_os_str().as_bytes())?;
         crate::sandbox_fixture::mount_standard_devices(&root_path, self.devices)?;

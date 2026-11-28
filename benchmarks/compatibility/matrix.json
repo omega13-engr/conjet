@@ -831,7 +831,7 @@
       "acceptance": "Unchanged, source-only and dependency changes reuse only valid cache; outputs have expected checksums.",
       "test_file": "cases/test_build.py",
       "test_name": "test_cache_invalidation",
-      "support_files": ["cases/support.py"],
+      "support_files": ["cases/support.py", "cases/builders.py"],
       "timeout_seconds": 330,
       "status": "UNTESTED",
       "upstream_issues": []
@@ -845,6 +845,8 @@
       "acceptance": "Secret and SSH sessions work; secret material is absent from final image, history and exported cache.",
       "test_file": "cases/test_build.py",
       "test_name": "test_secret_ssh",
+      "support_files": ["cases/support.py", "cases/builders.py", "cases/guest_probe.py", "cases/image_archives.py", "fixtures/dc062-agent.S"],
+      "timeout_seconds": 420,
       "status": "UNTESTED",
       "upstream_issues": []
     },

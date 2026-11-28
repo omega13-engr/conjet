@@ -40,6 +40,59 @@ pub(crate) struct WorkerBundle {
     pub(crate) hosts_file: String,
 }
 
+pub(crate) const MAX_SESSION_MOUNTS: usize = 8;
+
+#[derive(Clone, Copy)]
+pub(super) enum SessionKind {
+    Secret,
+    SshAgent,
+}
+
+#[derive(Clone, serde::Deserialize, Serialize)]
+#[serde(transparent)]
+pub(super) struct SessionTarget(String);
+
+impl SessionTarget {
+    pub(super) fn kind(&self) -> Option<SessionKind> {
+        if self.0.strip_prefix("run/secrets/").is_some_and(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id.as_bytes()[0].is_ascii_alphanumeric()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        }) {
+            Some(SessionKind::Secret)
+        } else if self
+            .0
+            .strip_prefix("run/buildkit/ssh_agent.")
+            .is_some_and(decimal)
+        {
+            Some(SessionKind::SshAgent)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn path(&self) -> &str {
+        &self.0
+    }
+}
+
+pub(super) struct SessionMount {
+    pub(super) target: SessionTarget,
+    pub(super) directory: String,
+    pub(super) file: String,
+    pub(super) kind: SessionKind,
+}
+
+pub(crate) struct LiveBundleSpec {
+    pub(crate) spec: LaunchSpec,
+    pub(crate) hosts: String,
+    pub(crate) metadata: Option<String>,
+    pub(super) session: Vec<SessionMount>,
+}
+
 pub(crate) fn parse(
     bytes: &[u8],
     snapshot: Snapshot,
@@ -109,7 +162,7 @@ pub(crate) fn parse_live(
     image_digest: &str,
     worker_image: &str,
     snapshotter: Snapshotter,
-) -> Result<(LaunchSpec, String, Option<String>), &'static str> {
+) -> Result<LiveBundleSpec, &'static str> {
     if bytes.len() as u64 > MAX_CONFIG_BYTES || !snapshot.live_worker || !valid_id(&snapshot.id) {
         return Err("invalid live build bundle bounds");
     }
@@ -128,6 +181,7 @@ pub(crate) fn parse_live(
                 })
                 .collect::<Option<Vec<_>>>()
         });
+    let session = session_mounts(&mut bundle)?;
     let metadata = frontend(&mut bundle)?;
     if bundle["process"]["user"]["uid"] == 0 && bundle["process"]["user"]["gid"] == 0 {
         let mut groups = groups.ok_or("invalid build supplementary groups")?;
@@ -187,7 +241,108 @@ pub(crate) fn parse_live(
     if policy_sha256(&mut bundle)? != live_policy(worker_image)? {
         return Err("unsupported live BuildKit OCI preset");
     }
-    Ok((spec, hosts, metadata))
+    Ok(LiveBundleSpec {
+        spec,
+        hosts,
+        metadata,
+        session,
+    })
+}
+
+fn decimal(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn session_mounts(bundle: &mut Value) -> Result<Vec<SessionMount>, &'static str> {
+    let mounts = bundle["mounts"]
+        .as_array_mut()
+        .ok_or("missing build mounts")?;
+    let mut captured: Vec<SessionMount> = Vec::new();
+    let mut index = 0;
+    while index < mounts.len() {
+        let mount = &mounts[index];
+        let Some(path) = mount["destination"]
+            .as_str()
+            .and_then(|path| path.strip_prefix('/'))
+        else {
+            index += 1;
+            continue;
+        };
+        let target = SessionTarget(path.to_owned());
+        let Some(kind) = target.kind() else {
+            index += 1;
+            continue;
+        };
+        if captured.len() == MAX_SESSION_MOUNTS
+            || captured
+                .iter()
+                .any(|other| other.target.path() == target.path())
+            || mount["type"] != "bind"
+            || mount.as_object().is_none_or(|fields| fields.len() != 4)
+        {
+            return Err("invalid BuildKit session mount layout");
+        }
+        let (directory, file) = mount["source"]
+            .as_str()
+            .and_then(|source| source.strip_prefix("/tmp/"))
+            .and_then(|relative| relative.split_once('/'))
+            .ok_or("invalid BuildKit session mount source")?;
+        let source_valid = match kind {
+            SessionKind::Secret => {
+                directory
+                    .strip_prefix("buildkit-secrets")
+                    .is_some_and(decimal)
+                    && file.len() == 25
+                    && file
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            }
+            SessionKind::SshAgent => {
+                directory
+                    .strip_prefix(".buildkit-ssh-sock")
+                    .is_some_and(decimal)
+                    && file == "ssh_auth_sock"
+            }
+        };
+        let options = mount["options"]
+            .as_array()
+            .ok_or("missing BuildKit session flags")?;
+        let flags: std::collections::BTreeSet<_> =
+            options.iter().filter_map(Value::as_str).collect();
+        let bind_count = usize::from(flags.contains("bind")) + usize::from(flags.contains("rbind"));
+        if !source_valid
+            || options.len() != flags.len()
+            || bind_count != 1
+            || flags.iter().any(|flag| {
+                !matches!(
+                    *flag,
+                    "bind"
+                        | "rbind"
+                        | "ro"
+                        | "nodev"
+                        | "nosuid"
+                        | "noexec"
+                        | "relatime"
+                        | "noatime"
+                        | "nodiratime"
+                )
+            })
+            || matches!(kind, SessionKind::Secret)
+                && !["ro", "nodev", "nosuid", "noexec"]
+                    .iter()
+                    .all(|flag| flags.contains(flag))
+        {
+            return Err("unsupported BuildKit session mount");
+        }
+        captured.push(SessionMount {
+            target,
+            directory: directory.to_owned(),
+            file: file.to_owned(),
+            kind,
+        });
+        mounts.remove(index);
+    }
+    Ok(captured)
 }
 
 // Interpret only the frontend differences whose semantics the launcher enforces.
@@ -378,11 +533,17 @@ mod tests {
                 Snapshotter::Native,
             )
         };
-        let (spec, hosts, metadata) = parse(&value).unwrap();
+        let LiveBundleSpec {
+            spec,
+            hosts,
+            metadata,
+            session,
+        } = parse(&value).unwrap();
         assert!(spec.open_stdin);
         assert_eq!(spec.network, "none");
         assert_eq!(hosts, "hosts.test");
         assert_eq!(metadata.as_deref(), Some("buildkit-metadata1778057692"));
+        assert!(session.is_empty());
         spec.validate_exec().unwrap();
         for pointer in [
             "/mounts/7/source",
@@ -402,6 +563,60 @@ mod tests {
         invalid["linux"]["namespaces"][4]["path"] = "/proc/1/ns/net".into();
         assert!(parse(&invalid).is_err());
     }
+
+    #[test]
+    fn live_session_mounts_preserve_the_pinned_policy() {
+        let (mut value, snapshot) = frontend_bundle();
+        value["mounts"].as_array_mut().unwrap().extend([
+            serde_json::json!({
+                "destination": "/run/secrets/task-token", "type": "bind",
+                "source": "/tmp/buildkit-secrets123/0123456789012345678901234",
+                "options": ["rbind", "ro", "nosuid", "nodev", "noexec", "relatime"]
+            }),
+            serde_json::json!({
+                "destination": "/run/buildkit/ssh_agent.0", "type": "bind",
+                "source": "/tmp/.buildkit-ssh-sock456/ssh_auth_sock",
+                "options": ["rbind", "nosuid"]
+            }),
+        ]);
+        let parse = |value: &Value| {
+            parse_live(
+                &serde_json::to_vec(value).unwrap(),
+                snapshot.clone(),
+                crate::spec::BUILDKIT_CONFIG,
+                crate::spec::BUILDKIT_DEFAULT_CONFIG,
+                Snapshotter::Native,
+            )
+        };
+        let intake = parse(&value).unwrap();
+        assert_eq!(intake.session.len(), 2);
+        assert!(matches!(intake.session[0].kind, SessionKind::Secret));
+        assert!(matches!(intake.session[1].kind, SessionKind::SshAgent));
+        assert!(intake.metadata.is_some());
+        for (pointer, replacement) in [
+            (
+                "/mounts/9/destination",
+                serde_json::json!("/run/secrets/../sibling"),
+            ),
+            (
+                "/mounts/9/source",
+                serde_json::json!("/tmp/buildkit-secrets123/../private"),
+            ),
+            ("/mounts/9/options/1", serde_json::json!("rw")),
+            (
+                "/mounts/10/source",
+                serde_json::json!("/tmp/other/ssh_auth_sock"),
+            ),
+        ] {
+            let mut invalid = value.clone();
+            *invalid.pointer_mut(pointer).unwrap() = replacement;
+            assert!(parse(&invalid).is_err(), "accepted {pointer}");
+        }
+        let duplicate = value["mounts"][9].clone();
+        value["mounts"].as_array_mut().unwrap().push(duplicate);
+        assert!(parse(&value).is_err());
+    }
+
     #[test]
     fn root_run_preserves_image_groups_within_the_user_mapping() {
         let (mut value, snapshot) = frontend_bundle();
@@ -412,7 +627,7 @@ mod tests {
             .remove(4);
         for groups in [serde_json::json!([0]), serde_json::json!([0, 42, 65534])] {
             value["process"]["user"]["additionalGids"] = groups.clone();
-            let (spec, _, metadata) = parse_live(
+            let LiveBundleSpec { spec, metadata, .. } = parse_live(
                 &serde_json::to_vec(&value).unwrap(),
                 snapshot.clone(),
                 crate::spec::BUILDKIT_CONFIG,

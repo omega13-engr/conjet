@@ -1806,11 +1806,12 @@ impl FreshFixture {
             .as_ref()
             .or(input_reader.as_ref())
             .map(AsRawFd::as_raw_fd);
-        let build_fds = oci_process
+        let build_mounts = oci_process
             .as_ref()
             .and_then(|oci| oci.live_mounts.as_ref())
-            .map(LiveMounts::descriptors);
-        let inherited_build_fds = build_fds.clone();
+            .map(LiveMounts::transfer)
+            .transpose()?;
+        let inherited_build_fds = build_mounts.as_ref().map(|(fds, _)| fds.clone());
         if oci_process.is_some() {
             command.process_group(0);
             let owner_pid = std::process::id() as libc::pid_t;
@@ -1842,14 +1843,8 @@ impl FreshFixture {
         if let Some(fd) = input_fd {
             command.env(crate::workload_input::FD_ENV, fd.to_string());
         }
-        if let Some(fds) = build_fds {
-            command.env(
-                crate::build_snapshot::mounts::LIVE_FDS,
-                fds.iter()
-                    .map(|fd| fd.to_string())
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
+        if let Some((_, encoded)) = build_mounts {
+            command.env(crate::build_snapshot::mounts::LIVE_FDS, encoded);
         }
         let build_owner = oci_process
             .as_ref()
@@ -3484,7 +3479,7 @@ impl FreshFixture {
                 "could not retain live BuildKit root identity",
             )
         })?;
-        let (mut spec, hosts, metadata) = crate::build_snapshot::bundle::parse_live(
+        let mut intake = crate::build_snapshot::bundle::parse_live(
             &bundle.config,
             snapshot,
             &self.image_digest,
@@ -3492,7 +3487,8 @@ impl FreshFixture {
             snapshotter,
         )
         .map_err(|reason| ("unsupported_option", reason))?;
-        if metadata.is_none() {
+        let spec = &mut intake.spec;
+        if intake.metadata.is_none() {
             let proxy = format!(
                 "http://{}:{}",
                 BridgeScope::BuiltIn.gateway(),
@@ -3534,19 +3530,21 @@ impl FreshFixture {
             detached,
             &bundle.executor,
             &bundle.cache,
-            &hosts,
             &root,
             &pidfd,
-            metadata.as_deref(),
+            &intake,
         )
-        .map_err(|_| {
+        .map_err(|error| {
+            eprintln!("BuildKit auxiliary mount verification failed: {error}");
             (
                 "invalid_spec",
                 "could not pin verified BuildKit auxiliary mounts",
             )
-        })?;
+        })?
+        .with_session_mounts(&root, &pidfd, &intake)
+        .map_err(|reason| ("invalid_spec", reason))?;
         Ok((
-            spec,
+            intake.spec,
             WorkerBuild {
                 owner: owner.to_owned(),
                 volume,

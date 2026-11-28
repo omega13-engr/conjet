@@ -1,15 +1,23 @@
-"""Unimplemented conformance contracts; replace each failure with its real fixture."""
+"""Buildx conformance fixtures and pending contracts."""
+import base64
+import gzip
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
+import secrets
 import subprocess
+import tarfile
 from tempfile import TemporaryDirectory
+import time
 import unittest
-from urllib.parse import quote
 import uuid
 
-from support import API
+from builders import BUILDKIT, buildkit
+from guest_probe import compile_probe
+import image_archives
+from support import alpine
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -20,60 +28,14 @@ class CompatibilityTests(unittest.TestCase):
     def test_cache_invalidation(self):
         'DC-061: Unchanged, source-only and dependency changes reuse only valid cache; outputs have expected checksums.'
         session = self.compatibility
-        connection = session.connection
-        docker = Path('/opt/homebrew/bin/docker')
-        buildx = Path('/opt/homebrew/lib/docker/cli-plugins/docker-buildx')
-        image = 'docker.io/moby/buildkit@sha256:771795ae105f698c5a354aecb1a1be2cf1f1c17c97b348c8b19f7cded83fb97c'
-        image_path = API + '/images/' + quote(image, safe='')
         observed = {}
-        for path, expected in (
-                (docker, 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077'),
-                (buildx, '32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f')):
-            with path.open('rb') as source:
-                self.assertEqual(hashlib.file_digest(source, 'sha256').hexdigest(), expected, path)
-        with TemporaryDirectory(dir=connection.root) as scratch:
+        with TemporaryDirectory(dir=session.connection.root) as scratch:
             root = Path(scratch)
-            config = root / 'docker-config'
-            plugins = config / 'cli-plugins'
-            plugins.mkdir(parents=True)
-            (plugins / 'docker-buildx').symlink_to(buildx)
-            endpoint = 'unix://' + str(connection.endpoint)
-            name = 'conjet-cache-' + uuid.uuid4().hex[:12]
-            context = 'private'
-            env = {'HOME': str(root), 'PATH': '/usr/bin:/bin', 'DOCKER_CONFIG': str(config)}
             source = root / 'context'
             source.mkdir()
             (source / 'Dockerfile').write_text('FROM scratch\nCOPY deps.lock /app/deps.lock\n'
                                               'COPY source.txt /app/source.txt\n')
-
-            def call(selector, *arguments, timeout=25):
-                connection.connect()
-                connection.close()
-                result = subprocess.run([docker, '--config', config, *selector,
-                                         *arguments], cwd=root, env=env, capture_output=True,
-                                        text=True, timeout=timeout)
-                connection.connect()
-                connection.close()
-                return result
-
-            def successful(result):
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                return result.stdout + result.stderr
-
-            host, selected = ('--host', endpoint), ('--context', context)
-            successful(call(host, 'context', 'create', context, '--docker', f'host={endpoint}'))
-            original, raw = session.request('GET', image_path + '/json')
-            self.assertIn(original, (200, 404), raw)
-            try:
-                successful(call(selected, 'buildx', 'create', '--name', name, '--driver',
-                                'docker-container', '--driver-opt', f'image={image}', context))
-                ready = successful(call(selected, 'buildx', 'inspect', name, '--bootstrap', timeout=120))
-                self.assertRegex(ready, r'(?m)^Driver:\s+docker-container$')
-                self.assertRegex(ready, r'(?m)^Status:\s+running$')
-                status, raw = session.request('GET', image_path + '/json')
-                self.assertEqual(status, 200, raw)
-                self.assertTrue(any(ref.endswith(image.split('@', 1)[1])
-                                    for ref in json.loads(raw)['RepoDigests']))
+            with buildkit(self, session, root, 'cache') as build:
                 for stage, dependency, contents, expected_cache in (
                         ('cold', b'library=v1\n', b'source=v1\n', []),
                         ('unchanged', b'library=v1\n', b'source=v1\n', ['deps.lock', 'source.txt']),
@@ -82,10 +44,7 @@ class CompatibilityTests(unittest.TestCase):
                     (source / 'deps.lock').write_bytes(dependency)
                     (source / 'source.txt').write_bytes(contents)
                     output = root / stage
-                    progress = successful(call(selected, 'buildx', 'build', '--builder', name,
-                                               '--platform', 'linux/arm64', '--network', 'none',
-                                               '--progress', 'plain', '--output', f'type=local,dest={output}',
-                                               source, timeout=30))
+                    progress = build('--output', f'type=local,dest={output}', source)
                     copies = dict(re.findall(r'(?m)^#(\d+) \[\d+/\d+\] COPY (deps\.lock|source\.txt) ', progress))
                     self.assertEqual(sorted(copies.values()), ['deps.lock', 'source.txt'], progress)
                     hits = sorted(copies[key] for key in set(re.findall(r'(?m)^#(\d+) CACHED\s*$', progress))
@@ -99,28 +58,152 @@ class CompatibilityTests(unittest.TestCase):
                         self.assertEqual(actual, hashlib.sha256(expected).hexdigest())
                         checksums[file] = actual
                     observed[stage] = {'cached': hits, 'sha256': checksums}
-            finally:
-                worker = 'buildx_buildkit_' + name + '0'
-                worker_path = API + '/containers/' + worker
-                cache_path = API + '/volumes/' + worker + '_state'
-                try:
-                    removed = call(selected, 'buildx', 'rm', name)
-                    self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
-                    self.assertEqual(session.request('GET', worker_path + '/json')[0], 404)
-                    self.assertEqual(session.request('GET', cache_path)[0], 404)
-                finally:
-                    for target in (worker_path + '?force=true', cache_path):
-                        status, raw = session.request('DELETE', target)
-                        self.assertIn(status, (204, 404), raw)
-                    if original == 404:
-                        status, raw = session.request('DELETE', image_path)
-                        self.assertIn(status, (200, 404), raw)
-        session.record({'driver': 'docker-container', 'buildkit_manifest': image.split('@', 1)[1],
+        session.record({'driver': 'docker-container', 'buildkit_manifest': BUILDKIT.split('@', 1)[1],
                         'stages': observed})
 
     def test_secret_ssh(self):
         'DC-062: Secret and SSH sessions work; secret material is absent from final image, history and exported cache.'
-        self.fail('UNIMPLEMENTED DC-062; no runtime compatibility evidence')
+        session = self.compatibility
+        checksum = 'f9339d060b4d59540d1a0e48ede53d2fc1b9b41567f0b31a32dafa7c3f6512c5'
+        probe = base64.b64decode(compile_probe(self, session.connection, 'dc062-agent.S', checksum))
+        secret = secrets.token_hex(32).encode()
+        proof = b'neutral-secret-ssh\n'
+        tagged = 'conjet-secret-ssh-' + uuid.uuid4().hex[:12] + ':result'
+
+        def audit(payload, surface, sensitive):
+            for value in sensitive:
+                self.assertFalse(value in payload, f'credential bytes appeared in {surface}')
+            if payload.startswith(b'\x1f\x8b'):
+                with gzip.GzipFile(fileobj=io.BytesIO(payload)) as compressed:
+                    data = compressed.read(24 * 1024 * 1024 + 1)
+                self.assertLessEqual(len(data), 24 * 1024 * 1024)
+                for value in sensitive:
+                    self.assertFalse(value in data, f'credential bytes appeared in compressed {surface}')
+                return data
+            return payload
+
+        with TemporaryDirectory(dir=session.connection.root) as scratch, alpine(self, session) as base:
+            root = Path(scratch)
+            context = root / 'context'
+            context.mkdir()
+            (_, _, [layer]), = image_archives.records(self, image_archives.saved(self, session, base))
+            with tarfile.open(fileobj=io.BytesIO(layer), mode='r:*') as image:
+                members = {item.name.removeprefix('./'): item for item in image}
+                busybox = members['bin/busybox']
+                loader = members['lib/ld-musl-aarch64.so.1']
+                self.assertTrue(busybox.isfile())
+                if loader.issym():
+                    self.assertIn(loader.linkname, ('libc.musl-aarch64.so.1', '/lib/libc.musl-aarch64.so.1'))
+                    loader = members['lib/libc.musl-aarch64.so.1']
+                self.assertTrue(loader.isfile())
+                for entry, name in ((busybox, 'busybox'), (loader, 'loader')):
+                    self.assertIn(entry.size, range(1, 2 * 1024 * 1024))
+                    payload = image.extractfile(entry).read()
+                    self.assertTrue(payload.startswith(b'\x7fELF'))
+                    target = context / name
+                    target.write_bytes(payload)
+                    target.chmod(0o755)
+            (context / 'agent-probe').write_bytes(probe)
+            (context / 'agent-probe').chmod(0o755)
+
+            token = root / 'token'
+            token.write_bytes(secret)
+            token.chmod(0o600)
+            key = root / 'key'
+            socket_path = root / 'agent.sock'
+            environment = {'HOME': str(root), 'PATH': '/usr/bin:/bin',
+                           'SSH_AUTH_SOCK': str(socket_path)}
+            subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '',
+                            '-C', 'neutral-buildkit-fixture', '-f', key],
+                           env=environment, cwd=root, check=True, timeout=10,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            public = base64.b64decode(key.with_suffix('.pub').read_bytes().split()[1], validate=True)
+            secret_digest = hashlib.sha256(secret).hexdigest()
+            public_digest = hashlib.sha256(public).hexdigest()
+            private_lines = [line for line in key.read_bytes().splitlines() if not line.startswith(b'-----')]
+            self.assertTrue(private_lines)
+            sensitive = [secret, *private_lines, base64.b64decode(b''.join(private_lines), validate=True)]
+            redact = [value.decode() for value in (secret, *private_lines)]
+
+            check = (
+                'set -eu; '
+                'secret=$(/bin/busybox sha256sum /run/secrets/fixture-token); '
+                f'test "$(printf "%s" "$secret" | /bin/busybox cut -d " " -f 1)" = {secret_digest}; '
+                '/agent-probe "$SSH_AUTH_SOCK" > /public-agent-key; '
+                'key=$(/bin/busybox sha256sum /public-agent-key); '
+                f'test "$(printf "%s" "$key" | /bin/busybox cut -d " " -f 1)" = {public_digest}; '
+                '/bin/busybox rm /public-agent-key; '
+                'printf "neutral-secret-ssh\\n" >/proof'
+            )
+            (context / 'Dockerfile').write_text(
+                'FROM scratch AS verify\n'
+                'COPY busybox /bin/busybox\n'
+                'COPY loader /lib/ld-musl-aarch64.so.1\n'
+                'COPY agent-probe /agent-probe\n'
+                'RUN --mount=type=secret,id=fixture-token,required=true '
+                '--mount=type=ssh,id=fixture-agent,required=true '
+                + json.dumps(['/bin/busybox', 'sh', '-c', check]) + '\n'
+                'FROM scratch\nCOPY --from=verify /proof /proof\n'
+            )
+            agent = subprocess.Popen(['/usr/bin/ssh-agent', '-D', '-a', socket_path],
+                                     env=environment, cwd=root,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 5
+                while not socket_path.is_socket():
+                    self.assertIsNone(agent.poll(), 'the fixture SSH agent exited')
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.025)
+                subprocess.run(['/usr/bin/ssh-add', key], env=environment, cwd=root, check=True,
+                               timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                cache = root / 'cache'
+                try:
+                    with buildkit(self, session, root, 'secret-ssh') as build:
+                        progress = build('--no-cache', '--load', '--tag', tagged,
+                                         '--secret', f'id=fixture-token,src={token}',
+                                         '--ssh', f'fixture-agent={socket_path}',
+                                         '--cache-to', f'type=local,dest={cache},mode=max,compression=gzip',
+                                         context, timeout=120, redact=redact)
+                        audit(progress.encode(), 'BuildKit progress', sensitive)
+                        archive = image_archives.saved(self, session, tagged)
+                        audit(archive, 'image archive', sensitive)
+                        (_, config, [output]), = image_archives.records(self, archive)
+                        audit(config, 'image config', sensitive)
+                        data = audit(output, 'image layer', sensitive)
+                        with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as image:
+                            member, = (entry for entry in image if entry.isfile())
+                            self.assertEqual(member.name.removeprefix('./'), 'proof')
+                            self.assertEqual(image.extractfile(member).read(), proof)
+                        status, history = session.request('GET', image_archives.image_path(tagged) + '/history')
+                        self.assertEqual(status, 200, history)
+                        self.assertTrue(json.loads(history))
+                        audit(history, 'image history', sensitive)
+
+                        index = json.loads((cache / 'index.json').read_bytes())
+                        self.assertTrue(index['manifests'])
+                        blobs = list((cache / 'blobs' / 'sha256').iterdir())
+                        self.assertGreaterEqual(len(blobs), 3)
+                        self.assertLessEqual(sum(blob.stat().st_size for blob in blobs), 48 * 1024 * 1024)
+                        for blob in blobs:
+                            self.assertTrue(blob.is_file() and not blob.is_symlink())
+                            payload = blob.read_bytes()
+                            self.assertEqual(hashlib.sha256(payload).hexdigest(), blob.name)
+                            audit(payload, 'exported cache blob', sensitive)
+                        audit((cache / 'index.json').read_bytes(), 'exported cache index', sensitive)
+                finally:
+                    image_archives.clean(self, session, tagged)
+            finally:
+                if agent.poll() is None:
+                    agent.terminate()
+                    try:
+                        agent.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        agent.kill()
+                        agent.wait(timeout=5)
+                self.assertIsNotNone(agent.returncode)
+        session.record({'secret_mount_verified': True, 'ssh_agent_identity_verified': True,
+                        'proof_sha256': hashlib.sha256(proof).hexdigest(),
+                        'image_history_and_cache_leak_checks': True})
 
     def test_drivers(self):
         'DC-063: Qualify default docker and docker-container drivers separately with explicit capability reporting.'
