@@ -808,9 +808,52 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 // Docker's userns option means opt-out via UsernsMode=host.
                 // Conjet's per-workload mappings are always enforced.
                 "ConjetCapabilities":{"RootlessEngine":false,"CheckpointRestore":false,
-                    "MappedWorkloadUsers":true},
+                    "MappedWorkloadUsers":true,"ManagedPlugins":false},
+                "Plugins":{"Volume":["local"],"Network":["bridge"],"Log":[]},
+                "LoggingDriver":"conjet",
             }),
         ),
+        ("GET", "/plugins") => {
+            if query.keys().any(|key| key != "filters") {
+                return Err(Rejected::bad("invalid Docker plugin query"));
+            }
+            let filters = super::discovery::parse_filters(query.get("filters"))?;
+            if filters
+                .keys()
+                .any(|key| !matches!(key.as_str(), "enabled" | "capability"))
+                || filters.get("enabled").is_some_and(|values| {
+                    values
+                        .iter()
+                        .any(|value| !matches!(value.as_str(), "0" | "1" | "false" | "true"))
+                })
+            {
+                return Err(Rejected::bad("invalid Docker plugin filters"));
+            }
+            Reply::json(200, json!([]))
+        }
+        ("GET", path) if path.starts_with("/plugins/") && path.ends_with("/json") => {
+            let reference = path
+                .strip_prefix("/plugins/")
+                .and_then(|tail| tail.strip_suffix("/json"))
+                .ok_or_else(|| Rejected::bad("invalid Docker plugin reference"))?;
+            let reference = decode(reference)?;
+            if !query.is_empty()
+                || reference.is_empty()
+                || reference.len() > 128
+                || !reference
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-/@:".contains(&byte))
+            {
+                return Err(Rejected::bad("invalid Docker plugin reference"));
+            }
+            return Err(Rejected(404, "managed Docker plugin was not found".into()));
+        }
+        (_, path) if path == "/plugins" || path.starts_with("/plugins/") => {
+            return Err(Rejected(
+                501,
+                "native managed Docker plugins are unsupported".into(),
+            ));
+        }
         ("POST", "/containers/create") => {
             if query
                 .keys()

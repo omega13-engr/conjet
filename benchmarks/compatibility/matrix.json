@@ -1200,6 +1200,8 @@
       "acceptance": "Each advertised volume, network and logging plugin contract passes lifecycle and failure tests.",
       "test_file": "cases/test_advanced.py",
       "test_name": "test_plugins",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 150,
       "status": "UNTESTED",
       "upstream_issues": []
     },

@@ -1,4 +1,4 @@
-"""Unimplemented conformance contracts; replace each failure with its real fixture."""
+"""Advanced platform and Docker extension conformance fixtures."""
 import io
 import json
 import tarfile
@@ -131,8 +131,114 @@ class CompatibilityTests(unittest.TestCase):
                         'foreign_build_or_explicit_refusal': True})
 
     def test_plugins(self):
-        'DC-086: Each advertised volume, network and logging plugin contract passes lifecycle and failure tests.'
-        self.fail('UNIMPLEMENTED DC-086; no runtime compatibility evidence')
+        'DC-086: Verify the selected engines only activate advertised drivers and clean up real workloads.'
+        session = self.compatibility
+        prefix = 'conjet-drivers-' + uuid.uuid4().hex[:12]
+        uninstalled = prefix + '-uninstalled'
+        net_name = prefix + '-network'
+        net = API + '/networks/' + net_name
+        vol_name = prefix + '-volume'
+        vol = API + '/volumes/' + vol_name
+        marker = b'driver-lifecycle-proof\n'
+        candidate = session.connection.server_version['platform'] == 'Conjet Native OCI'
+
+        # Docker's legacy plugin discovery retries an absent driver before
+        # returning its failure. Keep this longer deadline on negative probes.
+        discovery = type(session)(session.connection.peer(timeout=32))
+
+        def request(method, route, statuses, body=None, *, slow=False):
+            client = discovery if slow else session
+            status, data = client.request(method, route, body)
+            self.assertIn(status, statuses, data)
+            return data
+
+        def absent_plugin(detail):
+            self.assertRegex(json.loads(detail)['message'].lower(),
+                             r'driver|plugin')
+            self.assertRegex(json.loads(detail)['message'].lower(),
+                             r'(not (?:found|supported)|unsupported|requires|no such|only)')
+
+        list_path = API + '/plugins'
+        self.assertEqual(json.loads(request('GET', list_path, (200,))), [])
+        for kind in ('volumedriver', 'networkdriver', 'logdriver'):
+            filters = urlencode({'filters': json.dumps({'capability': [kind]})})
+            observed = json.loads(request('GET', list_path + '?' + filters, (200,)))
+            self.assertEqual(observed, [], kind)
+        absent_plugin(request('GET', list_path + '/' + uninstalled + '/json', (404,)))
+        info = json.loads(request('GET', API + '/info', (200,)))
+        advertised = info['Plugins']
+        self.assertIn('local', advertised['Volume'])
+        self.assertIn('bridge', advertised['Network'])
+        self.assertIsInstance(advertised['Log'], list)
+        if candidate:
+            self.assertEqual(set(advertised['Volume']), {'local'})
+            self.assertEqual(set(advertised['Network']), {'bridge'})
+            self.assertEqual(advertised['Log'], [])
+            self.assertIs(info['ConjetCapabilities']['ManagedPlugins'], False)
+            self.assertEqual(info['LoggingDriver'], 'conjet')
+        else:
+            self.assertIn(info['LoggingDriver'], advertised['Log'])
+        absent_plugin(request('POST', API + '/volumes/create', (400, 404, 500, 501),
+                              {'Name': prefix + '-missing', 'Driver': uninstalled}, slow=True))
+        request('GET', API + '/volumes/' + prefix + '-missing', (404,))
+        absent_plugin(request('POST', API + '/networks/create', (400, 404, 500, 501),
+                              {'Name': prefix + '-missing', 'Driver': uninstalled}, slow=True))
+        request('GET', API + '/networks/' + prefix + '-missing', (404,))
+
+        with alpine(self, session) as image:
+            target = API + '/containers/' + prefix + '-missing'
+            create = API + '/containers/create?name=' + prefix + '-missing'
+            try:
+                status, data = discovery.request('POST', create, {
+                    'Image': image, 'Cmd': ['/bin/echo', 'must-not-run'],
+                    'HostConfig': {'NetworkMode': 'none', 'LogConfig': {'Type': uninstalled}},
+                })
+                self.assertIn(status, (201, 400, 404, 500, 501), data)
+                if status == 201:
+                    data = request('POST', target + '/start', (400, 404, 500, 501), slow=True)
+                    state = json.loads(request('GET', target + '/json', (200,)))['State']
+                    self.assertFalse(state['Running'])
+                    self.assertTrue(state['StartedAt'].startswith('0001-01-01'))
+                else:
+                    request('GET', target + '/json', (404,))
+                absent_plugin(data)
+            finally:
+                request('DELETE', target + '?force=true', (204, 404))
+
+            try:
+                created_volume = json.loads(request('POST', API + '/volumes/create', (201,),
+                                                     {'Name': vol_name, 'Driver': 'local'}))
+                self.assertEqual((created_volume['Name'], created_volume['Driver']), (vol_name, 'local'))
+                request('POST', API + '/networks/create', (201,), {'Name': net_name, 'Driver': 'bridge'})
+                def workload(name, shell):
+                    return container(self, session, prefix + '-' + name, {
+                        'Image': image, 'Cmd': ['/bin/sh', '-ec', shell],
+                        'HostConfig': {'NetworkMode': net_name,
+                                       'Mounts': [{'Type': 'volume', 'Source': vol_name, 'Target': '/data'}]},
+                    })
+                with workload('writer',
+                              'printf "driver-lifecycle-proof\n" >/data/proof; exec /bin/sleep 120'
+                              ) as (writer, identity):
+                    request('POST', writer + '/start', (204,))
+                    profile = json.loads(request('GET', net, (200,)))
+                    self.assertEqual(profile['Driver'], 'bridge')
+                    self.assertIn(identity, profile['Containers'])
+                    code, raw, error = exec_command(self, session, writer, ['/bin/cat', '/data/proof'])
+                    self.assertEqual((code, raw, error), (0, marker, b''))
+                    request('DELETE', vol, (409,))
+                with workload('reader', 'cat /data/proof') as (reader, _):
+                    request('POST', reader + '/start', (204,))
+                    result = json.loads(request('POST', reader + '/wait?condition=not-running', (200,)))
+                    self.assertEqual(result['StatusCode'], 0, result)
+                    logging = request('GET', reader + '/logs?stdout=true&stderr=true', (200,))
+                    self.assertEqual(demultiplex(self, logging), (marker, b''))
+            finally:
+                request('DELETE', net, (204, 404))
+                request('DELETE', vol, (204, 404))
+        self.assertEqual(json.loads(request('GET', list_path, (200,))), [])
+        session.record({'installed_managed_plugins': [], 'unknown_volume_network_log_drivers_rejected': True,
+                        'local_volume_use_remove_reopen': True, 'bridge_driver_real_attachment': True,
+                        'default_log_driver_captured_persisted_volume_bytes': True})
 
     def test_gpu_cdi(self):
         'DC-087: Advertised GPU or CDI devices perform a real workload; unavailable hardware is not reported as supported.'
