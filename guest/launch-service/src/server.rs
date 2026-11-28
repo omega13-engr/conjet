@@ -371,10 +371,9 @@ impl Server {
                             frame.id,
                             &serde_json::json!({"connected":true}),
                         )?;
-                        let _ =
-                            crate::relay::pump(&stream, &target, Duration::from_secs(15), || {
-                                self.shutdown.requested()
-                            });
+                        let _ = crate::relay::pump_until_closed(&stream, &target, || {
+                            self.shutdown.requested()
+                        });
                         return Ok(());
                     }
                     Err((code, message)) => write_error(&mut stream, frame.id, code, message)?,

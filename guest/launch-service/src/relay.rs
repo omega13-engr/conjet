@@ -102,9 +102,27 @@ pub fn pump(
     idle_limit: Duration,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<()> {
+    pump_sockets(left, right, Some(idle_limit), cancelled)
+}
+
+/// Maintain an established connection until EOF, cancellation or socket failure.
+pub fn pump_until_closed(
+    left: &impl AsRawFd,
+    right: &impl AsRawFd,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<()> {
+    pump_sockets(left, right, None, cancelled)
+}
+
+fn pump_sockets(
+    left: &impl AsRawFd,
+    right: &impl AsRawFd,
+    idle_limit: Option<Duration>,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<()> {
     let fds = [left.as_raw_fd(), right.as_raw_fd()];
     let mut direction = [Direction::new(), Direction::new()];
-    let mut last_activity = Instant::now();
+    let mut last_activity = idle_limit.map(|_| Instant::now());
     loop {
         if cancelled() {
             return Err(io::ErrorKind::ConnectionAborted.into());
@@ -115,7 +133,11 @@ pub fn pump(
         if direction.iter().all(|flow| flow.half_closed) {
             return Ok(());
         }
-        let remaining = idle_limit.saturating_sub(last_activity.elapsed());
+        let remaining = idle_limit
+            .zip(last_activity)
+            .map_or(CHECK_INTERVAL, |(limit, since)| {
+                limit.saturating_sub(since.elapsed())
+            });
         if remaining.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -154,7 +176,7 @@ pub fn pump(
                 false
             };
             if activity {
-                last_activity = Instant::now();
+                last_activity = idle_limit.map(|_| Instant::now());
             }
         }
     }
@@ -166,6 +188,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
     #[test]
@@ -208,5 +231,36 @@ mod tests {
                 .kind(),
             io::ErrorKind::TimedOut
         );
+    }
+
+    #[test]
+    fn established_relay_accepts_data_after_idle_and_still_cancels() {
+        let (mut client, left) = UnixStream::pair().unwrap();
+        let (right, mut server) = UnixStream::pair().unwrap();
+        let cancelled = AtomicBool::new(false);
+        client
+            .set_read_timeout(Some(Duration::from_millis(80)))
+            .unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        thread::scope(|scope| {
+            let worker = scope
+                .spawn(|| pump_until_closed(&left, &right, || cancelled.load(Ordering::Acquire)));
+            let mut data = [0; 1];
+            let initially_idle = client.read(&mut data);
+            let sent = client.write_all(b"x");
+            let received = server.read_exact(&mut data);
+            cancelled.store(true, Ordering::Release);
+            let result = worker.join().unwrap();
+            assert!(matches!(
+                initially_idle.unwrap_err().kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ));
+            sent.unwrap();
+            received.unwrap();
+            assert_eq!(data, *b"x");
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        });
     }
 }

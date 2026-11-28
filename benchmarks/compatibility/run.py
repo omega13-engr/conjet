@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import subprocess
 import time
 import unittest
@@ -92,13 +94,14 @@ def load_tests():
 
 
 class CaseSession:
-    def __init__(self, connection, restart=None, engine_rss=None):
+    def __init__(self, connection, restart=None, engine_rss=None, published_tcp=None):
         self.connection = connection
         self._restart = restart
         self.restarts = 0
         self.observation = None
         self.measurements = {}
         self._engine_rss = engine_rss
+        self._published_tcp = published_tcp
 
     def restart_engine(self):
         if self._restart is None:
@@ -123,6 +126,21 @@ class CaseSession:
         if self.observation is not None or not observation:
             raise ValueError('a case must record one non-empty observation')
         self.observation = json.loads(json.dumps(observation, allow_nan=False))
+
+    @contextmanager
+    def published_tcp(self, port):
+        if type(port) is not int or not 0 < port <= 65535:
+            raise ValueError('invalid loopback publication port')
+        self.connection.connect()
+        self.connection.close()
+        if self._published_tcp is not None:
+            channel = self._published_tcp(port)
+        elif self.connection.server_version.get('platform') == 'Conjet Native OCI':
+            channel = socket.create_connection(('127.0.0.1', port), timeout=5)
+        else:
+            raise RuntimeError('launcher did not provide a verified guest loopback relay')
+        with channel as stream:
+            yield stream
 
     def sample_engine_rss(self, label):
         if label in self.measurements:
@@ -185,8 +203,8 @@ def ignore_engine_bridge_recreation(inventory):
     return {**inventory, 'networks': networks}
 
 
-def execute_case(test, connection, timeout, restart=None, engine_rss=None):
-    session = CaseSession(connection, restart, engine_rss)
+def execute_case(test, connection, timeout, restart=None, engine_rss=None, published_tcp=None):
+    session = CaseSession(connection, restart, engine_rss, published_tcp)
     row = {'passed': False, 'cleanup': False}
     started = time.monotonic()
 
@@ -256,7 +274,7 @@ def same_engine_new_peer(before, after):
 
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
-                engine_rss=None):
+                engine_rss=None, published_tcp=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
@@ -293,7 +311,7 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
             raise RuntimeError(f"fixture changed before running {case['id']}")
         prior_restarts = len(transitions)
         row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
-                           restart if restart_engine else None, engine_rss)
+                           restart if restart_engine else None, engine_rss, published_tcp)
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False

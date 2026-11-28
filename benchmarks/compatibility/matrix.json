@@ -773,6 +773,8 @@
       "acceptance": "Keep a TCP session idle beyond five minutes then transfer bytes without unexpected disconnect.",
       "test_file": "cases/test_network.py",
       "test_name": "test_idle_stream",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 420,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/530"

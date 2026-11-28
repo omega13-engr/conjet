@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import ipaddress
 import json
 from pathlib import Path
+import select
 from tempfile import TemporaryDirectory
 import time
 import unittest
@@ -216,8 +217,68 @@ class CompatibilityTests(unittest.TestCase):
         self.fail('UNIMPLEMENTED DC-055; no runtime compatibility evidence')
 
     def test_idle_stream(self):
-        'DC-056: Keep a TCP session idle beyond five minutes then transfer bytes without unexpected disconnect.'
-        self.fail('UNIMPLEMENTED DC-056; no runtime compatibility evidence')
+        'DC-056: A published TCP connection transfers on the same socket after more than five minutes of silence.'
+        session = self.compatibility
+        name = 'conjet-idle-stream-' + uuid.uuid4().hex[:12]
+        idle_seconds = 305
+        port = '8080/tcp'
+        with alpine(self, session) as image, container(self, session, name, {
+            'Image': image,
+            'Cmd': ['/bin/busybox', 'nc', '-ll', '-p', '8080', '-e', '/bin/cat'],
+            'ExposedPorts': {port: {}},
+            'HostConfig': {'NetworkMode': 'bridge', 'PortBindings': {
+                port: [{'HostIp': '127.0.0.1', 'HostPort': ''}],
+            }},
+        }) as (path, _):
+            status, raw = session.request('POST', path + '/start')
+            self.assertEqual(status, 204, raw)
+            deadline = time.monotonic() + 8
+            while True:
+                code, out, err = exec_command(
+                    self, session, path, ['/bin/cat', '/proc/net/tcp', '/proc/net/tcp6'])
+                self.assertEqual(code, 0, err)
+                rows = (row.split() for row in out.splitlines())
+                if any(row[1].endswith(b':1F90') and row[3] == b'0A'
+                       for row in rows if len(row) >= 4):
+                    break
+                self.assertLess(time.monotonic(), deadline, out)
+                time.sleep(0.1)
+
+            status, raw = session.request('GET', path + '/json')
+            self.assertEqual(status, 200, raw)
+            published, = json.loads(raw)['NetworkSettings']['Ports'][port]
+            self.assertEqual(published['HostIp'], '127.0.0.1')
+
+            def round_trip(stream, payload):
+                stream.sendall(payload)
+                received = bytearray()
+                while len(received) < len(payload):
+                    chunk = stream.recv(len(payload) - len(received))
+                    self.assertTrue(chunk, 'published TCP stream closed before echo')
+                    received.extend(chunk)
+                self.assertEqual(bytes(received), payload)
+
+            with session.published_tcp(int(published['HostPort'])) as stream:
+                stream.settimeout(5)
+                round_trip(stream, b'neutral-echo-before-idle\0')
+                started = time.monotonic()
+                deadline = started + idle_seconds
+                while (remaining := deadline - time.monotonic()) > 0:
+                    ready, _, failed = select.select([stream], [], [stream], min(5, remaining))
+                    self.assertFalse(ready or failed,
+                                     f'published TCP stream became readable during idle at {time.monotonic() - started:.2f}s')
+                self.assertGreater(time.monotonic() - started, 300)
+                round_trip(stream, b'neutral-echo-after-idle\0')
+
+                status, raw = session.request('POST', path + '/stop?t=0')
+                self.assertEqual(status, 204, raw)
+                try:
+                    self.assertEqual(stream.recv(1), b'')
+                except ConnectionResetError:
+                    pass
+
+        session.record({'same_published_connection_beyond_five_minutes': True,
+                        'bidirectional_payloads_verified': True, 'stop_closed_stream': True})
 
     def test_host_access(self):
         'DC-057: Reach macOS IPv4 and IPv6 loopback services using documented host gateway behavior.'

@@ -2,7 +2,7 @@
 """Run the matrix against a disposable, rootful Docker Engine reference."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -178,6 +178,33 @@ ssh:
                     env=env, stdout=proxy_log, stderr=proxy_log)
                 wait_ready(proxy, socket.is_socket, time.monotonic() + 12, 'SSH Unix forward')
 
+            @contextmanager
+            def published_tcp(port):
+                with tempfile.TemporaryDirectory(dir=root, prefix='port-') as owned:
+                    endpoint = Path(owned) / 'dial.sock'
+                    tunnel = subprocess.Popen([
+                        ssh, '-F', ssh_config, '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
+                        '-o', 'ExitOnForwardFailure=yes', '-N', '-L',
+                        f'{endpoint}:127.0.0.1:{port}', 'lima-r',
+                    ], env=env, stdout=proxy_log, stderr=proxy_log)
+                    try:
+                        wait_ready(tunnel, endpoint.is_socket, time.monotonic() + 12,
+                                   'published guest loopback forward')
+                        # Reuse the local Unix socket, peer PID and inode checks.
+                        peer = DockerConnection(endpoint, root, forbidden, tunnel.pid)
+                        try:
+                            peer.connect()
+                            yield peer.sock
+                        finally:
+                            peer.close()
+                    finally:
+                        terminate(tunnel)
+                if tunnel.poll() is None or endpoint.exists():
+                    raise RuntimeError('published guest loopback relay left owned resources')
+                report.setdefault('published_tcp_relays', []).append({
+                    'process_reaped': True, 'socket_removed': True,
+                })
+
             def restart_engine():
                 previous = stop_daemon()
                 terminate(proxy)
@@ -204,7 +231,8 @@ ssh:
                 raise RuntimeError('reference Docker socket is not root-owned')
             if args.profile:
                 report['compatibility'] = record_lane(args.profile, client, ssh, report['identity'],
-                                                      restart_engine=restart_engine, engine_rss=engine_rss)
+                                                      restart_engine=restart_engine, engine_rss=engine_rss,
+                                                      published_tcp=published_tcp)
             if args.direct_egress_ip:
                 config = root / 'docker-config'
                 config.mkdir(mode=0o700)

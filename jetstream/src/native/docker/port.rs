@@ -14,7 +14,6 @@ use serde_json::{json, Value};
 use super::{client, request, session, Rejected};
 
 const MAX_PEERS: usize = 2;
-const IDLE: Duration = Duration::from_secs(15);
 
 struct RequestedMapping {
     guest: u16,
@@ -316,7 +315,7 @@ fn connect(
         "native port relay guest generation changed"
     );
     let guest = peer.dial(&target.handle, port)?;
-    relay::pump(&stream, &guest, IDLE, cancelled)?;
+    relay::pump_until_closed(&stream, &guest, cancelled)?;
     Ok(())
 }
 
