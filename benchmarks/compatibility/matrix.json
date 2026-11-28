@@ -885,6 +885,8 @@
       "acceptance": "Concurrent builds plus cancellation clean mounts and processes without corrupting cache or sibling build.",
       "test_file": "cases/test_build.py",
       "test_name": "test_cancel_concurrent",
+      "support_files": ["cases/support.py", "cases/builders.py", "cases/image_archives.py"],
+      "timeout_seconds": 420,
       "status": "UNTESTED",
       "upstream_issues": []
     },

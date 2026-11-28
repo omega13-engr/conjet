@@ -1,10 +1,14 @@
 """Pinned, disposable docker-container workers for Buildx comparison cases."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
+from typing import Callable
 from urllib.parse import quote
 import uuid
 
@@ -14,6 +18,13 @@ from support import API
 BUILDKIT = 'docker.io/moby/buildkit@sha256:771795ae105f698c5a354aecb1a1be2cf1f1c17c97b348c8b19f7cded83fb97c'
 DOCKER = Path('/opt/homebrew/bin/docker')
 BUILDX = Path('/opt/homebrew/lib/docker/cli-plugins/docker-buildx')
+
+
+@dataclass(frozen=True)
+class BuildKit:
+    build: Callable
+    command: Callable
+    start: Callable
 
 
 @contextmanager
@@ -68,12 +79,37 @@ def buildkit(test, session, root, label):
         test.assertTrue(any(ref.endswith(BUILDKIT.split('@', 1)[1])
                             for ref in json.loads(raw)['RepoDigests']))
 
-        def build(*arguments, timeout=30, redact=()):
-            return call(selected, 'buildx', 'build', '--builder', name,
-                        '--platform', 'linux/arm64', '--network', 'none',
-                        '--progress', 'plain', *arguments, timeout=timeout, redact=redact)
+        def build_args(arguments):
+            return ('build', '--builder', name, '--platform', 'linux/arm64',
+                    '--network', 'none', '--progress', 'plain', *arguments)
 
-        yield build
+        def build(*arguments, timeout=30, redact=()):
+            return call(selected, 'buildx', *build_args(arguments), timeout=timeout, redact=redact)
+
+        def command(operation, *arguments):
+            return call(selected, 'buildx', operation, '--builder', name, *arguments)
+
+        @contextmanager
+        def start(log, *arguments):
+            connection.connect()
+            connection.close()
+            argv = [DOCKER, '--config', config, *selected, 'buildx', *build_args(arguments)]
+            with log.open('w') as output, subprocess.Popen(
+                    argv, cwd=root, env=env, stdout=output, stderr=output,
+                    start_new_session=True) as process:
+                try:
+                    yield process
+                finally:
+                    if process.poll() is None:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        process.wait(timeout=10)
+                    connection.connect()
+                    connection.close()
+
+        yield BuildKit(build, command, start)
     finally:
         worker = 'buildx_buildkit_' + name + '0'
         worker_path = API + '/containers/' + worker

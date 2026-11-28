@@ -4,9 +4,11 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
@@ -18,6 +20,27 @@ from builders import BUILDKIT, buildkit
 from guest_probe import compile_probe
 import image_archives
 from support import alpine
+
+
+def scratch_shell(test, session, base, context):
+    """Materialize the pinned image's shell and loader for a network-free build."""
+    (_, _, [layer]), = image_archives.records(test, image_archives.saved(test, session, base))
+    with tarfile.open(fileobj=io.BytesIO(layer), mode='r:*') as image:
+        members = {item.name.removeprefix('./'): item for item in image}
+        busybox = members['bin/busybox']
+        loader = members['lib/ld-musl-aarch64.so.1']
+        test.assertTrue(busybox.isfile())
+        if loader.issym():
+            test.assertIn(loader.linkname, ('libc.musl-aarch64.so.1', '/lib/libc.musl-aarch64.so.1'))
+            loader = members['lib/libc.musl-aarch64.so.1']
+        test.assertTrue(loader.isfile())
+        for entry, name in ((busybox, 'busybox'), (loader, 'loader')):
+            test.assertIn(entry.size, range(1, 2 * 1024 * 1024))
+            payload = image.extractfile(entry).read()
+            test.assertTrue(payload.startswith(b'\x7fELF'))
+            target = context / name
+            target.write_bytes(payload)
+            target.chmod(0o755)
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -35,7 +58,7 @@ class CompatibilityTests(unittest.TestCase):
             source.mkdir()
             (source / 'Dockerfile').write_text('FROM scratch\nCOPY deps.lock /app/deps.lock\n'
                                               'COPY source.txt /app/source.txt\n')
-            with buildkit(self, session, root, 'cache') as build:
+            with buildkit(self, session, root, 'cache') as kit:
                 for stage, dependency, contents, expected_cache in (
                         ('cold', b'library=v1\n', b'source=v1\n', []),
                         ('unchanged', b'library=v1\n', b'source=v1\n', ['deps.lock', 'source.txt']),
@@ -44,7 +67,7 @@ class CompatibilityTests(unittest.TestCase):
                     (source / 'deps.lock').write_bytes(dependency)
                     (source / 'source.txt').write_bytes(contents)
                     output = root / stage
-                    progress = build('--output', f'type=local,dest={output}', source)
+                    progress = kit.build('--output', f'type=local,dest={output}', source)
                     copies = dict(re.findall(r'(?m)^#(\d+) \[\d+/\d+\] COPY (deps\.lock|source\.txt) ', progress))
                     self.assertEqual(sorted(copies.values()), ['deps.lock', 'source.txt'], progress)
                     hits = sorted(copies[key] for key in set(re.findall(r'(?m)^#(\d+) CACHED\s*$', progress))
@@ -86,23 +109,7 @@ class CompatibilityTests(unittest.TestCase):
             root = Path(scratch)
             context = root / 'context'
             context.mkdir()
-            (_, _, [layer]), = image_archives.records(self, image_archives.saved(self, session, base))
-            with tarfile.open(fileobj=io.BytesIO(layer), mode='r:*') as image:
-                members = {item.name.removeprefix('./'): item for item in image}
-                busybox = members['bin/busybox']
-                loader = members['lib/ld-musl-aarch64.so.1']
-                self.assertTrue(busybox.isfile())
-                if loader.issym():
-                    self.assertIn(loader.linkname, ('libc.musl-aarch64.so.1', '/lib/libc.musl-aarch64.so.1'))
-                    loader = members['lib/libc.musl-aarch64.so.1']
-                self.assertTrue(loader.isfile())
-                for entry, name in ((busybox, 'busybox'), (loader, 'loader')):
-                    self.assertIn(entry.size, range(1, 2 * 1024 * 1024))
-                    payload = image.extractfile(entry).read()
-                    self.assertTrue(payload.startswith(b'\x7fELF'))
-                    target = context / name
-                    target.write_bytes(payload)
-                    target.chmod(0o755)
+            scratch_shell(self, session, base, context)
             (context / 'agent-probe').write_bytes(probe)
             (context / 'agent-probe').chmod(0o755)
 
@@ -158,8 +165,8 @@ class CompatibilityTests(unittest.TestCase):
                                timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 cache = root / 'cache'
                 try:
-                    with buildkit(self, session, root, 'secret-ssh') as build:
-                        progress = build('--no-cache', '--load', '--tag', tagged,
+                    with buildkit(self, session, root, 'secret-ssh') as kit:
+                        progress = kit.build('--no-cache', '--load', '--tag', tagged,
                                          '--secret', f'id=fixture-token,src={token}',
                                          '--ssh', f'fixture-agent={socket_path}',
                                          '--cache-to', f'type=local,dest={cache},mode=max,compression=gzip',
@@ -214,8 +221,76 @@ class CompatibilityTests(unittest.TestCase):
         self.fail('UNIMPLEMENTED DC-064; no runtime compatibility evidence')
 
     def test_cancel_concurrent(self):
-        'DC-065: Concurrent builds plus cancellation clean mounts and processes without corrupting cache or sibling build.'
-        self.fail('UNIMPLEMENTED DC-065; no runtime compatibility evidence')
+        'DC-065: An interrupted RUN releases its cache references while a sibling solves and the full cache remains usable.'
+        session = self.compatibility
+        expected = b'neutral-sibling-v1\n'
+
+        def wait_for(stream, process, marker):
+            pattern = re.compile(rf'(?m)^#\d+ \d+(?:\.\d+)? {re.escape(marker)}$')
+            deadline = time.monotonic() + 20
+            while not pattern.search(stream.read_text()):
+                self.assertIsNone(process.poll(), stream.read_text())
+                self.assertLess(time.monotonic(), deadline, stream.read_text())
+                time.sleep(0.05)
+
+        def use_count(output):
+            states = re.findall(r'(?mi)^Reclaimable:\s*(true|false)\s*$', output)
+            self.assertTrue(states, output)
+            return sum(state.lower() == 'false' for state in states)
+
+        with TemporaryDirectory(dir=session.connection.root) as scratch, alpine(self, session) as base:
+            root = Path(scratch)
+            cancelled, sibling = (root / name for name in ('cancelled', 'sibling'))
+            for context, recipe in (
+                    (cancelled, 'echo fixture-cancel-running; /bin/busybox sleep 60; '
+                                '/bin/busybox cp /payload /result'),
+                    (sibling, 'echo fixture-sibling-running; /bin/busybox sleep 12; '
+                              '/bin/busybox cat /payload > /result')):
+                context.mkdir()
+                scratch_shell(self, session, base, context)
+                (context / 'payload').write_bytes(expected)
+                (context / 'Dockerfile').write_text(
+                    'FROM scratch AS run\n'
+                    'COPY busybox /bin/busybox\n'
+                    'COPY loader /lib/ld-musl-aarch64.so.1\n'
+                    'COPY payload /payload\n'
+                    'RUN ' + json.dumps(['/bin/busybox', 'sh', '-c', recipe]) + '\n'
+                    'FROM scratch\nCOPY --from=run /result /result\n'
+                )
+            interrupted_output = root / 'interrupted-output'
+            sibling_output = root / 'sibling-output'
+            cached_output = root / 'cached-output'
+            cancelled_log, sibling_log = root / 'cancelled.log', root / 'sibling.log'
+            with buildkit(self, session, root, 'cancel-concurrent') as kit:
+                with kit.start(cancelled_log, '--output', f'type=local,dest={interrupted_output}',
+                               cancelled) as cancelled_build:
+                    wait_for(cancelled_log, cancelled_build, 'fixture-cancel-running')
+                    self.assertGreater(use_count(kit.command('du', '--verbose')), 0)
+                    self.assertIsNone(cancelled_build.poll(), cancelled_log.read_text())
+                    with kit.start(sibling_log, '--output', f'type=local,dest={sibling_output}',
+                                   sibling) as sibling_build:
+                        wait_for(sibling_log, sibling_build, 'fixture-sibling-running')
+                        self.assertIsNone(cancelled_build.poll(), cancelled_log.read_text())
+                        self.assertIsNone(sibling_build.poll(), sibling_log.read_text())
+                        os.killpg(cancelled_build.pid, signal.SIGINT)
+                        self.assertNotEqual(cancelled_build.wait(timeout=10), 0)
+                        self.assertIsNone(sibling_build.poll(), sibling_log.read_text())
+                        self.assertEqual(sibling_build.wait(timeout=20), 0, sibling_log.read_text())
+                self.assertFalse((interrupted_output / 'result').exists())
+                self.assertEqual((sibling_output / 'result').read_bytes(), expected)
+                deadline = time.monotonic() + 10
+                while use_count(kit.command('du', '--verbose')):
+                    self.assertLess(time.monotonic(), deadline, 'BuildKit kept active cache references')
+                    time.sleep(0.1)
+
+                progress = kit.build('--output', f'type=local,dest={cached_output}', sibling)
+                running, = re.findall(r'(?m)^#(\d+) \[run \d+/\d+\] RUN ', progress)
+                self.assertRegex(progress, rf'(?m)^#{running} CACHED\s*$')
+                self.assertEqual((cached_output / 'result').read_bytes(), expected)
+
+        session.record({'concurrent_runs': True, 'cancelled_export_absent': True,
+                        'build_cache_released': True, 'sibling_run_cache_hit': True,
+                        'sibling_output_sha256': hashlib.sha256(expected).hexdigest()})
 
     def test_contexts_bake(self):
         'DC-066: Named and remote contexts, cache import/export and Bake targets produce expected artifacts.'
