@@ -30,6 +30,7 @@ struct Request {
     archive: Option<File>,
     close: bool,
     tcp_upgrade: bool,
+    buildkit_upgrade: Option<super::buildkit_hijack::Upgrade>,
     websocket_accept: Option<String>,
     registry_auth: Option<super::registry_auth::Credentials>,
 }
@@ -196,6 +197,33 @@ mod framing_tests {
         client.write_all(bytes).unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         (BufReader::new(server), client)
+    }
+
+    #[test]
+    fn buildkit_hijack_accepts_only_a_bodyless_h2c_upgrade() {
+        let (mut reader, _client) = request(
+            b"POST /v1.44/session HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nContent-Length: 0\r\n\r\nPRI * HTTP/2.0",
+        );
+        assert!(parse(&mut reader, None)
+            .unwrap()
+            .unwrap()
+            .buildkit_upgrade
+            .is_some());
+        let mut frame = String::new();
+        reader.read_to_string(&mut frame).unwrap();
+        assert_eq!(frame, "PRI * HTTP/2.0");
+
+        for invalid in [
+            "POST /grpc HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
+            "POST /grpc HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nContent-Length: 1\r\n\r\nx",
+            "POST /grpc HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /grpc? HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n",
+            "POST /grpc HTTP/1.1\r\nConnection: close, Upgrade\r\nUpgrade: h2c\r\n\r\n",
+            "POST /grpc HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nUpgrade: h2c\r\n\r\n",
+        ] {
+            let (mut reader, _client) = request(invalid.as_bytes());
+            assert!(matches!(parse(&mut reader, None), Err(Rejected(400, _))), "{invalid}");
+        }
     }
 
     #[test]
@@ -436,6 +464,8 @@ fn parse(
     let mut connection_upgrade = false;
     let mut tcp_upgrade = false;
     let mut websocket_upgrade = false;
+    let mut buildkit_upgrade = super::buildkit_hijack::Endpoint::parse(method, path)
+        .map(super::buildkit_hijack::Upgrade::new);
     let mut websocket_key = None;
     let mut websocket_version = None;
     let mut push_auth = false;
@@ -453,6 +483,9 @@ fn parse(
             break;
         }
         let (key, value) = header_field(&header)?;
+        if let Some(upgrade) = &mut buildkit_upgrade {
+            upgrade.append(key, value)?;
+        }
         if push && key.eq_ignore_ascii_case("x-registry-auth") {
             if push_auth || !anonymous_registry_auth(value) {
                 return Err(Rejected::bad(
@@ -526,6 +559,14 @@ fn parse(
                 return Err(Rejected::bad("duplicate WebSocket version"));
             }
         }
+    }
+    if let Some(upgrade) = &buildkit_upgrade {
+        upgrade.validate(
+            connection_upgrade,
+            close,
+            size,
+            target.contains('?') || chunked || expect,
+        )?;
     }
     let websocket_accept = if websocket_route {
         if !connection_upgrade
@@ -616,6 +657,7 @@ fn parse(
         archive,
         close,
         tcp_upgrade: connection_upgrade && tcp_upgrade,
+        buildkit_upgrade,
         websocket_accept,
         registry_auth,
     }))
@@ -1848,6 +1890,30 @@ pub(super) fn serve(
                     "query_keys": request.query.keys().collect::<Vec<_>>(),
                 })
             );
+        }
+        if let Some(upgrade) = request.buildkit_upgrade {
+            let bridge = owner
+                .build_client
+                .as_ref()
+                .and_then(|client| client.gateway.as_ref());
+            match bridge
+                .ok_or_else(|| Rejected(501, "default Docker Buildx driver is unavailable".into()))
+                .and_then(|gateway| gateway.connect(owner, &stream))
+            {
+                Ok((lease, companion)) => {
+                    let result = upgrade.relay(companion, &mut reader, &mut stream);
+                    drop(lease);
+                    return result;
+                }
+                Err(Rejected(status, message)) => {
+                    Reply::json(status, json!({"message": message})).send(
+                        &mut stream,
+                        false,
+                        true,
+                    )?;
+                    break;
+                }
+            }
         }
         match dispatch(owner, &request) {
             Ok(Action::Reply(reply)) => reply.send(&mut stream, request.method == "HEAD", close)?,

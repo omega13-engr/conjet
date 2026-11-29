@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{ensure, Context};
 use serde_json::json;
 
+use super::managed_companion::Companion;
 use super::{buildkit, image, private_directory, Owner, Rejected, STOP};
 
 pub(super) const CONTEXT_LIMIT: usize = 32 * 1024 * 1024;
@@ -27,6 +28,220 @@ pub(super) struct Client {
     config: PathBuf,
     host: String,
     building: Mutex<()>,
+    pub(super) gateway: Option<Gateway>,
+}
+
+pub(super) struct Gateway {
+    program: PathBuf,
+    docker: PathBuf,
+    config: PathBuf,
+    native_socket: PathBuf,
+    seed: PathBuf,
+    worker: Mutex<Option<Worker>>,
+}
+
+struct Worker {
+    name: String,
+    identity: Option<String>,
+    companion: Option<Companion>,
+    connections: usize,
+    idle_since: Instant,
+}
+
+pub(super) struct GatewayLease<'a>(&'a Gateway);
+
+impl Drop for GatewayLease<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.worker.lock().unwrap();
+        if let Some(worker) = state.as_mut() {
+            worker.connections -= 1;
+            worker.idle_since = Instant::now();
+        }
+    }
+}
+
+impl Gateway {
+    pub(super) fn connect<'a>(
+        &'a self,
+        owner: &Owner,
+        peer: &UnixStream,
+    ) -> Result<(GatewayLease<'a>, UnixStream), Rejected> {
+        let mut state = self.worker.lock().unwrap();
+        if STOP.load(Ordering::Acquire) {
+            return Err(Rejected(503, "native Docker is stopping".into()));
+        }
+        if let Some(worker) = state.as_mut() {
+            if let Some(companion) = &worker.companion {
+                match companion.connect() {
+                    Ok(stream) => {
+                        worker.connections += 1;
+                        return Ok((GatewayLease(self), stream));
+                    }
+                    Err(_) if worker.connections > 0 => {
+                        return Err(Rejected(
+                            503,
+                            "default BuildKit companion disconnected".into(),
+                        ));
+                    }
+                    Err(_) => {}
+                }
+            }
+            worker.remove(owner)?;
+            *state = None;
+        }
+
+        match owner.inspect_image(buildkit::IMAGE) {
+            Ok(_) => {}
+            Err(Rejected(404, _)) => {
+                let ledger = owner.ledger.lock().unwrap();
+                let store = owner.image_store(&ledger)?;
+                store
+                    .seed_layout(
+                        &self.seed,
+                        buildkit::IMAGE,
+                        conjet_launch_service::spec::BUILDKIT_CONFIG,
+                    )
+                    .map_err(|error| {
+                        Rejected::internal(format!("stage the default BuildKit image: {error:#}"))
+                    })?;
+            }
+            Err(error) => return Err(error),
+        }
+        let profile = self
+            .native_socket
+            .parent()
+            .ok_or_else(|| Rejected::internal("missing native Docker profile"))?;
+        let directory = tempfile::Builder::new()
+            .prefix("bk")
+            .tempdir_in(profile)
+            .map_err(|error| Rejected::internal(error.to_string()))?;
+        let nonce = super::random::<8>().map_err(|error| Rejected::internal(error.to_string()))?;
+        let builder = format!("conjet-default-{}", super::hex(&nonce));
+        let name = format!("buildx_buildkit_{builder}0");
+        if !matches!(owner.lookup(&name), Err(Rejected(404, _)))
+            || !matches!(
+                super::volume::inspect(owner, &format!("{name}_state")),
+                Err(Rejected(404, _))
+            )
+        {
+            return Err(Rejected::internal(
+                "default BuildKit worker ownership is ambiguous",
+            ));
+        }
+        let image = format!("image={}", buildkit::IMAGE);
+        let client = owner.build_client.as_ref().expect("managed build client");
+        *state = Some(Worker {
+            name: name.clone(),
+            identity: None,
+            companion: None,
+            connections: 0,
+            idle_since: Instant::now(),
+        });
+        let worker = state.as_mut().expect("default worker reserved");
+        let start = client
+            .invoke_in(
+                &[
+                    "create",
+                    "--name",
+                    &builder,
+                    "--driver",
+                    "docker-container",
+                    "--driver-opt",
+                    &image,
+                ],
+                Some(peer),
+                Some(directory.path()),
+            )
+            .and_then(|_| {
+                client.invoke_in(
+                    &["inspect", "--bootstrap", &builder],
+                    Some(peer),
+                    Some(directory.path()),
+                )
+            });
+        if let Ok(item) = owner.lookup(&name) {
+            worker.identity = Some(item.container.id.clone());
+        }
+        if let Err(error) = start {
+            worker.remove(owner)?;
+            *state = None;
+            return Err(Rejected(
+                503,
+                format!("start the default BuildKit worker: {error:#}"),
+            ));
+        }
+        if worker.identity.is_none() {
+            return Err(Rejected::internal(
+                "default BuildKit worker did not publish its identity",
+            ));
+        }
+        match Companion::start(
+            &self.program,
+            &self.docker,
+            &self.config,
+            &self.native_socket,
+            &name,
+            directory,
+        ) {
+            Ok((companion, stream)) => {
+                worker.companion = Some(companion);
+                worker.connections = 1;
+                Ok((GatewayLease(self), stream))
+            }
+            Err(error) => {
+                worker.remove(owner)?;
+                *state = None;
+                Err(Rejected(
+                    503,
+                    format!("start the default BuildKit companion: {error:#}"),
+                ))
+            }
+        }
+    }
+
+    pub(super) fn expire(&self, owner: &Owner) -> Result<(), Rejected> {
+        let Ok(mut state) = self.worker.try_lock() else {
+            return Ok(());
+        };
+        let Some(worker) = state.as_mut() else {
+            return Ok(());
+        };
+        if worker.connections == 0 && worker.idle_since.elapsed() >= Duration::from_secs(3) {
+            worker.idle_since = Instant::now();
+            worker.remove(owner)?;
+            *state = None;
+        }
+        Ok(())
+    }
+
+    pub(super) fn stop(&self, owner: &Owner) -> Result<(), Rejected> {
+        let mut state = self.worker.lock().unwrap();
+        if let Some(worker) = state.as_mut() {
+            worker.remove(owner)?;
+        }
+        Ok(())
+    }
+}
+
+impl Worker {
+    fn remove(&mut self, owner: &Owner) -> Result<(), Rejected> {
+        drop(self.companion.take());
+        if let Some(identity) = &self.identity {
+            match owner.lookup(identity) {
+                Ok(item) if item.container.id == *identity => owner.remove(&item, true)?,
+                Err(Rejected(404, _)) => {}
+                _ => {
+                    return Err(Rejected::internal(
+                        "default BuildKit worker ownership changed",
+                    ))
+                }
+            }
+        }
+        match owner.remove_volume(&format!("{}_state", self.name)) {
+            Ok(()) | Err(Rejected(404, _)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 pub(super) struct Options {
@@ -79,6 +294,7 @@ impl Client {
         config: PathBuf,
         socket: &Path,
         root: &Path,
+        companion: Option<(PathBuf, PathBuf)>,
     ) -> anyhow::Result<Self> {
         private_directory(&config, root)?;
         ensure!(
@@ -87,17 +303,41 @@ impl Client {
         );
         let docker = docker.canonicalize()?;
         let socket = socket.to_str().context("invalid private Docker endpoint")?;
+        if let Some((_, seed)) = &companion {
+            private_directory(seed, root)?;
+        }
         Ok(Self {
-            docker,
-            config,
+            docker: docker.clone(),
+            config: config.clone(),
             host: format!("unix://{socket}"),
             building: Mutex::new(()),
+            gateway: companion.map(|(program, seed)| Gateway {
+                program,
+                docker: docker.clone(),
+                config: config.clone(),
+                native_socket: PathBuf::from(socket),
+                seed,
+                worker: Mutex::new(None),
+            }),
         })
     }
 
     fn invoke(&self, args: &[&str], client: Option<&UnixStream>) -> anyhow::Result<String> {
-        let mut process = Command::new(&self.docker)
-            .env_clear()
+        self.invoke_in(args, client, None)
+    }
+
+    fn invoke_in(
+        &self,
+        args: &[&str],
+        client: Option<&UnixStream>,
+        buildx_state: Option<&Path>,
+    ) -> anyhow::Result<String> {
+        let mut command = Command::new(&self.docker);
+        command.env_clear();
+        if let Some(directory) = buildx_state {
+            command.env("BUILDX_CONFIG", directory);
+        }
+        let mut process = command
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &self.config)
             .env("TMPDIR", &self.config)

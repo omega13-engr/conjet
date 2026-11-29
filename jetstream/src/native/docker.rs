@@ -7,6 +7,7 @@ mod build_mirror;
 mod build_proxy;
 mod build_registry;
 mod buildkit;
+mod buildkit_hijack;
 mod container_store;
 mod discovery;
 mod events;
@@ -15,6 +16,7 @@ mod health;
 mod host_gateway;
 mod http;
 mod image;
+mod managed_companion;
 mod namespace;
 mod network;
 mod network_ipam;
@@ -96,6 +98,12 @@ pub(super) struct Options {
     /// Private Docker configuration holding the pinned Buildx plug-in.
     #[arg(long, requires = "build_client_docker")]
     build_client_config: Option<PathBuf>,
+    /// Packaged bridge for the default Docker Buildx driver.
+    #[arg(long, requires_all = ["build_client_docker", "build_client_seed"])]
+    build_client_companion: Option<PathBuf>,
+    /// Verified OCI source for the package's private default BuildKit worker.
+    #[arg(long, requires = "build_client_companion")]
+    build_client_seed: Option<PathBuf>,
     /// Retain verified source layers for exporting the base image.
     #[arg(long, requires = "image_store")]
     boot_layout: Option<PathBuf>,
@@ -311,7 +319,17 @@ pub(super) fn serve(
     let build_client = options
         .build_client_docker
         .zip(options.build_client_config)
-        .map(|(docker, config)| build_api::Client::new(docker, config, &options.socket, root))
+        .map(|(docker, config)| {
+            build_api::Client::new(
+                docker,
+                config,
+                &options.socket,
+                root,
+                options
+                    .build_client_companion
+                    .zip(options.build_client_seed),
+            )
+        })
         .transpose()?;
     serve_endpoint(
         options.socket,
@@ -448,6 +466,29 @@ fn serve_endpoint(
     let _host_gateway = host_gateway::Relay::start(&owner)?;
     owner.resume_restart_policies();
     println!("{ready}");
+    let gateway_cleanup = owner
+        .build_client
+        .as_ref()
+        .and_then(|client| client.gateway.as_ref())
+        .map(|_| {
+            let owner = owner.clone();
+            thread::Builder::new()
+                .name("native-buildkit-cleanup".into())
+                .spawn(move || {
+                    let gateway = owner
+                        .build_client
+                        .as_ref()
+                        .and_then(|client| client.gateway.as_ref())
+                        .expect("owned BuildKit gateway");
+                    while !STOP.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(250));
+                        if let Err(Rejected(_, error)) = gateway.expire(&owner) {
+                            eprintln!("default BuildKit idle cleanup: {error}");
+                        }
+                    }
+                })
+        })
+        .transpose()?;
     let mut handlers: Vec<JoinHandle<()>> = Vec::with_capacity(CONNECTIONS);
     let result = loop {
         for i in (0..handlers.len()).rev() {
@@ -485,11 +526,23 @@ fn serve_endpoint(
             Err(error) => break Err(error),
         }
     };
+    STOP.store(true, Ordering::Release);
     drop(listener);
+    if let Some(cleanup) = gateway_cleanup {
+        let _ = cleanup.join();
+    }
+    let gateway_cleanup = owner
+        .build_client
+        .as_ref()
+        .and_then(|client| client.gateway.as_ref())
+        .map(|gateway| gateway.stop(&owner))
+        .transpose();
     owner.shutdown();
     for handler in handlers {
         let _ = handler.join();
     }
+    gateway_cleanup
+        .map_err(|Rejected(_, error)| anyhow::anyhow!("default BuildKit shutdown: {error}"))?;
     result.context("native Docker listener stopped")
 }
 
@@ -2707,6 +2760,17 @@ impl Owner {
             mount.as_ref(),
         )?;
         let buildkit_worker = worker_config.is_some();
+        if buildkit_worker
+            && ledger
+                .active
+                .iter()
+                .any(|item| item.container.buildkit_worker)
+        {
+            return Err(Rejected(
+                409,
+                "the native BuildKit worker slot is occupied".into(),
+            ));
+        }
         let anonymous_mount = mount.as_ref().is_some_and(|mount| mount.name.is_none());
         let anonymous_volume = anonymous_mount
             || inherited_volume

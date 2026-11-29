@@ -23,6 +23,7 @@ from compatibility.lost_reply import reference_probe
 from compatibility.mixed_pressure import reference_fixture as mixed_pressure_fixture
 from compatibility.registry_tls_lane import reference_fixture as tls_fixture
 from compatibility.run import record_lane
+from compatibility.vpn_proxy import reference_fixture as vpn_proxy_fixture
 
 
 def main():
@@ -326,6 +327,8 @@ ssh:
                                                           env, wait_ready, terminate, set_registry_proxy, report),
                                                       mixed_pressure=mixed_pressure_fixture(guest),
                                                       host_gateway=host_gateway_fixture(root, guest, vm, ssh,
+                                                          ssh_config, env, wait_ready, terminate, remote_dir, report),
+                                                      vpn_proxy=vpn_proxy_fixture(root, guest, vm, ssh,
                                                           ssh_config, env, wait_ready, terminate, remote_dir, report))
             if args.direct_egress_ip:
                 config = root / 'docker-config'

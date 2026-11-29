@@ -16,13 +16,13 @@ import tarfile
 from tempfile import TemporaryDirectory
 import time
 import unittest
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 import uuid
 
-from builders import BUILDKIT, buildkit
+from builders import BUILDKIT, BUILDX, DOCKER, buildkit
 from guest_probe import compile_probe
 import image_archives
-from support import API, alpine, container, exec_command, pinned_image
+from support import API, alpine, container, demultiplex, exec_command, pinned_image
 
 
 def scratch_shell(test, session, base, context):
@@ -497,7 +497,110 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
 
     def test_drivers(self):
         'DC-063: Qualify default docker and docker-container drivers separately with explicit capability reporting.'
-        self.fail('UNIMPLEMENTED DC-063; no runtime compatibility evidence')
+        session = self.compatibility
+        prefix = 'conjet-driver-' + uuid.uuid4().hex[:12]
+        marker = b'conjet-driver-build\n'
+        normalized = {}
+
+        with TemporaryDirectory(dir=session.connection.root) as scratch, alpine(self, session) as base:
+            root = Path(scratch)
+            source = root / 'context'
+            source.mkdir()
+            scratch_shell(self, session, base, source)
+            (source / 'marker').write_bytes(marker)
+            (source / 'Dockerfile').write_text(
+                'FROM scratch\nCOPY busybox /bin/busybox\n'
+                'COPY loader /lib/ld-musl-aarch64.so.1\n'
+                'COPY marker /proof\nENTRYPOINT ["/bin/busybox","cat","/proof"]\n'
+            )
+            cli_root = root / 'default'
+            cli_root.mkdir()
+            environment = {'HOME': str(cli_root), 'PATH': '/usr/bin:/bin',
+                           'DOCKER_CONFIG': str(cli_root / 'config')}
+            plugins = cli_root / 'config' / 'cli-plugins'
+            plugins.mkdir(parents=True)
+            for executable, digest in (
+                    (DOCKER, 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077'),
+                    (BUILDX, '32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f')):
+                with executable.open('rb') as binary:
+                    self.assertEqual(hashlib.file_digest(binary, 'sha256').hexdigest(), digest)
+            (plugins / BUILDX.name).symlink_to(BUILDX)
+
+            def default(*arguments):
+                session.connection.connect()
+                session.connection.close()
+                result = subprocess.run(
+                    [DOCKER, '--host', f'unix://{session.connection.endpoint}', 'buildx', *arguments],
+                    cwd=root, env=environment, capture_output=True, text=True, timeout=60,
+                )
+                session.connection.connect()
+                session.connection.close()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout + result.stderr
+
+            def inspect_capabilities(output, driver):
+                self.assertRegex(output, r'(?m)^Driver:\s+' + re.escape(driver) + r'\s*$')
+                self.assertRegex(output, r'(?m)^Status:\s+running\s*$')
+                self.assertRegex(output, r'(?m)^BuildKit(?: version)?:\s+v?\d+\.\d+')
+                self.assertRegex(output, r'(?m)^Platforms:\s+[^\n]*\blinux/arm64\b')
+
+            def verify_image(name):
+                status, raw = session.request('GET', API + '/images/' + name + '/json')
+                self.assertEqual(status, 200, raw)
+                self.assertEqual(json.loads(raw)['Architecture'], 'arm64')
+                spec = {'Image': name, 'HostConfig': {'NetworkMode': 'none'}}
+                with container(self, session, name.replace(':', '-'), spec) as (path, _):
+                    status, raw = session.request('POST', path + '/start')
+                    self.assertEqual(status, 204, raw)
+                    status, raw = session.request('POST', path + '/wait')
+                    self.assertEqual(status, 200, raw)
+                    self.assertEqual(json.loads(raw)['StatusCode'], 0, raw)
+                    status, raw = session.request('GET', path + '/logs?stdout=1&stderr=1')
+                    self.assertEqual(status, 200, raw)
+                    self.assertEqual(demultiplex(self, raw), (marker, b''))
+
+            args = ('--platform', 'linux/arm64', '--network', 'none', '--progress', 'plain')
+            default_tag, worker_tag = prefix + ':default', prefix + ':worker'
+            image_path = API + '/images/' + quote(BUILDKIT, safe='')
+            originally_present, raw = session.request('GET', image_path + '/json')
+            self.assertIn(originally_present, (200, 404), raw)
+            starting_resources = session.resources()
+            try:
+                system = default('inspect', '--bootstrap')
+                inspect_capabilities(system, 'docker')
+                default('build', *args, '--tag', default_tag, source)
+                verify_image(default_tag)
+                normalized['docker'] = {'arm64': True, 'automatic_image_load': True}
+
+                # A default build can briefly retain its worker after the last
+                # control stream closes. Verify that owned resources are reaped
+                # before separately exercising the explicit driver.
+                worker_resources = ('containers', 'volumes')
+                deadline = time.monotonic() + 20
+                while True:
+                    current = session.resources()
+                    if all(current[key] == starting_resources[key] for key in worker_resources):
+                        break
+                    self.assertLess(time.monotonic(), deadline, 'default worker did not release its slots')
+                    time.sleep(.1)
+
+                with buildkit(self, session, root / 'dedicated', 'drivers') as worker:
+                    inspect_capabilities(worker.command('inspect'), 'docker-container')
+                    output = root / 'local'
+                    worker.build('--output', f'type=local,dest={output}', source)
+                    self.assertEqual((output / 'proof').read_bytes(), marker)
+                    worker.build('--load', '--tag', worker_tag, source)
+                    verify_image(worker_tag)
+                    normalized['docker-container'] = {'arm64': True, 'explicit_image_load': True,
+                                                      'local_export_verified': True}
+            finally:
+                for image in (default_tag, worker_tag):
+                    status, raw = session.request('DELETE', API + '/images/' + image)
+                    self.assertIn(status, (200, 404), raw)
+                if originally_present == 404:
+                    status, raw = session.request('DELETE', image_path)
+                    self.assertIn(status, (200, 404), raw)
+        session.record({'drivers': normalized, 'proof_sha256': hashlib.sha256(marker).hexdigest()})
 
     def test_outputs(self):
         'DC-064: Independently verify local, Docker load, OCI archive and private registry outputs.'

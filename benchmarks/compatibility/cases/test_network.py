@@ -724,5 +724,74 @@ exec /bin/busybox nc -ll -s "$2" -p "$3" -e /tmp/reply
                         'ipv4_response': marker4.decode(), 'ipv6_response': marker6.decode()})
 
     def test_vpn_proxy(self):
-        'DC-059: Approved split-tunnel VPN and proxy fixtures resolve and route correctly without altering host networking globally.'
-        self.fail('UNIMPLEMENTED DC-059; no runtime compatibility evidence')
+        'DC-059: Use an owned WireGuard split route and an allowlisted HTTP proxy without changing host routes.'
+        session = self.compatibility
+        label = 'conjet-vpn-route-' + uuid.uuid4().hex[:12]
+        proof = '/owned-proof'
+        service = 'http://vpn-route.conjet.test' + proof
+        rejected = 'http://not-allowed.conjet.test' + proof
+        vpn_bytes = b'owned VPN route marker\n'
+        plain = b'owned ordinary direct route marker\n'
+
+        program = '/usr/local/bin/conjet-vpn-probe'
+
+        with ExitStack() as resources:
+            base = resources.enter_context(alpine(self, session))
+            routes = resources.enter_context(session.vpn_proxy_services())
+            self.assertLess(routes.probe.stat().st_size, 8 * 1024 * 1024)
+            payload = routes.probe.read_bytes()
+            tarball = io.BytesIO()
+            with tarfile.open(fileobj=tarball, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+                entry = tarfile.TarInfo(program[1:])
+                entry.mode, entry.size = 0o755, len(payload)
+                archive.addfile(entry, io.BytesIO(payload))
+            layer = tarball.getvalue()
+            (_, config, layers), = image_archives.records(
+                self, image_archives.saved(self, session, base))
+            metadata = json.loads(config)
+            metadata['rootfs']['diff_ids'].append('sha256:' + hashlib.sha256(layer).hexdigest())
+            metadata['history'].append({'created_by': 'neutral VPN route HTTP probe'})
+            tagged = label + ':probe'
+            resources.callback(image_archives.clean, self, session, tagged)
+            image_archives.load(self, session, image_archives.build_archive(
+                {tagged: json.dumps(metadata).encode()}, [*layers, layer]))
+            gateway = routes.name
+            proxy = f'http://{gateway}:{routes.proxy}'
+            direct = f'http://{gateway}:{routes.direct}{proof}'
+            tunnel = f'http://{gateway}:{routes.vpn}{proof}'
+
+            def get(path, address, *, forward='', bypass=''):
+                return exec_command(self, session, path, [
+                    '/bin/busybox', 'env', '-i', f'http_proxy={forward}', f'no_proxy={bypass}',
+                    program, address,
+                ])
+
+            def launch(suffix, mode):
+                return container(self, session, label + '-' + suffix, {
+                    'Image': tagged, 'Cmd': ['/bin/sleep', '60'],
+                    'HostConfig': {'NetworkMode': mode, **routes.options},
+                })
+
+            def start(path):
+                status, raw = session.request('POST', path + '/start')
+                self.assertEqual(status, 204, raw)
+
+            with launch('isolated', 'none') as (path, _):
+                start(path)
+                code, out, errors = get(path, service, forward=proxy)
+                self.assertNotEqual(code, 0, errors)
+                self.assertEqual(out, b'')
+
+            with launch('connected', 'bridge') as (path, _):
+                start(path)
+                self.assertEqual(get(path, tunnel), (0, vpn_bytes, b''))
+                self.assertEqual(get(path, service, forward=proxy), (0, vpn_bytes, b''))
+                code, out, errors = get(path, rejected, forward=proxy)
+                self.assertEqual((code, out, errors), (1, b'', b'HTTP 403\n'))
+                self.assertEqual(get(path, direct, forward=proxy, bypass=gateway), (0, plain, b''))
+
+        session.record({
+            'wireguard_exact_split_route': True, 'authorized_http_proxy_reached_vpn': True,
+            'unapproved_proxy_origin_blocked': True, 'ordinary_route_bypassed_proxy': True,
+            'isolated_workload_had_no_proxy_path': True,
+        })

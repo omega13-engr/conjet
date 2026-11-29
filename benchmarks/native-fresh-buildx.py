@@ -29,6 +29,7 @@ from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.run import record_lane, selection
+from compatibility.vpn_proxy import native_fixture as vpn_proxy_fixture
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / 'fixtures/fresh-buildx'
@@ -255,7 +256,8 @@ def qualify(args, root, report, token_server=None):
                                    restart_engine=restart_engine, auth_registry=auth_registry,
                                    lost_reply=lost_reply, tls_registry=tls_fixture(home, report),
                                    mixed_pressure=mixed_pressure_fixture(),
-                                   host_gateway=host_gateway_fixture(report))
+                                   host_gateway=host_gateway_fixture(report),
+                                   vpn_proxy=vpn_proxy_fixture(report))
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))

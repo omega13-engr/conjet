@@ -884,6 +884,20 @@
       "acceptance": "Approved split-tunnel VPN and proxy fixtures resolve and route correctly without altering host networking globally.",
       "test_file": "cases/test_network.py",
       "test_name": "test_vpn_proxy",
+      "timeout_seconds": 360,
+      "support_files": [
+        "cases/support.py",
+        "cases/image_archives.py",
+        "vpn_proxy.py",
+        "vpn_proxy_guest.py",
+        "clients/dc059/go.mod",
+        "clients/dc059/go.sum",
+        "clients/dc059/bind.go",
+        "clients/dc059/route.go",
+        "clients/dc059/http_routes.go",
+        "clients/dc059/cmd/conjet-vpn-fixture/main.go",
+        "clients/dc059/cmd/probe/main.go"
+      ],
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -938,6 +952,8 @@
       "acceptance": "Qualify default docker and docker-container drivers separately with explicit capability reporting.",
       "test_file": "cases/test_build.py",
       "test_name": "test_drivers",
+      "timeout_seconds": 300,
+      "support_files": ["cases/support.py", "cases/builders.py", "cases/image_archives.py"],
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/49"

@@ -211,7 +211,22 @@ final class ManagedNativeDocker {
             let dockerCopy = config.appendingPathComponent("docker")
             try copyClient(docker, to: dockerCopy, sha256: digest(docker))
             try copyClient(buildx, to: plugins.appendingPathComponent("docker-buildx"), sha256: digest(buildx))
-            return ["--build-client-docker", dockerCopy.path, "--build-client-config", config.path]
+            var arguments = ["--build-client-docker", dockerCopy.path, "--build-client-config", config.path]
+            let companion = assets.deletingLastPathComponent().appendingPathComponent("conjet-buildkit-bridge")
+            if FileManager.default.isExecutableFile(atPath: companion.path) {
+                let packagedSeed = assets.appendingPathComponent("BuildKitOCI", isDirectory: true)
+                let workerSeed = state.appendingPathComponent("buildkit-oci", isDirectory: true)
+                if !FileManager.default.fileExists(atPath: workerSeed.path) {
+                    let pending = state.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                    defer { try? FileManager.default.removeItem(at: pending) }
+                    try FileManager.default.copyItem(at: packagedSeed, to: pending)
+                    try makePrivateDirectory(pending)
+                    try FileManager.default.moveItem(at: pending, to: workerSeed)
+                }
+                try makePrivateDirectory(workerSeed)
+                arguments += ["--build-client-companion", companion.path, "--build-client-seed", workerSeed.path]
+            }
+            return arguments
         } catch {
             NSLog("Native Docker build API unavailable: %@", String(describing: error))
             return []
