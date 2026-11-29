@@ -2304,12 +2304,23 @@ impl Owner {
         }
         let missing = || Rejected(404, "image is not staged".into());
         let store = self.image_store(&ledger).map_err(|_| missing())?;
-        store
+        let image = store
             .get(reference)
             .map_err(|_| missing())?
-            .as_ref()
-            .map(|image| Self::image_info(&ledger, &image.metadata))
-            .ok_or_else(missing)
+            .ok_or_else(missing)?;
+        Self::stored_image_info(&ledger, &store, &image)
+    }
+
+    fn stored_image_info(
+        ledger: &Ledger,
+        store: &registry::Store,
+        image: &registry::Image,
+    ) -> Result<Value, Rejected> {
+        let mut info = Self::image_info(ledger, &image.metadata);
+        store
+            .add_size_summary(image, &mut info)
+            .map_err(|error| Rejected::internal(format!("read image size: {error}")))?;
+        Ok(info)
     }
 
     fn image_info(ledger: &Ledger, image: &request::Image) -> Value {
@@ -2325,16 +2336,18 @@ impl Owner {
         let ledger = self.ledger.lock().unwrap();
         let mut images = vec![Self::image_info(&ledger, &self.image)];
         if self.store.is_some() {
-            let staged = self
-                .image_store(&ledger)?
+            let store = self.image_store(&ledger)?;
+            for image in store
                 .list(&ledger.registry_images)
-                .map_err(|error| Rejected::internal(error.to_string()))?;
-            images.extend(
-                staged
-                    .iter()
-                    .filter(|image| image.metadata.reference != self.image.reference)
-                    .map(|image| Self::image_info(&ledger, &image.metadata)),
-            );
+                .map_err(|error| Rejected::internal(error.to_string()))?
+            {
+                let info = Self::stored_image_info(&ledger, &store, &image)?;
+                if image.metadata.reference == self.image.reference {
+                    images[0] = info;
+                } else {
+                    images.push(info);
+                }
+            }
         }
         Ok(json!(images))
     }
@@ -2884,6 +2897,9 @@ impl Owner {
     }
 
     fn create(&self, name: Option<&str>, config: Value) -> Result<Arc<Item>, Rejected> {
+        if name.is_some_and(|name| name.starts_with(build_api::PRIVATE_WORKER_PREFIX)) {
+            return Err(Rejected::bad("reserved default BuildKit worker name"));
+        }
         self.create_item(name, config, None)
     }
 
@@ -3277,6 +3293,9 @@ impl Owner {
         buildkit_worker: bool,
     ) -> Result<conjet_launch_service::spec::VolumeMount, Rejected> {
         let name = mount.name.unwrap_or(id);
+        if !buildkit_worker && name.starts_with(build_api::PRIVATE_WORKER_PREFIX) {
+            return Err(Rejected::bad("the default BuildKit cache is private"));
+        }
         let info = match volume::ask(self, "inspect", Some(name)) {
             Err(Rejected(404, _)) if create_if_missing => volume::ask(self, "create", Some(name))?,
             result => result?,

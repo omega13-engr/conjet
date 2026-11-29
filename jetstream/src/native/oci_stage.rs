@@ -241,15 +241,13 @@ fn archive(
             continue;
         }
         let path = text_path(&raw, kind == Kind::Directory)?;
-        let mode = if disk_image == conjet_launch_service::spec::BUILDKIT_DEFAULT_CONFIG
-            && path == "usr/bin/wall"
-            && kind == Kind::File
-            && mode == 0o2755
-            && uid == 0
-            && gid == 5
+        // Unprivileged images may contain distribution helpers installed set-ID.
+        // Keep the executable and its normal permissions, without granting that
+        // privilege in the staged root. Preserve the verified worker exception.
+        let mode = if matches!(kind, Kind::File | Kind::Hardlink)
+            && !oci::allowed_mode(kind, &path, mode, uid, gid, disk_image)
         {
-            // The worker does not use Alpine's setgid terminal broadcast helper.
-            mode & !0o2000
+            mode & !0o6000
         } else {
             mode
         };
@@ -257,7 +255,7 @@ fn archive(
             oci::allowed_mode(kind, &path, mode, uid, gid, disk_image)
                 && uid <= 65535
                 && gid <= 65535,
-            "unsafe OCI mode or ownership"
+            "unsafe OCI mode or ownership for {path:?} (mode {mode:o}, uid {uid}, gid {gid})"
         );
         let link = extended
             .link
@@ -865,6 +863,23 @@ mod tests {
             .append_data(&mut header, "old-name", &[][..])
             .unwrap();
         archive.into_inner().unwrap()
+    }
+
+    #[test]
+    fn distribution_setid_helpers_are_staged_without_privilege() {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, mode, gid) in [("usr/bin/chage", 0o2755, 42), ("usr/bin/passwd", 0o4755, 0)] {
+            let mut header = tar::Header::new_ustar();
+            header.set_mode(mode);
+            header.set_uid(0);
+            header.set_gid(gid);
+            header.set_size(0);
+            builder.append_data(&mut header, name, &[][..]).unwrap();
+        }
+        let entries = read_layer(&builder.into_inner().unwrap()).unwrap();
+        assert_eq!(entries["usr/bin/chage"].mode, 0o755);
+        assert_eq!(entries["usr/bin/chage"].gid, 42);
+        assert_eq!(entries["usr/bin/passwd"].mode, 0o755);
     }
 
     #[test]

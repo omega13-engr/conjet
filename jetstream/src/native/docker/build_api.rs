@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::{fs::PermissionsExt, net::UnixStream, process::CommandExt};
@@ -40,8 +40,9 @@ pub(super) struct Gateway {
     worker: Mutex<Option<Worker>>,
 }
 
+pub(super) const PRIVATE_WORKER_PREFIX: &str = "buildx_buildkit_conjet-cache-";
+
 struct Worker {
-    name: String,
     identity: Option<String>,
     companion: Option<Companion>,
     connections: usize,
@@ -116,21 +117,8 @@ impl Gateway {
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in(profile)
             .map_err(|error| Rejected::internal(error.to_string()))?;
-        let nonce = super::random::<8>().map_err(|error| Rejected::internal(error.to_string()))?;
-        let builder = format!("conjet-default-{}", super::hex(&nonce));
-        let name = format!("buildx_buildkit_{builder}0");
-        if !matches!(owner.lookup(&name), Err(Rejected(404, _)))
-            || !matches!(
-                super::volume::inspect(owner, &format!("{name}_state")),
-                Err(Rejected(404, _))
-            )
-        {
-            return Err(Rejected::internal(
-                "default BuildKit worker ownership is ambiguous",
-            ));
-        }
+        let name = self.worker_name(owner)?;
         *state = Some(Worker {
-            name: name.clone(),
             identity: None,
             companion: None,
             connections: 0,
@@ -144,7 +132,7 @@ impl Gateway {
             if disconnected(peer) {
                 return Err(Rejected(503, "BuildKit client disconnected".into()));
             }
-            let item = owner.create(Some(&name), json!({
+            let item = owner.create_item(Some(&name), json!({
                 "Image": buildkit::IMAGE,
                 "Cmd": ["--allow-insecure-entitlement=network.host"],
                 "HostConfig": {
@@ -152,7 +140,7 @@ impl Gateway {
                     "Privileged": true,
                     "Mounts": [{"Type":"volume","Source":format!("{name}_state"),"Target":"/var/lib/buildkit"}]
                 }
-            }))?;
+            }), None)?;
             worker.identity = Some(item.container.id.clone());
             owner.start(&item)?;
             if disconnected(peer) {
@@ -195,6 +183,38 @@ impl Gateway {
         }
     }
 
+    fn worker_name(&self, owner: &Owner) -> Result<String, Rejected> {
+        let path = self.config.join("default-worker-id");
+        let result = (|| -> anyhow::Result<String> {
+            let nonce = if path.try_exists()? {
+                let bytes = super::super::oci_stage::read_bounded(&self.config, &path, 16)?;
+                std::str::from_utf8(&bytes)?.to_owned()
+            } else {
+                let nonce = super::hex(&super::random::<8>()?);
+                let volume = format!("{PRIVATE_WORKER_PREFIX}{nonce}0_state");
+                ensure!(
+                    matches!(
+                        super::volume::inspect(owner, &volume),
+                        Err(Rejected(404, _))
+                    ),
+                    "new BuildKit cache name is occupied"
+                );
+                let mut file = tempfile::NamedTempFile::new_in(&self.config)?;
+                file.write_all(nonce.as_bytes())?;
+                file.as_file().sync_all()?;
+                file.persist_noclobber(path)?;
+                File::open(&self.config)?.sync_all()?;
+                nonce
+            };
+            ensure!(
+                nonce.len() == 16 && nonce.bytes().all(|c| c.is_ascii_hexdigit()),
+                "invalid private BuildKit cache identifier"
+            );
+            Ok(format!("{PRIVATE_WORKER_PREFIX}{nonce}0"))
+        })();
+        result.map_err(|error| Rejected::internal(format!("default BuildKit cache: {error}")))
+    }
+
     pub(super) fn expire(&self, owner: &Owner) -> Result<(), Rejected> {
         let Ok(mut state) = self.worker.try_lock() else {
             return Ok(());
@@ -224,7 +244,10 @@ impl Worker {
         drop(self.companion.take());
         if let Some(identity) = &self.identity {
             match owner.lookup(identity) {
-                Ok(item) if item.container.id == *identity => owner.remove(&item, true)?,
+                Ok(item) if item.container.id == *identity => {
+                    owner.stop(&item, super::TERM, 5)?;
+                    owner.remove(&item, false)?;
+                }
                 Err(Rejected(404, _)) => {}
                 _ => {
                     return Err(Rejected::internal(
@@ -233,10 +256,9 @@ impl Worker {
                 }
             }
         }
-        match owner.remove_volume(&format!("{}_state", self.name)) {
-            Ok(()) | Err(Rejected(404, _)) => Ok(()),
-            Err(error) => Err(error),
-        }
+        // Worker processes are idle resources. The profile's cache volume lives
+        // across worker and daemon generations until the user removes it.
+        Ok(())
     }
 }
 

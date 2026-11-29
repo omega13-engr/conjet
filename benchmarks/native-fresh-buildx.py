@@ -304,6 +304,35 @@ def qualify(args, root, report, token_server=None):
             else:
                 report['passed'] = True
             return
+        if args.build_cache:
+            build = ('compose', '--progress', 'plain', '--project-directory', FIXTURE / 'build-cache', 'build')
+            reference = 'conjet-cache-check:local'
+            def image_id(label):
+                return json.loads(docker(label, 'image', 'inspect', reference).stdout)[0]['Id']
+            docker('cold-build', *build)
+            cold = image_id('cold-image')
+            deadline = time.monotonic() + 30
+            while docker('idle-workers', 'ps', '-aq').stdout.strip():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('default worker did not expire')
+                time.sleep(1)
+            warm = docker('warm-build', *build)
+            if image_id('warm-image') != cold or 'CACHED' not in warm.stdout + warm.stderr:
+                raise RuntimeError('unchanged build lost its cached random output')
+            LAUNCH['daemon_request'](control, proc.pid, 'vm-stop', timeout=30)
+            start()
+            docker('restart-build', *build)
+            if image_id('restart-image') != cold:
+                raise RuntimeError('cache did not survive VM restart')
+            docker('uncached-build', *build, '--no-cache')
+            if image_id('uncached-image') == cold:
+                raise RuntimeError('forced rebuild reused the random output')
+            summary = json.loads(docker('size-summary', 'image', 'inspect', reference).stdout)[0]
+            size = summary['Manifests'][0]['Size']
+            if not 0 < size['Content'] < size['Total'] == summary['Size']:
+                raise RuntimeError('invalid native image size summary')
+            report['passed'] = True
+            return
         if args.build_network or args.cache_exec:
             fixture = 'cache-exec' if args.cache_exec else 'worker-network'
             docker(fixture, 'compose', '--progress', 'plain', '--project-directory',
@@ -632,6 +661,7 @@ def main():
     mode.add_argument('--direct-egress-ip', type=public_ipv4)
     mode.add_argument('--build-network', action='store_true')
     mode.add_argument('--cache-exec', action='store_true')
+    mode.add_argument('--build-cache', action='store_true')
     mode.add_argument('--compatibility-profile', choices=('single-host', 'swarm', 'advanced', 'all'))
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
@@ -667,7 +697,7 @@ def main():
         registry_context = reserve_registry() if with_registry else nullcontext()
         with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
               registry_context as token_server):
-            with (preparation_deadline(300, cleanup_reserve=35) if args.build_network or args.cache_exec else nullcontext()):
+            with (preparation_deadline(300, cleanup_reserve=35) if args.build_network or args.cache_exec or args.build_cache else nullcontext()):
                 qualify(args, Path(root), report, token_server)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)

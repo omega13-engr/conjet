@@ -371,6 +371,9 @@ pub(super) fn create(owner: &Owner, body: &Value) -> Result<Value, Rejected> {
         .as_str()
         .filter(|name| valid_name(name))
         .ok_or_else(|| Rejected::bad("native volume creation requires a name"))?;
+    if name.starts_with(super::build_api::PRIVATE_WORKER_PREFIX) {
+        return Err(Rejected::bad("reserved default BuildKit cache name"));
+    }
     let labels: VolumeLabels = if body["Labels"].is_null() {
         VolumeLabels::new()
     } else {

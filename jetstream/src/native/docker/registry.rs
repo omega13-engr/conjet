@@ -544,6 +544,33 @@ impl Store {
         Ok(images)
     }
 
+    pub(super) fn add_size_summary(&self, image: &Image, info: &mut Value) -> anyhow::Result<()> {
+        let bytes = oci_stage::blob(&self.root, &image.manifest, METADATA)?;
+        let manifest: Value = serde_json::from_slice(&bytes)?;
+        let mut content = 0;
+        for digest in Self::references(&image.receipt)? {
+            let path = self.root.join("blobs/sha256").join(suffix(&digest)?);
+            content += oci_stage::open_bounded(&self.root, &path, MAX_DISK_STORED)?
+                .metadata()?
+                .len();
+        }
+        let encoding = package_encoding(&image.receipt)?;
+        let package = self.path(&image.manifest)?.join(package_name(encoding));
+        let unpacked = oci_stage::open_bounded(&self.root, &package, encoding.byte_limit())?
+            .metadata()?
+            .len();
+        let total = content + unpacked;
+        let platform = serde_json::json!({"os":"linux","architecture":"arm64"});
+        info["Size"] = Value::from(total);
+        info["Manifests"] = serde_json::json!([{
+            "ID":image.manifest, "Available":true, "Kind":"image",
+            "Descriptor":{"mediaType":manifest["mediaType"],"digest":image.manifest,"size":bytes.len(),"platform":platform},
+            "Size":{"Content":content,"Total":total},
+            "ImageData":{"Platform":platform,"Size":{"Unpacked":unpacked}}
+        }]);
+        Ok(())
+    }
+
     pub(super) fn image_config(&self, image: &Image) -> anyhow::Result<Value> {
         let bytes = oci_stage::blob(&self.root, &image.metadata.config_digest, METADATA)?;
         Ok(serde_json::from_slice(&bytes)?)
