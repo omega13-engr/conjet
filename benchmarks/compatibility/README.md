@@ -114,3 +114,30 @@ The fixture checks the entry point digest, builds against the locally
 verified arm64 base and limits the CLI to the isolated Docker socket.
 It exercises build, up and exec as UID 1234 and GID 2345 and checks
 that the workspace edit survives a new image and container.
+
+### ChumMem running services
+
+Use the actual ChumMem checkout and an archive containing its three application images
+(`chum-mem-api:latest`, `chum-mem-worker:latest`, `chum-mem-web:latest`) and
+`pgvector/pgvector:pg18`. Use an app built with the native runtime changes. Ports
+63000, 63001 and 65432 must be free. The fixture requires the PostgreSQL `psql`
+client on PATH and a new evidence path under ExternalSSD.
+
+```sh
+python3 -B benchmarks/native-fresh-buildx.py \
+  --chum-mem-project "$chum_mem_checkout" --service-images "$image_archive" \
+  --app "$app" --docker "$docker" --buildx "$buildx" --compose "$compose" \
+  --memory-mib 8192 --evidence "$receipt"
+```
+
+The launcher creates a private Conjet home, loads the supplied images and runs the
+project's Compose file with fresh volumes and disposable database credentials. It
+sets `CONJET_READ_ONLY_BIND_DIRECTORY` in the isolated daemon environment to
+the canonical project `infra/migrations` directory. This authorizes that exact
+directory for a read-only bind when host mounts are enabled. The native bind
+service currently enumerates regular files at the root of that share.
+
+The fixture exercises dashboard and API HTTP, PostgreSQL over its published port,
+a session write, background processing, MCP retrieval and a Compose teardown and
+recreation with retained volume data. It removes the test stack, volumes and
+runtime after collecting observations.

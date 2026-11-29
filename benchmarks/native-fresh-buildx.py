@@ -110,6 +110,8 @@ def qualify(args, root, report, token_server=None):
     env = {'HOME': str(home), 'CONJET_HOME': str(home), 'DOCKER_CONFIG': str(config),
            'DOCKER_HOST': host, 'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
            'CONJET_DISABLE_MENU_BAR_APP': '1', 'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
+    if args.chum_mem_project:
+        env['CONJET_READ_ONLY_BIND_DIRECTORY'] = str((args.chum_mem_project / 'infra/migrations').resolve(strict=True))
     if token_server is not None:
         env['CONJET_NATIVE_QUALIFICATION'] = f'compatibility-registry:{token_server.server_port}'
     lost_reply = None
@@ -149,7 +151,7 @@ def qualify(args, root, report, token_server=None):
                                   stderr=err, text=True, start_new_session=True) as command:
                 try:
                     command.wait(timeout=remaining_case_timeout(timeout))
-                except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+                except (subprocess.TimeoutExpired, TimeoutError, KeyboardInterrupt) as error:
                     failure = error
                     try:
                         os.killpg(command.pid, signal.SIGKILL)
@@ -243,6 +245,12 @@ def qualify(args, root, report, token_server=None):
             raise RuntimeError('Docker API reports a different guest memory ceiling')
         docker('buildx-version', 'buildx', 'version')
         docker('compose-version', 'compose', 'version')
+        if args.chum_mem_project:
+            from compatibility.chum_mem import exercise
+            docker('load-services', 'load', '-i', args.service_images)
+            exercise(args.chum_mem_project, docker, report)
+            report['passed'] = True
+            return
         if args.identity_only or args.compatibility_profile:
             report['app_executable_sha256'] = digest(app / 'Contents/MacOS/Conjet')
             native_core = core.parent / 'NativeCore'
@@ -665,6 +673,9 @@ def main():
     mode.add_argument('--compatibility-profile', choices=('single-host', 'swarm', 'advanced', 'all'))
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
+    mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument('--service-images', type=lambda path: Path(path).resolve(strict=True),
+                        help='Docker archive of the four application images for --chum-mem-project')
     mode.add_argument('--runtime-only', action='store_true')
     mode.add_argument('--relay-only', action='store_true')
     mode.add_argument('--postgres-only', action='store_true')
@@ -673,6 +684,8 @@ def main():
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args()
+    if bool(args.service_images) != bool(args.chum_mem_project):
+        parser.error('--chum-mem-project and --service-images must be supplied together')
     if args.upgrade_baseline and not args.compatibility_profile:
         parser.error('--upgrade-baseline requires a compatibility profile containing DC-079')
     args.evidence = args.evidence.resolve()
@@ -697,7 +710,7 @@ def main():
         registry_context = reserve_registry() if with_registry else nullcontext()
         with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
               registry_context as token_server):
-            with (preparation_deadline(300, cleanup_reserve=35) if args.build_network or args.cache_exec or args.build_cache else nullcontext()):
+            with (preparation_deadline(300, cleanup_reserve=35) if args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project else nullcontext()):
                 qualify(args, Path(root), report, token_server)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)

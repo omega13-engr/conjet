@@ -18,7 +18,8 @@ use crate::spec::{GID_BASE, UID_BASE};
 
 const DIRECTORY: &str = "/run/conjet/oci-images";
 const DISK_DIRECTORY: &str = "/run/conjet/volume-disk/.conjet-oci-images";
-const MAX_IMAGES: usize = 3;
+const MEMORY_IMAGE_LIMIT: usize = 3;
+const DISK_IMAGE_LIMIT: usize = 16;
 const CHUNK: usize = 8192;
 const DISK_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(10);
@@ -190,11 +191,16 @@ impl Store {
                 } else {
                     PACKAGE_LIMIT
                 };
+                let image_limit = if disk {
+                    DISK_IMAGE_LIMIT
+                } else {
+                    MEMORY_IMAGE_LIMIT
+                };
                 let used: u64 = self.images.values().map(|image| image.bytes).sum();
                 if size == 0
                     || size > encoding.byte_limit()
                     || size > quota.saturating_sub(used)
-                    || self.images.len() >= MAX_IMAGES
+                    || self.images.len() >= image_limit
                 {
                     return Err(("capacity", "guest OCI image capacity exceeded"));
                 }

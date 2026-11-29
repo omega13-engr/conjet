@@ -81,7 +81,7 @@ impl Config {
             value if value == &json!(0) => 3,
             value => value
                 .as_u64()
-                .filter(|value| (1..=12).contains(value))
+                .filter(|value| (1..=i32::MAX as u64).contains(value))
                 .ok_or_else(|| Rejected::bad("invalid native healthcheck retry count"))?,
         };
         Ok(Some(Self {
@@ -173,7 +173,7 @@ mod tests {
             "network":"none", "limits":{"memory_bytes":16777216,"pids":4,"cpu_millicores":500}});
         let config = Config::parse(
             &json!({"Test":["CMD-SHELL", "pg_isready -U artex -d artex"],
-            "Interval":5_000_000_000u64,"Timeout":3_000_000_000u64,"Retries":10}),
+            "Interval":5_000_000_000u64,"Timeout":3_000_000_000u64,"Retries":20}),
             &process,
         )
         .unwrap()
@@ -183,6 +183,7 @@ mod tests {
             ["/bin/sh", "-c", "pg_isready -U artex -d artex"]
         );
         assert_eq!(config.budget_ms, 3000);
+        assert_eq!(config.retries, 20);
         assert!(Config::parse(&json!({"Test":["NONE"]}), &process)
             .unwrap()
             .is_none());

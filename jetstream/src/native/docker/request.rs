@@ -100,10 +100,14 @@ pub(super) fn options(
 }
 
 pub(super) fn strings(value: &Value) -> Result<Vec<String>, Rejected> {
+    bounded_strings(value, 32)
+}
+
+fn bounded_strings(value: &Value, limit: usize) -> Result<Vec<String>, Rejected> {
     let values = value
         .as_array()
         .ok_or_else(|| Rejected::bad("expected an array of strings"))?;
-    if values.len() > 32 {
+    if values.len() > limit {
         return Err(Rejected::bad("array exceeds the supported bound"));
     }
     values
@@ -244,6 +248,7 @@ impl Image {
                 "NetworkMode",
                 "PidMode",
                 "IpcMode",
+                "ShmSize",
                 "Memory",
                 "MemorySwap",
                 "MemoryReservation",
@@ -329,8 +334,14 @@ impl Image {
                 &data[key]
             }
         };
-        let mut argv = strings(values("Entrypoint"))?;
-        argv.extend(strings(values("Cmd"))?);
+        let mut argv = bounded_strings(
+            values("Entrypoint"),
+            conjet_launch_service::spec::MAX_OCI_ARGUMENTS,
+        )?;
+        argv.extend(bounded_strings(
+            values("Cmd"),
+            conjet_launch_service::spec::MAX_OCI_ARGUMENTS,
+        )?);
         let mut environment = env(&self.defaults["Env"])?;
         if !data["Env"].is_null() {
             environment.extend(env(&data["Env"])?);
@@ -376,6 +387,14 @@ impl Image {
         let spec = LaunchSpec {
             retained_layer: None,
             rootfs_read_only: host["ReadonlyRootfs"] == true,
+            shm_size_bytes: match &host["ShmSize"] {
+                Value::Null => None,
+                size => match size.as_i64() {
+                    Some(0) => None,
+                    Some(bytes) if bytes > 0 => Some(bytes as u64),
+                    _ => return Err(Rejected::bad("ShmSize requires a nonnegative byte count")),
+                },
+            },
             container_init: host["Init"] == true,
             image_digest: self.config_digest.clone(),
             argv,

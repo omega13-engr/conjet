@@ -111,17 +111,17 @@ impl RequestedMapping {
         let fields = request::object(binding, "native port binding")?
             .ok_or_else(|| Rejected::bad("expected a native port binding"))?;
         request::options(fields, &["HostIp", "HostPort"], "port binding ")?;
-        let address = binding["HostIp"]
-            .as_str()
-            .and_then(|value| value.parse::<Ipv4Addr>().ok())
-            .filter(|address| {
-                address == &Ipv4Addr::LOCALHOST || (explicit_lan && address.is_private())
-            })
-            .ok_or_else(|| {
-                Rejected::bad(
-                    "native publication requires localhost or an approved private IPv4 address",
-                )
-            })?;
+        let address = match binding.get("HostIp") {
+            None => Some(Ipv4Addr::LOCALHOST),
+            Some(value) if value.as_str() == Some("") => Some(Ipv4Addr::LOCALHOST),
+            Some(value) => value.as_str().and_then(|ip| ip.parse::<Ipv4Addr>().ok()),
+        }
+        .filter(|address| address == &Ipv4Addr::LOCALHOST || (explicit_lan && address.is_private()))
+        .ok_or_else(|| {
+            Rejected::bad(
+                "native publication requires localhost or an approved private IPv4 address",
+            )
+        })?;
         let host = match binding["HostPort"].as_str() {
             Some("") => 0,
             Some(value) => port(value).ok_or_else(|| Rejected::bad("invalid loopback port"))?,
@@ -473,6 +473,22 @@ mod tests {
             });
             let port = RequestedPort::parse(&config, false).unwrap().unwrap();
             assert_eq!((port.0[0].guest, port.0[0].host.port()), (8080, expected));
+        }
+    }
+
+    #[test]
+    fn omitted_compose_bind_address_publishes_on_loopback() {
+        for binding in [
+            json!({"HostPort":"63001"}),
+            json!({"HostIp":"","HostPort":"63001"}),
+        ] {
+            let config = json!({"ExposedPorts":{"63001/tcp":{}},
+                "HostConfig":{"PortBindings":{"63001/tcp":[binding]}}});
+            let port = RequestedPort::parse(&config, false).unwrap().unwrap();
+            assert_eq!(
+                port.0[0].host,
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 63001)
+            );
         }
     }
 
