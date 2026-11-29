@@ -131,18 +131,31 @@ final class ManagedNativeDocker {
                     }
                     self.session = session
                     let registryTrust = paths.home.appendingPathComponent("registry-trust.json")
-                    let registryTrustArguments = manager.fileExists(atPath: registryTrust.path)
-                        ? ["--registry-trust", registryTrust.path] : []
-                    let endpoint = try process([
+                    var arguments: [String] = [
                         "docker-serve", "--native-session", session.path, "--socket", paths.dockerSocket.path,
                         "--image", image, "--receipt", receipt.path, "--image-store", images.path,
                         "--pinned-public-registry", "--pinned-build-registry"
-                    ] + (qualification?.coldImageStore == true ? [] : ["--boot-layout", layout.path])
-                      + (qualification?.registryArguments ?? []) + registryTrustArguments + buildClient + swarm
-                      + (enableHostMounts ? ["--bind-root", binds.path] : [])
-                      + (networkBindPolicy == .dockerStrict ? ["--explicit-lan-bindings"] : []),
-                    stdout: paths.logsDirectory.appendingPathComponent("native-docker.jsonl"),
-                    stderrName: "native-docker.stderr.log")
+                    ]
+                    if qualification?.coldImageStore != true {
+                        arguments += ["--boot-layout", layout.path]
+                    }
+                    arguments += qualification?.registryArguments ?? []
+                    if manager.fileExists(atPath: registryTrust.path) {
+                        arguments += ["--registry-trust", registryTrust.path]
+                    }
+                    arguments += buildClient
+                    arguments += swarm
+                    if enableHostMounts {
+                        arguments += ["--bind-root", binds.path]
+                    }
+                    if networkBindPolicy == .dockerStrict {
+                        arguments.append("--explicit-lan-bindings")
+                    }
+                    let endpoint = try process(
+                        arguments,
+                        stdout: paths.logsDirectory.appendingPathComponent("native-docker.jsonl"),
+                        stderrName: "native-docker.stderr.log"
+                    )
                     self.endpoint = endpoint
                     try endpoint.start()
                     return
