@@ -14,6 +14,7 @@ final class ConjetCoreRustVMMRun: @unchecked Sendable {
     private let waitSemaphore = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var exitResult: ExitResult?
+    private var applianceSocket: RetainedApplianceSocket?
     private var stdoutHandle: FileHandle?
     private var stderrHandle: FileHandle?
     private let stdoutPath: String
@@ -69,11 +70,28 @@ final class ConjetCoreRustVMMRun: @unchecked Sendable {
         process.processIdentifier
     }
 
+    func rememberApplianceSocket(_ path: String) {
+        let captured = RetainedApplianceSocket.capture(path: path, processID: processIdentifier)
+        lock.lock()
+        defer { lock.unlock() }
+        if applianceSocket == nil {
+            applianceSocket = captured
+        }
+    }
+
+    func removeStoppedApplianceSocket() -> Bool {
+        lock.lock()
+        let captured = applianceSocket
+        lock.unlock()
+        return !isRunning && (captured?.removeIfStale() ?? true)
+    }
+
     func start() throws {
         try process.run()
     }
 
     func stop(timeoutSeconds: TimeInterval) -> Bool {
+        if resultSnapshot() != nil { return true }
         if isRunning {
             process.terminate()
         }

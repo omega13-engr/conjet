@@ -19,8 +19,8 @@ use sha2::{Digest, Sha256};
 
 pub(super) const METADATA_LIMIT: usize = 64 * 1024;
 pub(super) const LAYER_BUDGET: usize = 40 * 1024 * 1024;
-const LAYERS_LIMIT: usize = 16;
-pub(super) const DISK_COMPRESSED_BUDGET: u64 = 512 * 1024 * 1024;
+pub(super) const LAYERS_LIMIT: usize = 64;
+pub(super) const DISK_COMPRESSED_BUDGET: u64 = packed::BYTE_LIMIT;
 
 #[derive(Debug, Args)]
 pub(super) struct Options {
@@ -241,11 +241,21 @@ fn archive(
             continue;
         }
         let path = text_path(&raw, kind == Kind::Directory)?;
+        // Unprivileged images may contain distribution helpers installed set-ID.
+        // Keep the executable and its normal permissions, without granting that
+        // privilege in the staged root. Preserve the verified worker exception.
+        let mode = if matches!(kind, Kind::File | Kind::Hardlink)
+            && !oci::allowed_mode(kind, &path, mode, uid, gid, disk_image)
+        {
+            mode & !0o6000
+        } else {
+            mode
+        };
         ensure!(
             oci::allowed_mode(kind, &path, mode, uid, gid, disk_image)
                 && uid <= 65535
                 && gid <= 65535,
-            "unsafe OCI mode or ownership"
+            "unsafe OCI mode or ownership for {path:?} (mode {mode:o}, uid {uid}, gid {gid})"
         );
         let link = extended
             .link
@@ -853,6 +863,23 @@ mod tests {
             .append_data(&mut header, "old-name", &[][..])
             .unwrap();
         archive.into_inner().unwrap()
+    }
+
+    #[test]
+    fn distribution_setid_helpers_are_staged_without_privilege() {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, mode, gid) in [("usr/bin/chage", 0o2755, 42), ("usr/bin/passwd", 0o4755, 0)] {
+            let mut header = tar::Header::new_ustar();
+            header.set_mode(mode);
+            header.set_uid(0);
+            header.set_gid(gid);
+            header.set_size(0);
+            builder.append_data(&mut header, name, &[][..]).unwrap();
+        }
+        let entries = read_layer(&builder.into_inner().unwrap()).unwrap();
+        assert_eq!(entries["usr/bin/chage"].mode, 0o755);
+        assert_eq!(entries["usr/bin/chage"].gid, 42);
+        assert_eq!(entries["usr/bin/passwd"].mode, 0o755);
     }
 
     #[test]

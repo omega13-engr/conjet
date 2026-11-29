@@ -20,6 +20,51 @@ const MAX_TAGS: usize = 64;
 pub(super) struct Tags(BTreeMap<String, String>);
 
 impl Tags {
+    pub(super) fn load(root: &Path) -> anyhow::Result<Self> {
+        let path = root.join("tags.json");
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            result => {
+                result?;
+            }
+        }
+        let bytes = super::super::oci_stage::read_bounded(root, &path, 64 * 1024)?;
+        let entries: BTreeMap<String, String> = serde_json::from_slice(&bytes)?;
+        let mut tags = Self::default();
+        for (name, target) in entries {
+            let (repository, tag) = name.rsplit_once(':').context("invalid saved image tag")?;
+            let (source, digest) = target
+                .rsplit_once('@')
+                .context("invalid saved tag target")?;
+            ensure!(
+                !source.is_empty() && source.len() <= 256 && super::request::digest(digest),
+                "invalid saved tag target"
+            );
+            ensure!(
+                Self::key(&name).as_ref() == name,
+                "noncanonical saved image tag"
+            );
+            tags.insert(repository, tag, target)
+                .map_err(|error| anyhow::anyhow!(error.1))?;
+        }
+        Ok(tags)
+    }
+
+    pub(super) fn save(&self, root: &Path) -> anyhow::Result<()> {
+        use std::io::Write;
+        let bytes = serde_json::to_vec(&self.0)?;
+        ensure!(
+            bytes.len() <= 64 * 1024,
+            "saved image tags exceed metadata bound"
+        );
+        let mut file = tempfile::NamedTempFile::new_in(root)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(root.join("tags.json"))?;
+        std::fs::File::open(root)?.sync_all()?;
+        Ok(())
+    }
+
     pub(super) fn insert(
         &mut self,
         repository: &str,
@@ -28,20 +73,28 @@ impl Tags {
     ) -> Result<(), Rejected> {
         let tag = if tag.is_empty() { "latest" } else { tag };
         let repository = Self::familiar(repository);
-        let valid_repository = !repository.is_empty()
+        let repository_path = match repository.split_once('/') {
+            Some((authority, path))
+                if authority
+                    .parse::<std::net::SocketAddr>()
+                    .is_ok_and(|address| address.ip().is_loopback() && address.port() > 0)
+                    || (authority.contains(':')
+                        && super::registry_tls::valid_authority(authority)) =>
+            {
+                path
+            }
+            _ => repository,
+        };
+        let valid_repository = !repository_path.is_empty()
             && repository.len() <= 200
             && repository != "sha256"
-            && repository.split('/').all(|part| {
+            && repository_path.split('/').all(|part| {
                 part.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
                     && part.bytes().all(|b| {
                         b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
                     })
             });
-        let valid_tag = tag.len() <= 128
-            && tag.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            && tag
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
+        let valid_tag = super::public_registry::valid_tag(tag);
         if !valid_repository || !valid_tag {
             return Err(Rejected::bad("invalid local Docker image tag"));
         }
@@ -54,12 +107,11 @@ impl Tags {
     }
 
     fn familiar(reference: &str) -> &str {
-        reference
+        let name = reference
             .strip_prefix("docker.io/")
             .or_else(|| reference.strip_prefix("index.docker.io/"))
-            .map_or(reference, |name| {
-                name.strip_prefix("library/").unwrap_or(name)
-            })
+            .unwrap_or(reference);
+        name.strip_prefix("library/").unwrap_or(name)
     }
 
     pub(super) fn key(reference: &str) -> std::borrow::Cow<'_, str> {
@@ -82,6 +134,12 @@ impl Tags {
         self.0
             .get(Self::key(reference).as_ref())
             .map_or(reference, String::as_str)
+    }
+
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(name, target)| (name.as_str(), target.as_str()))
     }
 
     pub(super) fn names_for<'a>(&'a self, reference: &'a str) -> impl Iterator<Item = &'a str> {
@@ -110,6 +168,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_tags_survive_retarget_removal_and_reject_invalid_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let first = format!("conjet.local/archive@sha256:{}", "a".repeat(64));
+        let second = format!("conjet.local/archive@sha256:{}", "b".repeat(64));
+        let mut tags = Tags::load(&root).unwrap();
+        tags.insert("artex", "local", first.clone()).unwrap();
+        tags.save(&root).unwrap();
+        assert_eq!(Tags::load(&root).unwrap().resolve("artex:local"), first);
+        tags.insert("artex", "local", second.clone()).unwrap();
+        tags.save(&root).unwrap();
+        assert_eq!(Tags::load(&root).unwrap().resolve("artex:local"), second);
+        tags.remove("artex:local");
+        tags.save(&root).unwrap();
+        assert_eq!(
+            Tags::load(&root).unwrap().resolve("artex:local"),
+            "artex:local"
+        );
+        std::fs::write(root.join("tags.json"), br#"{"artex:local":"invalid"}"#).unwrap();
+        assert!(Tags::load(&root).is_err());
+        std::fs::remove_file(root.join("tags.json")).unwrap();
+        std::os::unix::fs::symlink("missing", root.join("tags.json")).unwrap();
+        assert!(Tags::load(&root).is_err());
+    }
+
+    #[test]
+    fn loopback_registry_tags_keep_the_authority_and_retarget_atomically() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let repo = "127.0.0.1:41045/fixture/canary";
+        let tagged = format!("{repo}:mutable");
+        let first = format!("{repo}@sha256:{}", "a".repeat(64));
+        let second = format!("{repo}@sha256:{}", "b".repeat(64));
+        let mut tags = Tags::default();
+        tags.insert(repo, "mutable", first.clone()).unwrap();
+        tags.save(&root).unwrap();
+        assert_eq!(Tags::load(&root).unwrap().resolve(&tagged), first);
+        tags.insert(repo, "mutable", second.clone()).unwrap();
+        tags.save(&root).unwrap();
+        let saved = Tags::load(&root).unwrap();
+        assert_eq!(saved.resolve(&tagged), second);
+        assert_eq!(saved.resolve(&first), first);
+        assert!(tags
+            .insert("127.0.0.1:0/fixture/canary", "mutable", second)
+            .is_err());
+    }
+
+    #[test]
     fn tags_resolve_retarget_and_remove_without_network_access() {
         let mut tags = Tags::default();
         let first = "localhost/one@sha256:1";
@@ -126,6 +232,23 @@ mod tests {
         assert_eq!(tags.names_for(second).collect::<Vec<_>>(), ["local:latest"]);
         assert_eq!(tags.remove("local").as_deref(), Some("local:latest"));
         assert_eq!(tags.resolve("local"), "local");
+    }
+
+    #[test]
+    fn tag_keys_preserve_valid_https_registry_ports_and_reject_invalid_ones() {
+        let mut tags = Tags::default();
+        let repository = "registry.example.test:443/collection/image";
+        let source = format!("{repository}@sha256:{}", "a".repeat(64));
+        tags.insert(repository, "canary", source.clone()).unwrap();
+        assert_eq!(tags.resolve(&format!("{repository}:canary")), source);
+        for invalid in [
+            "registry.example.test:0/a",
+            "registry.example.test:0443/a",
+            "-registry.example.test:443/a",
+            "user@registry.example.test:443/a",
+        ] {
+            assert!(tags.insert(invalid, "canary", source.clone()).is_err());
+        }
     }
 
     #[test]

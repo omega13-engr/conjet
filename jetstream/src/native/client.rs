@@ -12,7 +12,7 @@ use clap::{Args, ValueEnum};
 use conjet_launch_service::handshake::{hex, host, random, unhex, Key};
 use conjet_launch_service::socket::{read_key, Stream};
 use conjet_launch_service::spec::{
-    LaunchRequest, LaunchSpec, NATIVE_LIMITS, WORKLOAD_GID, WORKLOAD_UID,
+    ExecOverrides, LaunchRequest, LaunchSpec, NATIVE_LIMITS, WORKLOAD_GID, WORKLOAD_UID,
 };
 use conjet_launch_service::wire::{
     Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT, COPY_UPLOAD_CAPABILITY,
@@ -104,6 +104,38 @@ fn read_copy_download(
 }
 
 impl Connection {
+    pub(super) fn poll_host_gateway(&mut self) -> anyhow::Result<Option<std::net::SocketAddr>> {
+        let response = self.exchange(
+            Kind::HostGateway,
+            Kind::HostGateway,
+            &json!({}),
+            Duration::from_millis(500),
+        )?;
+        if response == json!({"accepted":false}) {
+            return Ok(None);
+        }
+        ensure!(
+            response["accepted"] == true,
+            "invalid host gateway acknowledgement"
+        );
+        let port = response["port"]
+            .as_u64()
+            .and_then(|value| u16::try_from(value).ok())
+            .filter(|port| *port != 0)
+            .context("invalid host gateway port")?;
+        let origin = match response["family"].as_u64() {
+            Some(4) => std::net::Ipv4Addr::LOCALHOST.into(),
+            Some(6) => std::net::Ipv6Addr::LOCALHOST.into(),
+            _ => anyhow::bail!("invalid host gateway address family"),
+        };
+        Ok(Some(std::net::SocketAddr::new(origin, port)))
+    }
+
+    pub(super) fn into_host_gateway(mut self) -> Stream {
+        self.stream.deadline(None);
+        self.stream
+    }
+
     pub(super) fn poll_build_registry(&mut self) -> anyhow::Result<bool> {
         let result = self.exchange(
             Kind::BuildRegistry,
@@ -299,17 +331,37 @@ impl Connection {
         Ok(self.stream)
     }
 
+    pub(super) fn dial_datagram(mut self, handle: &Value, port: u16) -> anyhow::Result<Stream> {
+        let reply = self.exchange(
+            Kind::DialDatagram,
+            Kind::DialDatagram,
+            &json!({"handle":handle, "budget_ms":500, "port":port}),
+            Duration::from_secs(2),
+        )?;
+        ensure!(
+            reply["connected"] == true,
+            "invalid native UDP acknowledgement"
+        );
+        self.stream.deadline(None);
+        Ok(self.stream)
+    }
+
     pub(super) fn exec_stream(
         mut self,
         handle: &Value,
         argv: &[String],
+        overrides: &ExecOverrides,
         budget_ms: u64,
     ) -> anyhow::Result<Stream> {
         let deadline = Instant::now() + Duration::from_millis(budget_ms) + Duration::from_secs(5);
+        let mut request = json!({"handle":handle,"argv":argv,"budget_ms":budget_ms});
+        if !overrides.is_empty() {
+            request["overrides"] = json!(overrides);
+        }
         let response = self.exchange(
             Kind::ExecStream,
             Kind::ExecStream,
-            &json!({"handle":handle,"argv":argv,"budget_ms":budget_ms}),
+            &request,
             Duration::from_secs(2),
         )?;
         ensure!(
@@ -619,9 +671,18 @@ fn execute(
     budget: Duration,
 ) -> anyhow::Result<()> {
     let spec = LaunchSpec {
+        retained_layer: None,
+        rootfs_read_only: false,
+        container_init: false,
         docker_resource_defaults: false,
+        service_cgroup: false,
+        docker_default_capabilities: false,
+        docker_net_admin: false,
+        syscall_denials: Vec::new(),
         memory_swap_disabled: false,
+        open_files_limit: None,
         open_stdin: false,
+        tty: false,
         redis_bootstrap: false,
         buildkit_worker: false,
         image_digest: identity.image_digest.clone(),
@@ -631,12 +692,18 @@ fn execute(
         uid: WORKLOAD_UID,
         gid: WORKLOAD_GID,
         account: None,
+        namespaces: Default::default(),
         network: "none".into(),
         network_alias: None,
         secondary_network_alias: None,
         network_alias_project: None,
+        bridge_ipam: None,
+        additional_networks: Vec::new(),
         volume: None,
         bind: None,
+        binds: Vec::new(),
+        tmpfs: Vec::new(),
+        device_aliases: Vec::new(),
         build_snapshot: None,
         limits: NATIVE_LIMITS,
     };
@@ -677,6 +744,7 @@ fn execute(
             let prepared = matches!(op, Operation::Prepare);
             let (budget_ms, time) = remaining()?;
             let request = LaunchRequest {
+                initial_files: Vec::new(),
                 boot_id: peer.boot.clone(),
                 sequence,
                 operation_id: Some(hex(&random::<16>()?)),

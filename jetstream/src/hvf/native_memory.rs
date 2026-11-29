@@ -10,7 +10,7 @@ const MAX_AGE: Duration = Duration::from_millis(250);
 #[derive(Debug)]
 struct Sample {
     seen: Instant,
-    owned: usize,
+    active: usize,
     pending: Vec<Admission>,
     approved_at: Option<Instant>,
     first_evaluated_at: Option<Instant>,
@@ -88,8 +88,9 @@ impl NativeMemoryAdmission {
     }
 
     pub fn publish(&self, report: Observation, now: Instant) -> bool {
+        let active = report.owned.checked_sub(report.idle_services);
         let valid = report.owned <= CAPACITY
-            && report.pending.len() <= report.owned
+            && active.is_some_and(|count| report.pending.len() <= count)
             && report.pending.iter().enumerate().all(|(index, admission)| {
                 admission.sequence > 0
                     && unhex::<16>(&admission.workload_id).is_ok()
@@ -112,7 +113,7 @@ impl NativeMemoryAdmission {
             });
         *sample = valid.then_some(Sample {
             seen: now,
-            owned: report.owned,
+            active: active.unwrap_or_default(),
             pending: report.pending,
             approved_at: None,
             first_evaluated_at: None,
@@ -145,7 +146,7 @@ impl NativeMemoryAdmission {
         if self.trace && pending {
             sample.first_evaluated_at.get_or_insert_with(Instant::now);
         }
-        Some((sample.seen, sample.owned, pending))
+        Some((sample.seen, sample.active, pending))
     }
 
     pub(super) fn note_capacity_hold(&self, seen: Instant) {
@@ -217,6 +218,7 @@ mod tests {
     fn pending(sequence: u64) -> Observation {
         Observation {
             owned: 1,
+            idle_services: 0,
             pending: vec![Admission {
                 workload_id: "01".repeat(16),
                 sequence,
@@ -263,6 +265,32 @@ mod tests {
     }
 
     #[test]
+    fn service_ownership_keeps_its_slot_without_hiding_pending_work() {
+        let gate = NativeMemoryAdmission::default();
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let idle = Observation {
+            owned: 1,
+            idle_services: 1,
+            pending: vec![],
+        };
+        assert!(gate.publish(idle, now));
+        assert_eq!(gate.observe(now), Some((now, 0, false)));
+
+        let mut mixed = pending(1);
+        mixed.owned = 2;
+        mixed.idle_services = 1;
+        assert!(gate.publish(mixed, at(1)));
+        assert_eq!(gate.observe(at(1)), Some((at(1), 1, true)));
+        assert!(gate.take_grants(at(1)).is_empty());
+
+        let mut overlapping = pending(2);
+        overlapping.idle_services = 1;
+        assert!(!gate.publish(overlapping, at(2)));
+        assert_eq!(gate.observe(at(2)), None);
+    }
+
+    #[test]
     fn traced_grant_distinguishes_first_evaluation_and_capacity_hold() {
         let gate = NativeMemoryAdmission::new(true, false);
         let seen = Instant::now();
@@ -295,6 +323,7 @@ mod tests {
         assert!(gate.publish(
             Observation {
                 owned: 0,
+                idle_services: 0,
                 pending: vec![]
             },
             now

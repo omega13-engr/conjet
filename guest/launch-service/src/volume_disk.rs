@@ -89,7 +89,7 @@ pub(crate) mod guest {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::path::Path;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use serde::Serialize;
 
@@ -108,6 +108,7 @@ pub(crate) mod guest {
     const PENDING: &str = "/run/conjet/volume-disk/volumes/.pending";
     const LIMIT: usize = 8;
     const METADATA: &CStr = c"trusted.conjet.volume-labels";
+    const CREATED_AT: &CStr = c"trusted.conjet.volume-created-at";
     const UNCLAIMED: &CStr = c"trusted.conjet.volume-unclaimed";
 
     fn path(value: &CStr) -> &Path {
@@ -257,6 +258,7 @@ pub(crate) mod guest {
             }
             remove_pending()?;
             names()?;
+            crate::workload_layers::initialize()?;
             let workspace = if combined {
                 match DirBuilder::new().mode(0o700).create(path(BUILD_WORKSPACE)) {
                     Ok(()) => {}
@@ -372,6 +374,20 @@ pub(crate) mod guest {
                     )
                 })?;
             }
+            let created = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_secs()
+                .to_le_bytes();
+            checked(unsafe {
+                libc::fsetxattr(
+                    pending.as_raw_fd(),
+                    CREATED_AT.as_ptr(),
+                    created.as_ptr().cast(),
+                    created.len(),
+                    libc::XATTR_CREATE,
+                )
+            })?;
             pending.sync_all()?;
             fs::rename(PENDING, path)?;
             File::open(VOLUMES)?.sync_all()?;
@@ -397,6 +413,8 @@ pub(crate) mod guest {
         mode: u32,
         pub(crate) inode: u64,
         labels: VolumeLabels,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        created_unix_seconds: Option<u64>,
     }
 
     pub(crate) fn inspect(name: &str) -> io::Result<VolumeInfo> {
@@ -425,6 +443,25 @@ pub(crate) mod guest {
         } else {
             info.labels = serde_json::from_slice(&payload[..length as usize])?;
             encode_labels(&info.labels)?;
+        }
+        let mut created = [0; 8];
+        let length = unsafe {
+            libc::fgetxattr(
+                source.as_raw_fd(),
+                CREATED_AT.as_ptr(),
+                created.as_mut_ptr().cast(),
+                created.len(),
+            )
+        };
+        if length < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ENODATA) {
+                return Err(error);
+            }
+        } else if length as usize == created.len() {
+            info.created_unix_seconds = Some(u64::from_le_bytes(created));
+        } else {
+            return Err(io::Error::other("invalid native volume creation time"));
         }
         Ok(info)
     }
@@ -462,38 +499,100 @@ pub(crate) mod guest {
     }
 
     /// Called by the supervisor while it owns the volume admission lock.
-    /// The marker is set only on newly created volumes.
-    pub(crate) fn initialize_mount(request: &VolumeMount, namespace_root: bool) -> io::Result<()> {
+    /// Persist the marker before modifying an unclaimed volume so a VM restart
+    /// can roll back a partial copy before exposing it to any workload.
+    pub(crate) fn initialize_mount(
+        request: &VolumeMount,
+        image_digest: &str,
+        namespace_root: bool,
+    ) -> io::Result<()> {
         let source = open_volume(&request.name, 0)?;
         let info = checked_info(&request.name, &source.metadata()?, (UID_BASE, GID_BASE))?;
         if info.inode != request.inode {
             return Err(io::Error::other("stale native volume identity"));
         }
         let fd = source.as_raw_fd();
-        let marker = unsafe { libc::fgetxattr(fd, UNCLAIMED.as_ptr(), std::ptr::null_mut(), 0) };
-        if marker < 0 {
-            let error = io::Error::last_os_error();
-            return if error.raw_os_error() == Some(libc::ENODATA) {
-                Ok(())
-            } else {
-                Err(error)
-            };
+        let directory = std::path::PathBuf::from(format!("/proc/self/fd/{fd}"));
+        let mut pending = [0u8; 1];
+        let marker =
+            unsafe { libc::fgetxattr(fd, UNCLAIMED.as_ptr(), pending.as_mut_ptr().cast(), 1) };
+        match marker {
+            -1 => {
+                let error = io::Error::last_os_error();
+                return if error.raw_os_error() == Some(libc::ENODATA) {
+                    Ok(())
+                } else {
+                    Err(error)
+                };
+            }
+            0 => {}
+            1 if pending[0] == 1 => {
+                restore_unclaimed(&source, &directory)?;
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "invalid native volume initialization marker",
+                ));
+            }
         }
-        if marker != 0 {
-            return Err(io::Error::other(
-                "invalid native volume initialization marker",
-            ));
+        if let Some(true) = request.docker_copy_up {
+            let from = crate::volume_copy::image_directory(image_digest, &request.target)?;
+            if let Some(from) = from {
+                if fs::read_dir(&directory)?.next().is_some() {
+                    return Err(io::Error::other("unclaimed native volume contains data"));
+                }
+                mark_unclaimed(fd, &[1])?;
+                source.sync_all()?;
+                if let Err(error) = crate::volume_copy::copy_directory(&from, &directory) {
+                    restore_unclaimed(&source, &directory)?;
+                    mark_unclaimed(fd, &[])?;
+                    source.sync_all()?;
+                    return Err(error);
+                }
+                source.sync_all()?;
+                checked(unsafe { libc::fremovexattr(fd, UNCLAIMED.as_ptr()) })?;
+                return source.sync_all();
+            }
         }
-        if namespace_root && info.guest_uid != 0 {
-            let directory = format!("/proc/self/fd/{fd}");
-            if fs::read_dir(directory)?.next().is_some() {
+        if namespace_root && source.metadata()?.uid() != UID_BASE {
+            if fs::read_dir(&directory)?.next().is_some() {
                 return Err(io::Error::other("unclaimed native volume contains data"));
             }
             checked(unsafe { libc::fchown(fd, UID_BASE, GID_BASE) })?;
-            source.sync_all()?;
         }
+        if request.docker_copy_up.is_some() && namespace_root {
+            checked(unsafe { libc::fchmod(fd, 0o755) })?;
+        }
+        source.sync_all()?;
         checked(unsafe { libc::fremovexattr(fd, UNCLAIMED.as_ptr()) })?;
         source.sync_all()
+    }
+
+    fn mark_unclaimed(fd: libc::c_int, pending: &[u8]) -> io::Result<()> {
+        checked(unsafe {
+            libc::fsetxattr(
+                fd,
+                UNCLAIMED.as_ptr(),
+                pending.as_ptr().cast(),
+                pending.len(),
+                libc::XATTR_REPLACE,
+            )
+        })
+    }
+
+    fn restore_unclaimed(volume: &File, directory: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        let fd = volume.as_raw_fd();
+        checked(unsafe { libc::fchown(fd, UID_BASE + WORKLOAD_UID, GID_BASE + WORKLOAD_GID) })?;
+        checked(unsafe { libc::fchmod(fd, 0o700) })?;
+        volume.sync_all()
     }
 
     fn open_volume(name: &str, flags: libc::c_int) -> io::Result<File> {
@@ -514,37 +613,58 @@ pub(crate) mod guest {
     }
 
     fn checked_info(name: &str, info: &Metadata, base: (u32, u32)) -> io::Result<VolumeInfo> {
-        let owner = (
-            info.uid().checked_sub(base.0),
-            info.gid().checked_sub(base.1),
-        );
-        if !info.is_dir()
-            || !matches!(
-                owner,
-                (Some(0), Some(0))
-                    | (Some(999), Some(0))
-                    | (Some(WORKLOAD_UID), Some(WORKLOAD_GID))
-            )
-            || info.mode() & 0o777 != 0o700
-        {
+        // Container entrypoints may chown/chmod their volume. Ownership must
+        // remain inside the mapped guest range; the private registry parent
+        // and descriptor-relative open retain the access boundary.
+        let owner = super::mapped_volume_owner(info.uid(), info.gid(), base);
+        if !info.is_dir() || owner.is_none() {
             return Err(io::Error::other(
                 "unexpected native volume directory identity",
             ));
         }
         Ok(VolumeInfo {
             name: name.into(),
-            guest_uid: owner.0.expect("validated volume UID"),
-            guest_gid: owner.1.expect("validated volume GID"),
+            guest_uid: owner.expect("validated volume owner").0,
+            guest_gid: owner.expect("validated volume owner").1,
             mode: info.mode() & 0o777,
             inode: info.ino(),
             labels: VolumeLabels::new(),
+            created_unix_seconds: None,
         })
     }
+}
+
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+pub(crate) fn mapped_volume_owner(uid: u32, gid: u32, base: (u32, u32)) -> Option<(u32, u32)> {
+    let owner = (uid.checked_sub(base.0)?, gid.checked_sub(base.1)?);
+    (owner.0 < crate::spec::ID_MAP_WIDTH && owner.1 < crate::spec::ID_MAP_WIDTH).then_some(owner)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_owners_accept_mapped_application_accounts_only() {
+        for id in [0, 70, 999, crate::spec::ID_MAP_WIDTH - 1] {
+            assert_eq!(
+                mapped_volume_owner(100_000 + id, 100_000 + id, (100_000, 100_000)),
+                Some((id, id))
+            );
+        }
+        assert_eq!(
+            mapped_volume_owner(99_999, 100_000, (100_000, 100_000)),
+            None
+        );
+        assert_eq!(
+            mapped_volume_owner(100_000, 165_536, (100_000, 100_000)),
+            None
+        );
+        assert_eq!(
+            mapped_volume_owner(u32::MAX, 100_000, (100_000, 100_000)),
+            None
+        );
+    }
 
     #[test]
     fn boot_record_requires_disk_identity_and_valid_epoch() {

@@ -36,7 +36,7 @@ impl Machine {
 
     pub fn run(&self, options: HvfBootOptions) -> HvfBootReport {
         let mut virtio_devices = default_virtio_plan(&self.config);
-        if options.native_airgap {
+        if options.native_airgap && !options.build_https_uplink {
             virtio_devices
                 .retain(|device| device.kind != crate::devices::virtio::VirtioDeviceKind::Net);
         }

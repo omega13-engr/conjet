@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -38,22 +38,31 @@ pub(crate) struct Sandbox {
     base: PathBuf,
     new_root: CString,
     root: RootMode,
+    rootfs_read_only: bool,
+    initial_files: Vec<crate::initial_files::InitialFile>,
+    open_files_limit: Option<crate::spec::OpenFilesLimit>,
+    _retained_layer: Option<crate::workload_layers::Layer>,
     cwd: CString,
     filter: WorkloadFilter,
     resolver: Option<std::net::Ipv4Addr>,
     standard_devices: bool,
+    device_aliases: Vec<crate::spec::DeviceAlias>,
     stdin: File,
-    volume: Option<FileBinding>,
+    tty: bool,
+    volume: Vec<FileBinding>,
+    tmpfs: Vec<crate::spec::TmpfsMount>,
     worker_mounts: Option<crate::build_snapshot::mounts::MountPlan>,
     build_sysfs_view: bool,
     live_mounts: Option<crate::build_snapshot::mounts::LiveMounts>,
-    groups: &'static [u32],
+    groups: Vec<u32>,
     uid: u32,
     gid: u32,
     redis_bootstrap: bool,
     buildkit_image: bool,
     buildkit_registry: bool,
     policy: WorkloadPolicy,
+    docker_net_admin: bool,
+    syscall_denials: Vec<crate::spec::SyscallDenial>,
 }
 
 enum RootMode {
@@ -65,7 +74,8 @@ fn standard_device(name: &str, minor: u32) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(Path::new("/dev").join(name))?;
+        .open(Path::new("/dev").join(name))
+        .map_err(|error| io::Error::other(format!("open standard device /dev/{name}: {error}")))?;
     let metadata = file.metadata()?;
     if !metadata.file_type().is_char_device()
         || libc::major(metadata.rdev()) != 1
@@ -76,7 +86,27 @@ fn standard_device(name: &str, minor: u32) -> io::Result<File> {
     Ok(file)
 }
 
-fn mount_standard_devices(root: &CStr, devices: [File; 2]) -> io::Result<()> {
+pub(crate) fn standard_devices() -> io::Result<[File; 5]> {
+    Ok([
+        standard_device("null", 3)?,
+        standard_device("zero", 5)?,
+        standard_device("full", 7)?,
+        standard_device("random", 8)?,
+        standard_device("urandom", 9)?,
+    ])
+}
+
+pub(crate) fn mount_standard_devices(root: &CStr, devices: [File; 5]) -> io::Result<()> {
+    mount_devices(root, &devices, &[])
+}
+
+fn mount_devices(
+    root: &CStr,
+    devices: &[File; 5],
+    aliases: &[crate::spec::DeviceAlias],
+) -> io::Result<()> {
+    use crate::spec::StandardDevice;
+
     let directory = Path::new(std::ffi::OsStr::from_bytes(root.to_bytes())).join("dev");
     match directory.symlink_metadata() {
         Ok(metadata) if metadata.is_dir() => {}
@@ -84,7 +114,7 @@ fn mount_standard_devices(root: &CStr, devices: [File; 2]) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&directory)?,
         Err(error) => return Err(error),
     }
-    for (name, file) in ["null", "zero"].into_iter().zip(devices) {
+    let mount = |name: &str, file: &File| -> io::Result<()> {
         let target_path = directory.join(name);
         match File::create_new(&target_path) {
             Ok(_) => {}
@@ -112,9 +142,68 @@ fn mount_standard_devices(root: &CStr, devices: [File; 2]) -> io::Result<()> {
                 libc::MS_BIND | libc::MS_REMOUNT | libc::MS_NOSUID | libc::MS_NOEXEC,
                 std::ptr::null(),
             )
-        })?;
+        })
+    };
+    for (device, file) in StandardDevice::ALL.into_iter().zip(devices) {
+        mount(device.name(), file)?;
+    }
+    for alias in aliases {
+        let index = StandardDevice::ALL
+            .into_iter()
+            .position(|device| device.name() == alias.source.name())
+            .expect("known standard device");
+        mount(&alias.name, &devices[index])?;
     }
     Ok(())
+}
+
+fn prepare_container_devices(
+    root: &CStr,
+    devices: [File; 5],
+    aliases: &[crate::spec::DeviceAlias],
+    namespaces: &crate::namespace_mount::NamespacePlan<'_>,
+) -> io::Result<()> {
+    mount_devices(root, &devices, aliases)?;
+    let directory = Path::new(std::ffi::OsStr::from_bytes(root.to_bytes())).join("dev");
+    for (name, target) in [
+        ("fd", "/proc/self/fd"),
+        ("stdin", "/proc/self/fd/0"),
+        ("stdout", "/proc/self/fd/1"),
+        ("stderr", "/proc/self/fd/2"),
+    ] {
+        let path = directory.join(name);
+        match std::os::unix::fs::symlink(target, &path) {
+            Ok(()) => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && fs::read_link(&path).is_ok_and(|actual| actual == Path::new(target)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let shm = directory.join("shm");
+    match fs::create_dir(&shm) {
+        Ok(()) => {}
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists && shm.symlink_metadata()?.is_dir() => {
+        }
+        Err(error) => return Err(error),
+    }
+    if namespaces.mounts.no_shm {
+        return Ok(());
+    }
+    if let Some(mount) = namespaces.shared_memory() {
+        return crate::namespace_mount::attach(mount, &shm);
+    }
+    let target = CString::new(shm.as_os_str().as_bytes())?;
+    security::checked(unsafe {
+        libc::mount(
+            c"tmpfs".as_ptr(),
+            target.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            c"mode=1777,size=65536k".as_ptr().cast(),
+        )
+    })
 }
 
 enum BindingSource {
@@ -165,13 +254,16 @@ fn mount_cgroup(root: &CStr, source: File) -> io::Result<()> {
     })
 }
 
-fn mount_workload_proc(root: &CStr, pid_only: bool) -> io::Result<()> {
+fn mount_workload_proc(root: &CStr, pid_only: bool, shared: Option<&OwnedFd>) -> io::Result<()> {
     let target = Path::new(std::ffi::OsStr::from_bytes(root.to_bytes())).join("proc");
     match fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => return Err(io::Error::other("invalid workload /proc directory")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&target)?,
         Err(error) => return Err(error),
+    }
+    if let Some(mount) = shared {
+        return crate::namespace_mount::attach(mount, &target);
     }
     let target = CString::new(target.as_os_str().as_bytes())?;
     security::checked(unsafe {
@@ -258,9 +350,213 @@ struct FileBinding {
     target: CString,
 }
 
+fn prepare_mount_target(root: &Path, destination: &str) -> io::Result<PathBuf> {
+    // The overlay has no running workload during setup. Inspect image ancestors
+    // before following them and keep all mounts beneath the private root.
+    let mut target = root.to_path_buf();
+    for segment in destination.trim_start_matches('/').split('/') {
+        target.push(segment);
+        match fs::create_dir(&target) {
+            Ok(()) => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && target.symlink_metadata()?.is_dir() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(target)
+}
+
+fn prepare_file_mount_target(root: &Path, destination: &str) -> io::Result<()> {
+    let destination = Path::new(destination);
+    let parent = destination
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let leaf = destination.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let target = prepare_mount_target(root, parent)?.join(leaf);
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(&target)
+    {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && target.symlink_metadata()?.is_file() =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn step(name: &str, result: io::Result<()>) -> io::Result<()> {
+    result.map_err(|error| io::Error::other(format!("{name}: {error}")))
+}
+
+fn mount_task_data(root: &Path, entry: &crate::initial_files::InitialFile) -> io::Result<()> {
+    use base64::Engine;
+
+    prepare_file_mount_target(root, &entry.target)?;
+    let target = CString::new(root.join(&entry.target[1..]).as_os_str().as_bytes())?;
+    // Mapped namespace root may write the private overlay but does not own
+    // its supervisor-owned parent. Keep the empty mountpoint in that overlay.
+    let scratch = root.join(format!(
+        ".task-data-{}",
+        crate::handshake::hex(&crate::handshake::random::<16>().map_err(io::Error::other)?),
+    ));
+    let source_root = CString::new(scratch.as_os_str().as_bytes())?;
+    step("task data staging directory", fs::create_dir(&scratch))?;
+    let mounted = security::checked(unsafe {
+        libc::mount(
+            c"tmpfs".as_ptr(),
+            source_root.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            c"mode=0700,size=128k".as_ptr().cast(),
+        )
+    });
+    if let Err(error) = mounted {
+        let _ = fs::remove_dir(&scratch);
+        return step("task data tmpfs", Err(error));
+    }
+
+    let file_path = scratch.join("data");
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file_path)?;
+        let mut bytes = base64::engine::general_purpose::STANDARD
+            .decode(&entry.data)
+            .map_err(|_| io::ErrorKind::InvalidData)?;
+        let written = file.write_all(&bytes);
+        bytes.fill(0);
+        written?;
+        step(
+            "task data ownership",
+            security::checked(unsafe { libc::fchown(file.as_raw_fd(), entry.uid, entry.gid) }),
+        )?;
+        file.set_permissions(std::fs::Permissions::from_mode(entry.mode))?;
+        let source = CString::new(file_path.as_os_str().as_bytes())?;
+        security::checked(unsafe {
+            libc::mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        })?;
+        let remounted = security::checked(unsafe {
+            libc::mount(
+                std::ptr::null(),
+                target.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND
+                    | libc::MS_REMOUNT
+                    | libc::MS_RDONLY
+                    | libc::MS_NODEV
+                    | libc::MS_NOEXEC
+                    | libc::MS_NOSUID,
+                std::ptr::null(),
+            )
+        });
+        if remounted.is_err() {
+            let _ = unsafe { libc::umount2(target.as_ptr(), libc::MNT_DETACH) };
+        }
+        step("read-only task data mount", remounted)
+    })();
+
+    let removed = fs::remove_file(&file_path).or_else(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    });
+    let unmounted = security::checked(unsafe { libc::umount2(source_root.as_ptr(), 0) });
+    let dropped = fs::remove_dir(&scratch);
+    result.and(removed).and(unmounted).and(dropped)
+}
+
+fn publish_initial_file(root: &Path, entry: &crate::initial_files::InitialFile) -> io::Result<()> {
+    use base64::Engine;
+
+    if entry.read_only_task_data {
+        return mount_task_data(root, entry);
+    }
+
+    let destination = Path::new(&entry.target);
+    let parent = destination
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = prepare_mount_target(root, parent)?;
+    let target = parent.join(destination.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    match target.symlink_metadata() {
+        Ok(info) if !info.is_file() => return Err(io::ErrorKind::InvalidInput.into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&entry.data)
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    let scratch = parent.join(format!(
+        ".conjet-copy-{}",
+        crate::handshake::hex(&crate::handshake::random::<16>().map_err(io::Error::other)?),
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&scratch)?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        security::checked(unsafe { libc::fchown(file.as_raw_fd(), entry.uid, entry.gid) })?;
+        file.set_permissions(std::fs::Permissions::from_mode(entry.mode))?;
+        file.sync_all()?;
+        fs::rename(&scratch, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(scratch);
+    }
+    result
+}
+
+fn mount_tmpfs(root: &CStr, mount: &crate::spec::TmpfsMount) -> io::Result<()> {
+    let root = Path::new(OsStr::from_bytes(root.to_bytes()));
+    let target = prepare_mount_target(root, &mount.target)?;
+    let target = CString::new(target.as_os_str().as_bytes())?;
+    let mut options = format!("uid={},gid={},mode={:o}", mount.uid, mount.gid, mount.mode);
+    if let Some(bytes) = mount.size_bytes {
+        use std::fmt::Write;
+        write!(options, ",size={bytes}").expect("write string");
+    }
+    let options = CString::new(options)?;
+    let mut flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    if mount.read_only {
+        flags |= libc::MS_RDONLY;
+    }
+    security::checked(unsafe {
+        libc::mount(
+            c"tmpfs".as_ptr(),
+            target.as_ptr(),
+            c"tmpfs".as_ptr(),
+            flags,
+            options.as_ptr().cast(),
+        )
+    })
+}
+
 impl FileBinding {
-    fn prepare(spec: &LaunchSpec, root: &Path) -> io::Result<Option<Self>> {
-        let (source, destination, read_only) = if let Some(volume) = &spec.volume {
+    fn prepare(spec: &LaunchSpec, root: &Path) -> io::Result<Vec<Self>> {
+        let mut sources = Vec::new();
+        if let Some(volume) = &spec.volume {
             if !valid_volume_target(&volume.target) {
                 return Err(io::Error::other("unsupported native named volume target"));
             }
@@ -269,24 +565,31 @@ impl FileBinding {
             } else {
                 BindingSource::Volume(volume.clone())
             };
-            (source, volume.target.as_str(), volume.read_only)
-        } else if let Some(bind) = &spec.bind {
-            (
+            sources.push((source, volume.target.clone(), volume.read_only));
+        }
+        for bind in spec.host_binds() {
+            if !crate::spec::valid_bind_target(&bind.target) {
+                return Err(io::Error::other("invalid native bind target"));
+            }
+            sources.push((
                 BindingSource::Bind(bind.clone()),
-                "/dataset",
+                bind.target.clone(),
                 bind.read_only,
-            )
-        } else {
-            return Ok(None);
-        };
-        let path = root.join(destination.trim_start_matches('/'));
-        Ok(Some(Self {
-            source,
-            destination: destination.into(),
-            read_only,
-            target: CString::new(path.as_os_str().as_bytes())?,
-            root: root.to_owned(),
-        }))
+            ));
+        }
+        sources
+            .into_iter()
+            .map(|(source, destination, read_only)| {
+                let path = root.join(destination.trim_start_matches('/'));
+                Ok(Self {
+                    source,
+                    destination,
+                    read_only,
+                    target: CString::new(path.as_os_str().as_bytes())?,
+                    root: root.to_owned(),
+                })
+            })
+            .collect()
     }
 
     fn open(&self) -> io::Result<File> {
@@ -295,31 +598,21 @@ impl FileBinding {
             BindingSource::BuildKitCache(volume) => {
                 crate::volume_disk::guest::worker_cache_mount_source(volume)
             }
-            BindingSource::Bind(bind) => crate::bind_mount::source(&bind.lease),
+            BindingSource::Bind(bind) => crate::bind_mount::source(bind),
         }
     }
 
     fn mount(&self, source: File) -> io::Result<()> {
         let source_path = CString::new(format!("/proc/self/fd/{}", source.as_raw_fd()))?;
-        // The overlay is private and has no running workload during setup.
-        // Inspect each image ancestor before following it.
-        let mut target = self.root.clone();
-        for segment in self.destination.trim_start_matches('/').split('/') {
-            target.push(segment);
-            match fs::create_dir(&target) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    if !target.symlink_metadata()?.is_dir() {
-                        return Err(io::Error::other(
-                            "native volume path must contain only directories",
-                        ));
-                    }
-                }
-                Err(error) => return Err(error),
+        if matches!(&self.source, BindingSource::Bind(bind) if bind.file) {
+            prepare_file_mount_target(&self.root, &self.destination)?;
+        } else {
+            let target = prepare_mount_target(&self.root, &self.destination)?;
+            let docker_volume = matches!(&self.source, BindingSource::Volume(volume)
+                if volume.docker_copy_up.is_some());
+            if !docker_volume && fs::read_dir(&target)?.next().is_some() {
+                return Err(io::Error::other("native mount target must be empty"));
             }
-        }
-        if fs::read_dir(&target)?.next().is_some() {
-            return Err(io::Error::other("native volume target must be empty"));
         }
         security::checked(unsafe {
             libc::mount(
@@ -360,12 +653,29 @@ impl Sandbox {
         live_mounts: Option<crate::build_snapshot::mounts::LiveMounts>,
     ) -> io::Result<Self> {
         let base = owned_path(id, oci.is_some());
+        let build_uplink = oci.is_some_and(LaunchSpec::buildkit_registry)
+            && crate::bridge_fixture::build_uplink_enabled()?;
+        let initial_files = crate::initial_files::guest::inherited()?;
+        if !initial_files.is_empty() && oci.is_none() {
+            return Err(io::Error::other("initial files require an OCI workload"));
+        }
         std::fs::create_dir(&base)?;
         let setup = (|| {
             for entry in ["lower", "lower/bin", "lower/work", "upper", "work", "root"] {
                 std::fs::create_dir(base.join(entry))?;
             }
             let snapshot = oci.and_then(|spec| spec.build_snapshot.as_ref());
+            let retained = oci
+                .and_then(|spec| {
+                    spec.retained_layer
+                        .as_deref()
+                        .map(|id| (id, &spec.image_digest))
+                })
+                .map(|(id, digest)| crate::workload_layers::Layer::open(id, digest))
+                .transpose()?;
+            let writable = retained
+                .as_ref()
+                .map_or(base.as_path(), crate::workload_layers::Layer::path);
             let worker_mounts = match (oci, snapshot) {
                 (Some(spec), Some(snapshot)) if snapshot.bundle_policy && !snapshot.live_worker => {
                     let bundle =
@@ -383,19 +693,26 @@ impl Sandbox {
             if snapshot.is_some_and(|snapshot| snapshot.live_worker) != live_mounts.is_some() {
                 return Err(io::Error::other("unexpected live snapshot mount lease"));
             }
-            let groups: &'static [u32] =
-                if live_mounts.is_some() && oci.is_some_and(|spec| spec.uid == 0) {
-                    crate::build_snapshot::bundle::LIVE_GROUPS
+            let groups =
+                if let Some(groups) = snapshot.and_then(|s| s.supplementary_groups.as_ref()) {
+                    groups.clone()
+                } else if live_mounts.is_some() && oci.is_some_and(|spec| spec.uid == 0) {
+                    crate::build_snapshot::bundle::LIVE_GROUPS.to_vec()
                 } else if worker_mounts.is_some() || live_mounts.is_some() {
-                    &[WORKLOAD_GID]
+                    vec![WORKLOAD_GID]
                 } else {
-                    &[]
+                    Vec::new()
                 };
             let lower = if snapshot.is_some() {
                 base.join("lower")
             } else if let Some(spec) = oci {
                 let (lower, links) = image_lower(&spec.image_digest)?;
-                prepare_oci_hardlinks(&lower, &links, &base.join("upper"))?;
+                if retained.as_ref().is_none_or(|layer| !layer.initialized()) {
+                    prepare_oci_hardlinks(&lower, &links, &writable.join("upper"))?;
+                    if let Some(layer) = &retained {
+                        layer.finish_setup(&spec.image_digest)?;
+                    }
+                }
                 lower
             } else {
                 std::fs::copy(executable, base.join("lower/bin/probe"))?;
@@ -443,6 +760,10 @@ impl Sandbox {
                 WorkloadPolicy::BuildKitRun
             } else if oci.is_some_and(|spec| spec.redis_bootstrap) {
                 WorkloadPolicy::RedisBootstrap
+            } else if oci.is_some_and(|spec| spec.docker_default_capabilities) {
+                WorkloadPolicy::DockerDefault
+            } else if oci.is_some_and(|spec| spec.build_snapshot.is_none()) {
+                WorkloadPolicy::DockerRestricted
             } else {
                 WorkloadPolicy::Standard
             };
@@ -455,19 +776,33 @@ impl Sandbox {
                     None => RootMode::Overlay(CString::new(format!(
                         "lowerdir={},upperdir={}/upper,workdir={}/work,userxattr",
                         lower.display(),
-                        base.display(),
-                        base.display()
+                        writable.display(),
+                        writable.display()
                     ))?),
                 },
+                rootfs_read_only: oci.is_some_and(|spec| spec.rootfs_read_only),
+                initial_files,
+                open_files_limit: oci.and_then(|spec| spec.open_files_limit),
+                _retained_layer: retained,
                 filter: WorkloadFilter::new(
                     bridge,
                     oci.is_some_and(|spec| spec.build_snapshot.is_none()) || live_mounts.is_some(),
                     policy,
                 ),
-                resolver: oci
-                    .and_then(|spec| spec.bridge_scope())
-                    .map(|scope| scope.gateway()),
+                resolver: oci.and_then(|spec| {
+                    spec.bridge_scope().map(|scope| {
+                        if build_uplink {
+                            crate::bridge_fixture::BUILD_DNS
+                        } else if spec.buildkit_worker {
+                            scope.gateway()
+                        } else {
+                            crate::bridge_fixture::WORKLOAD_DNS_IP
+                        }
+                    })
+                }),
                 standard_devices: oci.is_some_and(|spec| spec.build_snapshot.is_none()),
+                device_aliases: oci.map_or_else(Vec::new, |spec| spec.device_aliases.clone()),
+                tty: oci.is_some_and(|spec| spec.tty),
                 stdin: match stdin {
                     Some(stdin) => stdin,
                     None => File::open("/dev/null")?,
@@ -475,7 +810,8 @@ impl Sandbox {
                 volume: oci
                     .map(|spec| FileBinding::prepare(spec, &base.join("root")))
                     .transpose()?
-                    .flatten(),
+                    .unwrap_or_default(),
+                tmpfs: oci.map_or_else(Vec::new, |spec| spec.tmpfs.clone()),
                 worker_mounts,
                 build_sysfs_view: oci.is_some_and(LaunchSpec::build_sysfs_view),
                 live_mounts,
@@ -484,9 +820,11 @@ impl Sandbox {
                 gid: oci.map_or(WORKLOAD_GID, |spec| spec.gid),
                 redis_bootstrap: oci.is_some_and(|spec| spec.redis_bootstrap),
                 buildkit_image: oci
-                    .is_some_and(|spec| spec.image_digest == crate::spec::BUILDKIT_CONFIG),
+                    .is_some_and(|spec| crate::spec::approved_buildkit_config(&spec.image_digest)),
                 buildkit_registry: oci.is_some_and(LaunchSpec::buildkit_registry),
                 policy,
+                docker_net_admin: oci.is_some_and(|spec| spec.docker_net_admin),
+                syscall_denials: oci.map_or_else(Vec::new, |spec| spec.syscall_denials.clone()),
             })
         })();
         if setup.is_err() {
@@ -497,7 +835,12 @@ impl Sandbox {
 
     pub(crate) fn mappings(&self, pid: libc::pid_t) -> io::Result<()> {
         let process = Path::new("/proc").join(pid.to_string());
-        if !self.redis_bootstrap {
+        if !self.redis_bootstrap
+            && !matches!(
+                self.policy,
+                WorkloadPolicy::BuildKitRun | WorkloadPolicy::DockerDefault
+            )
+        {
             std::fs::write(process.join("setgroups"), "deny")?;
         }
         std::fs::write(
@@ -524,8 +867,14 @@ impl Sandbox {
             .map_err(|error| io::Error::other(format!("map build snapshot IDs: {error}")))
     }
 
-    pub(crate) fn groups(&self) -> &'static [u32] {
-        self.groups
+    pub(crate) fn inherits_worker_network(&self) -> bool {
+        self.live_mounts
+            .as_ref()
+            .is_some_and(|mounts| mounts.inherits_network())
+    }
+
+    pub(crate) fn groups(&self) -> &[u32] {
+        &self.groups
     }
 
     pub(crate) fn enter(
@@ -533,16 +882,19 @@ impl Sandbox {
         snapshot_mount: Option<OwnedFd>,
         sysfs: Option<OwnedFd>,
         cgroup_path: Option<&Path>,
+        namespaces: &crate::namespace_mount::NamespacePlan<'_>,
+        init_fd: Option<std::os::fd::RawFd>,
         before_filter: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        fn step(name: &str, result: io::Result<()>) -> io::Result<()> {
-            result.map_err(|error| io::Error::other(format!("{name}: {error}")))
-        }
         // Open the trusted inode in the child's mount namespace. A descriptor
         // opened before clone refers to the parent's mount and cannot be used
         // for a bind here. The child still owns its inherited guest UID when
         // opening the registry; only stdio survives into the workload.
-        let volume_source = self.volume.as_ref().map(FileBinding::open).transpose()?;
+        let volume_source = self
+            .volume
+            .iter()
+            .map(FileBinding::open)
+            .collect::<io::Result<Vec<_>>>()?;
         let cgroup = cgroup_path
             .map(|path| {
                 OpenOptions::new()
@@ -560,7 +912,7 @@ impl Sandbox {
                 .transpose()?
         };
         let devices = if self.standard_devices {
-            Some([standard_device("null", 3)?, standard_device("zero", 5)?])
+            Some(standard_devices()?)
         } else {
             None
         };
@@ -617,8 +969,17 @@ impl Sandbox {
                 )?;
             }
         }
-        if let Some((volume, source)) = self.volume.as_ref().zip(volume_source) {
+        if !self.initial_files.is_empty() {
+            let root = Path::new(OsStr::from_bytes(self.new_root.to_bytes()));
+            for file in &self.initial_files {
+                step("initial workload file", publish_initial_file(root, file))?;
+            }
+        }
+        for (volume, source) in self.volume.iter().zip(volume_source) {
             step("private workload mount", volume.mount(source))?;
+        }
+        for mount in &self.tmpfs {
+            step("private tmpfs mount", mount_tmpfs(&self.new_root, mount))?;
         }
         if let Some(cgroup) = cgroup {
             step("workload cgroup view", mount_cgroup(&self.new_root, cgroup))?;
@@ -626,28 +987,43 @@ impl Sandbox {
         if self.redis_bootstrap {
             step(
                 "workload PID view",
-                mount_workload_proc(&self.new_root, true),
+                mount_workload_proc(&self.new_root, true, None),
             )?;
         }
-        if self.policy == WorkloadPolicy::BuildKitWorker {
-            step(
-                "BuildKit worker proc view",
-                mount_workload_proc(&self.new_root, false),
-            )?;
-            step(
-                "BuildKit native runtime",
-                prepare_buildkit_worker(&self.new_root, self.buildkit_registry),
-            )?;
-        } else if self.buildkit_image {
-            step(
-                "pinned BuildKit CPU information",
-                expose_cpu_information(&self.new_root),
-            )?;
+        match self.policy {
+            WorkloadPolicy::DockerDefault | WorkloadPolicy::DockerRestricted => {
+                step(
+                    "container proc view",
+                    mount_workload_proc(&self.new_root, false, namespaces.mounts.proc.as_ref()),
+                )?;
+            }
+            WorkloadPolicy::BuildKitWorker => {
+                step(
+                    "BuildKit worker proc view",
+                    mount_workload_proc(&self.new_root, false, None),
+                )?;
+                step(
+                    "BuildKit native runtime",
+                    prepare_buildkit_worker(&self.new_root, self.buildkit_registry),
+                )?;
+            }
+            _ if self.buildkit_image => {
+                step(
+                    "pinned BuildKit CPU information",
+                    expose_cpu_information(&self.new_root),
+                )?;
+            }
+            _ => {}
         }
         if let Some(devices) = devices {
             step(
                 "native standard devices",
-                mount_standard_devices(&self.new_root, devices),
+                prepare_container_devices(
+                    &self.new_root,
+                    devices,
+                    &self.device_aliases,
+                    namespaces,
+                ),
             )?;
         }
         if let Some(worker) = worker {
@@ -656,6 +1032,17 @@ impl Sandbox {
             }
             let root = Path::new(std::ffi::OsStr::from_bytes(self.new_root.as_bytes()));
             worker.mount(root, sysfs)?;
+        }
+        if self.tty {
+            if unsafe { libc::setsid() } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            step(
+                "workload controlling terminal",
+                security::checked(unsafe {
+                    libc::ioctl(self.stdin.as_raw_fd(), libc::TIOCSCTTY, 0)
+                }),
+            )?;
         }
         if unsafe { libc::dup2(self.stdin.as_raw_fd(), libc::STDIN_FILENO) } < 0 {
             return Err(io::Error::other(format!(
@@ -689,15 +1076,54 @@ impl Sandbox {
                 "nameserver {gateway}"
             )?;
         }
-        // Only stdio may survive. The fixture's syscall code needs no inherited directory handle.
-        if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } != 0 {
-            return Err(io::Error::other(format!(
-                "close inherited descriptors: {}",
-                io::Error::last_os_error()
-            )));
+        if self.rootfs_read_only {
+            // The outer root can be made read-only without changing the
+            // independently mounted named volumes or standard devices.
+            step(
+                "read-only workload root",
+                security::checked(unsafe {
+                    libc::mount(
+                        std::ptr::null(),
+                        c"/".as_ptr(),
+                        std::ptr::null(),
+                        libc::MS_BIND
+                            | libc::MS_REMOUNT
+                            | libc::MS_RDONLY
+                            | libc::MS_NODEV
+                            | libc::MS_NOSUID,
+                        std::ptr::null(),
+                    )
+                }),
+            )?;
+        }
+        // Preserve only the trusted close-on-exec executable FD until
+        // execveat. No extra descriptor may survive into application code.
+        let close_range = |first: u32, last: u32| -> io::Result<()> {
+            if first <= last {
+                step(
+                    "close inherited descriptors",
+                    security::checked(unsafe {
+                        libc::syscall(libc::SYS_close_range, first, last, 0u32) as i32
+                    }),
+                )?;
+            }
+            Ok(())
+        };
+        if let Some(fd) = init_fd {
+            let fd = u32::try_from(fd)
+                .ok()
+                .filter(|fd| *fd >= 3)
+                .ok_or_else(|| io::Error::other("invalid workload init executable FD"))?;
+            close_range(3, fd - 1)?;
+            close_range(fd + 1, u32::MAX)?;
+        } else {
+            close_range(3, u32::MAX)?;
         }
         let (open_files, file_size) = match self.policy {
-            WorkloadPolicy::BuildKitWorker => {
+            WorkloadPolicy::BuildKitWorker
+            | WorkloadPolicy::BuildKitRun
+            | WorkloadPolicy::DockerDefault
+            | WorkloadPolicy::DockerRestricted => {
                 (security::BUILDKIT_OPEN_FILES, security::BUILDKIT_FILE_SIZE)
             }
             WorkloadPolicy::RedisBootstrap => {
@@ -707,13 +1133,24 @@ impl Sandbox {
         };
         step(
             "resource limits",
-            security::set_process_limits(open_files, file_size),
+            security::set_process_limits(open_files, file_size, self.open_files_limit),
         )?;
         step(
             "credentials and capabilities",
-            security::drop_workload_identity(self.uid, self.gid, self.groups, self.policy),
+            security::drop_workload_identity(
+                self.uid,
+                self.gid,
+                &self.groups,
+                self.policy,
+                self.docker_net_admin,
+            ),
         )?;
         before_filter()?;
+        step("exec signals", security::prepare_exec_signals())?;
+        step(
+            "seccomp syscall denials",
+            security::install_syscall_denials(&self.syscall_denials),
+        )?;
         step("seccomp", self.filter.install())
     }
 

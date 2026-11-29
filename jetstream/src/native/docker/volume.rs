@@ -3,15 +3,88 @@ use std::time::Duration;
 use conjet_launch_service::spec::{valid_volume_target, VolumeMount};
 use conjet_launch_service::volume_disk::{encode_labels, valid_name, VolumeLabels};
 use conjet_launch_service::wire::{Kind, WireError};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{client, request, Owner, Rejected};
+use super::{client, request, Ledger, Owner, Rejected};
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InheritedVolume {
+    pub mount: VolumeMount,
+    pub anonymous: bool,
+}
+
+impl InheritedVolume {
+    pub(super) fn valid(&self) -> bool {
+        valid_name(&self.mount.name)
+            && self.mount.inode != 0
+            && valid_volume_target(&self.mount.target)
+            && self.mount.docker_copy_up == Some(false)
+    }
+}
+
+pub(super) fn source(value: &Value) -> Result<Option<(&str, bool)>, Rejected> {
+    if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+        return Ok(None);
+    }
+    let Some([source]) = value.as_array().map(Vec::as_slice) else {
+        return Err(Rejected::bad("VolumesFrom requires one source container"));
+    };
+    let source = source
+        .as_str()
+        .ok_or_else(|| Rejected::bad("invalid VolumesFrom source container"))?;
+    let (reference, mode) = source.split_once(':').unwrap_or((source, "rw"));
+    let reference = reference.strip_prefix('/').unwrap_or(reference);
+    if !request::name(reference) || !matches!(mode, "ro" | "rw") {
+        return Err(Rejected::bad(
+            "invalid VolumesFrom container or access mode",
+        ));
+    }
+    Ok(Some((reference, mode == "ro")))
+}
+
+pub(super) fn inherit(
+    ledger: &Ledger,
+    (reference, read_only): (&str, bool),
+) -> Result<Option<InheritedVolume>, Rejected> {
+    let source = ledger
+        .active
+        .iter()
+        .find(|item| {
+            let container = &item.container;
+            reference == container.id
+                || reference == &container.id[..12]
+                || reference == container.name().as_str()
+        })
+        .ok_or_else(|| Rejected::bad("VolumesFrom source container was not found"))?;
+    let source = &source.container;
+    if source.buildkit_worker
+        || source.bind.is_some()
+        || source.spec["tmpfs"]
+            .as_array()
+            .is_some_and(|mounts| !mounts.is_empty())
+    {
+        return Err(Rejected::bad(
+            "VolumesFrom supports an ordinary native volume",
+        ));
+    }
+    Ok(source.volume.clone().map(|mut mount| {
+        mount.read_only |= read_only;
+        mount.docker_copy_up = Some(false);
+        InheritedVolume {
+            mount,
+            anonymous: source.anonymous_volume,
+        }
+    }))
+}
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Mount<'a> {
-    pub name: &'a str,
+    pub name: Option<&'a str>,
     pub target: &'a str,
     pub read_only: bool,
+    pub copy_up: bool,
 }
 
 pub(super) fn requested(config: &Value) -> Result<Option<Mount<'_>>, Rejected> {
@@ -42,18 +115,22 @@ pub(super) fn requested(config: &Value) -> Result<Option<Mount<'_>>, Rejected> {
     }
     let naming = |field: &str| mount.get(field).and_then(Value::as_str);
     if naming("Type") != Some("volume") {
-        return Err(Rejected::bad("require a named volume"));
+        return Err(Rejected::bad("require a Docker volume mount"));
     }
     let target = naming("Target")
         .filter(|target| valid_volume_target(target))
         .ok_or_else(|| Rejected::bad("unsupported native volume target"))?;
-    let name = naming("Source")
-        .filter(|name| valid_name(name))
-        .ok_or_else(|| Rejected::bad("invalid native volume name"))?;
+    let name = match mount.get("Source") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if name.is_empty() => None,
+        Some(Value::String(name)) if valid_name(name) => Some(name.as_str()),
+        _ => return Err(Rejected::bad("invalid native volume name")),
+    };
     let read_only = mount.get("ReadOnly").map_or(Ok(false), |flag| {
         flag.as_bool()
             .ok_or_else(|| Rejected::bad("invalid native volume ReadOnly flag"))
     })?;
+    let mut copy_up = true;
     if let Some(options) = mount.get("VolumeOptions") {
         if let Some(options) = request::object(options, "Docker VolumeOptions")? {
             if options
@@ -62,12 +139,14 @@ pub(super) fn requested(config: &Value) -> Result<Option<Mount<'_>>, Rejected> {
             {
                 return Err(Rejected::bad("unsupported native VolumeOptions"));
             }
+            copy_up = options.get("NoCopy").and_then(Value::as_bool) != Some(true);
         }
     }
     Ok(Some(Mount {
         name,
         target,
         read_only,
+        copy_up,
     }))
 }
 
@@ -94,9 +173,10 @@ fn named_bind(value: &Value) -> Result<Mount<'_>, Rejected> {
         return Err(invalid());
     }
     Ok(Mount {
-        name,
+        name: Some(name),
         target,
         read_only,
+        copy_up: true,
     })
 }
 
@@ -105,13 +185,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inherited_volume_source_accepts_one_owned_container_and_explicit_access() {
+        assert_eq!(source(&Value::Null).unwrap(), None);
+        assert_eq!(source(&json!([])).unwrap(), None);
+        assert_eq!(source(&json!(["owned"])).unwrap(), Some(("owned", false)));
+        assert_eq!(
+            source(&json!(["/owned:ro"])).unwrap(),
+            Some(("owned", true))
+        );
+        for invalid in [
+            json!(["../owned"]),
+            json!(["owned:ro:rw"]),
+            json!(["owned:shared"]),
+            json!(["owned", "second"]),
+            json!("owned"),
+        ] {
+            assert!(source(&invalid).is_err());
+        }
+    }
+
+    #[test]
     fn short_mount_syntax_keeps_host_paths_and_flags_out() {
         assert_eq!(
             named_bind(&json!(["owned:/data:ro"])).unwrap(),
             Mount {
-                name: "owned",
+                name: Some("owned"),
                 target: "/data",
-                read_only: true
+                read_only: true,
+                copy_up: true
             }
         );
         for input in [
@@ -123,6 +224,21 @@ mod tests {
         ] {
             assert!(named_bind(&json!([input])).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn volume_description_matches_nullable_fields_and_formats_creation_time() {
+        let info = json!({
+            "labels": {"project": "fixture"},
+            "created_unix_seconds": 1_700_000_000,
+        });
+        let description = describe("owned", &info).unwrap();
+        assert_eq!(description["CreatedAt"], "2023-11-14T22:13:20.000000000Z");
+        assert_eq!(description["Options"], Value::Null);
+        assert_eq!(description["Labels"], info["labels"]);
+        assert!(description.get("Status").is_none());
+        let old = describe("owned", &json!({"labels": {}})).unwrap();
+        assert!(old.get("CreatedAt").is_none());
     }
 }
 
@@ -137,11 +253,24 @@ pub(super) fn ask(owner: &Owner, action: &str, name: Option<&str>) -> Result<Val
     exchange(owner, operation)
 }
 
+pub(super) fn remove_layer(owner: &Owner, id: &str) -> Result<(), Rejected> {
+    let reply = exchange(owner, json!({"action":"remove_layer","id":id}))?;
+    if reply["removed"] != true {
+        return Err(Rejected::internal(
+            "native workload layer removal was not confirmed",
+        ));
+    }
+    Ok(())
+}
+
 fn exchange(owner: &Owner, operation: Value) -> Result<Value, Rejected> {
     // Removing a worker cache waits for the full recursive unlink and the
     // guest directory fsync. Keep that acknowledgement within a distinct
     // bounded budget so a large cache is not mistaken for lost ownership.
-    let budget_ms = if operation["action"] == "remove" {
+    let budget_ms = if matches!(
+        operation["action"].as_str(),
+        Some("remove" | "remove_layer")
+    ) {
         15_000
     } else {
         1_500
@@ -184,14 +313,24 @@ fn exchange(owner: &Owner, operation: Value) -> Result<Value, Rejected> {
     }
 }
 
-fn describe(name: &str, labels: &Value) -> Value {
-    json!({"Name":name,"Driver":"local","Mountpoint":guest_path(name),"Scope":"local",
-           "Options":{},"Labels":labels})
+fn describe(name: &str, info: &Value) -> Result<Value, Rejected> {
+    let mut description = json!({
+        "Name": name, "Driver": "local", "Mountpoint": guest_path(name), "Scope": "local",
+        "Options": null, "Labels": info["labels"]
+    });
+    if let Some(created) = info.get("created_unix_seconds") {
+        let seconds = created
+            .as_i64()
+            .filter(|seconds| *seconds >= 0)
+            .ok_or_else(|| Rejected::internal("invalid native volume creation time"))?;
+        description["CreatedAt"] = json!(super::events::format_time(seconds, 0)?);
+    }
+    Ok(description)
 }
 
 pub(super) fn inspect(owner: &Owner, name: &str) -> Result<Value, Rejected> {
     let info = ask(owner, "inspect", Some(name))?;
-    Ok(describe(name, &info["labels"]))
+    describe(name, &info)
 }
 
 fn guest_path(name: &str) -> String {
@@ -208,15 +347,15 @@ pub(super) fn list(owner: &Owner, filters: &super::discovery::Filters) -> Result
             info["name"]
                 .as_str()
                 .filter(|name| valid_name(name))
-                .map(|name| (name, &info["labels"]))
+                .map(|name| (name, info))
                 .ok_or_else(|| Rejected::internal("invalid native volume inventory name"))
         })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
-        .filter(|(name, labels)| filters.matches(name, labels))
-        .map(|(name, labels)| describe(name, labels))
-        .collect::<Vec<_>>();
-    Ok(json!({"Volumes":volumes,"Warnings":[]}))
+        .filter(|(name, info)| filters.matches(name, &info["labels"]))
+        .map(|(name, info)| describe(name, info))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({"Volumes":volumes,"Warnings":null}))
 }
 
 pub(super) fn create(owner: &Owner, body: &Value) -> Result<Value, Rejected> {
@@ -232,6 +371,9 @@ pub(super) fn create(owner: &Owner, body: &Value) -> Result<Value, Rejected> {
         .as_str()
         .filter(|name| valid_name(name))
         .ok_or_else(|| Rejected::bad("native volume creation requires a name"))?;
+    if name.starts_with(super::build_api::PRIVATE_WORKER_PREFIX) {
+        return Err(Rejected::bad("reserved default BuildKit cache name"));
+    }
     let labels: VolumeLabels = if body["Labels"].is_null() {
         VolumeLabels::new()
     } else {
@@ -243,7 +385,7 @@ pub(super) fn create(owner: &Owner, body: &Value) -> Result<Value, Rejected> {
         owner,
         json!({"action":"create","name":name,"labels":labels}),
     )?;
-    Ok(describe(name, &info["labels"]))
+    describe(name, &info)
 }
 
 pub(super) fn mount_metadata(volume: &VolumeMount) -> Value {

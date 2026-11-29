@@ -1,5 +1,6 @@
 pub mod balloon;
 pub mod block;
+pub mod build_egress;
 pub mod bus;
 pub mod host_net;
 pub mod net;

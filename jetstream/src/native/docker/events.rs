@@ -36,7 +36,24 @@ pub(super) fn format_time(seconds: libc::time_t, nanos: u32) -> Result<String, R
     ))
 }
 
-fn epoch_ns(value: &str) -> Option<u128> {
+pub(super) fn parse_daemon_time(value: &str) -> Option<u128> {
+    let (timestamp, fractional) = value.strip_suffix('Z')?.split_once('.')?;
+    if timestamp.len() != 19 {
+        return None;
+    }
+    let timestamp = std::ffi::CString::new(timestamp).ok()?;
+    let mut time: libc::tm = unsafe { std::mem::zeroed() };
+    let end =
+        unsafe { libc::strptime(timestamp.as_ptr(), c"%Y-%m-%dT%H:%M:%S".as_ptr(), &mut time) };
+    if end.is_null() || unsafe { *end } != 0 {
+        return None;
+    }
+    let seconds = u64::try_from(unsafe { libc::timegm(&mut time) }).ok()?;
+    let nanos = epoch_ns(&format!("0.{fractional}"))?;
+    Some(u128::from(seconds) * 1_000_000_000 + nanos)
+}
+
+pub(super) fn epoch_ns(value: &str) -> Option<u128> {
     let (seconds, fractional) = value.split_once('.').unwrap_or((value, ""));
     let seconds = seconds.parse::<u64>().ok()?;
     if fractional.len() > 9 || !fractional.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -155,6 +172,16 @@ impl Subscription {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn numeric_log_cutoffs_compare_to_daemon_timestamps_at_nanosecond_precision() {
+        let start = format_time(123, 250_123_456).unwrap();
+        let time = parse_daemon_time(&start).unwrap();
+        assert!(epoch_ns("123.250").unwrap() < time);
+        assert_eq!(epoch_ns("123.250123456"), Some(time));
+        assert!(epoch_ns("123.250123457").unwrap() > time);
+        assert!(parse_daemon_time("1970-01-01T00:02:03.invalidZ").is_none());
+    }
 
     #[test]
     fn event_filters_select_only_owned_container_labels_and_actions() {

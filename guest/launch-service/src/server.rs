@@ -277,6 +277,48 @@ impl Server {
                 return Ok(());
             }
             #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if frame.kind == Kind::HostGateway
+                && scope == Scope::Host
+                && let Some(fresh) = &self.fresh
+                && fresh.is_oci()
+            {
+                let request = frame.decode::<serde_json::Value>()?;
+                if request != serde_json::json!({}) {
+                    write_error(
+                        &mut stream,
+                        frame.id,
+                        "malformed",
+                        "invalid host gateway poll",
+                    )?;
+                    continue;
+                }
+                let slot = RelaySlot::reserve(&self.relays);
+                if let Some(_slot) = slot
+                    && let Some((client, family, port)) = fresh.poll_host_gateway()
+                {
+                    Frame::write(
+                        &mut stream,
+                        Kind::HostGateway,
+                        frame.id,
+                        &serde_json::json!({"accepted":true,"family":family,"port":port}),
+                    )?;
+                    let _ = crate::relay::pump(
+                        &stream,
+                        &client,
+                        std::time::Duration::from_secs(120),
+                        || self.shutdown.requested(),
+                    );
+                    return Ok(());
+                }
+                Frame::write(
+                    &mut stream,
+                    Kind::HostGateway,
+                    frame.id,
+                    &serde_json::json!({"accepted":false}),
+                )?;
+                continue;
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
             if frame.kind == Kind::BuildRegistry
                 && scope == Scope::Host
                 && let Some(fresh) = &self.fresh
@@ -352,6 +394,24 @@ impl Server {
             #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
             if let Some(fresh) = &self.fresh
                 && fresh.is_oci()
+                && scope == Scope::Host
+                && frame.kind == Kind::DialDatagram
+            {
+                let Some(_slot) = RelaySlot::reserve(&self.relays) else {
+                    write_error(
+                        &mut stream,
+                        frame.id,
+                        "busy",
+                        "native relay slots are occupied",
+                    )?;
+                    continue;
+                };
+                return fresh
+                    .serve_datagram(&frame, &boot_id, &mut stream, || self.shutdown.requested());
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if let Some(fresh) = &self.fresh
+                && fresh.is_oci()
                 && frame.kind == Kind::Dial
             {
                 let Some(_slot) = RelaySlot::reserve(&self.relays) else {
@@ -371,10 +431,9 @@ impl Server {
                             frame.id,
                             &serde_json::json!({"connected":true}),
                         )?;
-                        let _ =
-                            crate::relay::pump(&stream, &target, Duration::from_secs(15), || {
-                                self.shutdown.requested()
-                            });
+                        let _ = crate::relay::pump_until_closed(&stream, &target, || {
+                            self.shutdown.requested()
+                        });
                         return Ok(());
                     }
                     Err((code, message)) => write_error(&mut stream, frame.id, code, message)?,
@@ -397,11 +456,13 @@ impl Server {
                         | Kind::Image
                         | Kind::Exec
                         | Kind::ExecOutput
+                        | Kind::ExecResize
                         | Kind::Copy
                         | Kind::Input
                         | Kind::Account
                         | Kind::Network
                         | Kind::Volume
+                        | Kind::WorkloadControl
                         | Kind::BuildSnapshot
                 )
             {
@@ -554,7 +615,7 @@ impl<'a> RelaySlot<'a> {
     fn reserve(slots: &'a AtomicUsize) -> Option<Self> {
         slots
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < 2).then_some(count + 1)
+                (count < crate::handshake::MAX_RELAY_CONNECTIONS).then_some(count + 1)
             })
             .ok()?;
         Some(Self(slots))

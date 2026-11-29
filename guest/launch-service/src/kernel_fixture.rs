@@ -31,6 +31,10 @@ pub(crate) fn cgroup_paths(id: &str, oci: bool) -> (PathBuf, String) {
     }
 }
 
+fn service_parent(root: &Path) -> PathBuf {
+    root.join("conjet.slice").join(crate::spec::SERVICE_CGROUP)
+}
+
 pub(crate) fn build_cgroup_path(owner: &str) -> PathBuf {
     Path::new(CORE_CGROUP_MOUNT)
         .join(format!("{CGROUP_ROOT}-{owner}"))
@@ -159,6 +163,10 @@ pub fn check(with_sandbox: bool) -> Result<(), Box<dyn std::error::Error>> {
             memory_bytes: MIN_MEMORY_BYTES,
             pids: 4,
             cpu_millicores: 500,
+            cpu_bandwidth: None,
+            cpu_affinity: None,
+            memory_reservation_bytes: 0,
+            memory_swap_bytes: None,
         },
         RunProfile {
             with_sandbox,
@@ -167,6 +175,7 @@ pub fn check(with_sandbox: bool) -> Result<(), Box<dyn std::error::Error>> {
             network: false,
             prepared: false,
             process: None,
+            namespace_targets: crate::namespace_mount::PinnedTargets::default(),
             stdin: None,
             live_mounts: None,
             build_owner: None,
@@ -195,11 +204,9 @@ pub fn run_helper(
     }
     let id = args.next().ok_or("fresh workload ID required")?;
     let id = handshake::unhex(id.to_str().ok_or("invalid workload ID")?)?;
-    let limits = ResourceLimits {
-        memory_bytes: number(&mut args)?,
-        pids: number(&mut args)?,
-        cpu_millicores: number(&mut args)?,
-    };
+    let limits = args.next().ok_or("fresh workload limits required")?;
+    let limits: ResourceLimits =
+        serde_json::from_str(limits.to_str().ok_or("invalid fresh workload limits")?)?;
     let mode = args.next().ok_or("fixture helper mode required")?;
     let mode = mode.to_str().ok_or("invalid fixture helper mode")?;
     if !matches!(
@@ -222,7 +229,10 @@ pub fn run_helper(
     let prepared = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("prepared")
             if network == "none"
-                && matches!(mode, "once" | "memory-canary" | "benchmark" | "native")
+                && matches!(
+                    mode,
+                    "once" | "memory-canary" | "benchmark" | "native" | "native-oci"
+                )
                 && limits.memory_bytes <= crate::prepared::SLOT_MEMORY_LIMIT =>
         {
             true
@@ -239,7 +249,10 @@ pub fn run_helper(
         } else {
             "none"
         };
-        if network != expected_network || spec.limits != limits || prepared {
+        if network != expected_network
+            || spec.limits != limits
+            || (prepared && !spec.oci_prepare_allowed())
+        {
             return Err("invalid OCI helper limits or mode".into());
         }
         Some(spec)
@@ -252,8 +265,11 @@ pub fn run_helper(
     {
         return Err("unexpected fixture helper arguments".into());
     }
-    let stdin =
-        crate::workload_input::inherited(process.as_ref().is_some_and(|spec| spec.open_stdin))?;
+    let tty = process.as_ref().is_some_and(|spec| spec.tty);
+    let stdin = crate::workload_input::inherited(
+        tty || process.as_ref().is_some_and(|spec| spec.open_stdin),
+        tty,
+    )?;
     let live_mounts = crate::build_snapshot::mounts::LiveMounts::inherited(
         process
             .as_ref()
@@ -270,6 +286,7 @@ pub fn run_helper(
     {
         return Err("unexpected BuildKit cgroup generation".into());
     }
+    let namespace_targets = crate::namespace_mount::PinnedTargets::receive(process.as_ref())?;
     run(
         id,
         limits,
@@ -280,6 +297,7 @@ pub fn run_helper(
             network: network == "bridge",
             prepared,
             process: process.as_ref(),
+            namespace_targets,
             stdin,
             live_mounts,
             build_owner: build_owner.as_deref(),
@@ -294,6 +312,7 @@ struct RunProfile<'a> {
     network: bool,
     prepared: bool,
     process: Option<&'a crate::spec::LaunchSpec>,
+    namespace_targets: crate::namespace_mount::PinnedTargets,
     stdin: Option<std::fs::File>,
     live_mounts: Option<crate::build_snapshot::mounts::LiveMounts>,
     build_owner: Option<&'a str>,
@@ -311,6 +330,7 @@ fn run(
         network,
         prepared,
         process,
+        namespace_targets,
         stdin,
         live_mounts,
         build_owner,
@@ -332,6 +352,11 @@ fn run(
         "benchmark" => crate::sandbox_fixture::BENCHMARK_EXECUTABLE,
         _ => "/init",
     };
+    let _ = live_mounts
+        .as_ref()
+        .map(|mounts| mounts.enter_network())
+        .transpose()?
+        .unwrap_or(false);
     let sandbox = with_sandbox
         .then(|| Sandbox::prepare(network, executable, process, id, stdin, live_mounts))
         .transpose()?;
@@ -354,12 +379,28 @@ fn run(
     inject(mode, "fault-mount");
     let scope = match build_owner {
         Some(owner) => build_cgroup_path(owner),
-        None => prepare_cgroup_scope(
-            &mount_path,
-            &root_name,
-            if prepared { "prepared" } else { "active" },
-            CONTROLLERS,
-        )?,
+        None => {
+            let parent = if process.is_some_and(|spec| spec.service_cgroup) {
+                service_parent(&mount_path)
+            } else {
+                mount_path.clone()
+            };
+            let controllers = if process.is_some()
+                && std::fs::read_to_string(parent.join("cgroup.controllers"))?
+                    .split_ascii_whitespace()
+                    .any(|name| name == "cpuset")
+            {
+                "+cpu +memory +pids +cpuset"
+            } else {
+                CONTROLLERS
+            };
+            prepare_cgroup_scope(
+                &parent,
+                &root_name,
+                if prepared { "prepared" } else { "active" },
+                controllers,
+            )?
+        }
     };
     let worker = process.is_some_and(|spec| spec.buildkit_worker);
     let cgroup = WorkloadCgroup::create(
@@ -377,23 +418,24 @@ fn run(
         .then(Bridge::create)
         .transpose()?;
     inject(mode, "fault-bridge");
-    let probe = clone_and_reap(
-        &cgroup,
-        sandbox.as_ref(),
-        controlled,
-        mode,
-        bridge.as_mut(),
-        prepared,
-        process,
-    );
+    let probe = namespace_targets.plan(process).and_then(|namespaces| {
+        clone_and_reap(
+            &cgroup,
+            sandbox.as_ref(),
+            bridge.as_mut(),
+            ChildProfile {
+                controlled,
+                mode,
+                prepared,
+                process,
+                namespaces: &namespaces,
+            },
+        )
+    });
     if mode == "exhaust-memory" {
         eprintln!("workload memory.events: {}", cgroup.memory_events()?);
     }
-    if controlled
-        && process.is_some()
-        && matches!(probe, Ok(Some(status)) if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL)
-        && cgroup.oom_killed()?
-    {
+    if controlled && process.is_some() && matches!(probe, Ok(Some(_))) && cgroup.oom_killed()? {
         notify_control(b'O', &[])?;
     }
     let exit_report = match &probe {
@@ -446,20 +488,37 @@ fn run(
     Ok(())
 }
 
+struct ChildProfile<'a> {
+    controlled: bool,
+    mode: &'a str,
+    prepared: bool,
+    process: Option<&'a crate::spec::LaunchSpec>,
+    namespaces: &'a crate::namespace_mount::NamespacePlan<'a>,
+}
+
 fn clone_and_reap(
     cgroup: &WorkloadCgroup,
     sandbox: Option<&Sandbox>,
-    controlled: bool,
-    mode: &str,
     mut bridge: Option<&mut Bridge>,
-    prepared: bool,
-    process: Option<&crate::spec::LaunchSpec>,
+    profile: ChildProfile<'_>,
 ) -> io::Result<Option<i32>> {
+    let ChildProfile {
+        controlled,
+        mode,
+        prepared,
+        process,
+        namespaces,
+    } = profile;
     if controlled && cancellation_ready()? {
         return Ok(None);
     }
     if process.is_some_and(|spec| spec.redis_bootstrap) {
-        security::prepare_redis_open_files()?;
+        let open_files = process
+            .and_then(|spec| spec.open_files_limit)
+            .map_or(security::REDIS_OPEN_FILES, |limit| limit.hard);
+        security::prepare_open_files(open_files)?;
+    } else if process.is_some() {
+        security::prepare_open_files(security::BUILDKIT_OPEN_FILES)?;
     }
     let executable = if mode == "missing-executable" {
         c"/bin/absent"
@@ -491,6 +550,10 @@ fn clone_and_reap(
             ))
         })
         .transpose()?;
+    let init = process
+        .filter(|spec| spec.container_init)
+        .map(|_| std::fs::File::open("/proc/self/exe"))
+        .transpose()?;
     // Allocate the pointer vectors before clone and keep their strings alive
     // through execve. The pointers reference only the helper's own allocations.
     let oci_pointers = oci.as_ref().map(|(args, env, paths)| {
@@ -501,7 +564,17 @@ fn clone_and_reap(
                 .chain([std::ptr::null()])
                 .collect::<Vec<_>>()
         };
-        (ptrs(args), ptrs(env), paths)
+        let mut arguments = ptrs(args);
+        if init.is_some() {
+            arguments.splice(
+                0..0,
+                [
+                    c"conjet-workload-init".as_ptr(),
+                    c"--run-workload-init".as_ptr(),
+                ],
+            );
+        }
+        (arguments, ptrs(env), paths)
     });
     let mut barrier = [-1; 2];
     // pipe2 writes two fresh descriptors which are each taken by one File.
@@ -518,9 +591,12 @@ fn clone_and_reap(
     let flags = libc::CLONE_PIDFD
         | libc::CLONE_NEWUSER
         | libc::CLONE_NEWNS
-        | libc::CLONE_NEWNET
-        | libc::CLONE_NEWPID
-        | libc::CLONE_NEWIPC
+        | if sandbox.is_some_and(Sandbox::inherits_worker_network) {
+            0
+        } else {
+            libc::CLONE_NEWNET
+        }
+        | namespaces.clone_flags
         | libc::CLONE_NEWUTS;
     let placement = CloneArgs {
         flags: flags as u64 | 0x2_0000_0000, // Linux UAPI CLONE_INTO_CGROUP
@@ -540,7 +616,17 @@ fn clone_and_reap(
         )
     };
     if pid < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        return Err(
+            if process.is_some_and(|spec| !spec.namespaces.is_default()) {
+                io::Error::new(
+                    error.kind(),
+                    format!("clone into owned namespaces: {error}"),
+                )
+            } else {
+                error
+            },
+        );
     }
     if pid == 0 {
         drop(parent_ready);
@@ -590,16 +676,36 @@ fn clone_and_reap(
                         cgroup.path()
                     }
                 });
-            if let Err(error) = sandbox.enter(snapshot_mount, sysfs_mount, cgroup_view, || {
-                if prepared {
-                    stop_for_tracer()?;
-                }
-                Ok(())
-            }) {
+            if let Err(error) = sandbox.enter(
+                snapshot_mount,
+                sysfs_mount,
+                cgroup_view,
+                namespaces,
+                init.as_ref().map(AsRawFd::as_raw_fd),
+                || {
+                    if prepared {
+                        stop_for_tracer()?;
+                    }
+                    Ok(())
+                },
+            ) {
                 eprintln!("workload sandbox setup failed: {error}");
                 unsafe { libc::_exit(126) }
             }
             if let Some((args, env, paths)) = &oci_pointers {
+                if let Some(init) = &init {
+                    unsafe {
+                        libc::syscall(
+                            libc::SYS_execveat,
+                            init.as_raw_fd(),
+                            c"".as_ptr(),
+                            args.as_ptr(),
+                            env.as_ptr(),
+                            libc::AT_EMPTY_PATH,
+                        );
+                        libc::_exit(127)
+                    }
+                }
                 for path in *paths {
                     unsafe { libc::execve(path.as_ptr(), args.as_ptr(), env.as_ptr()) };
                 }
@@ -914,12 +1020,14 @@ fn poll_controlled_child(
                     libc::MSG_DONTWAIT,
                 )
             };
-            if received == 1 && cancellation == crate::prepared::TERMINATE {
+            if received == 1
+                && let Some(signal) = crate::prepared::requested_signal(cancellation)
+            {
                 let result = unsafe {
                     libc::syscall(
                         libc::SYS_pidfd_send_signal,
                         pidfd,
-                        libc::SIGTERM,
+                        signal,
                         std::ptr::null::<libc::siginfo_t>(),
                         0,
                     )
@@ -1077,7 +1185,16 @@ impl Drop for CgroupMount {
 }
 
 pub(crate) fn recover_cgroup(id: [u8; 16], oci: bool) -> io::Result<()> {
-    let (mount, root_name) = cgroup_paths(&handshake::hex(&id), oci);
+    let id = handshake::hex(&id);
+    let (mount, root_name) = cgroup_paths(&id, oci);
+    if oci {
+        // The helper may already have released its private cgroupfs mount.
+        // The service hierarchy still exposes the exact journal-owned subtree.
+        recover_workload_tree(
+            &service_parent(Path::new(CORE_CGROUP_MOUNT)).join(&root_name),
+            &id,
+        )?;
+    }
     match mount.symlink_metadata() {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => return Err(io::Error::other("invalid fixture cgroup mountpoint")),
@@ -1088,26 +1205,29 @@ pub(crate) fn recover_cgroup(id: [u8; 16], oci: bool) -> io::Result<()> {
     let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     security::checked(unsafe { libc::fstatfs(directory.as_raw_fd(), filesystem.as_mut_ptr()) })?;
     if i128::from(unsafe { filesystem.assume_init() }.f_type) == CGROUP2_SUPER_MAGIC {
-        let root = mount.join(root_name);
-        let workloads = root.join("workloads");
-        for name in ["active", "prepared"] {
-            let scope = workloads.join(name);
-            let leaf = scope.join(handshake::hex(&id));
-            recover_cgroup_leaf(&leaf)?;
-            if scope.try_exists()? {
-                std::fs::remove_dir(scope)?;
-            }
-        }
-        for path in [&workloads, &root] {
-            if path.try_exists()? {
-                std::fs::remove_dir(path)?;
-            }
-        }
+        recover_workload_tree(&mount.join(root_name), &id)?;
         drop(directory);
         let target = CString::new(mount.as_os_str().as_bytes())?;
         security::checked(unsafe { libc::umount(target.as_ptr()) })?;
     }
     std::fs::remove_dir(mount)
+}
+
+fn recover_workload_tree(root: &Path, id: &str) -> io::Result<()> {
+    let workloads = root.join("workloads");
+    for name in ["active", "prepared"] {
+        let scope = workloads.join(name);
+        recover_cgroup_leaf(&scope.join(id))?;
+        if scope.try_exists()? {
+            std::fs::remove_dir(scope)?;
+        }
+    }
+    for path in [workloads.as_path(), root] {
+        if path.try_exists()? {
+            std::fs::remove_dir(path)?;
+        }
+    }
+    Ok(())
 }
 
 fn recover_cgroup_leaf(path: &Path) -> io::Result<()> {
@@ -1168,9 +1288,14 @@ pub(crate) fn cgroup_effective_limits(dir: &Path) -> io::Result<(serde_json::Val
     Ok((limits, active))
 }
 
-pub(crate) fn cgroup_scope(id: &str, prepared: bool, oci: bool) -> PathBuf {
+pub(crate) fn cgroup_scope(id: &str, prepared: bool, oci: bool, service: bool) -> PathBuf {
     let (mount, root) = cgroup_paths(id, oci);
-    mount
+    let parent = if service {
+        service_parent(&mount)
+    } else {
+        mount
+    };
+    parent
         .join(root)
         .join("workloads")
         .join(if prepared { "prepared" } else { "active" })

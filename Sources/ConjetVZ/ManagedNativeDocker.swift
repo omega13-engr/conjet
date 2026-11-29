@@ -9,27 +9,38 @@ final class ManagedNativeDocker {
     private let assets: URL
     private let root: URL
     private let state: URL
+    private let memoryMiB: Int
     private let enableHostMounts: Bool
+    private let networkBindPolicy: ConjetNetworkBindPolicy
     private let qualification: Qualification?
     private var boot: ConjetCoreRustVMMRun?
     private var endpoint: ConjetCoreRustVMMRun?
     private var session: URL?
 
-    init(paths: ConjetPaths, enableHostMounts: Bool) throws {
+    init(paths: ConjetPaths, enableHostMounts: Bool, memoryMiB: Int, networkBindPolicy: ConjetNetworkBindPolicy) throws {
         guard let executable = ConjetCoreRustVMMTool.packagedNative() else {
             throw ConjetError.unavailable("The packaged Conjet Core VMM for Native Docker is missing")
         }
+        self.memoryMiB = try Self.validateMemoryMiB(memoryMiB)
         self.paths = paths
         self.executable = executable
         self.assets = URL(fileURLWithPath: executable).deletingLastPathComponent().appendingPathComponent("NativeCore")
         self.root = paths.runDirectory.resolvingSymlinksInPath()
         self.state = root.appendingPathComponent("native-data", isDirectory: true)
         self.enableHostMounts = enableHostMounts
+        self.networkBindPolicy = networkBindPolicy
         self.qualification = try Qualification.read(paths: paths, state: state)
         guard paths.dockerSocket.deletingLastPathComponent().resolvingSymlinksInPath().path == root.path,
               root.appendingPathComponent("cn-XXXXXX/memory-control.sock").path.utf8CString.count <= 104 else {
             throw ConjetError.unavailable("The profile path is too long for native Docker sockets")
         }
+    }
+
+    static func validateMemoryMiB(_ value: Int) throws -> Int {
+        guard (512...8192).contains(value) else {
+            throw ConjetError.invalidArgument("Native Docker memory must be between 512 and 8192 MiB")
+        }
+        return value
     }
 
     var isRunning: Bool { boot?.isRunning == true && endpoint?.isRunning == true }
@@ -76,7 +87,14 @@ final class ManagedNativeDocker {
         }
         let images = state.appendingPathComponent("images", isDirectory: true)
         try makePrivateDirectory(images)
-        let buildClient = try configureBuildClient()
+        let buildClient = configureBuildClient()
+        let swarmTool = assets.deletingLastPathComponent().appendingPathComponent("conjet-swarm-companion")
+        var swarm: [String] = []
+        if manager.isExecutableFile(atPath: swarmTool.path) {
+            let swarmState = state.appendingPathComponent("swarm", isDirectory: true)
+            try makePrivateDirectory(swarmState)
+            swarm = ["--swarm-companion", swarmTool.path, "--swarm-state", swarmState.path]
+        }
         let binds = state.appendingPathComponent("binds", isDirectory: true)
         if enableHostMounts { try makePrivateDirectory(binds) }
         let kernel = assets.appendingPathComponent("Image")
@@ -87,6 +105,7 @@ final class ManagedNativeDocker {
         let readyLog = paths.logsDirectory.appendingPathComponent("native-boot.jsonl")
         let boot = try process([
             "docker-boot", "--scratch", root.path,
+            "--memory-mib", String(memoryMiB),
             "--kernel", kernel.path, "--kernel-sha512", String(kernelSHA),
             "--oci-package", staged.appendingPathComponent("package.json").path,
             "--sha256", record.package_sha256,
@@ -94,7 +113,8 @@ final class ManagedNativeDocker {
             "--guest-reclaimd", assets.appendingPathComponent("conjet-reclaimd").path,
             "--core-dynamic-memory", "--volume-disk", disk.path,
             "--build-snapshot-disk", "--disk-image-store"
-        ] + (qualification == .pressure ? ["--core-pressure-fixture"] : [])
+        ] + (qualification?.pressureFixture == true ? ["--core-pressure-fixture"] : [])
+          + (qualification?.lostExecReply == true ? ["--lost-exec-reply-fixture"] : [])
           + (enableHostMounts ? ["--bind-filesystem"] : []), stdout: readyLog, stderrName: "native-boot.stderr.log")
         self.boot = boot
         do {
@@ -110,13 +130,17 @@ final class ManagedNativeDocker {
                         throw ConjetError.unavailable("Native Docker VM reported a session outside its profile")
                     }
                     self.session = session
+                    let registryTrust = paths.home.appendingPathComponent("registry-trust.json")
+                    let registryTrustArguments = manager.fileExists(atPath: registryTrust.path)
+                        ? ["--registry-trust", registryTrust.path] : []
                     let endpoint = try process([
                         "docker-serve", "--native-session", session.path, "--socket", paths.dockerSocket.path,
                         "--image", image, "--receipt", receipt.path, "--image-store", images.path,
                         "--pinned-public-registry", "--pinned-build-registry"
                     ] + (qualification?.coldImageStore == true ? [] : ["--boot-layout", layout.path])
-                      + (qualification?.registryArguments ?? []) + buildClient
-                      + (enableHostMounts ? ["--bind-root", binds.path] : []),
+                      + (qualification?.registryArguments ?? []) + registryTrustArguments + buildClient + swarm
+                      + (enableHostMounts ? ["--bind-root", binds.path] : [])
+                      + (networkBindPolicy == .dockerStrict ? ["--explicit-lan-bindings"] : []),
                     stdout: paths.logsDirectory.appendingPathComponent("native-docker.jsonl"),
                     stderrName: "native-docker.stderr.log")
                     self.endpoint = endpoint
@@ -172,28 +196,51 @@ final class ManagedNativeDocker {
 
     var diagnostic: String? { endpoint?.resultSnapshot()?.message ?? boot?.resultSnapshot()?.message }
 
-    private func configureBuildClient() throws -> [String] {
-        let pins = try JSONDecoder().decode(ClientPins.self, from: Data(contentsOf: assets.appendingPathComponent("docker-client-pins.json")))
-        guard let dockerPath = try? DockerCLIResolver.docker(),
-              let dockerPin = pins.clients["docker"]?.sha256,
-              let buildxPin = pins.clients["buildx"]?.sha256 else { return [] }
-        let docker = URL(fileURLWithPath: dockerPath).resolvingSymlinksInPath()
-        let buildxCandidates = [
-            URL(fileURLWithPath: "/opt/homebrew/lib/docker/cli-plugins/docker-buildx"),
-            URL(fileURLWithPath: "/usr/local/lib/docker/cli-plugins/docker-buildx"),
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".docker/cli-plugins/docker-buildx")
-        ].map { $0.resolvingSymlinksInPath() }
-        guard (try? digest(docker)) == dockerPin,
-              let buildx = buildxCandidates.first(where: { (try? digest($0)) == buildxPin }) else { return [] }
+    private func configureBuildClient() -> [String] {
+        do {
+            let dockerPath = try DockerCLIResolver.docker()
+            let docker = URL(fileURLWithPath: dockerPath).resolvingSymlinksInPath()
+            let dockerConfig = ProcessInfo.processInfo.environment["DOCKER_CONFIG"]
+            let configuredPlugin = dockerConfig.flatMap { path in
+                path.hasPrefix("/") ? URL(fileURLWithPath: path).appendingPathComponent("cli-plugins/docker-buildx") : nil
+            }
+            let candidates = ([configuredPlugin].compactMap { $0 } + [
+                URL(fileURLWithPath: "/opt/homebrew/lib/docker/cli-plugins/docker-buildx"),
+                URL(fileURLWithPath: "/usr/local/lib/docker/cli-plugins/docker-buildx"),
+                URL(fileURLWithPath: "/Applications/Docker.app/Contents/Resources/cli-plugins/docker-buildx"),
+                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".docker/cli-plugins/docker-buildx")
+            ]).map { $0.resolvingSymlinksInPath() }
+            guard let buildx = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+                throw ConjetError.unavailable("Docker Buildx executable was not found in the standard plugin directories")
+            }
 
-        let config = state.appendingPathComponent("build-client", isDirectory: true)
-        let plugins = config.appendingPathComponent("cli-plugins", isDirectory: true)
-        try makePrivateDirectory(config)
-        try makePrivateDirectory(plugins)
-        let dockerCopy = config.appendingPathComponent("docker")
-        try copyClient(docker, to: dockerCopy, sha256: dockerPin)
-        try copyClient(buildx, to: plugins.appendingPathComponent("docker-buildx"), sha256: buildxPin)
-        return ["--build-client-docker", dockerCopy.path, "--build-client-config", config.path]
+            let config = state.appendingPathComponent("build-client", isDirectory: true)
+            let plugins = config.appendingPathComponent("cli-plugins", isDirectory: true)
+            try makePrivateDirectory(config)
+            try makePrivateDirectory(plugins)
+            let dockerCopy = config.appendingPathComponent("docker")
+            try copyClient(docker, to: dockerCopy, sha256: digest(docker))
+            try copyClient(buildx, to: plugins.appendingPathComponent("docker-buildx"), sha256: digest(buildx))
+            var arguments = ["--build-client-docker", dockerCopy.path, "--build-client-config", config.path]
+            let companion = assets.deletingLastPathComponent().appendingPathComponent("conjet-buildkit-bridge")
+            if FileManager.default.isExecutableFile(atPath: companion.path) {
+                let packagedSeed = assets.appendingPathComponent("BuildKitOCI", isDirectory: true)
+                let workerSeed = state.appendingPathComponent("buildkit-oci", isDirectory: true)
+                if !FileManager.default.fileExists(atPath: workerSeed.path) {
+                    let pending = state.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                    defer { try? FileManager.default.removeItem(at: pending) }
+                    try FileManager.default.copyItem(at: packagedSeed, to: pending)
+                    try makePrivateDirectory(pending)
+                    try FileManager.default.moveItem(at: pending, to: workerSeed)
+                }
+                try makePrivateDirectory(workerSeed)
+                arguments += ["--build-client-companion", companion.path, "--build-client-seed", workerSeed.path]
+            }
+            return arguments
+        } catch {
+            NSLog("Native Docker build API unavailable: %@", String(describing: error))
+            return []
+        }
     }
 
     private func digest(_ url: URL) throws -> String {
@@ -204,6 +251,8 @@ final class ManagedNativeDocker {
         var info = stat()
         let limit = 128 * 1024 * 1024
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == 0 || info.st_uid == geteuid(),
+              info.st_mode & 0o022 == 0, info.st_mode & 0o111 != 0,
               info.st_size > 0, info.st_size <= limit else {
             throw ConjetError.filesystem("Invalid native Docker client \(url.path)")
         }
@@ -273,11 +322,6 @@ final class ManagedNativeDocker {
         let package_sha256: String
     }
 
-    private struct ClientPins: Decodable {
-        struct Pin: Decodable { let sha256: String }
-        let clients: [String: Pin]
-    }
-
     private struct BootReady: Decodable {
         let pid: Int32
         let owner: String
@@ -287,13 +331,39 @@ final class ManagedNativeDocker {
     private enum Qualification: Equatable {
         case coldPublicBuild
         case registry(UInt16)
+        case compatibilityRegistry(UInt16, lostExecReply: Bool, pressure: Bool)
+        case compatibilityFixtures(lostExecReply: Bool, pressure: Bool)
         case pressure
 
-        var coldImageStore: Bool { self != .pressure }
+        var lostExecReply: Bool {
+            switch self {
+            case .compatibilityRegistry(_, let enabled, _), .compatibilityFixtures(let enabled, _): enabled
+            default: false
+            }
+        }
+
+        var pressureFixture: Bool {
+            switch self {
+            case .pressure: true
+            case .compatibilityRegistry(_, _, let enabled), .compatibilityFixtures(_, let enabled): enabled
+            default: false
+            }
+        }
+
+        var coldImageStore: Bool {
+            switch self {
+            case .coldPublicBuild, .registry: true
+            case .compatibilityRegistry, .compatibilityFixtures, .pressure: false
+            }
+        }
 
         var registryArguments: [String] {
-            guard case .registry(let port) = self else { return [] }
-            return ["--registry", "127.0.0.1:\(port)"]
+            switch self {
+            case .registry(let port), .compatibilityRegistry(let port, _, _):
+                ["--registry", "127.0.0.1:\(port)"]
+            case .coldPublicBuild, .compatibilityFixtures, .pressure:
+                []
+            }
         }
 
         static func read(paths: ConjetPaths, state: URL) throws -> Self? {
@@ -317,8 +387,28 @@ final class ManagedNativeDocker {
                   docker.path.hasPrefix(workspace.path + "/"),
                   isPrivateScratch(workspace),
                   isPrivateScratch(paths.home),
-                  isPrivateScratch(docker),
-                  lstat(state.path, &stateInfo) == -1 && errno == ENOENT else {
+                  isPrivateScratch(docker) else {
+                throw ConjetError.invalidArgument("Native qualification requires a private ExternalSSD profile and Docker configuration")
+            }
+            let fresh = lstat(state.path, &stateInfo) == -1 && errno == ENOENT
+            let compatibilityPressure = mode == "compatibility-pressure" || environment["CONJET_NATIVE_COMPAT_PRESSURE"] == "1"
+            if mode.hasPrefix("compatibility-registry:") || ["compatibility-reply-loss", "compatibility-pressure"].contains(mode) {
+                guard state.path == paths.runDirectory.appendingPathComponent("native-data").path,
+                      fresh || (isPrivateScratch(state.deletingLastPathComponent()) && isPrivateScratch(state)) else {
+                    throw ConjetError.invalidArgument("Native compatibility qualification requires an owned private engine state")
+                }
+                if ["compatibility-reply-loss", "compatibility-pressure"].contains(mode) {
+                    return .compatibilityFixtures(lostExecReply: mode == "compatibility-reply-loss", pressure: compatibilityPressure)
+                }
+                guard let value = mode.split(separator: ":", maxSplits: 1).last,
+                      let port = UInt16(value), port >= 1024 else {
+                    throw ConjetError.invalidArgument("Invalid private registry qualification port")
+                }
+                return .compatibilityRegistry(port,
+                    lostExecReply: environment["CONJET_NATIVE_COMPAT_LOST_EXEC_REPLY"] == "1",
+                    pressure: compatibilityPressure)
+            }
+            guard fresh else {
                 throw ConjetError.invalidArgument("Native qualification requires a fresh private ExternalSSD profile and Docker configuration")
             }
             switch mode {

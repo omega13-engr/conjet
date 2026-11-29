@@ -19,10 +19,19 @@ fn core_cgroups() -> io::Result<kernel_fixture::CgroupMount> {
     let root = Path::new(kernel_fixture::CORE_CGROUP_MOUNT);
     let mount = kernel_fixture::CgroupMount::new(root)?;
     let conjet = root.join("conjet.slice");
-    write_control(root, "cgroup.subtree_control", "+memory")?;
+    let available = std::fs::read_to_string(root.join("cgroup.controllers"))?;
+    let controllers = if available
+        .split_ascii_whitespace()
+        .any(|name| name == "cpuset")
+    {
+        "+cpu +memory +pids +cpuset"
+    } else {
+        "+cpu +memory +pids"
+    };
+    write_control(root, "cgroup.subtree_control", controllers)?;
     std::fs::create_dir(&conjet)?;
-    write_control(&conjet, "cgroup.subtree_control", "+memory")?;
-    for name in ["conjet-daemons.slice", "conjet-services.slice"] {
+    write_control(&conjet, "cgroup.subtree_control", controllers)?;
+    for name in ["conjet-daemons.slice", crate::spec::SERVICE_CGROUP] {
         std::fs::create_dir(conjet.join(name))?;
     }
     Ok(mount)

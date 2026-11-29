@@ -85,6 +85,14 @@ pub(crate) struct Store {
     images: BTreeMap<String, Image>,
 }
 
+fn storage_failure(error: io::Error, failure: Failure) -> Failure {
+    if error.raw_os_error() == Some(libc::ENOSPC) {
+        (crate::wire::IMAGE_STORAGE_FULL, "no space left on device")
+    } else {
+        failure
+    }
+}
+
 fn digest(value: &str) -> Result<(&str, [u8; 32]), Failure> {
     let suffix = value
         .strip_prefix("sha256:")
@@ -190,8 +198,9 @@ impl Store {
                 {
                     return Err(("capacity", "guest OCI image capacity exceeded"));
                 }
-                let file = spool(&transfer)
-                    .map_err(|_| ("capacity", "cannot open guest OCI transfer spool"))?;
+                let file = spool(&transfer).map_err(|error| {
+                    storage_failure(error, ("capacity", "cannot open guest OCI transfer spool"))
+                })?;
                 self.pending = Some(Pending {
                     owner,
                     transfer,
@@ -222,9 +231,12 @@ impl Store {
                 {
                     return Err(("malformed", "invalid OCI transfer offset or chunk size"));
                 }
-                if state.file.write_all(&data).is_err() {
+                if let Err(error) = state.file.write_all(&data) {
                     self.pending = None;
-                    return Err(("capacity", "cannot write guest OCI transfer spool"));
+                    return Err(storage_failure(
+                        error,
+                        ("capacity", "cannot write guest OCI transfer spool"),
+                    ));
                 }
                 state.hash.update(&data);
                 state.written += data.len() as u64;
@@ -271,7 +283,12 @@ impl Store {
                         })
                     }
                 };
-                result.map_err(|_| ("image_install_failed", "cannot publish staged OCI image"))?;
+                result.map_err(|error| {
+                    storage_failure(
+                        error,
+                        ("image_install_failed", "cannot publish staged OCI image"),
+                    )
+                })?;
                 self.images.insert(
                     state.config_digest.clone(),
                     Image {
@@ -423,4 +440,21 @@ fn install(
         let _ = fs::remove_dir_all(staging);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_filesystem_enospc_separately_from_store_limits_and_io_errors() {
+        let fallback = ("capacity", "cannot write guest OCI transfer spool");
+        let failure = |errno| storage_failure(io::Error::from_raw_os_error(errno), fallback);
+
+        assert_eq!(
+            failure(libc::ENOSPC),
+            (crate::wire::IMAGE_STORAGE_FULL, "no space left on device")
+        );
+        assert_eq!(failure(libc::EIO), fallback);
+    }
 }

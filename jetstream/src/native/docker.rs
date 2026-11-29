@@ -3,20 +3,35 @@ mod archive;
 mod bind;
 mod bind_fuse;
 mod build_api;
+mod build_mirror;
+mod build_proxy;
 mod build_registry;
 mod buildkit;
+mod buildkit_hijack;
+mod container_store;
 mod discovery;
 mod events;
 mod exec;
 mod health;
+mod host_gateway;
 mod http;
 mod image;
+mod managed_companion;
+mod namespace;
 mod network;
+mod network_ipam;
+mod overlay;
 mod port;
 mod public_registry;
 mod registry;
+mod registry_auth;
+mod registry_push;
+mod registry_tls;
 mod request;
+mod restart_policy;
+mod swarm;
 mod volume;
+mod websocket;
 mod workload_copy;
 mod workload_input;
 
@@ -70,6 +85,9 @@ pub(super) struct Options {
     image_store: Option<PathBuf>,
     #[arg(long, requires = "image_store")]
     registry: Option<SocketAddr>,
+    /// Use the profile's explicitly trusted private HTTPS registry authorities.
+    #[arg(long, requires = "image_store")]
+    registry_trust: Option<PathBuf>,
     /// Enable the isolated comparison's immutable public image references.
     #[arg(long, requires = "image_store")]
     pinned_public_registry: bool,
@@ -82,6 +100,18 @@ pub(super) struct Options {
     /// Private Docker configuration holding the pinned Buildx plug-in.
     #[arg(long, requires = "build_client_docker")]
     build_client_config: Option<PathBuf>,
+    /// Packaged bridge for the default Docker Buildx driver.
+    #[arg(long, requires_all = ["build_client_docker", "build_client_seed"])]
+    build_client_companion: Option<PathBuf>,
+    /// Verified OCI source for the package's private default BuildKit worker.
+    #[arg(long, requires = "build_client_companion")]
+    build_client_seed: Option<PathBuf>,
+    /// Packaged Swarm controller for this managed profile.
+    #[arg(long, requires = "swarm_state")]
+    swarm_companion: Option<PathBuf>,
+    /// Canonical private directory retaining this Swarm profile's node state.
+    #[arg(long, requires = "swarm_companion")]
+    swarm_state: Option<PathBuf>,
     /// Retain verified source layers for exporting the base image.
     #[arg(long, requires = "image_store")]
     boot_layout: Option<PathBuf>,
@@ -91,6 +121,9 @@ pub(super) struct Options {
     /// Existing private ExternalSSD directory authorized for native host binds.
     #[arg(long)]
     bind_root: Option<PathBuf>,
+    /// Allow explicit private IPv4 port bindings under the profile's Docker strict policy.
+    #[arg(long)]
+    explicit_lan_bindings: bool,
     /// Record methods, paths and parameter names in the isolated diagnostic.
     #[arg(long)]
     trace_requests: bool,
@@ -244,13 +277,24 @@ pub(super) fn serve(
     let store = options
         .image_store
         .map(|store_root| {
-            registry::Store::open(
+            let mut store = registry::Store::open(
                 store_root,
                 root,
                 options.registry,
                 options.pinned_public_registry,
                 &status,
-            )
+            )?;
+            if let Some(file) = &options.registry_trust {
+                ensure!(
+                    parent.is_some(),
+                    "registry trust requires a managed native profile"
+                );
+                store.use_trusted_tls(registry_tls::Trust::load(
+                    root.parent().context("missing registry trust profile")?,
+                    file,
+                )?);
+            }
+            Ok::<_, anyhow::Error>(store)
         })
         .transpose()?;
     if let Some(layout) = options.boot_layout {
@@ -282,11 +326,34 @@ pub(super) fn serve(
         pending: BTreeMap::new(),
         broken: false,
         supervisor_pid: parent,
+        explicit_lan_bindings: options.explicit_lan_bindings,
     };
     let build_client = options
         .build_client_docker
         .zip(options.build_client_config)
-        .map(|(docker, config)| build_api::Client::new(docker, config, &options.socket, root))
+        .map(|(docker, config)| {
+            build_api::Client::new(
+                docker,
+                config,
+                &options.socket,
+                root,
+                options
+                    .build_client_companion
+                    .zip(options.build_client_seed),
+            )
+        })
+        .transpose()?;
+    let swarm = options
+        .swarm_companion
+        .zip(options.swarm_state)
+        .map(|(program, state)| {
+            private_directory(&state, root)?;
+            ensure!(
+                state != root,
+                "Swarm state must have a dedicated private directory"
+            );
+            Ok::<_, anyhow::Error>(swarm::Gateway::new(program, &options.socket, state))
+        })
         .transpose()?;
     serve_endpoint(
         options.socket,
@@ -299,7 +366,7 @@ pub(super) fn serve(
             .transpose()?,
         options.trace_requests,
         options.pinned_build_registry,
-        build_client,
+        (build_client, swarm),
     )
 }
 
@@ -397,7 +464,7 @@ fn serve_endpoint(
     bind_root: Option<bind::Root>,
     trace_requests: bool,
     pinned_build_registry: bool,
-    build_client: Option<build_api::Client>,
+    (build_client, swarm): (Option<build_api::Client>, Option<swarm::Gateway>),
 ) -> anyhow::Result<()> {
     let boot = &native.boot;
     let supervisor_pid = native.supervisor_pid;
@@ -414,13 +481,39 @@ fn serve_endpoint(
         bind_root,
         pinned_build_registry,
         build_client,
-    ));
+        swarm,
+    )?);
     // Managed boot logs retain the pinned registry's source and digest without
     // enabling the standalone diagnostic trace for general Docker requests.
     let _registry = pinned_build_registry
         .then(|| build_registry::Relay::start(&owner, trace_requests || supervisor_pid.is_some()))
         .transpose()?;
+    let _host_gateway = host_gateway::Relay::start(&owner)?;
+    owner.resume_restart_policies();
     println!("{ready}");
+    let gateway_cleanup = owner
+        .build_client
+        .as_ref()
+        .and_then(|client| client.gateway.as_ref())
+        .map(|_| {
+            let owner = owner.clone();
+            thread::Builder::new()
+                .name("native-buildkit-cleanup".into())
+                .spawn(move || {
+                    let gateway = owner
+                        .build_client
+                        .as_ref()
+                        .and_then(|client| client.gateway.as_ref())
+                        .expect("owned BuildKit gateway");
+                    while !STOP.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(250));
+                        if let Err(Rejected(_, error)) = gateway.expire(&owner) {
+                            eprintln!("default BuildKit idle cleanup: {error}");
+                        }
+                    }
+                })
+        })
+        .transpose()?;
     let mut handlers: Vec<JoinHandle<()>> = Vec::with_capacity(CONNECTIONS);
     let result = loop {
         for i in (0..handlers.len()).rev() {
@@ -458,11 +551,26 @@ fn serve_endpoint(
             Err(error) => break Err(error),
         }
     };
+    STOP.store(true, Ordering::Release);
     drop(listener);
+    if let Some(cleanup) = gateway_cleanup {
+        let _ = cleanup.join();
+    }
+    let gateway_cleanup = owner
+        .build_client
+        .as_ref()
+        .and_then(|client| client.gateway.as_ref())
+        .map(|gateway| gateway.stop(&owner))
+        .transpose();
+    if let Some(swarm) = &owner.swarm {
+        swarm.stop();
+    }
     owner.shutdown();
     for handler in handlers {
         let _ = handler.join();
     }
+    gateway_cleanup
+        .map_err(|Rejected(_, error)| anyhow::anyhow!("default BuildKit shutdown: {error}"))?;
     result.context("native Docker listener stopped")
 }
 
@@ -477,6 +585,7 @@ struct Native {
     pending: BTreeMap<u64, Value>,
     broken: bool,
     supervisor_pid: Option<libc::pid_t>,
+    explicit_lan_bindings: bool,
 }
 
 struct Admission {
@@ -546,8 +655,16 @@ fn read_stream(
     }
 }
 
+fn namespace_rejection(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<WireError>(), Some(WireError::PeerError(code)) if code == "namespace_unavailable")
+}
+
 impl Native {
-    fn begin(&mut self, spec: &Value) -> anyhow::Result<Admission> {
+    fn begin(
+        &mut self,
+        spec: &Value,
+        initial_files: &[conjet_launch_service::initial_files::InitialFile],
+    ) -> anyhow::Result<Admission> {
         ensure!(
             !self.broken && self.pending.len() < CONTAINERS,
             "native admission is exhausted or unresolved"
@@ -569,11 +686,20 @@ impl Native {
         let sequence = self.sequence;
         let identity = json!({"boot_id":peer.boot,"sequence":sequence,"operation_id":operation});
         self.pending.insert(sequence, identity);
-        let result = peer.exchange(
-            Kind::Launch, Kind::State,
-            &json!({"boot_id":peer.boot,"sequence":sequence,"operation_id":operation,"budget_ms":1000,"spec":spec}),
-            Duration::from_secs(2),
-        ).context("native launch outcome is unresolved");
+        // This is an upper bound, not a delay. A cold Core restore can exceed
+        // the old fixture's one-second grant budget at larger memory ceilings.
+        let mut request = json!({"boot_id":peer.boot,"sequence":sequence,
+                                 "operation_id":operation,"budget_ms":30_000,"spec":spec});
+        if !initial_files.is_empty() {
+            request["initial_files"] = json!(initial_files);
+        }
+        let result = peer
+            .exchange(Kind::Launch, Kind::State, &request, Duration::from_secs(2))
+            .context("native launch outcome is unresolved");
+        if result.as_ref().is_err_and(namespace_rejection) {
+            self.pending.remove(&sequence);
+            return Err(result.expect_err("known namespace rejection"));
+        }
         let state = match result {
             Ok(state)
                 if state["handle"]["boot_id"] == peer.boot
@@ -612,6 +738,7 @@ fn wait_for_native(
     admission: &mut Admission,
     item: &Item,
     generation: u64,
+    mut initial_files_pending: bool,
 ) -> anyhow::Result<Terminal> {
     const TRANSITION_TIMEOUT: Duration = Duration::from_secs(32);
     const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);
@@ -622,8 +749,9 @@ fn wait_for_native(
     let handle = state["handle"].clone();
     let mut sent_signal = 0;
     let mut waits = 0;
-    let mut awaiting_address = item.state().network.is_some();
+    let mut awaiting_address = !item.state().networks.is_empty();
     let mut awaiting_health = item.container.healthcheck.is_some();
+    let mut observed_running = false;
     let mut next_observation = admitted + OBSERVE_INTERVAL;
     let mut teardown_deadline = None;
     let mut reconnected = false;
@@ -658,21 +786,26 @@ fn wait_for_native(
             )
         } else {
             waits += 1;
+            let (stdout, stderr, awaiting_exec) = {
+                let status = item.state();
+                (
+                    status.live[0].len(),
+                    status.live[1].len(),
+                    status.exec_startup == ExecStartup::Awaiting,
+                )
+            };
             // Probe intermediary states only for longer-running workloads so
-            // short operations can keep using the terminal-output fast path.
+            // short operations can keep using the terminal-output fast path
+            // until a network, health check or exec needs the running state.
             let after_revision = if now >= next_observation {
                 next_observation = now + OBSERVE_INTERVAL;
                 0
-            } else if awaiting_address || awaiting_health {
+            } else if awaiting_address || awaiting_health || awaiting_exec {
                 state["revision"]
                     .as_u64()
                     .context("invalid workload revision")?
             } else {
                 u64::MAX
-            };
-            let (stdout, stderr) = {
-                let status = item.state();
-                (status.live[0].len(), status.live[1].len())
             };
             peer.exchange(
                 Kind::Wait, Kind::State,
@@ -716,23 +849,27 @@ fn wait_for_native(
             state["handle"] == handle,
             "native workload identity changed"
         );
-        if let (true, Some("running"), Some(address)) = (
-            awaiting_address,
-            state["phase"].as_str(),
-            state["network_address"].as_str(),
-        ) {
+        if initial_files_pending && state["exec"] == "confirmed" {
+            owner
+                .initial_files_installed(item, generation)
+                .map_err(|error| anyhow::anyhow!(error.1))?;
+            initial_files_pending = false;
+        }
+        if !observed_running && state["phase"] == "running" && state["exec"] == "confirmed" {
             let mut lifecycle = item.state();
-            if lifecycle.network_address.is_none() {
-                if let Some(attachment) = &lifecycle.network {
-                    lifecycle.network_address =
-                        Some(checked_network_address(address, attachment.network.scope)?);
-                    if let Some(port) = item.published.lock().unwrap().as_ref() {
-                        port.set_target(Some(handle.clone()));
-                    }
-                    item.changed.notify_all();
+            if awaiting_address {
+                lifecycle.network_addresses = registered_network_addresses(
+                    &lifecycle.networks,
+                    state["network_addresses"].clone(),
+                )?;
+                if let Some(port) = item.published.lock().unwrap().as_ref() {
+                    port.set_target(Some(handle.clone()));
                 }
+                awaiting_address = false;
             }
-            awaiting_address = false;
+            lifecycle.exec_startup = ExecStartup::Ready;
+            item.changed.notify_all();
+            observed_running = true;
         }
         if let Some(live) = state.get("live_output") {
             item.publish_output(generation, live)?;
@@ -745,22 +882,7 @@ fn wait_for_native(
     {
         state["host_terminal_ns"] = json!(stamp);
     }
-    let code = if sent_signal != 0 && state["exit"].is_null() && state["helper_failed"] == false {
-        128 + i64::from(sent_signal)
-    } else {
-        ensure!(
-            state["exec"] == "confirmed" && state["helper_failed"] == false,
-            "native guest did not confirm OCI exec"
-        );
-        match state["exit"]["code"].as_i64() {
-            Some(code) => code,
-            None => {
-                128 + state["exit"]["signal"]
-                    .as_i64()
-                    .context("missing guest exit status")?
-            }
-        }
-    };
+    let (code, failed_exec) = terminal_code(&state, sent_signal)?;
     let bundle = state
         .as_object_mut()
         .and_then(|map| map.remove("terminal_output"));
@@ -800,8 +922,14 @@ fn wait_for_native(
         capacity,
     )
     .context("drain native workload stderr")?;
-    let delivery_error = (stdout_dropped || stderr_dropped)
-        .then(|| "OCI output exceeds the Docker adapter limit".into());
+    let delivery_error = if failed_exec {
+        Some(format!(
+            "native guest could not execute the OCI command (exit {code})"
+        ))
+    } else {
+        (stdout_dropped || stderr_dropped)
+            .then(|| "OCI output exceeds the Docker adapter limit".into())
+    };
     state["adapter_timings_ns"] = json!({
         "authenticate":0, "admit":(admitted-began).as_nanos(),
         "terminal":(terminal-admitted).as_nanos(), "output":terminal.elapsed().as_nanos(),
@@ -815,6 +943,58 @@ fn wait_for_native(
         witness: state,
         delivery_error,
     })
+}
+
+fn terminal_code(state: &Value, sent_signal: u8) -> anyhow::Result<(i64, bool)> {
+    ensure!(
+        state["cleanup"] == "complete" && state["helper_failed"] == false,
+        "native guest did not verify OCI teardown (helper_failed={}, cleanup={})",
+        state["helper_failed"],
+        state["cleanup"]
+    );
+    if sent_signal != 0 && state["exit"].is_null() {
+        return Ok((128 + i64::from(sent_signal), false));
+    }
+    let code = state["exit"]["code"].as_i64();
+    // The helper reported an execution failure and the guest proved teardown.
+    // Release this admission without treating the rest of the engine as lost.
+    if let (Some("failed"), Some(code @ (126 | 127))) = (state["exec"].as_str(), code) {
+        return Ok((code, true));
+    }
+    ensure!(
+        state["exec"] == "confirmed",
+        "native guest did not confirm OCI exec (exec={}, exit={})",
+        state["exec"],
+        state["exit"]
+    );
+    let code = match code {
+        Some(code) => code,
+        None => {
+            128 + state["exit"]["signal"]
+                .as_i64()
+                .context("missing guest exit status")?
+        }
+    };
+    Ok((code, false))
+}
+
+#[cfg(test)]
+#[test]
+fn only_verified_command_failures_are_releasable_terminal_results() {
+    let state = json!({"exec": "failed", "exit": {"code": 127},
+                       "cleanup": "complete", "helper_failed": false});
+    assert_eq!(terminal_code(&state, 0).unwrap(), (127, true));
+    for (field, value) in [
+        ("exec", json!("indeterminate")),
+        ("cleanup", json!("failed")),
+        ("helper_failed", json!(true)),
+        ("exit", json!({"code": 0})),
+        ("exit", Value::Null),
+    ] {
+        let mut invalid = state.clone();
+        invalid[field] = value;
+        assert!(terminal_code(&invalid, 0).is_err(), "{invalid}");
+    }
 }
 
 fn interrupted_worker_observation(error: &WireError) -> bool {
@@ -845,6 +1025,8 @@ fn worker_observation_recovers_transport_loss_without_accepting_invalid_replies(
     )));
 }
 
+const INSUFFICIENT_STORAGE: u16 = 507;
+
 #[derive(Debug)]
 struct Rejected(u16, String);
 
@@ -855,6 +1037,17 @@ impl Rejected {
     fn internal(message: impl Into<String>) -> Self {
         Self(500, message.into())
     }
+
+    fn guest(error: anyhow::Error) -> Self {
+        if matches!(error.downcast_ref::<WireError>(),
+            Some(WireError::PeerError(code))
+                if code == conjet_launch_service::wire::IMAGE_STORAGE_FULL)
+        {
+            Self(INSUFFICIENT_STORAGE, "no space left on device".into())
+        } else {
+            Self::internal(format!("{error:#}"))
+        }
+    }
 }
 
 struct Container {
@@ -863,11 +1056,13 @@ struct Container {
     config: Value,
     spec: Value,
     volume: Option<conjet_launch_service::spec::VolumeMount>,
+    anonymous_volume: bool,
     bind: Option<bind::Binding>,
     created: u64,
     healthcheck: Option<health::Config>,
     auto_remove: bool,
     buildkit_worker: bool,
+    restart_policy: restart_policy::Policy,
     cancel: AtomicU8,
 }
 
@@ -884,7 +1079,7 @@ impl Container {
         self.volume
             .iter()
             .map(volume::mount_metadata)
-            .chain(self.bind.iter().map(bind::Binding::metadata))
+            .chain(self.bind.iter().flat_map(bind::Binding::metadata))
             .collect()
     }
 
@@ -900,26 +1095,59 @@ impl Container {
     }
 }
 
+#[derive(Default, PartialEq)]
+enum ExecStartup {
+    #[default]
+    Unobserved,
+    Awaiting,
+    Ready,
+}
+
 #[derive(Default)]
 struct Lifecycle {
     started: bool,
     started_at: Option<String>,
+    finished_at: Option<String>,
     terminal: Option<Arc<Terminal>>,
     error: Option<String>,
     removed: bool,
     generation: u64,
+    restart_count: u64,
+    manually_stopped: bool,
+    restarting: bool,
+    paused: bool,
+    resource_override: Option<(Value, conjet_launch_service::spec::ResourceLimits)>,
     previous: VecDeque<(u64, Arc<Terminal>)>,
     live: [Vec<u8>; 2],
     native_handle: Option<Value>,
-    network: Option<network::Attachment>,
-    network_address: Option<String>,
+    exec_startup: ExecStartup,
+    networks: Vec<network::Attachment>,
+    network_addresses: BTreeMap<String, conjet_launch_service::bridge_ipam::AssignedAddresses>,
     health: Option<health::State>,
     replacement_name: Option<String>,
+    initial_files: Vec<conjet_launch_service::initial_files::InitialFile>,
+    retain_swarm_result: bool,
 }
 
 impl Lifecycle {
+    fn network_settings(&self) -> Value {
+        Value::Object(
+            self.networks
+                .iter()
+                .map(|entry| {
+                    let address = self.network_addresses.get(&entry.network.id);
+                    (entry.network.name.clone(), entry.inspect(address))
+                })
+                .collect(),
+        )
+    }
+
     fn status(&self) -> &'static str {
-        if self.terminal.is_some() || self.error.is_some() {
+        if self.paused {
+            "paused"
+        } else if self.restarting {
+            "restarting"
+        } else if self.terminal.is_some() || self.error.is_some() {
             "exited"
         } else if self.started {
             "running"
@@ -1014,6 +1242,7 @@ impl Item {
 struct Ledger {
     active: Vec<Arc<Item>>,
     tags: image::Tags,
+    saved_containers: container_store::Records,
     transient_build_archives: BTreeSet<String>,
     registry_images: BTreeMap<String, String>,
     history: VecDeque<Arc<Item>>,
@@ -1023,28 +1252,81 @@ struct Ledger {
     execs: VecDeque<Arc<exec::Entry>>,
     poisoned: bool,
     closing: bool,
-    network: Option<network::Network>,
+    networks: Vec<network::Network>,
 }
 
-fn checked_network_address(address: &str, scope: BridgeScope) -> anyhow::Result<String> {
-    let octets = address.parse::<std::net::Ipv4Addr>()?.octets();
-    ensure!(
-        matches!(octets, [198, 18, subnet, 2..=9] if subnet == scope.subnet()),
-        "invalid private bridge address"
+fn checked_network_address(
+    assigned: conjet_launch_service::bridge_ipam::AssignedAddresses,
+    endpoint: &network::Attachment,
+) -> anyhow::Result<conjet_launch_service::bridge_ipam::AssignedAddresses> {
+    let valid = endpoint.ipam.map_or_else(
+        || {
+            assigned.ipv6.is_none()
+                && matches!(assigned.address.octets(),
+            [198, 18, subnet, 2..=9] if subnet == endpoint.network.scope.subnet())
+        },
+        |ipam| ipam.accepts_report(assigned),
     );
-    Ok(address.to_owned())
+    ensure!(valid, "invalid private bridge address");
+    Ok(assigned)
+}
+
+fn registered_network_addresses(
+    attachments: &[network::Attachment],
+    value: Value,
+) -> anyhow::Result<BTreeMap<String, conjet_launch_service::bridge_ipam::AssignedAddresses>> {
+    use conjet_launch_service::bridge_ipam::AssignedAddresses;
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Address {
+        scope: BridgeScope,
+        address: std::net::Ipv4Addr,
+        #[serde(default)]
+        ipv6: Option<std::net::Ipv6Addr>,
+    }
+    let addresses: Vec<Address> = serde_json::from_value(value)?;
+    ensure!(
+        addresses.len() == attachments.len(),
+        "incomplete private bridge report"
+    );
+    let mut registered = BTreeMap::new();
+    for address in addresses {
+        let attachment = attachments
+            .iter()
+            .find(|entry| entry.network.scope == address.scope)
+            .context("guest returned an unowned private bridge")?;
+        let ip = checked_network_address(
+            AssignedAddresses {
+                address: address.address,
+                ipv6: address.ipv6,
+            },
+            attachment,
+        )?;
+        ensure!(
+            registered
+                .insert(attachment.network.id.clone(), ip)
+                .is_none(),
+            "guest returned a duplicate private bridge"
+        );
+    }
+    Ok(registered)
 }
 
 struct Owner {
+    memory_bytes: u64,
     image: request::Image,
     mapped_ids: bool,
     native: Mutex<Native>,
     ledger: Mutex<Ledger>,
     store: Option<Mutex<registry::Store>>,
     archive_root: Option<PathBuf>,
+    retain_containers: bool,
     bind_root: Option<bind::Root>,
     pinned_build_registry: bool,
     build_client: Option<build_api::Client>,
+    swarm: Option<swarm::Gateway>,
+    explicit_lan_bindings: bool,
     built_in_bridge: network::Network,
     exec_peer: Mutex<Option<client::Connection>>,
     event_changed: Condvar,
@@ -1058,21 +1340,111 @@ impl Owner {
         bind_root: Option<bind::Root>,
         pinned_build_registry: bool,
         build_client: Option<build_api::Client>,
-    ) -> Self {
-        Self {
+        swarm: Option<swarm::Gateway>,
+    ) -> anyhow::Result<Self> {
+        let tags = store
+            .as_ref()
+            .map(|store| image::Tags::load(store.root()))
+            .transpose()?
+            .unwrap_or_default();
+        let retain_containers = native.supervisor_pid.is_some() && store.is_some();
+        let state_root = store
+            .as_ref()
+            .filter(|_| retain_containers)
+            .map(registry::Store::root);
+        let saved_containers = state_root
+            .map(container_store::load)
+            .transpose()?
+            .unwrap_or_default();
+        let networks = state_root
+            .map(network::load)
+            .transpose()?
+            .unwrap_or_default();
+        let owner = Self {
+            memory_bytes: native.identity.memory_mib * 1024 * 1024,
             image,
             mapped_ids: native.mapped_ids,
             archive_root: store.as_ref().map(|store| store.root().to_owned()),
+            retain_containers,
             bind_root,
             pinned_build_registry,
             build_client,
+            swarm,
             built_in_bridge: network::Network::built_in(&native.boot),
+            explicit_lan_bindings: native.explicit_lan_bindings,
             native: Mutex::new(native),
-            ledger: Mutex::new(Ledger::default()),
+            ledger: Mutex::new(Ledger {
+                tags,
+                saved_containers: saved_containers.clone(),
+                networks,
+                ..Ledger::default()
+            }),
             store: store.map(Mutex::new),
             exec_peer: Mutex::new(None),
             event_changed: Condvar::new(),
+        };
+        // Pending Compose replacements can reuse the still-owned endpoint
+        // of an existing container. Restore the original names first.
+        let mut restore_order: Vec<_> = saved_containers.iter().collect();
+        restore_order.sort_by_key(|(_, record)| record.replacement_name.is_some());
+        for (id, record) in restore_order {
+            let result = if record.removing {
+                let mut ledger = owner.ledger.lock().unwrap();
+                owner.remove_saved_container(&mut ledger, id)
+            } else {
+                owner
+                    .create_item(
+                        Some(&record.name),
+                        record.config.clone(),
+                        Some((id, record)),
+                    )
+                    .map(|_| ())
+            };
+            result.map_err(|error| {
+                anyhow::anyhow!("cannot restore native container {id}: {}", error.1)
+            })?;
         }
+        Ok(owner)
+    }
+
+    fn publish_containers(
+        &self,
+        ledger: &mut Ledger,
+        records: container_store::Records,
+    ) -> Result<(), Rejected> {
+        let root = self
+            .archive_root
+            .as_ref()
+            .ok_or_else(|| Rejected::internal("container record store is unavailable"))?;
+        container_store::save(root, &records).map_err(|error| {
+            Rejected::internal(format!("cannot save native container records: {error:#}"))
+        })?;
+        ledger.saved_containers = records;
+        Ok(())
+    }
+
+    fn remove_saved_container(&self, ledger: &mut Ledger, id: &str) -> Result<(), Rejected> {
+        let mut records = ledger.saved_containers.clone();
+        let Some(record) = records.get_mut(id) else {
+            return Ok(());
+        };
+        if !record.removing {
+            record.removing = true;
+            self.publish_containers(ledger, records.clone())?;
+        }
+        volume::remove_layer(self, id)?;
+        records.remove(id);
+        self.publish_containers(ledger, records)
+    }
+
+    fn publish_tags(&self, ledger: &mut Ledger, tags: image::Tags) -> Result<(), Rejected> {
+        if let Some(root) = &self.archive_root {
+            tags.save(root).map_err(|error| {
+                Rejected::internal(format!("cannot persist image tags: {error:#}"))
+            })?;
+        }
+        ledger.tags = tags;
+        Ok(())
     }
 
     fn boot_reference(&self, reference: &str) -> bool {
@@ -1088,6 +1460,20 @@ impl Owner {
         });
         let address = addresses.next()?;
         addresses.next().is_none().then_some(address)
+    }
+
+    fn has_host_gateway_workload(&self) -> bool {
+        let ledger = self.ledger.lock().unwrap();
+        !ledger.closing
+            && ledger.active.iter().any(|item| {
+                let state = item.state();
+                state.started
+                    && !state.removed
+                    && state.terminal.is_none()
+                    && state
+                        .network_addresses
+                        .contains_key(&self.built_in_bridge.id)
+            })
     }
 
     fn has_build_registry_worker(&self) -> bool {
@@ -1133,7 +1519,7 @@ impl Owner {
                 native.pool.clear();
             }
         }
-        result.map_err(|error| Rejected::internal(format!("{error:#}")))
+        result.map_err(Rejected::guest)
     }
 
     fn scoped_peer(&self) -> Result<client::Connection, Rejected> {
@@ -1185,12 +1571,9 @@ impl Owner {
             .installed(&image)
             .map_err(|error| Rejected::internal(error.to_string()))?
         {
-            if ledger
-                .active
-                .iter()
-                .any(|item| item.container.buildkit_worker)
-            {
-                // The worker's lifetime holds the pooled connection.
+            if !ledger.active.is_empty() {
+                // A running container can hold the pooled connection. Use
+                // another authenticated channel without touching live roots.
                 let mut peer = self.scoped_peer()?;
                 let install = store.ensure_guest(&mut peer, &image);
                 let archive_capacity = reference.starts_with(&format!("{}@", archive::LOCAL))
@@ -1254,7 +1637,7 @@ impl Owner {
             if replacing == Some(item.container.id.as_str()) {
                 return false;
             }
-            item.state().network.as_ref().is_some_and(|entry| {
+            item.state().networks.iter().any(|entry| {
                 entry.network.id == attachment.network.id
                     && conjet_launch_service::spec::network_aliases_conflict(
                         &entry.aliases,
@@ -1269,20 +1652,74 @@ impl Owner {
         Ok(())
     }
 
+    fn check_network_address_lease(
+        ledger: &Ledger,
+        item: &Item,
+        attachment: &network::Attachment,
+    ) -> Result<(), Rejected> {
+        let Some(requested) = attachment.ipam.map(|ipam| ipam.requested) else {
+            return Ok(());
+        };
+        let network = &attachment.network.id;
+        for other in &ledger.active {
+            if std::ptr::eq(other.as_ref(), item) {
+                continue;
+            }
+            let state = other.state();
+            if !state.started || state.terminal.is_some() || state.removed {
+                continue;
+            }
+            let Some(peer) = state
+                .networks
+                .iter()
+                .find(|entry| &entry.network.id == network)
+                .and_then(|entry| entry.ipam)
+            else {
+                continue;
+            };
+            let assigned = state.network_addresses.get(network);
+            if requested.conflicts(peer.requested)
+                || assigned.is_some_and(|address| requested.conflicts_with_assigned(*address))
+            {
+                return Err(Rejected(
+                    409,
+                    "private bridge address is already in use".into(),
+                ));
+            }
+            if assigned.is_none()
+                && (requested.ipv4.is_some() != peer.requested.ipv4.is_some()
+                    || requested.ipv6.is_some() != peer.requested.ipv6.is_some())
+            {
+                return Err(Rejected(
+                    409,
+                    "private bridge address allocation is in progress".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn compose_replacement(
         ledger: &Ledger,
         name: &str,
         config: &Value,
-        attachment: &network::Attachment,
+        attachments: &[network::Attachment],
     ) -> Option<(String, String)> {
         let (previous, final_name) = name.split_once('_')?;
         let project = config["Labels"]["com.docker.compose.project"].as_str()?;
         let service = config["Labels"]["com.docker.compose.service"].as_str()?;
         let number = config["Labels"]["com.docker.compose.container-number"].as_str()?;
-        if previous.len() != 12
-            || attachment.network.labels["com.docker.compose.project"] != project
-            || final_name != format!("{project}-{service}-{number}")
-        {
+        if previous.len() != 12 || final_name != format!("{project}-{service}-{number}") {
+            return None;
+        }
+        let owned_network = if attachments.is_empty() {
+            config["HostConfig"]["NetworkMode"] == "none"
+        } else {
+            attachments
+                .iter()
+                .all(|entry| entry.network.labels["com.docker.compose.project"] == project)
+        };
+        if !owned_network {
             return None;
         }
         ledger.active.iter().find_map(|item| {
@@ -1296,65 +1733,269 @@ impl Owner {
             {
                 return None;
             }
-            item.state()
-                .network
-                .as_ref()
-                .filter(|entry| {
-                    entry.network.id == attachment.network.id && entry.aliases == attachment.aliases
-                })
-                .map(|_| (old.id.clone(), final_name.to_owned()))
+            let state = item.state();
+            let same_network = state.networks.len() == attachments.len()
+                && (!attachments.is_empty() || old.config["HostConfig"]["NetworkMode"] == "none")
+                && state.networks.iter().zip(attachments).all(|(old, new)| {
+                    old.network.id == new.network.id && old.aliases == new.aliases
+                });
+            same_network.then(|| (old.id.clone(), final_name.to_owned()))
         })
+    }
+
+    fn publish_networks(
+        &self,
+        ledger: &mut Ledger,
+        networks: Vec<network::Network>,
+    ) -> Result<(), Rejected> {
+        if self.retain_containers {
+            let root = self
+                .archive_root
+                .as_ref()
+                .ok_or_else(|| Rejected::internal("private bridge record store is unavailable"))?;
+            if let Err(error) = network::save(root, &networks) {
+                // A failed directory sync may follow publication of the new record.
+                ledger.poisoned = true;
+                return Err(Rejected::internal(format!(
+                    "cannot save private bridge records: {error:#}"
+                )));
+            }
+        }
+        ledger.networks = networks;
+        Ok(())
     }
 
     fn create_network(&self, config: Value) -> Result<Value, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
-        if ledger.closing || ledger.poisoned || ledger.network.is_some() {
+        if ledger.closing || ledger.poisoned {
             return Err(Rejected(
                 409,
-                "private bridge is occupied or unresolved".into(),
+                "private bridges are draining or unresolved".into(),
             ));
         }
         let id =
             hex(&random::<32>()
                 .map_err(|_| Rejected::internal("cannot allocate network identity"))?);
-        ledger.network = Some(network::Network::new(&config, id.clone())?);
+        let existing = std::iter::once(&self.built_in_bridge).chain(&ledger.networks);
+        let mut network = None;
+        for subnet in 0..BridgeScope::SUBNET_COUNT {
+            if existing
+                .clone()
+                .any(|network| network.scope.subnet() == subnet)
+            {
+                continue;
+            }
+            let candidate = network::Network::new(&config, id.clone(), subnet)?;
+            let plan = candidate.address_plan();
+            if existing
+                .clone()
+                .all(|network| !network.address_plan().overlaps(plan))
+            {
+                network = Some(candidate);
+                break;
+            }
+        }
+        let network = network.ok_or_else(|| {
+            Rejected(
+                409,
+                "private bridge capacity is exhausted or its address pool overlaps".into(),
+            )
+        })?;
+        if ledger
+            .networks
+            .iter()
+            .any(|other| other.name == network.name)
+        {
+            return Err(Rejected(
+                409,
+                "private bridge name is already in use".into(),
+            ));
+        }
+        let mut networks = ledger.networks.clone();
+        networks.push(network);
+        self.publish_networks(&mut ledger, networks)?;
         Ok(json!({"Id":id,"Warning":""}))
+    }
+
+    fn create_overlay_members(&self, vni: u32, config: overlay::Plan) -> Result<Value, Rejected> {
+        self.require_owned_overlay(vni)?;
+        let mut ledger = self.ledger.lock().unwrap();
+        if ledger.closing
+            || ledger.poisoned
+            || ledger.networks.iter().any(|net| net.overlay == Some(vni))
+        {
+            return Err(Rejected(
+                409,
+                "private overlay admission is unavailable".into(),
+            ));
+        }
+        let existing = std::iter::once(&self.built_in_bridge).chain(&ledger.networks);
+        let mut allocated = (0..BridgeScope::SUBNET_COUNT)
+            .filter(|subnet| existing.clone().all(|net| net.scope.subnet() != *subnet));
+        let mut created = Vec::with_capacity(config.members.len());
+        for (index, member) in config.members.iter().enumerate() {
+            if existing.clone().any(|net| net.name == member.name)
+                || config.members[..index]
+                    .iter()
+                    .any(|prior| prior.name == member.name || prior.gateway == member.gateway)
+            {
+                return Err(Rejected::bad(
+                    "private overlay member name or gateway is already in use",
+                ));
+            }
+            let scope = allocated
+                .next()
+                .ok_or_else(|| Rejected(409, "private overlay bridge capacity exhausted".into()))?;
+            let id =
+                hex(&random::<32>()
+                    .map_err(|_| Rejected::internal("allocate overlay member ID"))?);
+            let mut candidate = network::Network::new(
+                &json!({
+                    "Name": member.name, "Driver": "bridge", "Internal": true,
+                    "IPAM": {"Config": [{"Subnet": config.subnet, "Gateway": member.gateway}]},
+                }),
+                id,
+                scope,
+            )?;
+            if existing
+                .clone()
+                .any(|net| net.address_plan().overlaps(candidate.address_plan()))
+            {
+                return Err(Rejected(
+                    409,
+                    "private overlay address pool overlaps another network".into(),
+                ));
+            }
+            candidate.overlay = Some(vni);
+            created.push(candidate);
+        }
+        let wire: Vec<_> = created
+            .iter()
+            .map(|net| json!({"scope": net.scope, "plan": net.address_plan()}))
+            .collect();
+        let reply =
+            self.exchange_network(json!({"action":"link_overlay", "vni": vni, "members": wire}))?;
+        if reply["linked"] != true {
+            ledger.poisoned = true;
+            return Err(Rejected::internal(
+                "private overlay link acknowledgement was invalid",
+            ));
+        }
+        let identifiers: Vec<_> = created
+            .iter()
+            .map(|net| json!({"Id": net.id, "Name": net.name}))
+            .collect();
+        ledger.networks.extend(created);
+        Ok(json!({"members": identifiers}))
+    }
+
+    fn overlay_member_packets(&self, vni: u32) -> Result<Value, Rejected> {
+        self.require_owned_overlay(vni)?;
+        let ledger = self.ledger.lock().unwrap();
+        if !ledger
+            .networks
+            .iter()
+            .any(|network| network.overlay == Some(vni))
+        {
+            return Err(Rejected(404, "private overlay fabric is absent".into()));
+        }
+        self.exchange_network(json!({"action": "inspect_overlay", "vni": vni}))
+    }
+
+    fn delete_overlay_members(&self, vni: u32) -> Result<(), Rejected> {
+        self.require_owned_overlay(vni)?;
+        let mut ledger = self.ledger.lock().unwrap();
+        if ledger.closing || ledger.poisoned {
+            return Err(Rejected(
+                409,
+                "private overlay admission is unavailable".into(),
+            ));
+        }
+        if ledger.active.iter().any(|item| {
+            item.state()
+                .networks
+                .iter()
+                .any(|entry| entry.network.overlay == Some(vni))
+        }) {
+            return Err(Rejected(409, "private overlay still owns tasks".into()));
+        }
+        if !ledger.networks.iter().any(|net| net.overlay == Some(vni)) {
+            return Ok(());
+        }
+        let reply = self.exchange_network(json!({"action":"unlink_overlay", "vni": vni}))?;
+        if reply["removed"] != true {
+            ledger.poisoned = true;
+            return Err(Rejected::internal(
+                "private overlay removal acknowledgement was invalid",
+            ));
+        }
+        ledger.networks.retain(|net| net.overlay != Some(vni));
+        Ok(())
+    }
+
+    fn require_owned_overlay(&self, vni: u32) -> Result<(), Rejected> {
+        if !(4096..(1 << 24)).contains(&vni)
+            || !self
+                .archive_root
+                .as_ref()
+                .is_some_and(|path| path.starts_with(COMPARISON_SCRATCH))
+        {
+            return Err(Rejected(
+                403,
+                "private overlay requires an owned compatibility profile".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn list_networks(&self, filters: &discovery::Filters) -> Value {
         let ledger = self.ledger.lock().unwrap();
         json!(std::iter::once(&self.built_in_bridge)
-            .chain(ledger.network.iter())
-            .filter(|network| filters.matches(&network.name, &network.labels))
+            .chain(&ledger.networks)
+            .filter(|network| filters.matches_network(&network.name, &network.id, &network.labels))
             .map(|network| network.inspect(json!({})))
             .collect::<Vec<_>>())
     }
 
     fn list_containers(&self, filters: &discovery::Filters, all: bool) -> Value {
         let ledger = self.ledger.lock().unwrap();
-        let selected = ledger.active.iter().filter_map(|item| {
-            let state = item.state();
-            let container = &item.container;
-            let labels = &container.config["Labels"];
-            let name = container.name();
-            if (!all && state.status() != "running") || !filters.matches(&name, labels) {
-                return None;
-            }
-            let command = container.spec["argv"].as_array().expect("validated native argv")
-                .iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-            let networks = state.network.as_ref().map_or_else(|| json!({}), |attachment| {
-                json!({(attachment.network.name.as_str()):attachment.inspect(state.network_address.as_deref())})
-            });
-            let ports = item.published.lock().unwrap().as_ref()
-                .filter(|_| state.network_address.is_some())
-                .map(port::PublishedPort::summary).into_iter().collect::<Vec<_>>();
-            Some(json!({"Id":container.id,"Names":[format!("/{name}")],
+        let selected = ledger
+            .active
+            .iter()
+            .filter_map(|item| {
+                let state = item.state();
+                let container = &item.container;
+                let labels = &container.config["Labels"];
+                let name = container.name();
+                if !filters.matches_container_status(state.status(), all)
+                    || !filters.matches(&name, labels)
+                {
+                    return None;
+                }
+                let command = container.spec["argv"]
+                    .as_array()
+                    .expect("validated native argv")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let networks = state.network_settings();
+                let ports = item
+                    .published
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .filter(|_| !state.network_addresses.is_empty())
+                    .map(port::PublishedPort::summary)
+                    .unwrap_or_default();
+                Some(json!({"Id":container.id,"Names":[format!("/{name}")],
                         "Image":container.config["Image"],"ImageID":container.spec["image_digest"],
                         "Command":command,"Created":container.created,"Labels":labels,
                         "State":state.status(),"Status":state.status(),
                         "NetworkSettings":{"Networks":networks},"Ports":ports,
                         "Mounts":container.mounts() }))
-        }).collect::<Vec<_>>();
+            })
+            .collect::<Vec<_>>();
         json!(selected)
     }
 
@@ -1364,7 +2005,7 @@ impl Owner {
         reference: &str,
     ) -> Option<&'a network::Network> {
         std::iter::once(&self.built_in_bridge)
-            .chain(ledger.network.iter())
+            .chain(&ledger.networks)
             .find(|entry| entry.matches(reference))
     }
 
@@ -1375,16 +2016,25 @@ impl Owner {
             .ok_or_else(|| Rejected(404, "private bridge was not found".into()))?;
         let mut endpoints = serde_json::Map::new();
         for item in &ledger.active {
-            let state = item.state();
-            if let Some(ip) = &state.network_address {
-                if state
-                    .network
-                    .as_ref()
-                    .is_some_and(|entry| entry.network.id == network.id)
-                {
-                    endpoints.insert(item.container.id.clone(),
-                        json!({"Name":item.container.name().as_str(),"IPv4Address":format!("{ip}/28"),"IPv6Address":""}));
-                }
+            if let Some(addresses) = item.state().network_addresses.get(&network.id) {
+                let prefix = network.address_plan().ipv4.prefix;
+                let ipv6 = addresses
+                    .ipv6
+                    .map(|ip| {
+                        format!(
+                            "{ip}/{}",
+                            conjet_launch_service::bridge_ipam::PrivateIpv6::PREFIX
+                        )
+                    })
+                    .unwrap_or_default();
+                endpoints.insert(
+                    item.container.id.clone(),
+                    json!({
+                        "Name":item.container.name().as_str(),
+                        "IPv4Address":format!("{}/{prefix}", addresses.address),
+                        "IPv6Address":ipv6,
+                    }),
+                );
             }
         }
         Ok(network.inspect(Value::Object(endpoints)))
@@ -1392,39 +2042,51 @@ impl Owner {
 
     fn remove_network(&self, reference: &str) -> Result<(), Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
+        if ledger.closing || ledger.poisoned {
+            return Err(Rejected(
+                409,
+                "private bridges are draining or unresolved".into(),
+            ));
+        }
         if self.built_in_bridge.matches(reference) {
             return Err(Rejected(
                 403,
                 "the built-in bridge cannot be removed".into(),
             ));
         }
-        if !ledger
-            .network
-            .as_ref()
-            .is_some_and(|network| network.matches(reference))
-        {
-            return Err(Rejected(404, "private bridge was not found".into()));
+        let index = ledger
+            .networks
+            .iter()
+            .position(|network| network.matches(reference))
+            .ok_or_else(|| Rejected(404, "private bridge was not found".into()))?;
+        let network = &ledger.networks[index];
+        if network.overlay.is_some() {
+            return Err(Rejected(
+                409,
+                "overlay member requires fabric teardown".into(),
+            ));
         }
         if ledger.active.iter().any(|item| {
             item.state()
-                .network
-                .as_ref()
-                .is_some_and(|entry| entry.network.scope.subnet() == 0)
+                .networks
+                .iter()
+                .any(|entry| entry.network.id == network.id)
         }) {
             return Err(Rejected(
                 409,
                 "private bridge still has attached containers".into(),
             ));
         }
-        let reply = self.exchange_network(json!({"action":"remove"}))?;
+        let reply = self.exchange_network(json!({"action":"remove","scope":network.scope}))?;
         if reply["removed"] != true {
             ledger.poisoned = true;
             return Err(Rejected::internal(
                 "bridge removal acknowledgement was invalid",
             ));
         }
-        ledger.network = None;
-        Ok(())
+        let mut networks = ledger.networks.clone();
+        networks.remove(index);
+        self.publish_networks(&mut ledger, networks)
     }
 
     fn change_network(
@@ -1444,11 +2106,26 @@ impl Owner {
         let network = self
             .find_network(&ledger, reference)
             .ok_or_else(|| Rejected(404, "private bridge was not found".into()))?;
+        if item.container.buildkit_worker {
+            return Err(Rejected::bad(
+                "the verified BuildKit worker owns its bridge",
+            ));
+        }
+        if endpoint.is_some() && network.overlay.is_some() && !item.container.auto_remove {
+            return Err(Rejected::bad("private overlay tasks must be disposable"));
+        }
         let attachment = endpoint
-            .map(|endpoint| network::Attachment::new(network, endpoint, &item.container.name()))
+            .map(|endpoint| {
+                network::configured_endpoint(
+                    network,
+                    endpoint,
+                    &item.container.name(),
+                    &item.container.config["Labels"],
+                )
+            })
             .transpose()?;
         if let Some(entry) = &attachment {
-            Self::check_network_aliases(&ledger, entry, None)?;
+            Self::check_network_aliases(&ledger, entry, Some(item.container.id.as_str()))?;
         }
         let mut state = item.state();
         if state.removed || state.error.is_some() {
@@ -1457,70 +2134,113 @@ impl Owner {
                 "container no longer owns an eligible lifecycle".into(),
             ));
         }
-        if state.network.is_some() == attachment.is_some() {
+        let existing = state
+            .networks
+            .iter()
+            .position(|current| current.network.id == network.id);
+        // Preserve the implicit default bridge selection used by callers
+        // that configure their first custom endpoint before start.
+        let replacing_default = attachment.is_some()
+            && existing.is_none()
+            && !state.started
+            && request::falsey(&item.container.config["HostConfig"]["NetworkMode"])
+            && request::falsey(&item.container.config["NetworkingConfig"])
+            && matches!(state.networks.as_slice(), [current] if current.network.scope == BridgeScope::BuiltIn);
+        if attachment.is_some() && existing.is_some() {
             return Err(Rejected(
                 409,
-                "container already has that network disposition".into(),
+                "container is already attached to that bridge".into(),
             ));
         }
-        if attachment.is_none()
-            && state
-                .network
-                .as_ref()
-                .is_some_and(|entry| entry.network.id != network.id)
-        {
+        if attachment.is_none() && existing.is_none() {
             return Err(Rejected(
                 404,
                 "container is not attached to that bridge".into(),
             ));
         }
-        if state.started && state.terminal.is_none() {
-            if attachment
-                .as_ref()
-                .is_some_and(|entry| entry.aliases.len() != 1)
-            {
-                return Err(Rejected::bad(
-                    "live bridge attachment supports one private DNS alias",
+        let live = state.started && state.terminal.is_none();
+        let address = if live {
+            if state.network_addresses.len() != state.networks.len() {
+                return Err(Rejected(
+                    409,
+                    "container network launch is still pending".into(),
                 ));
+            }
+            if let Some(attachment) = &attachment {
+                Self::check_network_address_lease(&ledger, item, attachment)?;
             }
             let handle = state
                 .native_handle
                 .as_ref()
                 .ok_or_else(|| Rejected(409, "container launch is still pending".into()))?;
             let operation = attachment.as_ref().map_or_else(
-                || json!({"action":"disconnect","handle":handle}),
+                || json!({"action":"disconnect","handle":handle,"scope":network.scope}),
                 |entry| {
-                    json!({"action":"connect","handle":handle,"alias":entry.aliases[0],
-                    "scope":entry.network.scope})
+                    json!({"action":"connect","handle":handle,"aliases":entry.aliases,
+                              "alias_project":entry.alias_project,"scope":entry.network.scope, "ipam":entry.ipam})
                 },
             );
             let reply = self.exchange_network(operation)?;
-            let address = reply["network_address"]
-                .as_str()
-                .map(|address| checked_network_address(address, network.scope))
-                .transpose();
-            match address {
-                Ok(address) if address.is_some() == attachment.is_some() => {
-                    state.network_address = address;
-                    if let Some(published) = item.published.lock().unwrap().as_ref() {
-                        published.set_target(state.network_address.as_ref().map(|_| {
-                            state
-                                .native_handle
-                                .as_ref()
-                                .expect("confirmed native handle")
-                                .clone()
-                        }));
+            if let Some(endpoint) = &attachment {
+                let reported = serde_json::from_value(json!({
+                    "address":reply["network_address"],
+                    "ipv6":reply["network_ipv6"],
+                }))
+                .map_err(anyhow::Error::from)
+                .and_then(|assigned| checked_network_address(assigned, endpoint));
+                match reported {
+                    Ok(address) => Some(address),
+                    Err(_) => {
+                        ledger.poisoned = true;
+                        return Err(Rejected::internal(
+                            "bridge address acknowledgement was invalid",
+                        ));
                     }
                 }
-                _ => {
-                    ledger.poisoned = true;
-                    return Err(Rejected::internal(
-                        "bridge change acknowledgement was invalid",
-                    ));
-                }
+            } else if reply["network_address"].is_null() && reply["network_ipv6"].is_null() {
+                None
+            } else {
+                ledger.poisoned = true;
+                return Err(Rejected::internal(
+                    "bridge change acknowledgement was invalid",
+                ));
+            }
+        } else {
+            None
+        };
+        if let Some(attachment) = attachment {
+            if replacing_default {
+                state.networks.clear();
+            }
+            state.networks.push(attachment);
+        } else {
+            state.networks.remove(existing.expect("owned bridge"));
+        }
+        if let Some(address) = address {
+            state.network_addresses.insert(network.id.clone(), address);
+        } else if live {
+            state.network_addresses.remove(&network.id);
+        }
+        if live {
+            if let Some(published) = item.published.lock().unwrap().as_ref() {
+                published.set_target(if state.network_addresses.is_empty() {
+                    None
+                } else {
+                    state.native_handle.clone()
+                });
             }
         }
-        state.network = attachment;
+        if ledger.saved_containers.contains_key(&item.container.id) {
+            let mut records = ledger.saved_containers.clone();
+            let record = records
+                .get_mut(&item.container.id)
+                .expect("saved container");
+            network::record_attachments(&mut record.config, &state.networks);
+            if let Err(error) = self.publish_containers(&mut ledger, records) {
+                ledger.poisoned = true;
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
@@ -1554,7 +2274,7 @@ impl Owner {
         ) {
             Ok(reply) => Ok(reply),
             Err(WireError::PeerError(code)) => match code.as_str() {
-                "not_found" | "not_running" | "busy" => {
+                "not_found" | "not_running" | "busy" | "address_in_use" => {
                     Err(Rejected(409, format!("private bridge: {code}")))
                 }
                 "unsupported_option" => Err(Rejected::bad(
@@ -1584,18 +2304,30 @@ impl Owner {
         }
         let missing = || Rejected(404, "image is not staged".into());
         let store = self.image_store(&ledger).map_err(|_| missing())?;
-        store
+        let image = store
             .get(reference)
             .map_err(|_| missing())?
-            .as_ref()
-            .map(|image| Self::image_info(&ledger, &image.metadata))
-            .ok_or_else(missing)
+            .ok_or_else(missing)?;
+        Self::stored_image_info(&ledger, &store, &image)
+    }
+
+    fn stored_image_info(
+        ledger: &Ledger,
+        store: &registry::Store,
+        image: &registry::Image,
+    ) -> Result<Value, Rejected> {
+        let mut info = Self::image_info(ledger, &image.metadata);
+        store
+            .add_size_summary(image, &mut info)
+            .map_err(|error| Rejected::internal(format!("read image size: {error}")))?;
+        Ok(info)
     }
 
     fn image_info(ledger: &Ledger, image: &request::Image) -> Value {
         json!({
             "Id":image.config_digest,"Os":"linux","Architecture":"arm64",
             "Config":image.defaults,"RepoDigests":[image.reference],
+            "RootFS":{"Type":"layers","Layers":image.diff_ids},
             "RepoTags":ledger.tags.names_for(&image.reference).collect::<Vec<_>>(),
         })
     }
@@ -1604,16 +2336,18 @@ impl Owner {
         let ledger = self.ledger.lock().unwrap();
         let mut images = vec![Self::image_info(&ledger, &self.image)];
         if self.store.is_some() {
-            let staged = self
-                .image_store(&ledger)?
+            let store = self.image_store(&ledger)?;
+            for image in store
                 .list(&ledger.registry_images)
-                .map_err(|error| Rejected::internal(error.to_string()))?;
-            images.extend(
-                staged
-                    .iter()
-                    .filter(|image| image.metadata.reference != self.image.reference)
-                    .map(|image| Self::image_info(&ledger, &image.metadata)),
-            );
+                .map_err(|error| Rejected::internal(error.to_string()))?
+            {
+                let info = Self::stored_image_info(&ledger, &store, &image)?;
+                if image.metadata.reference == self.image.reference {
+                    images[0] = info;
+                } else {
+                    images.push(info);
+                }
+            }
         }
         Ok(json!(images))
     }
@@ -1635,10 +2369,44 @@ impl Owner {
                 .metadata
                 .reference
         };
-        ledger.tags.insert(repository, tag, target)
+        let mut tags = ledger.tags.clone();
+        tags.insert(repository, tag, target)?;
+        self.publish_tags(&mut ledger, tags)
     }
 
-    fn pull_image(&self, reference: &str) -> Result<Value, Rejected> {
+    fn push_image(&self, repository: &str, tag: &str) -> Result<Value, Rejected> {
+        let mut ledger = self.ledger.lock().unwrap();
+        if ledger.closing || ledger.poisoned {
+            return Err(Rejected(409, "native image store is unresolved".into()));
+        }
+        let reference = format!("{repository}:{tag}");
+        let store = self.image_store(&ledger)?;
+        let tagged = store
+            .tagged(&reference)
+            .map_err(|error| Rejected::bad(error.to_string()))?;
+        let missing = || Rejected(404, "image is not staged".into());
+        let image = store
+            .get(ledger.tags.resolve(&reference))
+            .map_err(|_| missing())?
+            .ok_or_else(missing)?;
+        let mut tags = ledger.tags.clone();
+        let published = format!("{}@{}", tagged.name, image.manifest);
+        tags.insert(&tagged.name, tagged.tag, published.clone())?;
+        let size = store
+            .publish_owned_tag(&tagged, &image)
+            .map_err(|error| Rejected::internal(format!("{error:#}")))?;
+        self.publish_tags(&mut ledger, tags)?;
+        ledger
+            .registry_images
+            .insert(published, image.metadata.config_digest);
+        Ok(json!({"aux":{"Tag":tag,"Digest":image.manifest,"Size":size}}))
+    }
+
+    fn pull_image(
+        &self,
+        reference: &str,
+        credentials: Option<&registry_auth::Credentials>,
+    ) -> Result<Value, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
         let owned = Self::owned_registry(&ledger).is_some_and(|address| {
             reference
@@ -1651,91 +2419,156 @@ impl Owner {
                 "native guest must be idle to pull an image".into(),
             ));
         }
+        let credentials = credentials.filter(|value| !value.is_anonymous());
         if self.boot_reference(reference) {
+            if credentials.is_some() {
+                return Err(Rejected::bad(
+                    "registry credentials require an allowlisted local origin",
+                ));
+            }
             return Ok(json!({"status":"Image is already staged","id":reference}));
         }
         let mut store = self.image_store(&ledger)?;
-        store
-            .validate_reference(reference)
-            .map_err(|error| Rejected::bad(error.to_string()))?;
-        let image = store
-            .prepare(reference)
-            .map_err(|error| Rejected::internal(format!("{error:#}")))?;
-        if owned {
-            // Keep the verified host image addressable if guest
-            // installation fails and the caller needs to remove it.
-            ledger
-                .registry_images
-                .insert(reference.into(), image.metadata.config_digest.clone());
-            let mut peer = self.scoped_peer()?;
+        let tagged = if reference.contains('@') {
             store
-                .ensure_guest(&mut peer, &image)
-                .map_err(|error| Rejected::internal(format!("{error:#}")))?;
+                .validate_reference(reference)
+                .map_err(|error| Rejected::bad(error.to_string()))?;
+            None
         } else {
-            self.with_guest(|peer| store.ensure_guest(peer, &image))?;
+            Some(
+                store
+                    .tagged(reference)
+                    .map_err(|error| Rejected::bad(error.to_string()))?,
+            )
+        };
+        let mut tags = ledger.tags.clone();
+        if let Some(reference) = &tagged {
+            tags.insert(&reference.name, reference.tag, String::new())?;
+        }
+        let image = match &tagged {
+            Some(reference) => store.prepare_tagged(reference, credentials),
+            None => store.prepare(reference, credentials),
+        }
+        .map_err(|error| {
+            if error
+                .downcast_ref::<registry_auth::Unauthorized>()
+                .is_some()
+            {
+                Rejected(401, "registry authentication failed".into())
+            } else {
+                Rejected::internal(format!("{error:#}"))
+            }
+        })?;
+        let install = if owned {
+            self.scoped_peer().and_then(|mut peer| {
+                store
+                    .ensure_guest(&mut peer, &image)
+                    .map_err(Rejected::guest)
+            })
+        } else {
+            // This pull owns an idle guest. Host-staged images keep their identity
+            // and can reinstall their guest roots on demand after an eviction.
+            self.with_guest(|peer| {
+                let install = store.ensure_guest(peer, &image);
+                if install.as_ref().is_err_and(|error| {
+                    matches!(error.downcast_ref::<WireError>(),
+                        Some(WireError::PeerError(code)) if code == "capacity")
+                }) {
+                    store.evict_idle_guest_roots(peer, &BTreeSet::new())?;
+                    return store.ensure_guest(peer, &image);
+                }
+                install
+            })
+        };
+        if matches!(&install, Err(Rejected(INSUFFICIENT_STORAGE, _))) {
+            // ENOSPC confirms the guest did not publish the image. A lost
+            // response can have a different outcome, so keep it reconcilable.
+            store.rollback_full_pull(&image).map_err(|error| {
+                Rejected::internal(format!("cannot roll back a full registry pull: {error:#}"))
+            })?;
+        } else if owned {
+            ledger.registry_images.insert(
+                image.metadata.reference.clone(),
+                image.metadata.config_digest.clone(),
+            );
+        }
+        install?;
+        if let Some(reference) = tagged {
+            tags.insert(
+                &reference.name,
+                reference.tag,
+                image.metadata.reference.clone(),
+            )?;
+            self.publish_tags(&mut ledger, tags)?;
         }
         Ok(json!({"status":"Image is staged","id":reference}))
     }
 
     fn load_archive(&self, file: &fs::File) -> Result<Vec<u8>, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
-        // Buildx loads the export while the pinned worker owns its cache.
-        // Loading publishes verified host content. The guest receives the
-        // image only when a workload starts from it.
-        if ledger.poisoned
-            || ledger.closing
-            || ledger
-                .active
-                .iter()
-                .any(|item| !item.container.buildkit_worker)
-        {
-            return Err(Rejected(
-                409,
-                "native guest must be idle to load an archive".into(),
-            ));
+        // Archive import publishes host content and tags under the ledger lock.
+        // Existing containers retain their immutable image config and guest root.
+        if ledger.poisoned || ledger.closing {
+            return Err(Rejected(409, "native OCI state is unresolved".into()));
         }
         let mut store = self.image_store(&ledger)?;
-        let archive = archive::read(file, store.archive_layer_limit())
-            .map_err(|error| Rejected::bad(format!("{error:#}")))?;
-        let reference = archive.reference();
+        let decompressed = archive::decompress(file, store.root()).map_err(|error| {
+            Rejected::bad(format!("cannot decompress Docker archive: {error:#}"))
+        })?;
+        let archives = archive::read(
+            decompressed.as_ref().unwrap_or(file),
+            store.archive_layer_limit(),
+        )
+        .map_err(|error| Rejected::bad(format!("{error:#}")))?;
         let mut tags = ledger.tags.clone();
         let mut response = Vec::new();
-        for name in &archive.tags {
-            let (repo, tag) = name
-                .rsplit_once(':')
-                .ok_or_else(|| Rejected::bad("untagged Docker archive name"))?;
-            tags.insert(repo, tag, reference.clone())?;
-            serde_json::to_writer(
-                &mut response,
-                &json!({"stream":format!("Loaded image: {name}\n")}),
-            )
-            .map_err(|_| Rejected::internal("cannot report loaded Docker tag"))?;
-            response.push(b'\n');
-        }
-        if response.is_empty() {
-            serde_json::to_writer(
-                &mut response,
-                &json!({"stream":format!("Loaded image: {}\n", archive.manifest)}),
-            )
-            .map_err(|_| Rejected::internal("cannot report loaded Docker image"))?;
-            response.push(b'\n');
+        let mut tagged = BTreeSet::new();
+        for archive in &archives {
+            let reference = archive.reference();
+            for name in &archive.tags {
+                let (repo, tag) = name
+                    .rsplit_once(':')
+                    .ok_or_else(|| Rejected::bad("untagged Docker archive name"))?;
+                tags.insert(repo, tag, reference.clone())?;
+                serde_json::to_writer(
+                    &mut response,
+                    &json!({"stream":format!("Loaded image: {name}\n")}),
+                )
+                .map_err(|_| Rejected::internal("cannot report loaded Docker tag"))?;
+                response.push(b'\n');
+            }
+            if archive.tags.is_empty() {
+                serde_json::to_writer(
+                    &mut response,
+                    &json!({"stream":format!("Loaded image: {}\n", archive.manifest)}),
+                )
+                .map_err(|_| Rejected::internal("cannot report loaded Docker image"))?;
+                response.push(b'\n');
+            } else {
+                tagged.insert(archive.manifest.clone());
+            }
         }
         self.retire_build_archives(&mut ledger, &mut store)?;
-        let transient = !archive.tags.is_empty()
-            && ledger
-                .active
-                .iter()
-                .any(|item| item.container.buildkit_worker)
-            && store
-                .get(&reference)
-                .map_err(|error| Rejected::internal(error.to_string()))?
-                .is_none();
-        store
-            .import(archive)
+        let imported = store
+            .import(archives)
             .map_err(|error| Rejected::bad(format!("{error:#}")))?;
-        ledger.tags = tags;
-        if transient {
-            ledger.transient_build_archives.insert(reference);
+        if let Err(error) = self.publish_tags(&mut ledger, tags) {
+            // The tag file rename may have happened before a failed sync.
+            // Keep the content so either version still resolves.
+            ledger.poisoned = true;
+            return Err(error);
+        }
+        if ledger
+            .active
+            .iter()
+            .any(|item| item.container.buildkit_worker)
+        {
+            ledger.transient_build_archives.extend(
+                imported
+                    .into_iter()
+                    .filter(|manifest| tagged.contains(manifest))
+                    .map(|manifest| format!("{}@{manifest}", archive::LOCAL)),
+            );
         }
         Ok(response)
     }
@@ -1785,32 +2618,154 @@ impl Owner {
         Ok(Some(config))
     }
 
-    fn save_archive(&self, name: &str) -> Result<fs::File, Rejected> {
-        let ledger = self.ledger.lock().unwrap();
-        let reference = ledger.tags.resolve(name);
-        let store = self.image_store(&ledger)?;
-        let canonical = if self.boot_reference(reference) {
-            &self.image.reference
+    fn archived_image<'a>(
+        &'a self,
+        store: &registry::Store,
+        reference: &'a str,
+    ) -> Result<&'a str, Rejected> {
+        if self.boot_reference(reference) {
+            Ok(&self.image.reference)
         } else if store.get(reference).ok().flatten().is_some() {
-            reference
+            Ok(reference)
         } else {
-            return Err(Rejected(404, "image is not staged".into()));
-        };
+            Err(Rejected(404, "image is not staged".into()))
+        }
+    }
+
+    fn image_history(&self, name: &str) -> Result<Value, Rejected> {
+        let ledger = self.ledger.lock().unwrap();
+        let store = self.image_store(&ledger)?;
+        let canonical = self.archived_image(&store, ledger.tags.resolve(name))?;
         let manifest = canonical
             .rsplit_once('@')
             .expect("immutable image reference")
             .1;
-        let tags = if name == reference {
-            ledger
-                .tags
-                .names_for(canonical)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        } else {
-            vec![image::Tags::key(name).into_owned()]
-        };
-        archive::export(store.root(), manifest, &tags, store.archive_layer_limit())
+        let tags = ledger
+            .tags
+            .names_for(canonical)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        archive::history(store.root(), manifest, &tags)
+            .map_err(|error| Rejected::internal(format!("image history unavailable: {error:#}")))
+    }
+
+    fn save_archives(&self, names: &[String]) -> Result<fs::File, Rejected> {
+        let ledger = self.ledger.lock().unwrap();
+        let store = self.image_store(&ledger)?;
+        let mut targets = BTreeMap::<&str, BTreeSet<String>>::new();
+        for name in names {
+            let reference = ledger.tags.resolve(name);
+            let canonical = self.archived_image(&store, reference)?;
+            let manifest = canonical
+                .rsplit_once('@')
+                .expect("immutable image reference")
+                .1;
+            let tags = targets.entry(manifest).or_default();
+            if name == reference {
+                tags.extend(ledger.tags.names_for(canonical).map(str::to_owned));
+            } else {
+                tags.insert(image::Tags::key(name).into_owned());
+            }
+        }
+        archive::export(store.root(), targets, store.archive_layer_limit())
             .map_err(|error| Rejected(404, format!("image archive source unavailable: {error:#}")))
+    }
+
+    fn prune_images(&self, mut filters: BTreeMap<String, Vec<String>>) -> Result<Value, Rejected> {
+        let dangling = match filters.remove("dangling").as_deref() {
+            None => true,
+            Some([value]) if matches!(value.as_str(), "true" | "1") => true,
+            Some([value]) if matches!(value.as_str(), "false" | "0") => false,
+            _ => return Err(Rejected::bad("invalid dangling image prune filter")),
+        };
+        let required = filters.remove("label").unwrap_or_default();
+        let excluded = filters.remove("label!").unwrap_or_default();
+        let until = match filters.remove("until").as_deref() {
+            None => None,
+            Some([value]) => Some(
+                value
+                    .parse()
+                    .or_else(|_| archive::image_time(value))
+                    .map_err(|_| Rejected::bad("expected an image prune timestamp"))?,
+            ),
+            _ => return Err(Rejected::bad("invalid until image prune filter")),
+        };
+        if !filters.is_empty() {
+            return Err(Rejected::bad("unsupported image prune filter"));
+        }
+
+        let mut ledger = self.ledger.lock().unwrap();
+        if ledger.poisoned || ledger.closing {
+            return Err(Rejected(409, "native OCI state is unresolved".into()));
+        }
+        let mut store = self.image_store(&ledger)?;
+        let failed = |error| Rejected::internal(format!("cannot prune images: {error:#}"));
+        let mut aliases = BTreeMap::<String, Vec<String>>::new();
+        for (tag, reference) in ledger.tags.entries() {
+            if !self.boot_reference(reference) {
+                if let Some(image) = store.get(reference).map_err(failed)? {
+                    aliases
+                        .entry(image.manifest)
+                        .or_default()
+                        .push(tag.to_owned());
+                }
+            }
+        }
+        let mut candidates = Vec::new();
+        for image in store.list(&ledger.registry_images).map_err(failed)? {
+            if image.metadata.config_digest == self.image.config_digest
+                || ledger
+                    .active
+                    .iter()
+                    .any(|item| item.container.spec["image_digest"] == image.metadata.config_digest)
+            {
+                continue;
+            }
+            let tags = aliases.remove(&image.manifest).unwrap_or_default();
+            if dangling && !tags.is_empty() {
+                continue;
+            }
+            if !required.is_empty() || !excluded.is_empty() || until.is_some() {
+                let config = store.image_config(&image).map_err(failed)?;
+                let labels = &config["config"]["Labels"];
+                if !discovery::labels_match(&required, labels)
+                    || excluded
+                        .iter()
+                        .any(|key| discovery::labels_match(std::slice::from_ref(key), labels))
+                {
+                    continue;
+                }
+                if let (Some(until), Some(created)) = (until, config["created"].as_str()) {
+                    if archive::image_time(created).map_err(failed)? >= until {
+                        continue;
+                    }
+                }
+            }
+            candidates.push((image, tags));
+        }
+
+        let mut deleted = Vec::new();
+        let mut bytes = 0u64;
+        for (image, names) in candidates {
+            if !names.is_empty() {
+                let mut tags = ledger.tags.clone();
+                for name in names {
+                    tags.remove(&name);
+                    deleted.push(json!({"Untagged": name}));
+                }
+                self.publish_tags(&mut ledger, tags)?;
+            }
+            let target = image.metadata.reference.clone();
+            let manifest = image.manifest.clone();
+            bytes += self.with_guest(|peer| store.remove(peer, image))?;
+            ledger.registry_images.remove(&target);
+            ledger.transient_build_archives.remove(&target);
+            deleted.push(json!({"Deleted": manifest}));
+        }
+        Ok(json!({
+            "ImagesDeleted": (!deleted.is_empty()).then_some(deleted),
+            "SpaceReclaimed": bytes,
+        }))
     }
 
     fn remove_image(&self, reference: &str) -> Result<Value, Rejected> {
@@ -1822,8 +2777,9 @@ impl Owner {
         let mut tags = ledger.tags.clone();
         if let Some(tag) = tags.remove(reference) {
             let mut response = vec![json!({"Untagged":tag})];
+            self.publish_tags(&mut ledger, tags)?;
             if ledger.transient_build_archives.contains(&reference_target)
-                && !tags.references_manifest(&reference_target)
+                && !ledger.tags.references_manifest(&reference_target)
             {
                 let mut store = self.image_store(&ledger)?;
                 if let Some(config) =
@@ -1832,7 +2788,6 @@ impl Owner {
                     response.push(json!({"Deleted":config}));
                 }
             }
-            ledger.tags = tags;
             return Ok(json!(response));
         }
         let mut registered = ledger
@@ -1846,28 +2801,31 @@ impl Owner {
                 "image config belongs to several registry references".into(),
             ));
         }
-        if (owned.is_none() && !ledger.active.is_empty()) || self.boot_reference(reference) {
-            return Err(Rejected(
-                409,
-                "image is referenced by the boot or a container".into(),
-            ));
+        if self.boot_reference(reference) {
+            return Err(Rejected(409, "image is referenced by the boot".into()));
+        }
+        // A removed local tag is not a request to resolve a registry pull.
+        if owned.is_none() && !reference.contains('@') {
+            return Err(Rejected(404, "image is not staged".into()));
         }
         let mut store = self.image_store(&ledger)?;
         let image = store
             .get(owned.as_deref().unwrap_or(reference))
             .map_err(|error| Rejected::bad(error.to_string()))?
             .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
-        if ledger.tags.references_manifest(&image.metadata.reference)
-            || ledger
-                .active
-                .iter()
-                .any(|item| item.container.spec["image_digest"] == image.metadata.config_digest)
-        {
+        if ledger.tags.references_manifest(&image.metadata.reference) {
             return Err(Rejected(409, "image has local tags".into()));
+        }
+        if ledger
+            .active
+            .iter()
+            .any(|item| item.container.spec["image_digest"] == image.metadata.config_digest)
+        {
+            return Err(Rejected(409, "image is referenced by a container".into()));
         }
         let config = image.metadata.config_digest.clone();
         let target = image.metadata.reference.clone();
-        if owned.is_some() {
+        if owned.is_some() || !ledger.active.is_empty() {
             let mut peer = self.scoped_peer()?;
             store
                 .remove(&mut peer, image)
@@ -1939,6 +2897,18 @@ impl Owner {
     }
 
     fn create(&self, name: Option<&str>, config: Value) -> Result<Arc<Item>, Rejected> {
+        if name.is_some_and(|name| name.starts_with(build_api::PRIVATE_WORKER_PREFIX)) {
+            return Err(Rejected::bad("reserved default BuildKit worker name"));
+        }
+        self.create_item(name, config, None)
+    }
+
+    fn create_item(
+        &self,
+        name: Option<&str>,
+        mut config: Value,
+        restored: Option<(&str, &container_store::Record)>,
+    ) -> Result<Arc<Item>, Rejected> {
         if name.is_some_and(|name| !request::name(name)) {
             return Err(Rejected::bad("invalid container name"));
         }
@@ -1961,88 +2931,157 @@ impl Owner {
                 ));
             }
         }
-        let id = hex(&random::<32>()
-            .map_err(|_| Rejected::internal("cannot allocate container identity"))?);
+        let id = match restored {
+            Some((id, _)) => id.to_owned(),
+            None => hex(&random::<32>()
+                .map_err(|_| Rejected::internal("cannot allocate container identity"))?),
+        };
         let name = name.unwrap_or(&id[..12]).to_owned();
+        let requested_image = config["Image"].clone();
+        if let Some((_, record)) = restored {
+            config["Image"] = json!(record.image);
+        }
+        if let Some(host) = config.get_mut("HostConfig") {
+            request::default_memory_swap(host);
+        }
         let bind = bind::Binding::requested(&config, self.bind_root.as_ref())?;
         let mount = if bind.is_none() {
             volume::requested(&config)?
         } else {
             None
         };
-        let buildkit_worker = buildkit::requested(&name, &config, mount.as_ref())?;
-        let volume = mount
-            .as_ref()
-            .filter(|_| !buildkit_worker)
-            .map(|mount| self.volume_mount(mount, false))
-            .transpose()?;
-        let network = network::configured(
+        let source = volume::source(&config["HostConfig"]["VolumesFrom"])?;
+        if source.is_some() && (bind.is_some() || mount.is_some()) {
+            return Err(Rejected::bad(
+                "VolumesFrom cannot be combined with another native mount",
+            ));
+        }
+        let inherited_volume = match (restored, source) {
+            (Some((_, record)), _) => record.inherited_volume.clone(),
+            (None, Some(source)) => volume::inherit(&ledger, source)?,
+            (None, None) => None,
+        };
+        let worker_config = buildkit::requested(
+            &name,
+            &config,
+            ledger
+                .tags
+                .resolve(config["Image"].as_str().unwrap_or_default()),
+            mount.as_ref(),
+        )?;
+        let buildkit_worker = worker_config.is_some();
+        if buildkit_worker
+            && ledger
+                .active
+                .iter()
+                .any(|item| item.container.buildkit_worker)
+        {
+            return Err(Rejected(
+                409,
+                "the native BuildKit worker slot is occupied".into(),
+            ));
+        }
+        let anonymous_mount = mount.as_ref().is_some_and(|mount| mount.name.is_none());
+        let anonymous_volume = anonymous_mount
+            || inherited_volume
+                .as_ref()
+                .is_some_and(|volume| volume.anonymous);
+        let allocate_anonymous = anonymous_mount && restored.is_none();
+        let volume = if let Some(inherited) = &inherited_volume {
+            Some(inherited.mount.clone())
+        } else {
+            mount
+                .as_ref()
+                .filter(|_| !buildkit_worker && !allocate_anonymous)
+                .map(|mount| self.volume_mount(mount, &id, false, false))
+                .transpose()?
+        };
+        let networks = network::configured(
             &config,
             &self.built_in_bridge,
-            ledger.network.as_ref(),
+            &ledger.networks,
             if buildkit_worker { &id[..12] } else { &name },
         )?;
-        let replacement = network
-            .as_ref()
-            .and_then(|entry| Self::compose_replacement(&ledger, &name, &config, entry));
-        if let Some(attachment) = &network {
+        if networks
+            .iter()
+            .any(|attachment| attachment.network.overlay.is_some())
+            && config["HostConfig"]["AutoRemove"] != true
+        {
+            return Err(Rejected::bad("private overlay tasks must be disposable"));
+        }
+        if buildkit_worker && networks.len() > 1 {
+            return Err(Rejected::bad(
+                "the verified BuildKit worker requires one bridge",
+            ));
+        }
+        let replacement = Self::compose_replacement(&ledger, &name, &config, &networks);
+        for attachment in &networks {
             Self::check_network_aliases(
                 &ledger,
                 attachment,
                 replacement.as_ref().map(|pair| pair.0.as_str()),
             )?;
         }
-        let publication = port::RequestedPort::parse(&config)?;
-        if publication.is_some() && network.is_none() {
+        let publication = port::RequestedPort::parse(&config, self.explicit_lan_bindings)?;
+        if publication.is_some() && networks.is_empty() && restored.is_none() {
             return Err(Rejected::bad(
                 "loopback port publication requires a private bridge",
             ));
         }
-        let mut spec = if network.is_some() || mount.is_some() || bind.is_some() {
-            let mut process = config.clone();
-            if network.is_some() {
-                process["HostConfig"]["NetworkMode"] = json!("none");
-                process["NetworkingConfig"] = Value::Null;
-            }
-            if mount.is_some() || bind.is_some() {
-                let host = process["HostConfig"]
-                    .as_object_mut()
-                    .expect("Docker host config");
-                host.remove("Mounts");
-                host.remove("Binds");
-            }
-            if buildkit_worker {
-                let host = process["HostConfig"]
-                    .as_object_mut()
-                    .expect("BuildKit host config");
-                for field in ["Privileged", "Init", "RestartPolicy"] {
-                    host.remove(field);
+        let mut spec =
+            if !networks.is_empty() || mount.is_some() || bind.is_some() || source.is_some() {
+                let mut process = config.clone();
+                if !networks.is_empty() {
+                    process["HostConfig"]["NetworkMode"] = json!("none");
+                    process["NetworkingConfig"] = Value::Null;
                 }
-            }
-            if publication.is_some() {
-                process["HostConfig"]
-                    .as_object_mut()
-                    .expect("Docker host config")
-                    .remove("PortBindings");
-                process
-                    .as_object_mut()
-                    .expect("Docker config")
-                    .remove("ExposedPorts");
-            }
-            self.process(&ledger, &process)?
-        } else {
-            self.process(&ledger, &config)?
-        };
-        let volume = if buildkit_worker {
-            if spec["image_digest"] != conjet_launch_service::spec::BUILDKIT_CONFIG
-                || spec["uid"] != 0
-                || spec["gid"] != 0
-            {
+                if mount.is_some() || bind.is_some() {
+                    let host = process["HostConfig"]
+                        .as_object_mut()
+                        .expect("Docker host config");
+                    host.remove("Mounts");
+                    host.remove("Binds");
+                }
+                if source.is_some() {
+                    process["HostConfig"]
+                        .as_object_mut()
+                        .expect("Docker host config")
+                        .remove("VolumesFrom");
+                }
+                if buildkit_worker {
+                    let host = process["HostConfig"]
+                        .as_object_mut()
+                        .expect("BuildKit host config");
+                    for field in ["Privileged", "Init", "RestartPolicy"] {
+                        host.remove(field);
+                    }
+                }
+                if publication.is_some() {
+                    process["HostConfig"]
+                        .as_object_mut()
+                        .expect("Docker host config")
+                        .remove("PortBindings");
+                    process
+                        .as_object_mut()
+                        .expect("Docker config")
+                        .remove("ExposedPorts");
+                }
+                self.process(&ledger, &process)?
+            } else {
+                self.process(&ledger, &config)?
+            };
+        let volume = if let Some(expected) = worker_config {
+            if spec["image_digest"] != expected || spec["uid"] != 0 || spec["gid"] != 0 {
                 return Err(Rejected::bad(
                     "BuildKit worker image has a different verified identity",
                 ));
             }
-            Some(self.volume_mount(mount.as_ref().expect("approved BuildKit cache"), true)?)
+            Some(self.volume_mount(
+                mount.as_ref().expect("approved BuildKit cache"),
+                &id,
+                true,
+                true,
+            )?)
         } else {
             volume
         };
@@ -2066,6 +3105,7 @@ impl Owner {
             spec["argv"] = json!(args);
             spec["env"] = json!([BUILDKIT_PATH]);
             spec["buildkit_worker"] = json!(true);
+            spec["docker_default_capabilities"] = json!(false);
         }
         if spec["image_digest"] == conjet_launch_service::spec::REDIS_CONFIG
             && config["HostConfig"]["CapDrop"] != json!(["ALL"])
@@ -2074,10 +3114,25 @@ impl Owner {
         {
             spec["redis_bootstrap"] = json!(true);
         }
-        if bind.is_some() && (spec["uid"] != 0 || spec["gid"] != 0 || !spec["account"].is_null()) {
-            return Err(Rejected::bad(
-                "isolated host binds require the mapped root identity",
-            ));
+        if let Some(bind) = &bind {
+            if !spec["account"].is_null()
+                || ((spec["uid"] != 0 || spec["gid"] != 0)
+                    && bind
+                        .preview()
+                        .map_err(|error| Rejected::internal(error.to_string()))?
+                        .iter()
+                        .any(|mount| mount.file))
+            {
+                return Err(Rejected::bad(
+                    "host bind directories require a numeric identity and file binds require mapped root",
+                ));
+            }
+        }
+        if !spec["tmpfs"].is_null() {
+            serde_json::from_value::<conjet_launch_service::spec::LaunchSpec>(spec.clone())
+                .map_err(|error| Rejected::internal(error.to_string()))?
+                .validate_exec()
+                .map_err(|error| Rejected::bad(error.to_string()))?;
         }
         let healthcheck = health::Config::parse(&config["Healthcheck"], &spec)?;
         let published = publication
@@ -2095,6 +3150,112 @@ impl Owner {
             })
             .transpose()?;
         let auto_remove = config["HostConfig"]["AutoRemove"] == true;
+        let retained = self.retain_containers && !auto_remove && !buildkit_worker && bind.is_none();
+        let restart_policy = if buildkit_worker {
+            restart_policy::Policy::No
+        } else {
+            restart_policy::Policy::parse(&config["HostConfig"]["RestartPolicy"])?
+        };
+        if restart_policy != restart_policy::Policy::No && !retained {
+            return Err(Rejected::bad(
+                "restart policy requires a retained native container",
+            ));
+        }
+        if restored.is_some() && !retained {
+            return Err(Rejected::internal(
+                "saved container no longer supports retained state",
+            ));
+        }
+        if retained {
+            spec["retained_layer"] = json!(id);
+        }
+        let volume = if allocate_anonymous {
+            let mount = mount.as_ref().expect("anonymous volume requested");
+            if spec["tmpfs"].as_array().is_some_and(|mounts| {
+                mounts.iter().any(|tmpfs| {
+                    tmpfs["target"].as_str().is_some_and(|target| {
+                        conjet_launch_service::spec::mount_paths_overlap(mount.target, target)
+                    })
+                })
+            }) {
+                return Err(Rejected::bad("anonymous volume overlaps a tmpfs mount"));
+            }
+            let volume = self.volume_mount(mount, &id, true, false)?;
+            spec["volume"] = json!(volume);
+            Some(volume)
+        } else {
+            volume
+        };
+        let created = restored.map_or_else(
+            || {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+            },
+            |(_, record)| record.created,
+        );
+        if let Some((_, _)) = restored {
+            config["Image"] = requested_image;
+        } else if retained {
+            let image = ledger
+                .tags
+                .resolve(config["Image"].as_str().expect("validated image"))
+                .to_owned();
+            let mut records = ledger.saved_containers.clone();
+            let mut saved_config = config.clone();
+            // Built-in bridge IDs are derived from the guest boot.
+            network::record_attachments(&mut saved_config, &networks);
+            records.insert(
+                id.clone(),
+                container_store::Record {
+                    name: name.clone(),
+                    replacement_name: replacement.as_ref().map(|(_, name)| name.clone()),
+                    created,
+                    config: saved_config,
+                    inherited_volume,
+                    initial_files: Vec::new(),
+                    image,
+                    generation: 0,
+                    started_at: None,
+                    exit_code: None,
+                    restart_count: 0,
+                    manually_stopped: false,
+                    removing: false,
+                },
+            );
+            if let Err(error) = self.publish_containers(&mut ledger, records) {
+                // A failed directory sync can follow a successful rename.
+                // Retain the anonymous volume for either metadata version.
+                if allocate_anonymous {
+                    ledger.poisoned = true;
+                }
+                return Err(error);
+            }
+        }
+        let mut state = Lifecycle {
+            networks,
+            replacement_name: replacement.map(|(_, final_name)| final_name),
+            ..Lifecycle::default()
+        };
+        if let Some((_, record)) = restored {
+            state.replacement_name.clone_from(&record.replacement_name);
+            state.initial_files.clone_from(&record.initial_files);
+            state.started = record.started_at.is_some();
+            state.started_at = record.started_at.clone();
+            state.generation = record.generation;
+            state.restart_count = record.restart_count;
+            state.manually_stopped = record.manually_stopped;
+            if state.started {
+                state.terminal = Some(Arc::new(Terminal {
+                    code: record.exit_code.unwrap_or(137),
+                    stdout: vec![],
+                    stderr: vec![],
+                    witness: json!({}),
+                    delivery_error: None,
+                }));
+            }
+        }
         let item = Arc::new(Item {
             container: Container {
                 id,
@@ -2102,40 +3263,41 @@ impl Owner {
                 config,
                 spec,
                 volume,
+                anonymous_volume,
                 bind,
-                created: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
+                created,
                 healthcheck,
                 auto_remove,
                 buildkit_worker,
+                restart_policy,
                 cancel: AtomicU8::new(0),
             },
-            state: Mutex::new(Lifecycle {
-                network,
-                replacement_name: replacement.map(|(_, final_name)| final_name),
-                ..Lifecycle::default()
-            }),
+            state: Mutex::new(state),
             control: Mutex::new(()),
             input_attachment: Mutex::new(()),
             changed: Condvar::new(),
             published: Mutex::new(published),
         });
         ledger.active.push(item.clone());
-        self.event(&mut ledger, "create", &item, None);
+        if restored.is_none() {
+            self.event(&mut ledger, "create", &item, None);
+        }
         Ok(item)
     }
 
     fn volume_mount(
         &self,
         mount: &volume::Mount<'_>,
+        id: &str,
         create_if_missing: bool,
+        buildkit_worker: bool,
     ) -> Result<conjet_launch_service::spec::VolumeMount, Rejected> {
-        let info = match volume::ask(self, "inspect", Some(mount.name)) {
-            Err(Rejected(404, _)) if create_if_missing => {
-                volume::ask(self, "create", Some(mount.name))?
-            }
+        let name = mount.name.unwrap_or(id);
+        if !buildkit_worker && name.starts_with(build_api::PRIVATE_WORKER_PREFIX) {
+            return Err(Rejected::bad("the default BuildKit cache is private"));
+        }
+        let info = match volume::ask(self, "inspect", Some(name)) {
+            Err(Rejected(404, _)) if create_if_missing => volume::ask(self, "create", Some(name))?,
             result => result?,
         };
         let inode = info["inode"]
@@ -2143,8 +3305,9 @@ impl Owner {
             .filter(|value| *value > 0)
             .ok_or_else(|| Rejected::internal("native volume has no inode identity"))?;
         Ok(conjet_launch_service::spec::VolumeMount {
-            name: mount.name.into(),
+            name: name.into(),
             read_only: mount.read_only,
+            docker_copy_up: (!buildkit_worker).then_some(mount.copy_up),
             inode,
             target: mount.target.into(),
         })
@@ -2201,26 +3364,102 @@ impl Owner {
             .ok_or_else(|| Rejected(404, "container was not found".into()))
     }
 
-    fn start(self: &Arc<Self>, item: &Arc<Item>) -> Result<(), Rejected> {
+    fn start(self: &Arc<Self>, item: &Arc<Item>) -> Result<bool, Rejected> {
         let _control = item.control.lock().unwrap();
+        {
+            let state = item.state();
+            if state.started && state.terminal.is_none() && state.error.is_none() && !state.removed
+            {
+                return Ok(false);
+            }
+        }
+        self.wait_for_namespace_donors(item)?;
         self.submit(item, false)?;
-        Self::wait_for_publication(item)
+        Self::wait_for_network_start(item)?;
+        if !namespace::Request::parse(&item.container.config["HostConfig"])?.is_default() {
+            let state = item.wait_for(
+                |state| {
+                    state.native_handle.is_some()
+                        || state.terminal.is_some()
+                        || state.error.is_some()
+                },
+                3,
+            )?;
+            if state
+                .terminal
+                .as_ref()
+                .is_some_and(|result| result.witness["namespace_unavailable"] == true)
+            {
+                return Err(Rejected(
+                    409,
+                    "namespace owner changed before launch".into(),
+                ));
+            }
+        }
+        Ok(true)
     }
 
-    fn wait_for_publication(item: &Item) -> Result<(), Rejected> {
-        if item.published.lock().unwrap().is_none() {
+    fn wait_for_namespace_donors(&self, item: &Item) -> Result<(), Rejected> {
+        for name in namespace::Request::parse(&item.container.config["HostConfig"])?.donors() {
+            let donor = self.lookup(name)?;
+            if std::ptr::eq(donor.as_ref(), item) {
+                return Err(Rejected::bad("container cannot join its own namespace"));
+            }
+            let state = donor.wait_for(
+                |state| {
+                    !state.started
+                        || state.terminal.is_some()
+                        || state.removed
+                        || state.error.is_some()
+                        || state.native_handle.is_some()
+                },
+                2,
+            )?;
+            if !state.started || state.terminal.is_some() || state.removed || state.error.is_some()
+            {
+                return Err(Rejected(409, "namespace owner is not running".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn resume_restart_policies(self: &Arc<Self>) {
+        let items = self.ledger.lock().unwrap().active.clone();
+        for item in items {
+            let resume = {
+                let state = item.state();
+                item.container
+                    .restart_policy
+                    .after_daemon_restart(state.started, state.manually_stopped)
+            };
+            if resume {
+                let _control = item.control.lock().unwrap();
+                if let Err(error) = self
+                    .wait_for_namespace_donors(&item)
+                    .and_then(|()| self.submit(&item, false))
+                {
+                    item.state().error = Some(error.1);
+                    item.changed.notify_all();
+                }
+            }
+        }
+    }
+
+    fn wait_for_network_start(item: &Item) -> Result<(), Rejected> {
+        let published = item.published.lock().unwrap().is_some();
+        if item.state().networks.is_empty() {
             return Ok(());
         }
         let state = item.wait_for(
             |state| {
-                state.network_address.is_some()
+                !state.network_addresses.is_empty()
                     || state.terminal.is_some()
                     || state.error.is_some()
                     || state.removed
             },
-            3,
+            30,
         )?;
-        if state.network_address.is_none() {
+        if published && state.network_addresses.is_empty() {
             return Err(Rejected(
                 409,
                 "workload exited before loopback publication".into(),
@@ -2229,11 +3468,174 @@ impl Owner {
         Ok(())
     }
 
+    fn workload_control(
+        &self,
+        handle: &Value,
+        operation: conjet_launch_service::wire::WorkloadControl,
+    ) -> Result<(), Rejected> {
+        let mut peer = self.scoped_peer()?;
+        let response = peer
+            .exchange(
+                Kind::WorkloadControl,
+                Kind::WorkloadControl,
+                &json!({"handle":handle,"operation":operation,"budget_ms":1000}),
+                Duration::from_millis(1250),
+            )
+            .map_err(|error| match error {
+                WireError::PeerError(code) if code == "not_running" || code == "busy" => {
+                    Rejected(409, "native workload is no longer running".into())
+                }
+                WireError::PeerError(code) if code == "invalid_spec" => {
+                    Rejected::bad("invalid resource update")
+                }
+                _ => Rejected::internal(format!("native cgroup operation failed: {error}")),
+            })?;
+        if response["handle"] != *handle || response["confirmed"] != true {
+            return Err(Rejected::internal(
+                "native cgroup operation lost its workload identity",
+            ));
+        }
+        Ok(())
+    }
+
+    fn pause(&self, item: &Item, frozen: bool) -> Result<(), Rejected> {
+        let _control = item.control.lock().unwrap();
+        self.change_pause(item, frozen)
+    }
+
+    fn change_pause(&self, item: &Item, frozen: bool) -> Result<(), Rejected> {
+        let (handle, generation) = {
+            let state = item.state();
+            if state.paused == frozen {
+                return Err(Rejected(
+                    409,
+                    "workload already has that pause state".into(),
+                ));
+            }
+            let handle = state
+                .native_handle
+                .clone()
+                .ok_or_else(|| Rejected(409, "pause requires a running native container".into()))?;
+            (handle, state.generation)
+        };
+        self.workload_control(
+            &handle,
+            conjet_launch_service::wire::WorkloadControl::Freeze { frozen },
+        )?;
+        let mut state = item.state();
+        if state.generation != generation || state.removed || (frozen && state.terminal.is_some()) {
+            return Err(Rejected(
+                409,
+                "workload stopped during the pause operation".into(),
+            ));
+        }
+        state.paused = frozen;
+        drop(state);
+        self.event(
+            &mut self.ledger.lock().unwrap(),
+            if frozen { "pause" } else { "unpause" },
+            item,
+            None,
+        );
+        item.changed.notify_all();
+        Ok(())
+    }
+
+    fn update_resources(&self, item: &Item, patch: &Value) -> Result<(), Rejected> {
+        use conjet_launch_service::wire::WorkloadControl;
+        const LIMITS: &[&str] = &[
+            "Memory",
+            "MemorySwap",
+            "MemoryReservation",
+            "NanoCpus",
+            "PidsLimit",
+            "CpuPeriod",
+            "CpuQuota",
+            "CpusetCpus",
+        ];
+        let fields = patch
+            .as_object()
+            .ok_or_else(|| Rejected::bad("expected a Docker resource update object"))?;
+        if fields.keys().any(|field| !LIMITS.contains(&field.as_str())) {
+            return Err(Rejected::bad("unsupported native Docker resource update"));
+        }
+        let _control = item.control.lock().unwrap();
+        let (after, previous, handle) = {
+            let state = item.state();
+            if state.removed
+                || state.error.is_some()
+                || item.container.buildkit_worker
+                || (state.started && state.terminal.is_none() && state.native_handle.is_none())
+            {
+                return Err(Rejected(
+                    409,
+                    "native workload is not available for resource update".into(),
+                ));
+            }
+            let current = state
+                .resource_override
+                .as_ref()
+                .map_or(&item.container.config["HostConfig"], |(host, _)| host);
+            let previous = request::resource_limits(current)?;
+            let mut updated = current.clone();
+            for (field, value) in fields {
+                let omitted = match field.as_str() {
+                    "CpusetCpus" => value == "",
+                    "PidsLimit" => false,
+                    _ => value == 0,
+                };
+                if !value.is_null() && !omitted {
+                    updated[field] = value.clone();
+                }
+            }
+            request::default_memory_swap(&mut updated);
+            (updated, previous, state.native_handle.clone())
+        };
+        // Validate the complete resulting configuration before any kernel write.
+        let updated = request::resource_limits(&after)?;
+        let apply = |handle: &Value, limits| {
+            self.workload_control(
+                handle,
+                WorkloadControl::Limits {
+                    limits,
+                    disable_swap: false,
+                },
+            )
+        };
+        if let Some(handle) = &handle {
+            apply(handle, updated)?;
+        }
+        let mut ledger = self.ledger.lock().unwrap();
+        let mut records = ledger.saved_containers.clone();
+        if let Some(record) = records.get_mut(&item.container.id) {
+            record.config["HostConfig"] = after.clone();
+            if let Err(error) = self.publish_containers(&mut ledger, records) {
+                drop(ledger);
+                if let Some(handle) = &handle {
+                    apply(handle, previous)?;
+                }
+                return Err(error);
+            }
+        }
+        item.state().resource_override = Some((after, updated));
+        self.event(&mut ledger, "update", item, None);
+        Ok(())
+    }
+
     fn stats(&self, item: &Item, one_shot: bool) -> Result<Value, Rejected> {
         use conjet_launch_service::wire::CgroupUsage;
 
         let (handle, generation) = {
-            let state = item.state();
+            let state = item.wait_for(
+                |state| {
+                    state.native_handle.is_some()
+                        || !state.started
+                        || state.terminal.is_some()
+                        || state.error.is_some()
+                        || state.removed
+                },
+                1,
+            )?;
             let handle = state.native_handle.clone().ok_or_else(|| {
                 Rejected(409, "statistics require a running native container".into())
             })?;
@@ -2249,7 +3651,12 @@ impl Owner {
                     &request,
                     Duration::from_secs(1),
                 )
-                .map_err(|error| Rejected::internal(error.to_string()))?;
+                .map_err(|error| match error {
+                    WireError::PeerError(code) if code == "not_running" => {
+                        Rejected(409, "statistics require a running native container".into())
+                    }
+                    _ => Rejected::internal(error.to_string()),
+                })?;
             if reply["handle"] != handle {
                 return Err(Rejected::internal("statistics workload identity changed"));
             }
@@ -2277,6 +3684,11 @@ impl Owner {
             json!({
                 "cpu_usage":{"total_usage":sample.cpu_ns},
                 "system_cpu_usage":sample.system_ns,"online_cpus":sample.cpus,
+                "throttling_data":{
+                    "periods":sample.cpu_periods,
+                    "throttled_periods":sample.cpu_throttled_periods,
+                    "throttled_time":sample.cpu_throttled_ns,
+                },
             })
         };
         Ok(json!({
@@ -2311,19 +3723,32 @@ impl Owner {
                 "container name is occupied or unresolved".into(),
             ));
         }
+        if ledger.saved_containers.contains_key(&item.container.id) {
+            let mut records = ledger.saved_containers.clone();
+            let record = records
+                .get_mut(&item.container.id)
+                .expect("saved container");
+            record.name = name.to_owned();
+            record.replacement_name = None;
+            self.publish_containers(&mut ledger, records)?;
+        }
         *item.container.name() = name.to_owned();
         state.replacement_name = None;
         self.event(&mut ledger, "rename", item, None);
         Ok(())
     }
 
-    fn submit(self: &Arc<Self>, item: &Arc<Item>, restart: bool) -> Result<(), Rejected> {
+    fn submit(self: &Arc<Self>, item: &Arc<Item>, emit_restart: bool) -> Result<(), Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
         let mut state = item.state();
         if !ledger.active.iter().any(|active| Arc::ptr_eq(active, item))
-            || (state.started && (!restart || state.terminal.is_none()))
+            || (state.started && state.terminal.is_none())
             || ledger.poisoned
             || ledger.closing
+            || ledger
+                .saved_containers
+                .get(&item.container.id)
+                .is_some_and(|record| record.removing)
         {
             return Err(Rejected(
                 409,
@@ -2336,9 +3761,6 @@ impl Owner {
                 "Compose replacement must be renamed before start".into(),
             ));
         }
-        if item.container.buildkit_worker {
-            state.started_at = Some(events::daemon_time()?);
-        }
         for index in (0..ledger.workers.len()).rev() {
             if ledger.workers[index].is_finished() {
                 let _ = ledger.workers.swap_remove(index).join();
@@ -2347,7 +3769,7 @@ impl Owner {
         if ledger.workers.len() >= CONTAINERS {
             return Err(Rejected(409, "native launch workers are occupied".into()));
         }
-        let generation = if restart && state.started {
+        let generation = if state.started {
             state
                 .generation
                 .checked_add(1)
@@ -2355,9 +3777,52 @@ impl Owner {
         } else {
             state.generation
         };
+        for attachment in &state.networks {
+            Self::check_network_address_lease(&ledger, item, attachment)?;
+        }
+        let spec = Self::launch_spec(&ledger, item, &state)?;
+        workload_copy::validate_initial_launch(item, spec.as_ref(), &state.initial_files)?;
+        let started_at = events::daemon_time()?;
+        let previous_records = if ledger.saved_containers.contains_key(&item.container.id) {
+            let previous = ledger.saved_containers.clone();
+            let mut records = previous.clone();
+            let record = records
+                .get_mut(&item.container.id)
+                .expect("saved container");
+            record.started_at = Some(started_at.clone());
+            record.exit_code = None;
+            record.generation = generation;
+            record.restart_count = 0;
+            record.manually_stopped = false;
+            self.publish_containers(&mut ledger, records)?;
+            Some(previous)
+        } else {
+            None
+        };
         item.container.cancel.store(0, Ordering::Release);
-        let spec = state.network.as_ref().map(|attachment| {
-            let mut spec = item.container.spec.clone();
+        let owner = self.clone();
+        let work = item.clone();
+        let worker = match thread::Builder::new().spawn(move || owner.run(work, generation, spec)) {
+            Ok(worker) => worker,
+            Err(_) => {
+                if let Some(records) = previous_records {
+                    self.publish_containers(&mut ledger, records)?;
+                }
+                return Err(Rejected::internal("native worker allocation failed"));
+            }
+        };
+        ledger.workers.push(worker);
+        state.started_at = Some(started_at);
+        self.begin_generation(&mut ledger, item, &mut state, generation, emit_restart);
+        Ok(())
+    }
+
+    fn generation_spec(item: &Item, state: &Lifecycle) -> Option<Value> {
+        if state.networks.is_empty() && state.resource_override.is_none() {
+            return None;
+        }
+        let mut spec = item.container.spec.clone();
+        if let Some((attachment, additional)) = state.networks.split_first() {
             spec["network"] = json!(attachment.network.scope.wire_mode());
             spec["network_alias"] = json!(attachment.aliases[0]);
             if let Some(alias) = attachment.aliases.get(1) {
@@ -2366,40 +3831,203 @@ impl Owner {
             if let Some(project) = &attachment.alias_project {
                 spec["network_alias_project"] = json!(project);
             }
-            spec
-        });
-        let owner = self.clone();
-        let work = item.clone();
-        let worker = thread::Builder::new()
-            .spawn(move || owner.run(work, generation, spec.as_ref()))
-            .map_err(|_| Rejected::internal("native worker allocation failed"))?;
-        ledger.workers.push(worker);
+            if let Some(ipam) = attachment.ipam {
+                spec["bridge_ipam"] = json!(ipam);
+            }
+            if !additional.is_empty() {
+                spec["additional_networks"] = json!(additional
+                    .iter()
+                    .map(network::Attachment::guest)
+                    .collect::<Vec<_>>());
+            }
+        } else {
+            spec["network"] = json!("none");
+        }
+        if let Some((_, resources)) = &state.resource_override {
+            spec["limits"] = json!(resources);
+            spec["docker_resource_defaults"] = json!(resources.has_unlimited());
+        }
+        Some(spec)
+    }
+
+    fn launch_spec(
+        ledger: &Ledger,
+        item: &Item,
+        state: &Lifecycle,
+    ) -> Result<Option<Value>, Rejected> {
+        let mut spec = Self::generation_spec(item, state);
+        let requested = namespace::Request::parse(&item.container.config["HostConfig"])?;
+        if !requested.is_default() {
+            let namespaces =
+                requested.resolve(|name, ipc| Self::namespace_owner(ledger, item, name, ipc))?;
+            let launch = spec.get_or_insert_with(|| item.container.spec.clone());
+            launch["namespaces"] = json!(namespaces);
+        }
+        Ok(spec)
+    }
+
+    fn namespace_owner(
+        ledger: &Ledger,
+        consumer: &Item,
+        reference: &str,
+        ipc: bool,
+    ) -> Result<conjet_launch_service::namespaces::NamespaceOwner, Rejected> {
+        let owner = ledger
+            .active
+            .iter()
+            .find(|item| {
+                let container = &item.container;
+                reference == container.id
+                    || reference == &container.id[..12]
+                    || reference == container.name().as_str()
+            })
+            .ok_or_else(|| Rejected(404, "container namespace owner was not found".into()))?;
+        if std::ptr::eq(owner.as_ref(), consumer) {
+            return Err(Rejected::bad("container cannot join its own namespace"));
+        }
+        if ipc && !namespace::Request::parse(&owner.container.config["HostConfig"])?.ipc_shareable()
+        {
+            return Err(Rejected(
+                409,
+                "IPC namespace owner must be shareable".into(),
+            ));
+        }
+        let state = owner.state();
+        let handle = state
+            .native_handle
+            .as_ref()
+            .filter(|_| {
+                state.started && state.terminal.is_none() && !state.removed && state.error.is_none()
+            })
+            .ok_or_else(|| Rejected(409, "namespace owner has no active generation".into()))?;
+        serde_json::from_value(handle.clone())
+            .map_err(|_| Rejected::internal("invalid guest namespace owner identity"))
+    }
+
+    fn begin_generation(
+        &self,
+        ledger: &mut Ledger,
+        item: &Item,
+        state: &mut Lifecycle,
+        generation: u64,
+        emit_restart: bool,
+    ) {
+        if let Some(record) = ledger.saved_containers.get(&item.container.id) {
+            state.started_at.clone_from(&record.started_at);
+            state.restart_count = record.restart_count;
+        }
         if let Some(terminal) = state.terminal.take() {
-            let previous = state.generation;
             if state.previous.len() == 4 {
                 state.previous.pop_front();
             }
-            state.previous.push_back((previous, terminal));
+            state.previous.push_back((state.generation, terminal));
         }
         state.generation = generation;
+        state.finished_at = None;
+        state.error = None;
+        state.manually_stopped = false;
+        state.restarting = false;
+        state.paused = false;
         state.live = Default::default();
         state.native_handle = None;
-        state.network_address = None;
+        state.exec_startup = ExecStartup::Unobserved;
+        state.network_addresses.clear();
         state.health = item
             .container
             .healthcheck
             .as_ref()
             .map(|_| health::State::starting(Instant::now()));
         state.started = true;
-        if restart {
-            self.event(&mut ledger, "restart", item, None);
+        if emit_restart {
+            self.event(ledger, "restart", item, None);
         }
-        self.event(&mut ledger, "start", item, None);
+        self.event(ledger, "start", item, None);
         item.changed.notify_all();
-        Ok(())
     }
 
-    fn run(&self, item: Arc<Item>, generation: u64, spec: Option<&Value>) {
+    fn run(&self, item: Arc<Item>, mut generation: u64, mut spec: Option<Value>) {
+        let mut delay = Duration::ZERO;
+        loop {
+            let began = Instant::now();
+            if !self.run_generation(&item, generation, spec.as_ref()) {
+                return;
+            }
+            delay = restart_policy::backoff(delay, began.elapsed());
+            if !self.wait_restart_delay(&item, generation, delay) {
+                return;
+            }
+            let _control = item.control.lock().unwrap();
+            let mut ledger = self.ledger.lock().unwrap();
+            let mut state = item.state();
+            if ledger.closing
+                || ledger.poisoned
+                || state.removed
+                || !state.restarting
+                || state.manually_stopped
+                || state.generation != generation
+            {
+                return;
+            }
+            match self.prepare_automatic_restart(&mut ledger, &item, &state) {
+                Ok((next, next_spec)) => {
+                    generation = next;
+                    spec = next_spec;
+                    self.begin_generation(&mut ledger, &item, &mut state, generation, true);
+                }
+                Err(error) => {
+                    state.restarting = false;
+                    state.error = Some(error.1);
+                    item.changed.notify_all();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn wait_restart_delay(&self, item: &Item, generation: u64, delay: Duration) -> bool {
+        let state = item.state();
+        let (state, _) = item
+            .changed
+            .wait_timeout_while(state, delay, |state| {
+                state.restarting
+                    && !state.manually_stopped
+                    && state.generation == generation
+                    && !state.removed
+            })
+            .unwrap();
+        state.restarting
+            && !state.manually_stopped
+            && state.generation == generation
+            && !state.removed
+    }
+
+    fn prepare_automatic_restart(
+        &self,
+        ledger: &mut Ledger,
+        item: &Item,
+        state: &Lifecycle,
+    ) -> Result<(u64, Option<Value>), Rejected> {
+        let spec = Self::launch_spec(ledger, item, state)?;
+        for attachment in &state.networks {
+            Self::check_network_address_lease(ledger, item, attachment)?;
+        }
+        let next = state
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| Rejected::internal("container generation exhausted"))?;
+        let mut records = ledger.saved_containers.clone();
+        let record = records
+            .get_mut(&item.container.id)
+            .ok_or_else(|| Rejected::internal("restart policy lost its retained record"))?;
+        record.generation = next;
+        record.restart_count = record.restart_count.saturating_add(1);
+        record.started_at = Some(events::daemon_time()?);
+        record.exit_code = None;
+        self.publish_containers(ledger, records)?;
+        Ok((next, spec))
+    }
+
+    fn run_generation(&self, item: &Arc<Item>, generation: u64, spec: Option<&Value>) -> bool {
         let signal = item.container.cancel.load(Ordering::Acquire);
         let terminal = if signal != 0 {
             Ok(Terminal {
@@ -2410,22 +4038,41 @@ impl Owner {
                 witness: json!({"cleanup":"not_admitted"}),
             })
         } else {
-            self.run_admitted(&item, generation, spec.unwrap_or(&item.container.spec))
+            self.run_admitted(item, generation, spec.unwrap_or(&item.container.spec))
         };
         let mut ledger = self.ledger.lock().unwrap();
         let mut state = item.state();
         state.native_handle = None;
-        state.network_address = None;
+        state.network_addresses.clear();
+        state.paused = false;
         if let Some(published) = item.published.lock().unwrap().as_ref() {
             published.set_target(None);
         }
+        state.finished_at = events::daemon_time().ok();
         match terminal {
             Ok(terminal) => {
-                self.event(&mut ledger, "die", &item, Some(&terminal));
+                if ledger.saved_containers.contains_key(&item.container.id) {
+                    let mut records = ledger.saved_containers.clone();
+                    let record = records
+                        .get_mut(&item.container.id)
+                        .expect("saved container");
+                    record.exit_code = Some(terminal.code);
+                    if let Err(error) = self.publish_containers(&mut ledger, records) {
+                        state.error = Some(error.1);
+                    }
+                }
+                self.event(&mut ledger, "die", item, Some(&terminal));
                 state.live = Default::default();
+                state.restarting = !ledger.closing
+                    && !state.manually_stopped
+                    && state.error.is_none()
+                    && item
+                        .container
+                        .restart_policy
+                        .after_exit(terminal.code, state.restart_count);
                 state.terminal = Some(Arc::new(terminal));
-                if item.container.auto_remove {
-                    self.retire(&mut ledger, &item, &mut state);
+                if item.container.auto_remove && !state.retain_swarm_result {
+                    self.retire(&mut ledger, item, &mut state);
                 }
             }
             Err(error) => {
@@ -2434,6 +4081,7 @@ impl Owner {
             }
         }
         item.changed.notify_all();
+        state.restarting
     }
 
     fn run_admitted(&self, item: &Item, generation: u64, spec: &Value) -> anyhow::Result<Terminal> {
@@ -2445,18 +4093,31 @@ impl Owner {
             .transpose()?;
         let bound_spec = bind.as_ref().map(|lease| {
             let mut spec = spec.clone();
-            spec["bind"] = json!(lease.binding);
+            spec["binds"] = json!(lease.bindings());
             spec
         });
+        let initial_files = item.state().initial_files.clone();
         let admitted = self
             .native
             .lock()
             .unwrap()
-            .begin(bound_spec.as_ref().unwrap_or(spec));
+            .begin(bound_spec.as_ref().unwrap_or(spec), &initial_files);
+        let initial_files_pending = !initial_files.is_empty();
+        drop(initial_files);
+        if admitted.as_ref().is_err_and(namespace_rejection) {
+            return Ok(Terminal {
+                code: 125,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                delivery_error: None,
+                witness: json!({"cleanup":"not_admitted", "namespace_unavailable":true}),
+            });
+        }
         let mut result = admitted.and_then(|mut admitted| {
             item.state().native_handle = Some(admitted.state["handle"].clone());
             item.changed.notify_all();
-            let result = wait_for_native(self, &mut admitted, item, generation);
+            let result =
+                wait_for_native(self, &mut admitted, item, generation, initial_files_pending);
             self.native.lock().unwrap().finish(admitted, result.is_ok());
             result
         });
@@ -2470,6 +4131,7 @@ impl Owner {
     }
 
     fn retire(&self, ledger: &mut Ledger, item: &Arc<Item>, state: &mut Lifecycle) {
+        state.initial_files.clear();
         drop(item.published.lock().unwrap().take());
         state.removed = true;
         ledger
@@ -2485,7 +4147,42 @@ impl Owner {
 
     fn stop(&self, item: &Arc<Item>, signal: u8, grace: u64) -> Result<bool, Rejected> {
         let _control = item.control.lock().unwrap();
+        if item.state().paused {
+            return Err(Rejected(409, "cannot stop a paused container".into()));
+        }
+        let cancelled = self.mark_stopped(item)?;
         self.stop_generation(item, signal, grace)
+            .map(|stopped| stopped || cancelled)
+    }
+
+    fn mark_stopped(&self, item: &Item) -> Result<bool, Rejected> {
+        let mut ledger = self.ledger.lock().unwrap();
+        let mut state = item.state();
+        self.stop_restart_policy(&mut ledger, item, &mut state)
+    }
+
+    fn stop_restart_policy(
+        &self,
+        ledger: &mut Ledger,
+        item: &Item,
+        state: &mut Lifecycle,
+    ) -> Result<bool, Rejected> {
+        if !state.started
+            || state.removed
+            || item.container.restart_policy == restart_policy::Policy::No
+        {
+            return Ok(false);
+        }
+        let mut records = ledger.saved_containers.clone();
+        let record = records
+            .get_mut(&item.container.id)
+            .ok_or_else(|| Rejected::internal("restart policy lost its retained record"))?;
+        record.manually_stopped = true;
+        self.publish_containers(ledger, records)?;
+        state.manually_stopped = true;
+        let was_restarting = std::mem::take(&mut state.restarting);
+        item.changed.notify_all();
+        Ok(was_restarting)
     }
 
     fn stop_generation(&self, item: &Item, signal: u8, grace: u64) -> Result<bool, Rejected> {
@@ -2497,15 +4194,21 @@ impl Owner {
             if let Some(error) = &state.error {
                 return Err(Rejected::internal(error));
             }
+            if state.paused {
+                return Err(Rejected(
+                    409,
+                    "unpause the container before stopping it".into(),
+                ));
+            }
             if !state.started || state.terminal.is_some() {
                 return Ok(false);
             }
         }
         let finished = |state: &Lifecycle| state.terminal.is_some() || state.error.is_some();
-        let termination = if signal == TERM && grace > 0 {
+        let termination = if signal != KILL && grace > 0 {
             let _ = item.container.cancel.compare_exchange(
                 0,
-                TERM,
+                signal,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             );
@@ -2526,14 +4229,15 @@ impl Owner {
         Ok(true)
     }
 
-    fn restart(self: &Arc<Self>, item: &Arc<Item>, grace: u64) -> Result<(), Rejected> {
+    fn restart(self: &Arc<Self>, item: &Arc<Item>, signal: u8, grace: u64) -> Result<(), Rejected> {
         let _control = item.control.lock().unwrap();
         if item.container.auto_remove {
             return Err(Rejected::bad("restart requires a retained container"));
         }
-        self.stop_generation(item, TERM, grace)?;
+        self.mark_stopped(item)?;
+        self.stop_generation(item, signal, grace)?;
         self.submit(item, true)?;
-        Self::wait_for_publication(item)
+        Self::wait_for_network_start(item)
     }
 
     fn remove(&self, item: &Arc<Item>, force: bool) -> Result<(), Rejected> {
@@ -2552,12 +4256,20 @@ impl Owner {
                 return Err(Rejected::internal("guest cleanup is unresolved"));
             }
             if !state.started || state.terminal.is_some() {
+                self.remove_saved_container(&mut ledger, &item.container.id)?;
                 self.retire(&mut ledger, item, &mut state);
                 return Ok(());
             }
             if !force {
                 return Err(Rejected(409, "container is running".into()));
             }
+            if state.paused {
+                drop(state);
+                drop(ledger);
+                self.change_pause(item, false)?;
+                continue;
+            }
+            self.stop_restart_policy(&mut ledger, item, &mut state)?;
             item.container.cancel.store(KILL, Ordering::Release);
             cancelled = true;
             drop(state);
@@ -2578,6 +4290,7 @@ impl Owner {
                 item.container.cancel.store(KILL, Ordering::Release);
                 // Unstarted admissions own no guest resources.
                 let mut state = item.state();
+                state.restarting = false;
                 if !state.started {
                     state.error = Some("native Docker owner is shutting down".into());
                 }

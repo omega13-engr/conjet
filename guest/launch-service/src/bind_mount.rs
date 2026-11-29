@@ -1,7 +1,7 @@
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -33,17 +33,40 @@ pub(crate) fn path(lease: &str) -> io::Result<PathBuf> {
     Ok(Path::new(DIRECTORY).join(lease))
 }
 
-pub(crate) fn source(lease: &str) -> io::Result<File> {
+pub(crate) fn source(bind: &crate::spec::BindMount) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path(lease)?)?;
+        .open(path(&bind.lease)?)?;
     let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     crate::security::checked(unsafe { libc::fstatfs(file.as_raw_fd(), filesystem.as_mut_ptr()) })?;
     if unsafe { filesystem.assume_init() }.f_type != FUSE_MAGIC {
         return Err(io::Error::other("native bind lease is not mounted"));
     }
-    Ok(file)
+    if !bind.file {
+        return Ok(file);
+    }
+    let leaf = CString::new(crate::spec::BIND_FILE_ENTRY)?;
+    // The containing directory is the verified, lease-owned FUSE root.
+    let fd = unsafe {
+        libc::openat(
+            file.as_raw_fd(),
+            leaf.as_ptr(),
+            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let source = unsafe { File::from_raw_fd(fd) };
+    let info = source.metadata()?;
+    if !info.is_file()
+        || info.dev() != file.metadata()?.dev()
+        || info.len() > crate::spec::BIND_FILE_LIMIT
+    {
+        return Err(io::Error::other("invalid native bind file"));
+    }
+    Ok(source)
 }
 
 pub(crate) struct Mount {

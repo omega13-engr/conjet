@@ -6,10 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::handshake::hex;
-use crate::spec::ResourceLimits;
+use crate::spec::{ResourceLimits, parse_cpu_set};
 use crate::wire::CgroupUsage;
 
-const CPU_PERIOD_US: u64 = 100_000;
 pub(crate) const CGROUP2_SUPER_MAGIC: i128 = 0x6367_7270;
 
 pub struct WorkloadCgroup {
@@ -71,6 +70,9 @@ pub(crate) fn usage(directory: &Path) -> io::Result<CgroupUsage> {
             .try_into()
             .map_err(io::Error::other)?,
         cpus: cpus as u64,
+        cpu_periods: number(field(&cpu, "nr_periods")?)?,
+        cpu_throttled_periods: number(field(&cpu, "nr_throttled")?)?,
+        cpu_throttled_ns: number(field(&cpu, "throttled_usec")?)?.saturating_mul(1_000),
         memory_bytes: number(&read(&directory.join("memory.current"))?)?,
         memory_limit,
         inactive_file: number(field(&memory, "inactive_file")?)?,
@@ -112,16 +114,21 @@ impl WorkloadCgroup {
                 }
             };
             write_control(&path, "memory.max", &maximum(limits.memory_bytes))?;
-            if disable_swap {
-                write_control(&path, "memory.swap.max", "0")?;
+            if limits.memory_reservation_bytes != 0 {
+                write_control(
+                    &path,
+                    "memory.low",
+                    &limits.memory_reservation_bytes.to_string(),
+                )?;
+            }
+            if let Some(swap) = swap_limit(limits, disable_swap) {
+                write_control(&path, "memory.swap.max", &swap.to_string())?;
             }
             write_control(&path, "pids.max", &maximum(u64::from(limits.pids)))?;
-            let quota = u64::from(limits.cpu_millicores) * CPU_PERIOD_US / 1_000;
-            write_control(
-                &path,
-                "cpu.max",
-                &format!("{} {CPU_PERIOD_US}", maximum(quota)),
-            )?;
+            if let Some(mask) = limits.cpu_affinity {
+                write_control(&path, "cpuset.cpus", &cpu_set(&path, mask)?)?;
+            }
+            write_control(&path, "cpu.max", &cpu_max(limits))?;
             Ok(directory)
         })();
         match result {
@@ -211,6 +218,125 @@ fn populated(path: &Path) -> io::Result<bool> {
             "invalid cgroup population state",
         )),
     }
+}
+
+pub(crate) fn freeze(path: &Path, frozen: bool, expires: Instant) -> io::Result<()> {
+    let previous = std::fs::read_to_string(path.join("cgroup.freeze"))?;
+    write_control(path, "cgroup.freeze", if frozen { "1" } else { "0" })?;
+    let expected = if frozen { "frozen 1" } else { "frozen 0" };
+    let confirm = || -> io::Result<()> {
+        loop {
+            if std::fs::read_to_string(path.join("cgroup.events"))?
+                .lines()
+                .any(|line| line == expected)
+            {
+                return Ok(());
+            }
+            if Instant::now() >= expires {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "cgroup freeze deadline elapsed",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    if let Err(error) = confirm() {
+        write_control(path, "cgroup.freeze", previous.trim())?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn cpu_max(limits: ResourceLimits) -> String {
+    let bandwidth = limits.cpu_bandwidth();
+    let quota = if bandwidth.quota_us == 0 {
+        "max".to_owned()
+    } else {
+        bandwidth.quota_us.to_string()
+    };
+    format!("{quota} {}", bandwidth.period_us)
+}
+
+fn cpu_set(path: &Path, mask: u64) -> io::Result<String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing workload cgroup parent"))?;
+    let allowed = std::fs::read_to_string(parent.join("cpuset.cpus.effective"))?;
+    if parse_cpu_set(allowed.trim()).is_none_or(|available| mask & !available != 0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "workload CPU set exceeds its cgroup parent",
+        ));
+    }
+    Ok((0..64)
+        .filter(|cpu| mask & (1 << cpu) != 0)
+        .map(|cpu| cpu.to_string())
+        .collect::<Vec<_>>()
+        .join(","))
+}
+
+fn swap_limit(limits: ResourceLimits, legacy_disabled: bool) -> Option<u64> {
+    if legacy_disabled {
+        Some(0)
+    } else {
+        limits.memory_swap_bytes
+    }
+}
+
+pub(crate) fn update_limits(
+    path: &Path,
+    limits: ResourceLimits,
+    disable_swap: bool,
+) -> io::Result<()> {
+    let maximum = |n: u64| if n == 0 { "max".into() } else { n.to_string() };
+    let mut next = vec![
+        ("cpu.max", cpu_max(limits)),
+        ("pids.max", maximum(u64::from(limits.pids))),
+        (
+            "memory.swap.max",
+            swap_limit(limits, disable_swap)
+                .map_or_else(|| "max".to_owned(), |bytes| bytes.to_string()),
+        ),
+        ("memory.low", limits.memory_reservation_bytes.to_string()),
+        ("memory.max", maximum(limits.memory_bytes)),
+    ];
+    let affinity = match limits.cpu_affinity {
+        Some(mask) => Some(cpu_set(path, mask)?),
+        None if path.join("cpuset.cpus").try_exists()? => Some(String::new()),
+        None => None,
+    };
+    if let Some(affinity) = affinity {
+        next.push(("cpuset.cpus", affinity));
+    }
+    let write = |name, value: &str| {
+        let payload = if value.is_empty() { "\n" } else { value };
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path.join(name))
+            .and_then(|mut file| file.write_all(payload.as_bytes()))
+    };
+    let previous = next
+        .iter()
+        .map(|(name, _)| std::fs::read_to_string(path.join(name)))
+        .collect::<io::Result<Vec<_>>>()?;
+    for (index, ((name, value), old)) in next.iter().zip(&previous).enumerate() {
+        if value == old.trim() {
+            continue;
+        }
+        // The kernel can otherwise block the controller while reclaiming
+        // pages from a workload whose limit was lowered.
+        if let Err(error) = write(name, value) {
+            for ((old_name, applied), original) in next[..index].iter().zip(&previous).rev() {
+                if applied != original.trim() {
+                    write(old_name, original.trim())?;
+                }
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn observation(path: &Path) -> io::Result<(u64, bool)> {
