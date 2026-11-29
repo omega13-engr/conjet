@@ -11,12 +11,13 @@ final class ManagedNativeDocker {
     private let state: URL
     private let memoryMiB: Int
     private let enableHostMounts: Bool
+    private let networkBindPolicy: ConjetNetworkBindPolicy
     private let qualification: Qualification?
     private var boot: ConjetCoreRustVMMRun?
     private var endpoint: ConjetCoreRustVMMRun?
     private var session: URL?
 
-    init(paths: ConjetPaths, enableHostMounts: Bool, memoryMiB: Int) throws {
+    init(paths: ConjetPaths, enableHostMounts: Bool, memoryMiB: Int, networkBindPolicy: ConjetNetworkBindPolicy) throws {
         guard let executable = ConjetCoreRustVMMTool.packagedNative() else {
             throw ConjetError.unavailable("The packaged Conjet Core VMM for Native Docker is missing")
         }
@@ -27,6 +28,7 @@ final class ManagedNativeDocker {
         self.root = paths.runDirectory.resolvingSymlinksInPath()
         self.state = root.appendingPathComponent("native-data", isDirectory: true)
         self.enableHostMounts = enableHostMounts
+        self.networkBindPolicy = networkBindPolicy
         self.qualification = try Qualification.read(paths: paths, state: state)
         guard paths.dockerSocket.deletingLastPathComponent().resolvingSymlinksInPath().path == root.path,
               root.appendingPathComponent("cn-XXXXXX/memory-control.sock").path.utf8CString.count <= 104 else {
@@ -137,7 +139,8 @@ final class ManagedNativeDocker {
                         "--pinned-public-registry", "--pinned-build-registry"
                     ] + (qualification?.coldImageStore == true ? [] : ["--boot-layout", layout.path])
                       + (qualification?.registryArguments ?? []) + registryTrustArguments + buildClient + swarm
-                      + (enableHostMounts ? ["--bind-root", binds.path] : []),
+                      + (enableHostMounts ? ["--bind-root", binds.path] : [])
+                      + (networkBindPolicy == .dockerStrict ? ["--explicit-lan-bindings"] : []),
                     stdout: paths.logsDirectory.appendingPathComponent("native-docker.jsonl"),
                     stderrName: "native-docker.stderr.log")
                     self.endpoint = endpoint

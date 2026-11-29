@@ -10,6 +10,9 @@ pub mod build_snapshot;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod cgroups;
 pub mod core_admission;
+pub mod datagram;
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+mod datagram_relay;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod exec_fixture;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]

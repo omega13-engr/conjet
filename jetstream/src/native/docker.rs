@@ -120,6 +120,9 @@ pub(super) struct Options {
     /// Existing private ExternalSSD directory authorized for native host binds.
     #[arg(long)]
     bind_root: Option<PathBuf>,
+    /// Allow explicit private IPv4 port bindings under the profile's Docker strict policy.
+    #[arg(long)]
+    explicit_lan_bindings: bool,
     /// Record methods, paths and parameter names in the isolated diagnostic.
     #[arg(long)]
     trace_requests: bool,
@@ -322,6 +325,7 @@ pub(super) fn serve(
         pending: BTreeMap::new(),
         broken: false,
         supervisor_pid: parent,
+        explicit_lan_bindings: options.explicit_lan_bindings,
     };
     let build_client = options
         .build_client_docker
@@ -580,6 +584,7 @@ struct Native {
     pending: BTreeMap<u64, Value>,
     broken: bool,
     supervisor_pid: Option<libc::pid_t>,
+    explicit_lan_bindings: bool,
 }
 
 struct Admission {
@@ -1301,6 +1306,7 @@ struct Owner {
     pinned_build_registry: bool,
     build_client: Option<build_api::Client>,
     swarm: Option<swarm::Gateway>,
+    explicit_lan_bindings: bool,
     built_in_bridge: network::Network,
     exec_peer: Mutex<Option<client::Connection>>,
     event_changed: Condvar,
@@ -1345,6 +1351,7 @@ impl Owner {
             build_client,
             swarm,
             built_in_bridge: network::Network::built_in(&native.boot),
+            explicit_lan_bindings: native.explicit_lan_bindings,
             native: Mutex::new(native),
             ledger: Mutex::new(Ledger {
                 tags,
@@ -2832,7 +2839,7 @@ impl Owner {
                 replacement.as_ref().map(|pair| pair.0.as_str()),
             )?;
         }
-        let publication = port::RequestedPort::parse(&config)?;
+        let publication = port::RequestedPort::parse(&config, self.explicit_lan_bindings)?;
         if publication.is_some() && networks.is_empty() && restored.is_none() {
             return Err(Rejected::bad(
                 "loopback port publication requires a private bridge",

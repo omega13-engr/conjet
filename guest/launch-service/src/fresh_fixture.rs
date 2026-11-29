@@ -657,6 +657,22 @@ struct PendingExecOutput {
     expires: Instant,
 }
 
+fn live_datagram_scope(ledger: &Ledger, handle: &Handle) -> Option<crate::spec::BridgeScope> {
+    if ledger.closing {
+        return None;
+    }
+    ledger
+        .record(&handle.workload_id)
+        .filter(|record| {
+            record.handle == *handle
+                && record.phase == Phase::Running
+                && !record.cancelled
+                && record.terminate_requested.is_none()
+        })
+        .and_then(Record::primary_network)
+        .map(|entry| entry.scope)
+}
+
 impl Ledger {
     fn namespace_owner(&self, handle: &Handle, shareable_ipc: bool) -> Result<OwnedFd, Failure> {
         self.record(&handle.workload_id)
@@ -2679,6 +2695,54 @@ impl FreshFixture {
                     "native TCP target could not be reached",
                 ),
             })
+    }
+
+    pub(crate) fn serve_datagram(
+        &self,
+        frame: &Frame,
+        boot: &str,
+        stream: &mut Stream,
+        shutting_down: impl Fn() -> bool,
+    ) -> Result<(), WireError> {
+        let owned = (|| -> Result<_, Failure> {
+            let request: Dial = frame
+                .decode()
+                .map_err(|_| ("malformed", "invalid native UDP target"))?;
+            if !(1..=500).contains(&request.budget_ms) || request.port == 0 {
+                return Err(("malformed", "invalid native UDP port or connect budget"));
+            }
+            if request.handle.boot_id != boot {
+                return Err(("stale_generation", "unexpected native workload boot ID"));
+            }
+            let id = crate::handshake::unhex::<16>(&request.handle.workload_id)
+                .map_err(|_| ("malformed", "invalid native workload ID"))?;
+            let networks = self.private_networks.lock().expect("private bridges");
+            let ledger = self.ledger.lock().expect("fresh ledger");
+            let scope = live_datagram_scope(&ledger, &request.handle)
+                .ok_or(("not_running", "native UDP target has no live bridge lease"))?;
+            let peer = networks[scope.subnet() as usize]
+                .as_ref()
+                .ok_or(("not_running", "private bridge is absent"))?
+                .dial_datagram(id, request.port)
+                .map_err(|_| ("connection_failed", "could not open native UDP target"))?;
+            Ok((request.handle, scope, peer))
+        })();
+        let (handle, scope, target) = match owned {
+            Ok(owned) => owned,
+            Err((code, message)) => return write_error(stream, frame.id, code, message),
+        };
+        Frame::write(
+            &mut *stream,
+            Kind::DialDatagram,
+            frame.id,
+            &json!({"connected": true}),
+        )?;
+        let _ = crate::datagram_relay::pump(stream, &target, || {
+            shutting_down()
+                || live_datagram_scope(&self.ledger.lock().expect("fresh ledger"), &handle)
+                    != Some(scope)
+        });
+        Ok(())
     }
 
     pub(crate) fn serve_exec_stream(

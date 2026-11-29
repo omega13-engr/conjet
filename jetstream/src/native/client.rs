@@ -331,6 +331,21 @@ impl Connection {
         Ok(self.stream)
     }
 
+    pub(super) fn dial_datagram(mut self, handle: &Value, port: u16) -> anyhow::Result<Stream> {
+        let reply = self.exchange(
+            Kind::DialDatagram,
+            Kind::DialDatagram,
+            &json!({"handle":handle, "budget_ms":500, "port":port}),
+            Duration::from_secs(2),
+        )?;
+        ensure!(
+            reply["connected"] == true,
+            "invalid native UDP acknowledgement"
+        );
+        self.stream.deadline(None);
+        Ok(self.stream)
+    }
+
     pub(super) fn exec_stream(
         mut self,
         handle: &Value,

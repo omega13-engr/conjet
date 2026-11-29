@@ -1053,6 +1053,20 @@ impl NetworkOwner {
         })
     }
 
+    pub(crate) fn dial_datagram(&self, owner: [u8; 16], port: u16) -> io::Result<UdpSocket> {
+        let slot = self
+            .workloads
+            .iter()
+            .position(|entry| *entry == Some(owner))
+            .ok_or(io::ErrorKind::NotFound)?;
+        self.in_bridge(|links| {
+            let peer = links.ports[slot].as_ref().ok_or(io::ErrorKind::NotFound)?;
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+            socket.connect(SocketAddrV4::new(peer.address, port))?;
+            Ok(socket)
+        })
+    }
+
     fn in_bridge<T>(
         &self,
         operation: impl FnOnce(&mut SharedLinks) -> io::Result<T>,

@@ -129,7 +129,8 @@ public final class VirtualMachineController {
             throw ConjetError.invalidArgument("Native Docker host mounts use the profile's private bind directory")
         }
         setProgress(state: .starting, phase: "native-boot", message: "Starting native Docker", resetEvents: true)
-        let run = try ManagedNativeDocker(paths: store.paths, enableHostMounts: config.enableHostMounts, memoryMiB: config.effectiveMemoryMiB)
+        let run = try ManagedNativeDocker(paths: store.paths, enableHostMounts: config.enableHostMounts,
+                                          memoryMiB: config.effectiveMemoryMiB, networkBindPolicy: config.networkBindPolicy)
         nativeRun = run
         do {
             try run.start()

@@ -394,6 +394,24 @@ impl Server {
             #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
             if let Some(fresh) = &self.fresh
                 && fresh.is_oci()
+                && scope == Scope::Host
+                && frame.kind == Kind::DialDatagram
+            {
+                let Some(_slot) = RelaySlot::reserve(&self.relays) else {
+                    write_error(
+                        &mut stream,
+                        frame.id,
+                        "busy",
+                        "native relay slots are occupied",
+                    )?;
+                    continue;
+                };
+                return fresh
+                    .serve_datagram(&frame, &boot_id, &mut stream, || self.shutdown.requested());
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if let Some(fresh) = &self.fresh
+                && fresh.is_oci()
                 && frame.kind == Kind::Dial
             {
                 let Some(_slot) = RelaySlot::reserve(&self.relays) else {

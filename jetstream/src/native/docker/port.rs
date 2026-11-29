@@ -1,11 +1,10 @@
 use std::io;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use anyhow::ensure;
 use conjet_launch_service::{handshake::Key, relay};
@@ -13,11 +12,57 @@ use serde_json::{json, Value};
 
 use super::{client, request, session, Rejected};
 
+mod datagram;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Protocol {
+    Tcp,
+    Udp,
+}
+
+impl Protocol {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
+        }
+    }
+}
+
+enum Listener {
+    Tcp(TcpListener),
+    Udp(UdpSocket),
+}
+
+impl Listener {
+    fn bind(address: SocketAddrV4, protocol: Protocol) -> io::Result<Self> {
+        match protocol {
+            Protocol::Tcp => TcpListener::bind(address).map(Self::Tcp),
+            Protocol::Udp => UdpSocket::bind(address).map(Self::Udp),
+        }
+    }
+
+    fn local_address(&self) -> io::Result<std::net::SocketAddr> {
+        match self {
+            Self::Tcp(listener) => listener.local_addr(),
+            Self::Udp(listener) => listener.local_addr(),
+        }
+    }
+
+    fn enable_nonblocking(&self) -> io::Result<()> {
+        match self {
+            Self::Tcp(listener) => listener.set_nonblocking(true),
+            Self::Udp(listener) => listener.set_nonblocking(true),
+        }
+    }
+}
+
 const MAX_PEERS: usize = 2;
 
 struct RequestedMapping {
     guest: u16,
-    host: u16,
+    host: SocketAddrV4,
+    protocol: Protocol,
 }
 
 fn port(value: &str) -> Option<u16> {
@@ -28,7 +73,7 @@ fn port(value: &str) -> Option<u16> {
 }
 
 impl RequestedMapping {
-    pub(super) fn parse(config: &Value) -> Result<Option<Self>, Rejected> {
+    fn parse(config: &Value, explicit_lan: bool) -> Result<Option<Self>, Rejected> {
         let exposed = request::object(&config["ExposedPorts"], "exposed ports")?;
         let bindings = request::object(&config["HostConfig"]["PortBindings"], "port bindings")?;
         let Some(bindings) = bindings.filter(|bindings| !bindings.is_empty()) else {
@@ -38,9 +83,7 @@ impl RequestedMapping {
             return Ok(None);
         };
         if bindings.len() != 1 {
-            return Err(Rejected::bad(
-                "only one native TCP port binding is supported",
-            ));
+            return Err(Rejected::bad("expected one native port mapping"));
         }
         let (container_port, bindings) = bindings.iter().next().expect("one port binding");
         if exposed.is_some_and(|exposed| {
@@ -53,26 +96,41 @@ impl RequestedMapping {
                 "exposed port differs from the published port",
             ));
         }
-        let guest = container_port
-            .strip_suffix("/tcp")
-            .and_then(port)
+        let (guest, protocol) = match container_port.split_once('/') {
+            Some((guest, "tcp")) => (guest, Protocol::Tcp),
+            Some((guest, "udp")) => (guest, Protocol::Udp),
+            _ => return Err(Rejected::bad("native port publication requires TCP or UDP")),
+        };
+        let guest = port(guest)
             .filter(|port| *port != 0)
-            .ok_or_else(|| Rejected::bad("native port publication requires TCP"))?;
+            .ok_or_else(|| Rejected::bad("invalid native container port"))?;
         let [binding] = bindings.as_array().map(Vec::as_slice).unwrap_or_default() else {
             return Err(Rejected::bad("only one host address and port is supported"));
         };
         let fields = request::object(binding, "native port binding")?
             .ok_or_else(|| Rejected::bad("expected a native port binding"))?;
         request::options(fields, &["HostIp", "HostPort"], "port binding ")?;
-        if binding["HostIp"] != "127.0.0.1" {
-            return Err(Rejected::bad("native port publication requires 127.0.0.1"));
-        }
+        let address = binding["HostIp"]
+            .as_str()
+            .and_then(|value| value.parse::<Ipv4Addr>().ok())
+            .filter(|address| {
+                address == &Ipv4Addr::LOCALHOST || (explicit_lan && address.is_private())
+            })
+            .ok_or_else(|| {
+                Rejected::bad(
+                    "native publication requires localhost or an approved private IPv4 address",
+                )
+            })?;
         let host = match binding["HostPort"].as_str() {
             Some("") => 0,
             Some(value) => port(value).ok_or_else(|| Rejected::bad("invalid loopback port"))?,
             None => return Err(Rejected::bad("missing loopback port")),
         };
-        Ok(Some(Self { guest, host }))
+        Ok(Some(Self {
+            guest,
+            host: SocketAddrV4::new(address, host),
+            protocol,
+        }))
     }
 }
 
@@ -80,16 +138,16 @@ impl RequestedMapping {
 pub(super) struct RequestedPort(Vec<RequestedMapping>);
 
 impl RequestedPort {
-    pub(super) fn parse(config: &Value) -> Result<Option<Self>, Rejected> {
+    pub(super) fn parse(config: &Value, explicit_lan: bool) -> Result<Option<Self>, Rejected> {
         let Some(bindings) =
             request::object(&config["HostConfig"]["PortBindings"], "port bindings")?
                 .filter(|b| !b.is_empty())
         else {
-            return RequestedMapping::parse(config).map(|p| p.map(|p| Self(vec![p])));
+            return RequestedMapping::parse(config, explicit_lan).map(|p| p.map(|p| Self(vec![p])));
         };
         if bindings.len() > 8 {
             return Err(Rejected::bad(
-                "native TCP publication supports at most eight ports",
+                "native publication supports at most eight ports",
             ));
         }
         if let Some(exposed) = request::object(&config["ExposedPorts"], "exposed ports")? {
@@ -107,7 +165,7 @@ impl RequestedPort {
                 Some(value) => json!({(key):value}),
                 None => Value::Null,
             };
-            ports.push(RequestedMapping::parse(&entry)?.expect("nonempty binding"));
+            ports.push(RequestedMapping::parse(&entry, explicit_lan)?.expect("nonempty binding"));
         }
         Ok(Some(Self(ports)))
     }
@@ -159,8 +217,9 @@ struct Target {
 }
 
 struct PublishedMapping {
-    port: u16,
+    address: std::net::SocketAddr,
     guest: u16,
+    protocol: Protocol,
     target: Arc<Mutex<Option<Target>>>,
     stopped: Arc<AtomicBool>,
     task: Option<JoinHandle<()>>,
@@ -168,24 +227,25 @@ struct PublishedMapping {
 
 impl PublishedMapping {
     pub(super) fn live_address(&self, guest: u16) -> Option<std::net::SocketAddr> {
-        (self.guest == guest && self.target.lock().unwrap().is_some())
-            .then(|| (Ipv4Addr::LOCALHOST, self.port).into())
+        (self.protocol == Protocol::Tcp
+            && self.guest == guest
+            && self.target.lock().unwrap().is_some())
+        .then_some(self.address)
     }
 
     pub(super) fn bind(request: RequestedMapping, endpoint: Endpoint) -> Result<Self, Rejected> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, request.host)).map_err(|error| {
+        let listener = Listener::bind(request.host, request.protocol).map_err(|error| {
             if error.kind() == io::ErrorKind::AddrInUse {
-                Rejected(409, "requested loopback port is already in use".into())
+                Rejected(409, "requested host port is already in use".into())
             } else {
-                Rejected::internal(format!("cannot bind loopback port: {error}"))
+                Rejected::internal(format!("cannot bind host port: {error}"))
             }
         })?;
-        let port = listener
-            .local_addr()
-            .map_err(|error| Rejected::internal(error.to_string()))?
-            .port();
+        let address = listener
+            .local_address()
+            .map_err(|error| Rejected::internal(error.to_string()))?;
         listener
-            .set_nonblocking(true)
+            .enable_nonblocking()
             .map_err(|error| Rejected::internal(error.to_string()))?;
         let stopped = Arc::new(AtomicBool::new(false));
         let target = Arc::new(Mutex::new(None));
@@ -195,18 +255,21 @@ impl PublishedMapping {
         let task = thread::Builder::new()
             .name("native-loopback".into())
             .spawn(move || {
-                serve(
-                    listener,
-                    Arc::new(endpoint),
-                    guest,
-                    &accept_target,
-                    &accept_stop,
-                );
+                let endpoint = Arc::new(endpoint);
+                match listener {
+                    Listener::Tcp(listener) => {
+                        serve_tcp(listener, endpoint, guest, &accept_target, &accept_stop)
+                    }
+                    Listener::Udp(listener) => {
+                        datagram::serve(listener, endpoint, guest, &accept_target, &accept_stop)
+                    }
+                };
             })
             .map_err(|error| Rejected::internal(error.to_string()))?;
         Ok(Self {
-            port,
+            address,
             guest,
+            protocol: request.protocol,
             target,
             stopped,
             task: Some(task),
@@ -229,15 +292,15 @@ impl PublishedMapping {
 
     pub(super) fn inspect(&self, active: bool) -> Value {
         let endpoint = if active {
-            json!([{"HostIp":"127.0.0.1","HostPort":self.port.to_string()}])
+            json!([{"HostIp":self.address.ip(), "HostPort":self.address.port().to_string()}])
         } else {
             Value::Null
         };
-        json!({(format!("{}/tcp",self.guest)):endpoint})
+        json!({(format!("{}/{}", self.guest, self.protocol.name())):endpoint})
     }
 
     pub(super) fn summary(&self) -> Value {
-        json!({"IP":"127.0.0.1","PrivatePort":self.guest,"PublicPort":self.port,"Type":"tcp"})
+        json!({"IP":self.address.ip(),"PrivatePort":self.guest,"PublicPort":self.address.port(),"Type":self.protocol.name()})
     }
 }
 
@@ -251,7 +314,7 @@ impl Drop for PublishedMapping {
     }
 }
 
-fn serve(
+fn serve_tcp(
     listener: TcpListener,
     endpoint: Arc<Endpoint>,
     guest: u16,
@@ -283,12 +346,7 @@ fn serve(
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let mut item = libc::pollfd {
-                    fd: listener.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                unsafe { libc::poll(&mut item, 1, 25) };
+                wait_listener(&listener);
             }
             Err(_) => break,
         }
@@ -297,6 +355,24 @@ fn serve(
     for worker in workers {
         let _ = worker.join();
     }
+}
+
+fn wait_listener(listener: &impl AsRawFd) {
+    let mut item = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    unsafe { libc::poll(&mut item, 1, 25) };
+}
+
+fn endpoint_peer(endpoint: &Endpoint) -> anyhow::Result<client::Connection> {
+    let peer = client::Connection::open(&endpoint.directory, &endpoint.identity, &endpoint.key)?;
+    ensure!(
+        peer.oci && peer.boot == endpoint.boot,
+        "native port relay guest generation changed"
+    );
+    Ok(peer)
 }
 
 fn connect(
@@ -309,12 +385,7 @@ fn connect(
     if cancelled() {
         return Ok(());
     }
-    let peer = client::Connection::open(&endpoint.directory, &endpoint.identity, &endpoint.key)?;
-    ensure!(
-        peer.oci && peer.boot == endpoint.boot,
-        "native port relay guest generation changed"
-    );
-    let guest = peer.dial(&target.handle, port)?;
+    let guest = endpoint_peer(endpoint)?.dial(&target.handle, port)?;
     relay::pump_until_closed(&stream, &guest, cancelled)?;
     Ok(())
 }
@@ -330,8 +401,8 @@ mod tests {
                 "ExposedPorts":{"8080/tcp":{}},
                 "HostConfig":{"PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":host}]}}
             });
-            let port = RequestedPort::parse(&config).unwrap().unwrap();
-            assert_eq!((port.0[0].guest, port.0[0].host), (8080, expected));
+            let port = RequestedPort::parse(&config, false).unwrap().unwrap();
+            assert_eq!((port.0[0].guest, port.0[0].host.port()), (8080, expected));
         }
     }
 
@@ -354,11 +425,13 @@ mod tests {
         let request = RequestedPort(vec![
             RequestedMapping {
                 guest: 8787,
-                host: first,
+                host: SocketAddrV4::new(Ipv4Addr::LOCALHOST, first),
+                protocol: Protocol::Tcp,
             },
             RequestedMapping {
                 guest: 8788,
-                host: occupied.local_addr().unwrap().port(),
+                host: SocketAddrV4::new(Ipv4Addr::LOCALHOST, occupied.local_addr().unwrap().port()),
+                protocol: Protocol::Tcp,
             },
         ]);
         assert!(PublishedPort::bind(request, endpoint).is_err());
@@ -371,32 +444,48 @@ mod tests {
             "HostConfig":{"PortBindings":{
                 "8787/tcp":[{"HostIp":"127.0.0.1","HostPort":"18787"}],
                 "8788/tcp":[{"HostIp":"127.0.0.1","HostPort":"18788"}]}}});
-        let parsed = RequestedPort::parse(&config).unwrap().unwrap();
+        let parsed = RequestedPort::parse(&config, false).unwrap().unwrap();
         assert_eq!(
             parsed
                 .0
                 .iter()
-                .map(|p| (p.guest, p.host))
+                .map(|p| (p.guest, p.host.port()))
                 .collect::<Vec<_>>(),
             [(8787, 18787), (8788, 18788)]
         );
         let mut invalid = config.clone();
         invalid["HostConfig"]["PortBindings"]["8788/tcp"][0]["HostIp"] = json!("0.0.0.0");
-        assert!(RequestedPort::parse(&invalid).is_err());
+        assert!(RequestedPort::parse(&invalid, false).is_err());
     }
 
     #[test]
-    fn rejects_wildcards_udp_and_contradictory_exposure() {
+    fn accepts_udp_only_at_an_address_authorized_by_the_profile() {
+        let request = |host| {
+            json!({
+                "ExposedPorts":{"8080/udp":{}},
+                "HostConfig":{"PortBindings":{"8080/udp":[{"HostIp":host,"HostPort":"0"}]}}
+            })
+        };
+        let loopback = RequestedPort::parse(&request("127.0.0.1"), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(loopback.0[0].protocol, Protocol::Udp);
+        assert!(RequestedPort::parse(&request("192.168.0.5"), false).is_err());
+        assert!(RequestedPort::parse(&request("192.168.0.5"), true).is_ok());
+        assert!(RequestedPort::parse(&request("192.0.2.5"), true).is_err());
+    }
+
+    #[test]
+    fn rejects_wildcards_and_contradictory_exposure() {
         for (ip, mapping, exposed) in [
             ("0.0.0.0", "8080/tcp", "8080/tcp"),
-            ("127.0.0.1", "8080/udp", "8080/udp"),
             ("127.0.0.1", "8080/tcp", "8081/tcp"),
         ] {
             let config = json!({
                 "ExposedPorts":{(exposed):{}},
                 "HostConfig":{"PortBindings":{(mapping):[{"HostIp":ip,"HostPort":"0"}]}}
             });
-            assert!(RequestedPort::parse(&config).is_err());
+            assert!(RequestedPort::parse(&config, true).is_err());
         }
     }
 }
