@@ -189,6 +189,25 @@ class LaneCaseTests(unittest.TestCase):
             kill_group.assert_called_once_with(75, signal.SIGKILL)
             child.wait.assert_called_once()
 
+    def test_preparation_timeout_reserves_time_for_owned_cleanup(self):
+        cleanup = []
+        with self.assertRaisesRegex(TimeoutError, 'preparation deadline'):
+            with run.preparation_deadline(0.2, cleanup_reserve=0.09):
+                try:
+                    time.sleep(1)
+                finally:
+                    cleanup.append(run.remaining_case_timeout(1))
+        self.assertGreater(cleanup[0], 0)
+
+    def test_preparation_is_charged_against_case_budget(self):
+        with patch.object(run.CaseSession, 'resources', side_effect=[(), ()]):
+            row = run.execute_case(unittest.FunctionTestCase(lambda: time.sleep(1)),
+                                   None, 0.21, setup_seconds=0.13)
+        self.assertTrue(row['timed_out'])
+        self.assertEqual(row['preparation_seconds'], 0.13)
+        self.assertLess(row['elapsed_seconds'], 0.28)
+        self.assertFalse(row['passed'])
+
     def test_interruption_records_failure_and_checks_cleanup(self):
         def interrupt():
             raise KeyboardInterrupt('fixture')

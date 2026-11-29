@@ -31,7 +31,7 @@ from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.release_rehearsal import rehearse, verify_native_witness
-from compatibility.run import record_lane, remaining_case_timeout, selection
+from compatibility.run import preparation_deadline, record_lane, remaining_case_timeout, selection
 from compatibility.vpn_proxy import native_fixture as vpn_proxy_fixture
 
 HERE = Path(__file__).resolve().parent
@@ -296,7 +296,8 @@ def qualify(args, root, report, token_server=None):
                                        witness=report.get('upgrade_rehearsal')),
                                    swarm_nodes=swarm_nodes,
                                    port_fixture=lambda: native_ports(root, env, report),
-                                   abort_lane=abort_owned_case)
+                                   abort_lane=abort_owned_case,
+                                   case_setup_seconds=report.get('case_setup_seconds'))
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))
@@ -650,7 +651,10 @@ def main():
         if args.upgrade_baseline:
             if not any(case['id'] == 'DC-079' for case in selection(profile)):
                 parser.error('the selected compatibility profile does not contain DC-079')
-            rehearse(args.upgrade_baseline, args.app, args.docker, LAUNCH, peer_pid, production, report)
+            started = time.monotonic()
+            with preparation_deadline(240, cleanup_reserve=35):
+                rehearse(args.upgrade_baseline, args.app, args.docker, LAUNCH, peer_pid, production, report)
+            report['case_setup_seconds'] = {'DC-079': time.monotonic() - started}
         with_registry = profile and any(case['id'] == 'DC-036' for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
         with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,

@@ -394,21 +394,54 @@ def bounded_timeout(timeout):
     return type(timeout) in (int, float) and 0 < timeout <= MAX_CASE_TIMEOUT_SECONDS
 
 
+@contextmanager
+def preparation_deadline(timeout, cleanup_reserve):
+    if not bounded_timeout(timeout) or not 0 < cleanup_reserve < timeout:
+        raise ValueError('invalid preparation and cleanup budget')
+    hard = time.monotonic() + timeout
+    interrupted = False
+
+    def expire(_signum, _frame):
+        nonlocal interrupted
+        if interrupted:
+            raise CleanupDeadline('compatibility preparation cleanup deadline exceeded')
+        interrupted = True
+        signal.setitimer(signal.ITIMER_REAL, max(0.000001, hard - time.monotonic()))
+        raise TimeoutError('compatibility preparation deadline exceeded')
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    token = _case_deadline.set(hard)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, max(0.000001, hard - cleanup_reserve - time.monotonic()))
+        yield
+        if interrupted or time.monotonic() > hard:
+            raise TimeoutError('compatibility preparation deadline exceeded')
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        _case_deadline.reset(token)
+
+
 def execute_case(test, connection, timeout, restart=None, engine_rss=None,
                  published_tcp=None, bind_stager=None, runtime_metrics=None, auth_registry=None,
                  lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None,
                  vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None,
-                 *, abort_lane=None):
+                 *, abort_lane=None, setup_seconds=0):
     if not bounded_timeout(timeout):
         raise ValueError('case timeout must be positive and at most 300 seconds')
+    if type(setup_seconds) not in (int, float) or not 0 <= setup_seconds < timeout:
+        raise ValueError('case preparation exhausted its wall-clock budget')
     started = time.monotonic()
-    deadline = started + timeout
+    remaining = timeout - setup_seconds
+    deadline = started + remaining
     # Leave time for context managers and inventory, then reserve time for the
     # owner to stop the isolated engine if a fixture cannot release resources.
-    abort_reserve = min(40, timeout / 5) if abort_lane is not None else 0
+    abort_reserve = min(40, remaining / 5) if abort_lane is not None else 0
     cleanup_deadline = deadline - abort_reserve
-    work_deadline = cleanup_deadline - min(20, timeout / 5)
+    work_deadline = cleanup_deadline - min(20, remaining / 5)
     row = {'passed': False, 'cleanup': False, 'wall_budget_seconds': timeout}
+    if setup_seconds:
+        row['preparation_seconds'] = setup_seconds
     phase = 'setup'
     stage = 'work'
     cleanup_expired = False
@@ -491,7 +524,7 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
         signal.signal(signal.SIGALRM, previous)
         _case_deadline.reset(deadline_token)
 
-    row['elapsed_seconds'] = time.monotonic() - started
+    row['elapsed_seconds'] = setup_seconds + (time.monotonic() - started)
     if row['elapsed_seconds'] > timeout:
         row['timed_out'] = True
         row.setdefault('timeout_phase', phase)
@@ -520,12 +553,15 @@ def same_engine_new_peer(before, after):
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
                 engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None,
-                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None, *, abort_lane=None):
+                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None, *, abort_lane=None, case_setup_seconds=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
     if not selected or not bounded_timeout(timeout):
         raise ValueError('a non-empty profile and bounded case timeout are required')
+    setup = case_setup_seconds or {}
+    if set(setup) - {case['id'] for case in selected}:
+        raise ValueError('preparation receipt does not belong to the selected cases')
     fixtures = {case['id']: case_hash(case) for case in selected}
     tests = load_tests()
     rows = {}
@@ -561,7 +597,7 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
         row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
                            restart if restart_engine else None, engine_rss, published_tcp, bind_stager,
                            runtime_metrics, auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal, swarm_nodes, port_fixture,
-                           abort_lane=abort_lane)
+                           abort_lane=abort_lane, setup_seconds=setup.get(case['id'], 0))
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False

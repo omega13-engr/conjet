@@ -16,6 +16,7 @@ import time
 import tomllib
 
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256 as digest
+from .run import remaining_case_timeout
 
 TOOLS = Path('Contents/Resources/ConjetTools')
 CORE = TOOLS / 'ConjetCoreVMM/Conjet Core'
@@ -75,7 +76,7 @@ def make_archive(candidate, target):
 
 
 def wait(check, duration, label):
-    deadline = time.monotonic() + duration
+    deadline = time.monotonic() + remaining_case_timeout(duration)
     while time.monotonic() < deadline:
         result = check()
         if result:
@@ -114,7 +115,7 @@ def qualify(root, report, baseline, candidate, docker, launch, peer_pid):
     for installed, staged in ((baseline / 'installed/Conjet.app', old), (candidate, new)):
         shutil.copytree(installed, staged, symlinks=True)
         subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', staged], check=True,
-                       capture_output=True, timeout=10)
+                       capture_output=True, timeout=remaining_case_timeout(10))
     home, config, temp = (root / part for part in ('h', 'd', 't'))
     for path in (home, config, temp):
         path.mkdir(mode=0o700)
@@ -135,7 +136,7 @@ def qualify(root, report, baseline, candidate, docker, launch, peer_pid):
 
     def cli(app, label, *args, timeout=120):
         result = subprocess.run([app / TOOLS / 'conjet', *args], cwd=root, env=env,
-                                text=True, capture_output=True, timeout=timeout)
+                                text=True, capture_output=True, timeout=remaining_case_timeout(timeout))
         row = {'label': label, 'code': result.returncode, 'stdout': result.stdout[-4096:],
                'stderr': result.stderr[-4096:]}
         report['cli_events'].append(row)
@@ -213,13 +214,15 @@ def qualify(root, report, baseline, candidate, docker, launch, peer_pid):
                 daemon_pid = owned_daemon() or daemon_pid
                 if daemon_pid is not None and launch['processes']().get(daemon_pid) == server:
                     try:
-                        launch['daemon_request'](control, daemon_pid, 'vm-stop', timeout=60)
+                        launch['daemon_request'](control, daemon_pid, 'vm-stop',
+                                                 timeout=remaining_case_timeout(60))
                     except (OSError, ValueError, RuntimeError) as error:
                         if running:
                             cleanup['vm_stop_error'] = str(error)
                 if switches and daemon_pid is not None and launch['processes']().get(daemon_pid) == server:
                     try:
-                        launch['daemon_request'](control, daemon_pid, 'stop', timeout=30)
+                        launch['daemon_request'](control, daemon_pid, 'stop',
+                                                 timeout=remaining_case_timeout(30))
                         cleanup['daemon_stop_acknowledged'] = True
                         try:
                             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
@@ -233,7 +236,9 @@ def qualify(root, report, baseline, candidate, docker, launch, peer_pid):
                         cleanup['graceful_stop_error'] = str(error)
             finally:
                 try:
-                    launch['stop_owned'](process, control, server.parent, cleanup)
+                    launch['stop_owned'](process, control, server.parent, cleanup,
+                                        request_timeout=remaining_case_timeout(8),
+                                        wait_timeout=remaining_case_timeout(3))
                 finally:
                     launch['stop_owned'](None, control, (app / CORE).parent, cleanup)
             cleanup['children_reaped'] = not any(
@@ -267,7 +272,8 @@ def qualify(root, report, baseline, candidate, docker, launch, peer_pid):
         connection.connect()
         connection.close()
         result = subprocess.run([docker, '--config', config, '--host', 'unix://' + str(endpoint), *args],
-                                env=env, cwd=root, capture_output=True, text=True, timeout=timeout)
+                                env=env, cwd=root, capture_output=True, text=True,
+                                timeout=remaining_case_timeout(timeout))
         connection.connect()
         connection.close()
         if result.returncode != 0:

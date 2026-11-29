@@ -1179,7 +1179,7 @@
       "acceptance": "Installed candidate preserves supported data across upgrade and documented rollback using isolated copies.",
       "test_file": "cases/test_product.py",
       "test_name": "test_upgrade_rollback",
-      "timeout_seconds": 260,
+      "timeout_seconds": 300,
       "required_restarts": 2,
       "support_files": ["cases/support.py", "release_rehearsal.py"],
       "status": "UNTESTED",
