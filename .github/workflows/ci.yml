@@ -18,6 +18,7 @@ on:
       - Cargo.lock
       - guest/launch-service/**
       - guest/image/conjet-core/src/**
+      - guest/image/conjet-core/tests/**
       - jetstream/**
       - network-helper/**
       - benchmarks/**
@@ -37,6 +38,7 @@ on:
       - Cargo.lock
       - guest/launch-service/**
       - guest/image/conjet-core/src/**
+      - guest/image/conjet-core/tests/**
       - jetstream/**
       - network-helper/**
       - benchmarks/**
