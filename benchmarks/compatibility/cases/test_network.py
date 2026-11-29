@@ -551,7 +551,133 @@ class CompatibilityTests(unittest.TestCase):
 
     def test_dual_stack(self):
         'DC-058: IPv4 and IPv6 static endpoints, IPAM and inspection agree with actual connectivity.'
-        self.fail('UNIMPLEMENTED DC-058; no runtime compatibility evidence')
+        session = self.compatibility
+        name = 'conjet-dual-stack-' + uuid.uuid4().hex[:12]
+        networks = API + '/networks/' + name
+        subnet4, subnet6 = '198.19.57.0/28', 'fd42:434a:1000:58::/64'
+        gateway4, gateway6 = '198.19.57.1', 'fd42:434a:1000:58::1'
+        server4, server6 = '198.19.57.3', 'fd42:434a:1000:58::3'
+        client4, client6 = '198.19.57.4', 'fd42:434a:1000:58::4'
+        marker4, marker6 = b'owned-dual-ipv4', b'owned-dual-ipv6'
+
+        def expected(method, path, status, body=None):
+            actual, raw = session.request(method, path, body)
+            self.assertEqual(actual, status, raw)
+            return json.loads(raw) if raw else None
+
+        def endpoint(path, address4, address6):
+            full = expected('GET', path + '/json', 200)
+            self.assertTrue(full['State']['Running'], full['State'])
+            self.assertEqual(set(full['NetworkSettings']['Networks']), {name})
+            found = full['NetworkSettings']['Networks'][name]
+            self.assertEqual((found['IPAddress'], found['IPPrefixLen'], found['Gateway']),
+                             (address4, 28, ''))
+            self.assertEqual((found['GlobalIPv6Address'], found['GlobalIPv6PrefixLen'],
+                              found['IPv6Gateway']), (address6, 64, ''))
+            for family, address, prefix in (('-4', address4, 28), ('-6', address6, 64)):
+                status, out, err = exec_command(self, session, path, [
+                    '/bin/busybox', 'ip', family, 'addr', 'show',
+                ])
+                self.assertEqual((status, err), (0, b''), out)
+                self.assertIn(f'{address}/{prefix}'.encode(), out)
+                status, routes, err = exec_command(self, session, path, [
+                    '/bin/busybox', 'ip', family, 'route', 'show',
+                ])
+                self.assertEqual((status, err), (0, b''), routes)
+                self.assertNotIn(b'default', routes)
+
+        handler = r'''
+set -eu
+cat >/tmp/reply <<'RESPONSE'
+#!/bin/sh
+set -eu
+while IFS= read -r header && [ "$header" != "$(printf '\r')" ]; do :; done
+printf 'HTTP/1.0 200 OK\r\nContent-Length: %s\r\n\r\n%s' "${#MARKER}" "$MARKER"
+RESPONSE
+chmod 755 /tmp/reply
+export MARKER="$1"
+exec /bin/busybox nc -ll -s "$2" -p "$3" -e /tmp/reply
+'''
+        with alpine(self, session) as base:
+            try:
+                expected('POST', API + '/networks/create', 201, {
+                    'Name': name, 'Driver': 'bridge', 'Internal': True, 'EnableIPv6': True,
+                    'IPAM': {'Driver': 'default', 'Config': [
+                        {'Subnet': subnet4, 'Gateway': gateway4},
+                        {'Subnet': subnet6, 'Gateway': gateway6},
+                    ]},
+                })
+                model = expected('GET', networks, 200)
+                self.assertIs(model['EnableIPv6'], True)
+                self.assertEqual({(row['Subnet'], row['Gateway']) for row in model['IPAM']['Config']},
+                                 {(subnet4, gateway4), (subnet6, gateway6)})
+
+                def config(address4, address6, command, alias):
+                    return {
+                        'Image': base, 'Cmd': command, 'HostConfig': {'NetworkMode': name},
+                        'NetworkingConfig': {'EndpointsConfig': {name: {
+                            'IPAMConfig': {'IPv4Address': address4, 'IPv6Address': address6},
+                            'Aliases': [alias],
+                        }}},
+                    }
+
+                with ExitStack() as owned:
+                    server, sid = owned.enter_context(container(self, session, name + '-ipv4',
+                        config(server4, server6,
+                               ['/bin/sh', '-ec', handler, 'server', marker4.decode(), server4, '18080'],
+                               'dual-canary4')))
+                    second4, second6 = '198.19.57.5', 'fd42:434a:1000:58::5'
+                    other, oid = owned.enter_context(container(self, session, name + '-ipv6',
+                        config(second4, second6,
+                               ['/bin/sh', '-ec', handler, 'server', marker6.decode(), second6, '18081'],
+                               'dual-canary6')))
+                    reader, rid = owned.enter_context(container(self, session, name + '-client',
+                        config(client4, client6, ['/bin/sleep', '90'], 'dual-reader')))
+                    for path in (server, other, reader):
+                        expected('POST', path + '/start', 204)
+                    endpoint(server, server4, server6)
+                    endpoint(other, second4, second6)
+                    endpoint(reader, client4, client6)
+                    links = expected('GET', networks, 200)['Containers']
+                    self.assertEqual(set(links), {sid, oid, rid})
+                    self.assertEqual((links[sid]['IPv4Address'], links[sid]['IPv6Address']),
+                                     (server4 + '/28', server6 + '/64'))
+                    def rejected_endpoint(suffix, address4, address6):
+                        owned_name = name + suffix
+                        path = API + '/containers/' + owned_name
+                        spec = config(address4, address6, ['/bin/sleep', '15'], owned_name)
+                        try:
+                            code, raw = session.request('POST', API + '/containers/create?name=' + owned_name, spec)
+                            if code == 201:
+                                code, raw = session.request('POST', path + '/start')
+                                self.assertIn(code, (400, 403, 409, 500), raw)
+                                model = expected('GET', path + '/json', 200)
+                                self.assertFalse(model['State']['Running'])
+                                active = model['NetworkSettings']['Networks'].get(name, {})
+                                self.assertFalse(active.get('IPAddress') or active.get('GlobalIPv6Address'))
+                            else:
+                                self.assertIn(code, (400, 403, 409, 500), raw)
+                        finally:
+                            code, raw = session.request('DELETE', path + '?force=true')
+                            self.assertIn(code, (204, 404), raw)
+
+                    rejected_endpoint('-occupied4', server4, 'fd42:434a:1000:58::6')
+                    rejected_endpoint('-occupied6', '198.19.57.6', second6)
+                    rejected_endpoint('-outside4', '198.19.58.7', 'fd42:434a:1000:58::7')
+                    rejected_endpoint('-outside6', '198.19.57.8', 'fd42:434a:1000:59::8')
+                    self.assertEqual(expected('GET', networks, 200)['Containers'], links)
+                    for host, port, marker in ((server4, 18080, marker4),
+                                               (f'[{second6}]', 18081, marker6)):
+                        status, out, err = exec_command(self, session, reader, [
+                            '/bin/busybox', 'wget', '-q', '-T', '2', '-O', '-', f'http://{host}:{port}/',
+                        ])
+                        self.assertEqual((status, out, err), (0, marker, b''))
+            finally:
+                status, raw = session.request('DELETE', networks)
+                self.assertIn(status, (204, 404), raw)
+        session.record({'static_ipv4_ipam_and_reachability': True, 'static_ipv6_ipam_and_reachability': True,
+                        'invalid_or_duplicate_addresses_preserved_live_leases': True,
+                        'ipv4_response': marker4.decode(), 'ipv6_response': marker6.decode()})
 
     def test_vpn_proxy(self):
         'DC-059: Approved split-tunnel VPN and proxy fixtures resolve and route correctly without altering host networking globally.'

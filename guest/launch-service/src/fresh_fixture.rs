@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::bridge_ipam::{AssignedAddresses, BridgeIpam};
 use crate::handshake::{hex, random};
 use crate::image_store::{self, ConnectionId};
 use crate::intent::{DIRECTORY, Intent};
@@ -229,6 +230,8 @@ enum NetworkOperation {
         alias_project: Option<String>,
         #[serde(default)]
         scope: Option<BridgeScope>,
+        #[serde(default)]
+        ipam: Option<BridgeIpam>,
     },
     Disconnect {
         handle: Handle,
@@ -454,7 +457,8 @@ struct NetworkAttachment {
     route_priority: u32,
     aliases: Vec<String>,
     alias_project: Option<String>,
-    address: Option<std::net::Ipv4Addr>,
+    ipam: Option<BridgeIpam>,
+    address: Option<AssignedAddresses>,
 }
 
 struct Record {
@@ -561,14 +565,16 @@ impl Record {
             state["build_snapshot"] = json!(snapshot);
         }
         if let Some(address) = self.primary_network().and_then(|entry| entry.address) {
-            state["network_address"] = json!(address);
+            state["network_address"] = json!(address.address);
             state["network_addresses"] = Value::Array(
                 self.networks
                     .iter()
                     .filter_map(|entry| {
-                        entry
-                            .address
-                            .map(|address| json!({"scope": entry.scope, "address": address}))
+                        entry.address.map(|assigned| {
+                            let mut endpoint = json!(assigned);
+                            endpoint["scope"] = json!(entry.scope);
+                            endpoint
+                        })
                     })
                     .collect(),
             );
@@ -1474,6 +1480,7 @@ impl FreshFixture {
                 scope,
                 aliases: spec.aliases().cloned().collect(),
                 alias_project: spec.network_alias_project.clone(),
+                ipam: spec.bridge_ipam,
             })
             .chain(spec.additional_networks.iter().cloned())
             .collect();
@@ -1573,6 +1580,7 @@ impl FreshFixture {
                     route_priority: interface as u32,
                     aliases: endpoint.aliases,
                     alias_project: endpoint.alias_project,
+                    ipam: endpoint.ipam,
                     address: None,
                 })
                 .collect(),
@@ -2098,7 +2106,10 @@ impl FreshFixture {
                             let scope = endpoint.scope;
                             let private = &mut networks[scope.subnet() as usize];
                             if private.is_none() {
-                                *private = Some(crate::bridge_fixture::NetworkOwner::new(scope)?);
+                                *private = Some(crate::bridge_fixture::NetworkOwner::new(
+                                    scope,
+                                    endpoint.ipam.map(|plan| plan.plan),
+                                )?);
                             }
                             let private = private.as_mut().expect("private bridge");
                             if private.scope() != scope {
@@ -2114,15 +2125,18 @@ impl FreshFixture {
                                 target.try_clone()?,
                                 endpoint.interface,
                                 endpoint.route_priority,
-                                &endpoint.aliases,
-                                endpoint.alias_project.as_deref(),
+                                crate::bridge_fixture::LinkEndpoint {
+                                    aliases: &endpoint.aliases,
+                                    project: endpoint.alias_project.as_deref(),
+                                    ipam: endpoint.ipam,
+                                },
                             )?;
                             endpoint.address = Some(address);
                             if let Some(listener) = listener {
                                 *self.build_registry.lock().expect("build registry") =
                                     Some(BuildRegistry {
                                         owner: workload.clone(),
-                                        address,
+                                        address: address.address,
                                         listener,
                                     });
                             }
@@ -2242,7 +2256,12 @@ impl FreshFixture {
         if result.is_err() {
             let _ = peer.shutdown(std::net::Shutdown::Both);
             self.update(&workload, |record| record.control = None);
-            child.kill()?;
+            if child.try_wait()?.is_none()
+                && let Err(error) = child.kill()
+                && child.try_wait()?.is_none()
+            {
+                return Err(error);
+            }
         }
         let finished = child.wait()?;
         if let Some((input_stop, input)) = terminal_input {
@@ -2345,6 +2364,7 @@ impl FreshFixture {
                 mut aliases,
                 alias_project,
                 scope,
+                ipam,
             } => {
                 let scope = scope.unwrap_or(BridgeScope::Custom);
                 if let Some(alias) = alias {
@@ -2360,6 +2380,7 @@ impl FreshFixture {
                     scope,
                     aliases,
                     alias_project,
+                    ipam,
                 };
                 if !endpoint.aliases_valid() {
                     return Err(("unsupported_option", "invalid private network aliases"));
@@ -2413,6 +2434,7 @@ impl FreshFixture {
         let address = if let Some(BridgeAttachment {
             aliases,
             alias_project,
+            ipam,
             ..
         }) = connection
         {
@@ -2446,8 +2468,11 @@ impl FreshFixture {
                 .map_err(|_| ("not_running", "cannot retain its live network namespace"))?;
             if network.is_none() {
                 *network = Some(
-                    crate::bridge_fixture::NetworkOwner::new(scope)
-                        .map_err(|_| ("network_failed", "cannot create the private bridge"))?,
+                    crate::bridge_fixture::NetworkOwner::new(
+                        scope,
+                        ipam.map(|address| address.plan),
+                    )
+                    .map_err(|_| ("network_failed", "cannot create the private bridge"))?,
                 );
             }
             let address = network
@@ -2458,16 +2483,26 @@ impl FreshFixture {
                     target,
                     interface,
                     route_priority,
-                    &aliases,
-                    alias_project.as_deref(),
+                    crate::bridge_fixture::LinkEndpoint {
+                        aliases: &aliases,
+                        project: alias_project.as_deref(),
+                        ipam,
+                    },
                 )
-                .map_err(|_| ("network_failed", "private bridge peer attachment failed"))?;
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::AddrInUse => (
+                        "address_in_use",
+                        "private bridge address is already allocated",
+                    ),
+                    _ => ("network_failed", "private bridge peer attachment failed"),
+                })?;
             record.networks.push(NetworkAttachment {
                 scope,
                 interface,
                 route_priority,
                 aliases,
                 alias_project,
+                ipam,
                 address: Some(address),
             });
             Some(address)
@@ -2483,7 +2518,13 @@ impl FreshFixture {
         };
         record.revision += 1;
         self.changed.notify_all();
-        Ok((Kind::Network, json!({"network_address":address})))
+        Ok((
+            Kind::Network,
+            json!({
+                "network_address": address.map(|endpoint| endpoint.address),
+                "network_ipv6": address.and_then(|endpoint| endpoint.ipv6),
+            }),
+        ))
     }
 
     pub(crate) fn dial(&self, frame: &Frame, boot: &str) -> Result<std::net::TcpStream, Failure> {

@@ -139,6 +139,8 @@ pub struct LaunchSpec {
     pub secondary_network_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_alias_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_ipam: Option<crate::bridge_ipam::BridgeIpam>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_networks: Vec<BridgeAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -603,6 +605,10 @@ impl BridgeScope {
         }
     }
 
+    fn permits_ipam(self, ipam: crate::bridge_ipam::BridgeIpam) -> bool {
+        self != Self::BuiltIn && !self.has_default_route() && ipam.valid()
+    }
+
     pub const fn has_default_route(self) -> bool {
         matches!(
             self,
@@ -618,11 +624,14 @@ pub struct BridgeAttachment {
     pub aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipam: Option<crate::bridge_ipam::BridgeIpam>,
 }
 
 impl BridgeAttachment {
     pub(crate) fn aliases_valid(&self) -> bool {
-        (1..=2).contains(&self.aliases.len())
+        self.ipam.is_none_or(|ipam| self.scope.permits_ipam(ipam))
+            && (1..=2).contains(&self.aliases.len())
             && self.aliases.iter().enumerate().all(|(index, alias)| {
                 valid_network_alias(alias)
                     && self.aliases[..index]
@@ -1159,6 +1168,14 @@ impl LaunchSpec {
                             valid_service_alias(project, primary, service)
                         })
             })
+            || spec.bridge_ipam.is_some_and(|ipam| {
+                !search_path
+                    || spec.buildkit_worker
+                    || spec.build_snapshot.is_some()
+                    || spec
+                        .bridge_scope()
+                        .is_none_or(|scope| !scope.permits_ipam(ipam))
+            })
             || (!spec.additional_networks.is_empty()
                 && (!search_path
                     || !bridge
@@ -1286,6 +1303,7 @@ mod tests {
                 network_alias: None,
                 secondary_network_alias: None,
                 network_alias_project: None,
+                bridge_ipam: None,
                 additional_networks: Vec::new(),
                 volume: None,
                 bind: None,
@@ -1326,6 +1344,7 @@ mod tests {
             scope: BridgeScope::BuiltIn,
             aliases: vec!["second-peer".into()],
             alias_project: None,
+            ipam: None,
         }];
         assert!(spec.validate_exec().is_ok());
         assert_eq!(spec.validate().err(), Some(SpecError::Network));

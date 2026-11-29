@@ -857,7 +857,11 @@
       "test_file": "cases/test_network.py",
       "test_name": "test_dual_stack",
       "status": "UNTESTED",
-      "upstream_issues": []
+      "upstream_issues": [],
+      "support_files": [
+        "cases/support.py"
+      ],
+      "timeout_seconds": 90
     },
     {
       "id": "DC-059",

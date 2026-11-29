@@ -15,6 +15,7 @@ mod health;
 mod http;
 mod image;
 mod network;
+mod network_ipam;
 mod port;
 mod public_registry;
 mod registry;
@@ -1009,7 +1010,7 @@ struct Lifecycle {
     live: [Vec<u8>; 2],
     native_handle: Option<Value>,
     networks: Vec<network::Attachment>,
-    network_addresses: BTreeMap<String, String>,
+    network_addresses: BTreeMap<String, conjet_launch_service::bridge_ipam::AssignedAddresses>,
     health: Option<health::State>,
     replacement_name: Option<String>,
     initial_files: Vec<conjet_launch_service::initial_files::InitialFile>,
@@ -1021,10 +1022,7 @@ impl Lifecycle {
             self.networks
                 .iter()
                 .map(|entry| {
-                    let address = self
-                        .network_addresses
-                        .get(&entry.network.id)
-                        .map(String::as_str);
+                    let address = self.network_addresses.get(&entry.network.id);
                     (entry.network.name.clone(), entry.inspect(address))
                 })
                 .collect(),
@@ -1144,24 +1142,35 @@ struct Ledger {
     networks: Vec<network::Network>,
 }
 
-fn checked_network_address(address: &str, scope: BridgeScope) -> anyhow::Result<String> {
-    let octets = address.parse::<std::net::Ipv4Addr>()?.octets();
-    ensure!(
-        matches!(octets, [198, 18, subnet, 2..=9] if subnet == scope.subnet()),
-        "invalid private bridge address"
+fn checked_network_address(
+    assigned: conjet_launch_service::bridge_ipam::AssignedAddresses,
+    endpoint: &network::Attachment,
+) -> anyhow::Result<conjet_launch_service::bridge_ipam::AssignedAddresses> {
+    let valid = endpoint.ipam.map_or_else(
+        || {
+            assigned.ipv6.is_none()
+                && matches!(assigned.address.octets(),
+            [198, 18, subnet, 2..=9] if subnet == endpoint.network.scope.subnet())
+        },
+        |ipam| ipam.accepts_report(assigned),
     );
-    Ok(address.to_owned())
+    ensure!(valid, "invalid private bridge address");
+    Ok(assigned)
 }
 
 fn registered_network_addresses(
     attachments: &[network::Attachment],
     value: Value,
-) -> anyhow::Result<BTreeMap<String, String>> {
+) -> anyhow::Result<BTreeMap<String, conjet_launch_service::bridge_ipam::AssignedAddresses>> {
+    use conjet_launch_service::bridge_ipam::AssignedAddresses;
+
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Address {
         scope: BridgeScope,
-        address: String,
+        address: std::net::Ipv4Addr,
+        #[serde(default)]
+        ipv6: Option<std::net::Ipv6Addr>,
     }
     let addresses: Vec<Address> = serde_json::from_value(value)?;
     ensure!(
@@ -1174,7 +1183,13 @@ fn registered_network_addresses(
             .iter()
             .find(|entry| entry.network.scope == address.scope)
             .context("guest returned an unowned private bridge")?;
-        let ip = checked_network_address(&address.address, address.scope)?;
+        let ip = checked_network_address(
+            AssignedAddresses {
+                address: address.address,
+                ipv6: address.ipv6,
+            },
+            attachment,
+        )?;
         ensure!(
             registered
                 .insert(attachment.network.id.clone(), ip)
@@ -1505,6 +1520,53 @@ impl Owner {
         Ok(())
     }
 
+    fn check_network_address_lease(
+        ledger: &Ledger,
+        item: &Item,
+        attachment: &network::Attachment,
+    ) -> Result<(), Rejected> {
+        let Some(requested) = attachment.ipam.map(|ipam| ipam.requested) else {
+            return Ok(());
+        };
+        let network = &attachment.network.id;
+        for other in &ledger.active {
+            if std::ptr::eq(other.as_ref(), item) {
+                continue;
+            }
+            let state = other.state();
+            if !state.started || state.terminal.is_some() || state.removed {
+                continue;
+            }
+            let Some(peer) = state
+                .networks
+                .iter()
+                .find(|entry| &entry.network.id == network)
+                .and_then(|entry| entry.ipam)
+            else {
+                continue;
+            };
+            let assigned = state.network_addresses.get(network);
+            if requested.conflicts(peer.requested)
+                || assigned.is_some_and(|address| requested.conflicts_with_assigned(*address))
+            {
+                return Err(Rejected(
+                    409,
+                    "private bridge address is already in use".into(),
+                ));
+            }
+            if assigned.is_none()
+                && (requested.ipv4.is_some() != peer.requested.ipv4.is_some()
+                    || requested.ipv6.is_some() != peer.requested.ipv6.is_some())
+            {
+                return Err(Rejected(
+                    409,
+                    "private bridge address allocation is in progress".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn compose_replacement(
         ledger: &Ledger,
         name: &str,
@@ -1579,19 +1641,34 @@ impl Owner {
                 "private bridges are draining or unresolved".into(),
             ));
         }
-        let subnet = (0..BridgeScope::SUBNET_COUNT)
-            .filter(|subnet| *subnet != BridgeScope::BuiltIn.subnet())
-            .find(|subnet| {
-                ledger
-                    .networks
-                    .iter()
-                    .all(|network| network.scope.subnet() != *subnet)
-            })
-            .ok_or_else(|| Rejected(409, "private bridge capacity is exhausted".into()))?;
         let id =
             hex(&random::<32>()
                 .map_err(|_| Rejected::internal("cannot allocate network identity"))?);
-        let network = network::Network::new(&config, id.clone(), subnet)?;
+        let existing = std::iter::once(&self.built_in_bridge).chain(&ledger.networks);
+        let mut network = None;
+        for subnet in 0..BridgeScope::SUBNET_COUNT {
+            if existing
+                .clone()
+                .any(|network| network.scope.subnet() == subnet)
+            {
+                continue;
+            }
+            let candidate = network::Network::new(&config, id.clone(), subnet)?;
+            let plan = candidate.address_plan();
+            if existing
+                .clone()
+                .all(|network| !network.address_plan().overlaps(plan))
+            {
+                network = Some(candidate);
+                break;
+            }
+        }
+        let network = network.ok_or_else(|| {
+            Rejected(
+                409,
+                "private bridge capacity is exhausted or its address pool overlaps".into(),
+            )
+        })?;
         if ledger
             .networks
             .iter()
@@ -1676,9 +1753,25 @@ impl Owner {
             .ok_or_else(|| Rejected(404, "private bridge was not found".into()))?;
         let mut endpoints = serde_json::Map::new();
         for item in &ledger.active {
-            if let Some(ip) = item.state().network_addresses.get(&network.id) {
-                endpoints.insert(item.container.id.clone(),
-                    json!({"Name":item.container.name().as_str(),"IPv4Address":format!("{ip}/28"),"IPv6Address":""}));
+            if let Some(addresses) = item.state().network_addresses.get(&network.id) {
+                let prefix = network.address_plan().ipv4.prefix;
+                let ipv6 = addresses
+                    .ipv6
+                    .map(|ip| {
+                        format!(
+                            "{ip}/{}",
+                            conjet_launch_service::bridge_ipam::PrivateIpv6::PREFIX
+                        )
+                    })
+                    .unwrap_or_default();
+                endpoints.insert(
+                    item.container.id.clone(),
+                    json!({
+                        "Name":item.container.name().as_str(),
+                        "IPv4Address":format!("{}/{prefix}", addresses.address),
+                        "IPv6Address":ipv6,
+                    }),
+                );
             }
         }
         Ok(network.inspect(Value::Object(endpoints)))
@@ -1801,6 +1894,9 @@ impl Owner {
                     "container network launch is still pending".into(),
                 ));
             }
+            if let Some(attachment) = &attachment {
+                Self::check_network_address_lease(&ledger, item, attachment)?;
+            }
             let handle = state
                 .native_handle
                 .as_ref()
@@ -1809,29 +1905,33 @@ impl Owner {
                 || json!({"action":"disconnect","handle":handle,"scope":network.scope}),
                 |entry| {
                     json!({"action":"connect","handle":handle,"aliases":entry.aliases,
-                              "alias_project":entry.alias_project,"scope":entry.network.scope})
+                              "alias_project":entry.alias_project,"scope":entry.network.scope, "ipam":entry.ipam})
                 },
             );
             let reply = self.exchange_network(operation)?;
-            match (&reply["network_address"], attachment.is_some()) {
-                (Value::String(address), true) => {
-                    match checked_network_address(address, network.scope) {
-                        Ok(address) => Some(address),
-                        Err(_) => {
-                            ledger.poisoned = true;
-                            return Err(Rejected::internal(
-                                "bridge address acknowledgement was invalid",
-                            ));
-                        }
+            if let Some(endpoint) = &attachment {
+                let reported = serde_json::from_value(json!({
+                    "address":reply["network_address"],
+                    "ipv6":reply["network_ipv6"],
+                }))
+                .map_err(anyhow::Error::from)
+                .and_then(|assigned| checked_network_address(assigned, endpoint));
+                match reported {
+                    Ok(address) => Some(address),
+                    Err(_) => {
+                        ledger.poisoned = true;
+                        return Err(Rejected::internal(
+                            "bridge address acknowledgement was invalid",
+                        ));
                     }
                 }
-                (Value::Null, false) => None,
-                _ => {
-                    ledger.poisoned = true;
-                    return Err(Rejected::internal(
-                        "bridge change acknowledgement was invalid",
-                    ));
-                }
+            } else if reply["network_address"].is_null() && reply["network_ipv6"].is_null() {
+                None
+            } else {
+                ledger.poisoned = true;
+                return Err(Rejected::internal(
+                    "bridge change acknowledgement was invalid",
+                ));
             }
         } else {
             None
@@ -1902,7 +2002,7 @@ impl Owner {
         ) {
             Ok(reply) => Ok(reply),
             Err(WireError::PeerError(code)) => match code.as_str() {
-                "not_found" | "not_running" | "busy" => {
+                "not_found" | "not_running" | "busy" | "address_in_use" => {
                     Err(Rejected(409, format!("private bridge: {code}")))
                 }
                 "unsupported_option" => Err(Rejected::bad(
@@ -3320,6 +3420,9 @@ impl Owner {
         } else {
             state.generation
         };
+        for attachment in &state.networks {
+            Self::check_network_address_lease(&ledger, item, attachment)?;
+        }
         let spec = Self::generation_spec(item, &state);
         workload_copy::validate_initial_launch(item, spec.as_ref(), &state.initial_files)?;
         let started_at = events::daemon_time()?;
@@ -3370,6 +3473,9 @@ impl Owner {
             }
             if let Some(project) = &attachment.alias_project {
                 spec["network_alias_project"] = json!(project);
+            }
+            if let Some(ipam) = attachment.ipam {
+                spec["bridge_ipam"] = json!(ipam);
             }
             if !additional.is_empty() {
                 spec["additional_networks"] = json!(additional
@@ -3489,6 +3595,9 @@ impl Owner {
         item: &Item,
         state: &Lifecycle,
     ) -> Result<u64, Rejected> {
+        for attachment in &state.networks {
+            Self::check_network_address_lease(ledger, item, attachment)?;
+        }
         let next = state
             .generation
             .checked_add(1)

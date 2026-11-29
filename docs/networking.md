@@ -45,6 +45,15 @@ The default policy is `secure-local`: Docker-published ports bind to
 `0.0.0.0:PORT` is mapped to loopback by default so local dashboards, databases,
 and development services are not exposed to the LAN by accident.
 
+## Native Docker private addresses
+
+A Native Docker internal bridge can use a custom private IPv4 pool and
+an IPv6 unique local address pool with a `/64` prefix. Set `EnableIPv6`
+when creating a dual-stack network. Each container endpoint may request
+a static address in either pool. Conjet reports the assigned addresses
+after the guest attaches the links and rejects addresses already held
+by a live endpoint. Internal bridges keep traffic inside the guest.
+
 ## Native Docker registry trust
 
 To pull from a private HTTPS registry, place `registry-trust.json` and its PEM

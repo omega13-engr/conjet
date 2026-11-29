@@ -4,6 +4,9 @@ use std::io;
 use std::path::Path;
 
 use anyhow::{ensure, Context};
+use conjet_launch_service::bridge_ipam::{
+    AddressPlan, AssignedAddresses, BridgeIpam, PrivateIpv4, PrivateIpv6,
+};
 use conjet_launch_service::handshake::hex;
 use conjet_launch_service::spec::{valid_service_alias, BridgeAttachment, BridgeScope};
 use serde::{Deserialize, Serialize};
@@ -22,6 +25,8 @@ pub(super) struct Network {
     pub id: String,
     pub name: String,
     pub scope: BridgeScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipam: Option<AddressPlan>,
     pub(super) labels: Value,
 }
 
@@ -30,6 +35,7 @@ pub(super) struct Attachment {
     pub network: Network,
     pub aliases: Vec<String>,
     pub alias_project: Option<String>,
+    pub ipam: Option<BridgeIpam>,
 }
 
 impl Network {
@@ -38,6 +44,7 @@ impl Network {
             id: hex(&Sha256::digest(format!("conjet-docker-bridge/{boot}"))),
             name: "bridge".into(),
             scope: BridgeScope::BuiltIn,
+            ipam: None,
             labels: json!({}),
         }
     }
@@ -54,6 +61,8 @@ impl Network {
                 "Labels",
                 "CheckDuplicate",
                 "IPAM",
+                "EnableIPv4",
+                "EnableIPv6",
             ],
             "network ",
         )?;
@@ -73,12 +82,8 @@ impl Network {
         };
         let scope = BridgeScope::custom(subnet, routed)
             .ok_or_else(|| Rejected::internal("invalid private bridge subnet"))?;
-        if let Some(ipam) = object(&data["IPAM"], "IPAM")? {
-            options(ipam, &["Driver"], "IPAM ")?;
-            if !matches!(data["IPAM"]["Driver"].as_str(), None | Some("" | "default")) {
-                return Err(Rejected::bad("custom IPAM drivers are unsupported"));
-            }
-        }
+        let ipam = super::network_ipam::plan(data, Self::default_pool(scope), !routed)
+            .map_err(|error| Rejected::bad(error.to_string()))?;
         let mut labels = json!({});
         if let Some(configured) = object(&data["Labels"], "network labels")? {
             if !configured.values().all(Value::is_string) {
@@ -90,7 +95,23 @@ impl Network {
             id,
             name: name.to_owned(),
             scope,
+            ipam,
             labels,
+        })
+    }
+
+    fn default_pool(scope: BridgeScope) -> PrivateIpv4 {
+        PrivateIpv4 {
+            subnet: std::net::Ipv4Addr::new(198, 18, scope.subnet(), 0),
+            gateway: scope.gateway(),
+            prefix: 28,
+        }
+    }
+
+    pub(super) fn address_plan(&self) -> AddressPlan {
+        self.ipam.unwrap_or_else(|| AddressPlan {
+            ipv4: Self::default_pool(self.scope),
+            ipv6: None,
         })
     }
 
@@ -99,12 +120,21 @@ impl Network {
     }
 
     pub(super) fn inspect(&self, endpoints: Value) -> Value {
+        let plan = self.address_plan();
+        let ipv4 = plan.ipv4;
+        let mut pools = vec![json!({"Subnet":format!("{}/{}", ipv4.subnet, ipv4.prefix),
+                                   "Gateway":ipv4.gateway})];
+        if let Some(ipv6) = plan.ipv6 {
+            pools.push(
+                json!({"Subnet":format!("{}/{}", ipv6.subnet, PrivateIpv6::PREFIX),
+                              "Gateway":ipv6.gateway}),
+            );
+        }
         json!({
             "Name": self.name, "Id": self.id, "Scope":"local", "Driver":"bridge",
-            "EnableIPv4":true, "EnableIPv6":false,
+            "EnableIPv4":true, "EnableIPv6":plan.ipv6.is_some(),
             "Internal":self.scope == BridgeScope::BuiltIn || !self.scope.has_default_route(), "Attachable":false,
-            "IPAM":{"Driver":"default","Config":[
-                {"Subnet":format!("198.18.{}.0/28", self.scope.subnet()),"Gateway":self.scope.gateway().to_string()}]},
+            "IPAM":{"Driver":"default","Config":pools},
             "Labels":self.labels, "Containers":endpoints
         })
     }
@@ -118,7 +148,16 @@ fn validate_custom(networks: &[Network]) -> anyhow::Result<()> {
     let mut names = BTreeSet::new();
     let mut ids = BTreeSet::new();
     let mut subnets = BTreeSet::new();
+    let mut pools = vec![Network::built_in("validation").address_plan()];
     for network in networks {
+        let plan = network.address_plan();
+        ensure!(
+            plan.valid()
+                && (!network.scope.has_default_route() || network.ipam.is_none())
+                && pools.iter().all(|&existing| !existing.overlaps(plan)),
+            "invalid or overlapping saved bridge address pools"
+        );
+        pools.push(plan);
         ensure!(
             valid_custom_name(&network.name) && names.insert(&network.name),
             "invalid or duplicate saved bridge name"
@@ -173,7 +212,7 @@ impl Attachment {
         default: &str,
     ) -> Result<Self, Rejected> {
         if let Some(fields) = object(endpoint, "network endpoint")? {
-            options(fields, &["Aliases", "NetworkID"], "endpoint ")?;
+            options(fields, &["Aliases", "NetworkID", "IPAMConfig"], "endpoint ")?;
             if !falsey(&endpoint["NetworkID"]) && endpoint["NetworkID"] != network.id {
                 return Err(Rejected::bad("network identity mismatch"));
             }
@@ -203,18 +242,29 @@ impl Attachment {
         }) {
             return Err(Rejected::bad("invalid private DNS alias"));
         }
+        let ipam = super::network_ipam::endpoint(&endpoint["IPAMConfig"], network.ipam)
+            .map_err(|error| Rejected::bad(error.to_string()))?;
         Ok(Self {
             network: network.clone(),
             aliases,
             alias_project: None,
+            ipam,
         })
     }
 
-    pub(super) fn inspect(&self, address: Option<&str>) -> Value {
+    pub(super) fn inspect(&self, address: Option<&AssignedAddresses>) -> Value {
+        let ipv6 = address.and_then(|endpoint| endpoint.ipv6);
+        let plan = self.network.address_plan();
+        let configured_gateway = address
+            .filter(|_| self.network.ipam.is_none())
+            .map(|_| plan.ipv4.gateway.to_string())
+            .unwrap_or_default();
         json!({"NetworkID":self.network.id, "Aliases":self.aliases,
-               "Gateway":address.map(|_| self.network.scope.gateway().to_string()).unwrap_or_default(),
-               "IPAddress":address.unwrap_or(""),
-               "IPPrefixLen":address.map_or(0, |_| 28)})
+               "Gateway":configured_gateway,"IPv6Gateway":"",
+               "IPAddress":address.map(|assigned| assigned.address.to_string()).unwrap_or_default(),
+               "IPPrefixLen":address.map_or(0, |_| plan.ipv4.prefix),
+               "GlobalIPv6Address":ipv6.map(|ip| ip.to_string()).unwrap_or_default(),
+               "GlobalIPv6PrefixLen":ipv6.map_or(0, |_| PrivateIpv6::PREFIX)})
     }
 
     pub(super) fn guest(&self) -> BridgeAttachment {
@@ -222,6 +272,7 @@ impl Attachment {
             scope: self.network.scope,
             aliases: self.aliases.clone(),
             alias_project: self.alias_project.clone(),
+            ipam: self.ipam,
         }
     }
 }
@@ -232,7 +283,16 @@ pub(super) fn record_attachments(config: &mut Value, attachments: &[Attachment])
         .map_or("none", |entry| entry.network.name.as_str());
     let endpoints: serde_json::Map<String, Value> = attachments
         .iter()
-        .map(|entry| (entry.network.name.clone(), json!({"Aliases":entry.aliases})))
+        .map(|entry| {
+            let mut config = json!({"Aliases":entry.aliases});
+            if let Some(ipam) = entry.ipam {
+                config["IPAMConfig"] = json!({
+                    "IPv4Address":ipam.requested.ipv4,
+                    "IPv6Address":ipam.requested.ipv6,
+                });
+            }
+            (entry.network.name.clone(), config)
+        })
         .collect();
     config["HostConfig"]["NetworkMode"] = json!(mode);
     config["NetworkingConfig"] = if endpoints.is_empty() {
@@ -553,8 +613,14 @@ mod tests {
         ]);
         let reports =
             super::super::registered_network_addresses(&endpoints, valid.clone()).unwrap();
-        assert_eq!(reports[&built_in.id], "198.18.1.2");
-        assert_eq!(reports[&custom.id], "198.18.0.8");
+        assert_eq!(
+            reports[&built_in.id].address,
+            "198.18.1.2".parse::<std::net::Ipv4Addr>().unwrap()
+        );
+        assert_eq!(
+            reports[&custom.id].address,
+            "198.18.0.8".parse::<std::net::Ipv4Addr>().unwrap()
+        );
 
         let mut wrong_address = valid.clone();
         wrong_address[1]["address"] = "198.18.1.9".into();
