@@ -1940,14 +1940,27 @@ pub(super) fn serve(
                 .build_client
                 .as_ref()
                 .and_then(|client| client.gateway.as_ref());
-            match bridge
-                .ok_or_else(|| Rejected(501, "default Docker Buildx driver is unavailable".into()))
-                .and_then(|gateway| gateway.connect(owner, &stream))
+            let Some(gateway) = bridge else {
+                Reply::json(
+                    501,
+                    json!({"message":"default Docker Buildx driver is unavailable"}),
+                )
+                .send(&mut stream, false, true)?;
+                break;
+            };
+            if upgrade.is_control()
+                && !super::buildkit_hijack::Upgrade::accept_control(&mut reader, &mut stream)?
             {
+                break;
+            }
+            match gateway.connect(owner, &stream) {
                 Ok((lease, companion)) => {
                     let result = upgrade.relay(companion, &mut reader, &mut stream);
                     drop(lease);
                     return result;
+                }
+                Err(Rejected(_, message)) if upgrade.is_control() => {
+                    return Err(io::Error::other(message));
                 }
                 Err(Rejected(status, message)) => {
                     Reply::json(status, json!({"message": message})).send(

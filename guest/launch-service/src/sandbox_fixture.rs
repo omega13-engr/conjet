@@ -653,6 +653,8 @@ impl Sandbox {
         live_mounts: Option<crate::build_snapshot::mounts::LiveMounts>,
     ) -> io::Result<Self> {
         let base = owned_path(id, oci.is_some());
+        let build_uplink = oci.is_some_and(LaunchSpec::buildkit_registry)
+            && crate::bridge_fixture::build_uplink_enabled()?;
         let initial_files = crate::initial_files::guest::inherited()?;
         if !initial_files.is_empty() && oci.is_none() {
             return Err(io::Error::other("initial files require an OCI workload"));
@@ -789,7 +791,9 @@ impl Sandbox {
                 ),
                 resolver: oci.and_then(|spec| {
                     spec.bridge_scope().map(|scope| {
-                        if spec.buildkit_worker {
+                        if build_uplink {
+                            crate::bridge_fixture::BUILD_DNS
+                        } else if spec.buildkit_worker {
                             scope.gateway()
                         } else {
                             crate::bridge_fixture::WORKLOAD_DNS_IP

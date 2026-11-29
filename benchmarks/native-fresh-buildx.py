@@ -304,6 +304,12 @@ def qualify(args, root, report, token_server=None):
             else:
                 report['passed'] = True
             return
+        if args.build_network or args.cache_exec:
+            fixture = 'cache-exec' if args.cache_exec else 'worker-network'
+            docker(fixture, 'compose', '--progress', 'plain', '--project-directory',
+                   FIXTURE / fixture, 'build', '--no-cache', timeout=180)
+            report['passed'] = True
+            return
         if args.direct_egress_ip:
             report['direct_egress'] = diagnose_egress(docker, args.direct_egress_ip)
             report['passed'] = client.capture(core) == report['identity']
@@ -624,6 +630,8 @@ def main():
     mode.add_argument('--expect-baseline', action='store_true')
     mode.add_argument('--identity-only', action='store_true')
     mode.add_argument('--direct-egress-ip', type=public_ipv4)
+    mode.add_argument('--build-network', action='store_true')
+    mode.add_argument('--cache-exec', action='store_true')
     mode.add_argument('--compatibility-profile', choices=('single-host', 'swarm', 'advanced', 'all'))
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
@@ -659,7 +667,8 @@ def main():
         registry_context = reserve_registry() if with_registry else nullcontext()
         with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
               registry_context as token_server):
-            qualify(args, Path(root), report, token_server)
+            with (preparation_deadline(300, cleanup_reserve=35) if args.build_network or args.cache_exec else nullcontext()):
+                qualify(args, Path(root), report, token_server)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)
         report['passed'] = False

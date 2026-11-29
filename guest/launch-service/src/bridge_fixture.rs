@@ -465,6 +465,51 @@ fn in_namespace<T>(target: &File, work: impl FnOnce() -> io::Result<T>) -> io::R
     work()
 }
 
+pub(crate) const BUILD_DNS: Ipv4Addr = Ipv4Addr::new(172, 31, 64, 1);
+
+pub(crate) fn build_uplink_enabled() -> io::Result<bool> {
+    Ok(std::fs::read_to_string("/proc/cmdline")?
+        .split_ascii_whitespace()
+        .any(|arg| arg == "conjet.build_https=1"))
+}
+
+/// Create the child directly in the verified worker namespace. Its lifetime
+/// follows that namespace; isolated RUN steps never join it.
+pub(crate) fn attach_build_uplink(target: &File, address: Ipv4Addr) -> io::Result<()> {
+    let original = File::open("/proc/thread-self/ns/net")?;
+    let parent = interface_index(c"eth0")?;
+    let mut route = Route::open()?;
+    route.configure_link(parent, true, &[])?;
+    let mut link = link_message(0, 0);
+    attribute(&mut link, libc::IFLA_LINK, &parent.to_ne_bytes());
+    attribute(&mut link, libc::IFLA_IFNAME, b"cjbuild0\0");
+    attribute(
+        &mut link,
+        libc::IFLA_NET_NS_FD,
+        &target.as_raw_fd().to_ne_bytes(),
+    );
+    let mut info = Vec::new();
+    attribute(&mut info, libc::IFLA_INFO_KIND, b"ipvlan\0");
+    let mut data = Vec::new();
+    attribute(&mut data, 1, &0u16.to_ne_bytes()); // IFLA_IPVLAN_MODE = L2.
+    attribute(&mut info, libc::IFLA_INFO_DATA | NESTED, &data);
+    attribute(&mut link, libc::IFLA_LINKINFO | NESTED, &info);
+    route.request(
+        libc::RTM_NEWLINK,
+        (libc::NLM_F_CREATE | libc::NLM_F_EXCL) as u16,
+        &link,
+    )?;
+    let configured = in_namespace(target, || {
+        let index = interface_index(c"cjbuild0")?;
+        let mut route = Route::open()?;
+        route.configure_link(index, true, &[])?;
+        route.address_with_prefix(index, Ipv4Addr::new(172, 31, 64, address.octets()[3]), 24)?;
+        route.default_route(index, BUILD_DNS, 0)
+    });
+    enter_namespace(&original)?;
+    configured
+}
+
 const SHARED_PREFIX: u8 = 28;
 
 pub(crate) struct LinkEndpoint<'a> {

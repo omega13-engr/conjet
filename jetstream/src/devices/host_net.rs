@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::{net::UnixStream, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -25,6 +25,7 @@ impl HostNetworkSession {
         };
         let (mut stream, child_stream) = UnixStream::pair()?;
         let mut child = Command::new(&executable)
+            .process_group(0) // The VMM owns shutdown via the socketpair and Drop.
             .stdin(Stdio::from(std::os::fd::OwnedFd::from(child_stream)))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())

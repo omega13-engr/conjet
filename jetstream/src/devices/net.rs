@@ -41,6 +41,7 @@ pub enum NetQueue {
 
 #[derive(Debug)]
 enum PacketBackend {
+    BuildHttps(Option<HostNetworkSession>),
     Vmnet(VmnetSession),
     Host(HostNetworkSession),
 }
@@ -52,7 +53,13 @@ pub struct NetworkPacketBridge {
 }
 
 impl NetworkPacketBridge {
-    pub fn start_default() -> Result<Self, NetError> {
+    pub fn start(build_https: bool) -> Result<Self, NetError> {
+        if build_https {
+            return Ok(Self {
+                session: PacketBackend::BuildHttps(None),
+                ingress: VecDeque::new(),
+            });
+        }
         let mode = std::env::var("CONJET_NETWORK_EGRESS").unwrap_or_else(|_| "host".into());
         let session = match mode.as_str() {
             "host" => PacketBackend::Host(HostNetworkSession::start()?),
@@ -74,6 +81,8 @@ impl NetworkPacketBridge {
 
     fn transmit_capacity(&mut self) -> Result<usize, NetError> {
         Ok(match &mut self.session {
+            PacketBackend::BuildHttps(None) => TX_BATCH_LIMIT,
+            PacketBackend::BuildHttps(Some(session)) => session.transmit_capacity()?,
             PacketBackend::Vmnet(_) => TX_BATCH_LIMIT,
             PacketBackend::Host(session) => session.transmit_capacity()?,
         })
@@ -81,6 +90,26 @@ impl NetworkPacketBridge {
 
     fn submit(&mut self, packets: &[Vec<u8>]) -> Result<usize, NetError> {
         Ok(match &mut self.session {
+            PacketBackend::BuildHttps(slot) => {
+                let mut consumed = 0;
+                for packet in packets {
+                    if super::build_egress::permitted(packet) {
+                        if slot.is_none() {
+                            *slot = Some(HostNetworkSession::start()?);
+                        }
+                        if slot
+                            .as_mut()
+                            .unwrap()
+                            .write_packets(std::slice::from_ref(packet))?
+                            == 0
+                        {
+                            break;
+                        }
+                    }
+                    consumed += 1;
+                }
+                consumed
+            }
             PacketBackend::Vmnet(session) => session.write_packets(packets)?,
             PacketBackend::Host(session) => session.write_packets(packets)?,
         })
@@ -92,6 +121,8 @@ impl NetworkPacketBridge {
             return Ok(0);
         }
         let packets = match &mut self.session {
+            PacketBackend::BuildHttps(None) => return Ok(0),
+            PacketBackend::BuildHttps(Some(session)) => session.read_packets(capacity)?,
             PacketBackend::Vmnet(session) => session
                 .read_packets(capacity)?
                 .into_iter()

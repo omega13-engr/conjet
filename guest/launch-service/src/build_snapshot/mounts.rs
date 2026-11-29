@@ -275,7 +275,14 @@ impl LiveMounts {
                             &tree,
                             &libc::mount_attr {
                                 attr_set,
-                                attr_clr: 0,
+                                // pin_data_source returns a detached clone of an owned
+                                // BuildKit snapshot. Apply the RUN mount's exec policy
+                                // to that clone, independently of the backing volume.
+                                attr_clr: if mount.no_exec {
+                                    0
+                                } else {
+                                    libc::MOUNT_ATTR_NOEXEC
+                                },
                                 propagation: 0,
                                 userns_fd: 0,
                             },

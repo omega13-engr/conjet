@@ -124,6 +124,7 @@ pub struct HvfBootOptions {
     pub trace_guest_readiness: bool,
     pub enable_native_launch: bool,
     pub native_airgap: bool,
+    pub build_https_uplink: bool,
     pub enable_native_memory_bridge: bool,
     pub native_memory_admission: Option<Arc<NativeMemoryAdmission>>,
     pub leased_data_disk: Option<Arc<std::fs::File>>,
@@ -146,6 +147,7 @@ impl Default for HvfBootOptions {
             trace_guest_readiness: false,
             enable_native_launch: false,
             native_airgap: false,
+            build_https_uplink: false,
             enable_native_memory_bridge: false,
             native_memory_admission: None,
             leased_data_disk: None,
@@ -3985,7 +3987,8 @@ fn configure_virtio_runtime(
                     existing.clone()
                 } else {
                     let bridge = std::sync::Arc::new(std::sync::Mutex::new(
-                        NetworkPacketBridge::start_default().map_err(|error| error.to_string())?,
+                        NetworkPacketBridge::start(options.build_https_uplink)
+                            .map_err(|error| error.to_string())?,
                     ));
                     vm_state.devices.network_bridge = Some(bridge.clone());
                     bridge

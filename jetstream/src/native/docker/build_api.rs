@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
-use std::os::unix::{net::UnixStream, process::CommandExt};
+use std::os::unix::{fs::PermissionsExt, net::UnixStream, process::CommandExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{atomic::Ordering, Mutex};
@@ -63,7 +63,7 @@ impl Drop for GatewayLease<'_> {
 impl Gateway {
     pub(super) fn connect<'a>(
         &'a self,
-        owner: &Owner,
+        owner: &std::sync::Arc<Owner>,
         peer: &UnixStream,
     ) -> Result<(GatewayLease<'a>, UnixStream), Rejected> {
         let mut state = self.worker.lock().unwrap();
@@ -113,6 +113,7 @@ impl Gateway {
             .ok_or_else(|| Rejected::internal("missing native Docker profile"))?;
         let directory = tempfile::Builder::new()
             .prefix("bk")
+            .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in(profile)
             .map_err(|error| Rejected::internal(error.to_string()))?;
         let nonce = super::random::<8>().map_err(|error| Rejected::internal(error.to_string()))?;
@@ -128,8 +129,6 @@ impl Gateway {
                 "default BuildKit worker ownership is ambiguous",
             ));
         }
-        let image = format!("image={}", buildkit::IMAGE);
-        let client = owner.build_client.as_ref().expect("managed build client");
         *state = Some(Worker {
             name: name.clone(),
             identity: None,
@@ -138,42 +137,33 @@ impl Gateway {
             idle_since: Instant::now(),
         });
         let worker = state.as_mut().expect("default worker reserved");
-        let start = client
-            .invoke_in(
-                &[
-                    "create",
-                    "--name",
-                    &builder,
-                    "--driver",
-                    "docker-container",
-                    "--driver-opt",
-                    &image,
-                ],
-                Some(peer),
-                Some(directory.path()),
-            )
-            .and_then(|_| {
-                client.invoke_in(
-                    &["inspect", "--bootstrap", &builder],
-                    Some(peer),
-                    Some(directory.path()),
-                )
-            });
-        if let Ok(item) = owner.lookup(&name) {
+        // This private builder owns a pinned image and volume. Use the same
+        // admission and lifecycle as Docker's create/start endpoints directly.
+        // Buildx's bootstrap also probes buildctl before the actual RPC dial.
+        let start = (|| {
+            if disconnected(peer) {
+                return Err(Rejected(503, "BuildKit client disconnected".into()));
+            }
+            let item = owner.create(Some(&name), json!({
+                "Image": buildkit::IMAGE,
+                "Cmd": ["--allow-insecure-entitlement=network.host"],
+                "HostConfig": {
+                    "Init": true,
+                    "Privileged": true,
+                    "Mounts": [{"Type":"volume","Source":format!("{name}_state"),"Target":"/var/lib/buildkit"}]
+                }
+            }))?;
             worker.identity = Some(item.container.id.clone());
-        }
+            owner.start(&item)?;
+            if disconnected(peer) {
+                return Err(Rejected(503, "BuildKit client disconnected".into()));
+            }
+            Ok(())
+        })();
         if let Err(error) = start {
             worker.remove(owner)?;
             *state = None;
-            return Err(Rejected(
-                503,
-                format!("start the default BuildKit worker: {error:#}"),
-            ));
-        }
-        if worker.identity.is_none() {
-            return Err(Rejected::internal(
-                "default BuildKit worker did not publish its identity",
-            ));
+            return Err(error);
         }
         match Companion::start(&self.program, directory, |command, scratch| {
             command
@@ -329,20 +319,8 @@ impl Client {
     }
 
     fn invoke(&self, args: &[&str], client: Option<&UnixStream>) -> anyhow::Result<String> {
-        self.invoke_in(args, client, None)
-    }
-
-    fn invoke_in(
-        &self,
-        args: &[&str],
-        client: Option<&UnixStream>,
-        buildx_state: Option<&Path>,
-    ) -> anyhow::Result<String> {
         let mut command = Command::new(&self.docker);
         command.env_clear();
-        if let Some(directory) = buildx_state {
-            command.env("BUILDX_CONFIG", directory);
-        }
         let mut process = command
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &self.config)

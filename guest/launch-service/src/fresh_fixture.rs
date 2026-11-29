@@ -2236,6 +2236,8 @@ impl FreshFixture {
                                     "private bridge scope does not match",
                                 ));
                             }
+                            let build_uplink =
+                                buildkit_registry && crate::bridge_fixture::build_uplink_enabled()?;
                             let listener = buildkit_registry
                                 .then(|| private.build_registry_listener())
                                 .transpose()?;
@@ -2243,7 +2245,11 @@ impl FreshFixture {
                                 id,
                                 target.try_clone()?,
                                 endpoint.interface,
-                                endpoint.route_priority,
+                                if build_uplink {
+                                    100
+                                } else {
+                                    endpoint.route_priority
+                                },
                                 crate::bridge_fixture::LinkEndpoint {
                                     aliases: &endpoint.aliases,
                                     project: endpoint.alias_project.as_deref(),
@@ -2251,6 +2257,12 @@ impl FreshFixture {
                                 },
                             )?;
                             endpoint.address = Some(address);
+                            if build_uplink {
+                                crate::bridge_fixture::attach_build_uplink(
+                                    &target,
+                                    address.address,
+                                )?;
+                            }
                             if let Some(listener) = listener {
                                 *self.build_registry.lock().expect("build registry") =
                                     Some(BuildRegistry {

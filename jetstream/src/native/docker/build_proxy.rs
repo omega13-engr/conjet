@@ -1,12 +1,13 @@
 //! Public web egress for the authenticated, private BuildKit worker relay.
 use std::io::Write;
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use super::{Owner, STOP};
 use anyhow::{ensure, Context};
 use conjet_launch_service::socket::Stream;
+use jetstream::devices::build_egress::public;
 
 struct Request<'a> {
     host: &'a str,
@@ -63,30 +64,6 @@ fn parse(line: &str) -> anyhow::Result<Request<'_>> {
         path,
         method,
     })
-}
-
-fn public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !(a == 0
-                || a == 10
-                || a == 127
-                || a >= 224
-                || (a == 100 && (64..=127).contains(&b))
-                || (a == 169 && b == 254)
-                || (a == 172 && (16..=31).contains(&b))
-                || (a == 192 && (b == 168 || (b == 0 && c == 0) || (b == 0 && c == 2)))
-                || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
-                || (a == 203 && b == 0 && c == 113))
-        }
-        IpAddr::V6(ip) => {
-            let segments = ip.segments();
-            segments[0] & 0xe000 == 0x2000
-                && segments[0] != 0x2002 // 6to4 embeds an unchecked IPv4 destination.
-                && !(segments[0] == 0x2001 && (segments[1] < 0x0200 || segments[1] == 0xdb8))
-        }
-    }
 }
 
 fn headers(header: &str) -> anyhow::Result<Vec<(&str, &str)>> {

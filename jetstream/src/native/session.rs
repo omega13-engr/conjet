@@ -458,6 +458,7 @@ pub(super) fn serve(
             }),
         },
     )?;
+    let build_https_uplink = parent.is_some() && options.build_snapshot_disk;
     let machine = MachineBuilder::new(JetstreamConfig {
         memory_mib: options.memory_mib,
         vcpu_count: NATIVE_VCPU_COUNT,
@@ -475,7 +476,12 @@ pub(super) fn serve(
             swap_disk_path: None,
             serial_log_path: directory.join("serial.log"),
             docker_socket_path: directory.join("unused.sock"),
-            cmdline: "console=ttyAMA0 rdinit=/init --serve-native quiet".into(),
+            cmdline: if build_https_uplink {
+                "console=ttyAMA0 conjet.build_https=1 rdinit=/init --serve-native quiet"
+            } else {
+                "console=ttyAMA0 rdinit=/init --serve-native quiet"
+            }
+            .into(),
         },
     })
     .build()?;
@@ -533,6 +539,7 @@ pub(super) fn serve(
             require_conjet_ready: false,
             enable_native_launch: true,
             native_airgap: true,
+            build_https_uplink,
             enable_native_memory_bridge: memory_helpers.is_some(),
             native_memory_admission: boot_gate,
             leased_data_disk: volume.as_ref().map(|disk| Arc::clone(&disk.file)),
