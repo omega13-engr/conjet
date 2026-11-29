@@ -9,7 +9,9 @@ pub const EXEC_OUTPUT_LIMIT: usize = 256 * 1024;
 pub const EXEC_STDIN_LIMIT: usize = 4096;
 pub const EXEC_STREAM_CHUNK: usize = 8192;
 pub const EXEC_STREAM_BUDGET_MS: u64 = 30_000;
-pub const BUILDKIT_EXEC_BUDGET_MS: u64 = 600_000;
+// Only the verified BuildKit control command may request this session budget.
+// Ordinary exec retains EXEC_STREAM_BUDGET_MS and owned disconnect cancellation.
+pub const BUILDKIT_EXEC_BUDGET_MS: u64 = 3_600_000;
 pub const EXEC_STREAM_INPUT: usize = 4096;
 
 #[derive(Deserialize, Serialize)]
@@ -17,11 +19,30 @@ pub struct CgroupUsage {
     pub cpu_ns: u64,
     pub system_ns: u64,
     pub cpus: u64,
+    #[serde(default)]
+    pub cpu_periods: u64,
+    #[serde(default)]
+    pub cpu_throttled_periods: u64,
+    #[serde(default)]
+    pub cpu_throttled_ns: u64,
     pub memory_bytes: u64,
     pub memory_limit: u64,
     pub inactive_file: u64,
     pub tasks: u64,
 }
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkloadControl {
+    Freeze {
+        frozen: bool,
+    },
+    Limits {
+        limits: crate::spec::ResourceLimits,
+        disable_swap: bool,
+    },
+}
+
+pub const IMAGE_STORAGE_FULL: &str = "image_storage_full";
 pub const COPY_LIMIT: u64 = 16 * 1024 * 1024;
 pub const COPY_DOWNLOAD_CAPABILITY: &str = "native_copy_download_v1";
 pub const COPY_UPLOAD_CAPABILITY: &str = "native_copy_upload_v1";
@@ -69,6 +90,10 @@ pub enum Kind {
     BuildRegistry = 34,
     CopyDownload = 35,
     CopyUpload = 36,
+    WorkloadControl = 37,
+    ExecResize = 38,
+    DialDatagram = 39,
+    HostGateway = 40,
 }
 
 impl TryFrom<u8> for Kind {
@@ -113,6 +138,10 @@ impl TryFrom<u8> for Kind {
             34 => Ok(BuildRegistry),
             35 => Ok(CopyDownload),
             36 => Ok(CopyUpload),
+            37 => Ok(WorkloadControl),
+            38 => Ok(ExecResize),
+            39 => Ok(DialDatagram),
+            40 => Ok(HostGateway),
             _ => Err(WireError::BadHeader),
         }
     }

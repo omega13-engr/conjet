@@ -37,6 +37,7 @@ public final class VirtualMachineController {
             let result = hvfRun.resultSnapshot()
             publishedPortForwarder?.stop()
             publishedPortForwarder = nil
+            _ = hvfRun.removeStoppedApplianceSocket()
             self.hvfRun = nil
             let message = result?.message ?? "\(backend.displayName) VM exited"
             return statusWithProgress(
@@ -120,15 +121,16 @@ public final class VirtualMachineController {
         }
         let native = ConjetConfig.nativeDockerDefault
         guard ["aarch64", "arm64"].contains(config.architecture), config.effectiveVMCPUs == native.vmCPUs,
-              config.effectiveMemoryMiB == native.memoryMiB, config.diskGiB == native.diskGiB,
+              (512...8192).contains(config.effectiveMemoryMiB), config.diskGiB == native.diskGiB,
               config.diskImagePath == nil, config.kernelImagePath == nil else {
-            throw ConjetError.invalidArgument("Native Docker requires ARM64, 2 vCPUs, 2048 MiB, a 16 GiB disk, and packaged boot assets")
+            throw ConjetError.invalidArgument("Native Docker requires ARM64, 2 vCPUs, 512–8192 MiB, a 16 GiB disk, and packaged boot assets")
         }
         guard !config.enableRemovableHostMounts else {
             throw ConjetError.invalidArgument("Native Docker host mounts use the profile's private bind directory")
         }
         setProgress(state: .starting, phase: "native-boot", message: "Starting native Docker", resetEvents: true)
-        let run = try ManagedNativeDocker(paths: store.paths, enableHostMounts: config.enableHostMounts)
+        let run = try ManagedNativeDocker(paths: store.paths, enableHostMounts: config.enableHostMounts,
+                                          memoryMiB: config.effectiveMemoryMiB, networkBindPolicy: config.networkBindPolicy)
         nativeRun = run
         do {
             try run.start()
@@ -168,6 +170,7 @@ public final class VirtualMachineController {
         if let hvfRun {
             setProgress(state: .stopping, phase: "rust-vmm-stop", message: "stopping Conjet Core Rust virtual machine", resetEvents: true)
             if let manifest = try? store.loadManifest() {
+                hvfRun.rememberApplianceSocket(manifest.dockerSocketPath)
                 try? DockerServiceQuiescer(socketPath: manifest.dockerSocketPath).quiesceForVMStop()
             }
             publishedPortForwarder?.stop()
@@ -176,6 +179,10 @@ public final class VirtualMachineController {
             if !stopped {
                 setProgress(state: .error, phase: "jetstream-stop", message: "timed out waiting for Jetstream HVF VM to stop")
                 throw ConjetError.unavailable("timed out waiting for Jetstream HVF VM to stop")
+            }
+            guard hvfRun.removeStoppedApplianceSocket() else {
+                setProgress(state: .error, phase: "rust-vmm-stop", message: "Retained Docker socket cleanup failed")
+                throw ConjetError.unavailable("Retained Docker socket cleanup failed")
             }
             self.hvfRun = nil
             setProgress(state: .stopped, phase: "stopped", message: "Conjet Core Rust VM stopped")
@@ -202,6 +209,7 @@ public final class VirtualMachineController {
         if let hvfRun, hvfRun.isRunning {
             if waitMode == .docker {
                 try waitForDockerAPIReady(socketPath: manifest.dockerSocketPath)
+                hvfRun.rememberApplianceSocket(manifest.dockerSocketPath)
             }
             return statusWithProgress(
                 manifest.runtimeStatus(
@@ -213,6 +221,7 @@ public final class VirtualMachineController {
             )
         }
         if let hvfRun {
+            _ = hvfRun.removeStoppedApplianceSocket()
             self.hvfRun = nil
             setProgress(
                 state: .stopped,
@@ -294,6 +303,7 @@ public final class VirtualMachineController {
                     timeoutSeconds: Self.managedHVFReadinessTimeoutSeconds(),
                     livenessCheck: { try self.assertRustVMMStillRunning(managedRun) }
                 )
+                managedRun.rememberApplianceSocket(manifest.dockerSocketPath)
                 startRustPublishedPortForwarder(manifest: manifest, config: config)
                 _ = waitForRustCoreMemoryController(
                     memorySocketPath: rustMemorySocketPath,

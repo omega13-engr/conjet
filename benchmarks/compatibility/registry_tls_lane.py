@@ -1,0 +1,143 @@
+"""Scope private registry TLS and CONNECT to one disposable compatibility case."""
+
+from contextlib import ExitStack, contextmanager
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from .cases import registry_tls_certs, registry_tls_fixture, registry_tls_proxy
+
+
+@contextmanager
+def endpoints(root, image):
+    with ExitStack() as services:
+        context, trusted, unrelated = services.enter_context(registry_tls_certs.chains(root))
+        registry = services.enter_context(registry_tls_fixture.endpoints(context, image))
+        (_, proxy), connections = services.enter_context(registry_tls_proxy.registry_proxy(registry.routes))
+        yield (registry, connections), trusted, unrelated, proxy
+
+
+@contextmanager
+def activated(session, changes, disable):
+    started = False
+    try:
+        session.restart_engine()
+        started = True
+        yield
+    finally:
+        try:
+            disable()
+            changes.close()
+        finally:
+            if started:
+                session.restart_engine()
+
+
+def write_private(path, contents):
+    with path.open('xb') as file:
+        path.chmod(0o600)
+        file.write(contents)
+
+
+def native_fixture(home, report):
+    @contextmanager
+    def provision(session, image):
+        region = session.connection.root
+        if home != region / 'h' or home.resolve(strict=True) != home:
+            raise RuntimeError('registry trust requires the private installed profile')
+        session.connection.connect()
+        session.connection.close()
+        if session.connection.server_version['platform'] != 'Conjet Native OCI':
+            raise RuntimeError('registry trust requires the identified native endpoint')
+        managed = []
+        with endpoints(region, image) as (witness, trusted, unrelated, proxy):
+            registry, _ = witness
+            with ExitStack() as changes:
+                names = {True: 'owned-untrusted-registry-ca.pem', False: 'owned-registry-ca.pem'}
+                for is_blind, source in ((True, unrelated), (False, trusted)):
+                    path = home / names[is_blind]
+                    write_private(path, source.read_bytes())
+                    managed.append(path)
+                    changes.callback(path.unlink)
+                policy = home / 'registry-trust.json'
+                data = {'authorities': {authority: names[authority == registry.blind]
+                                        for authority in registry.routes},
+                        'proxy': f'127.0.0.1:{proxy}'}
+                write_private(policy, json.dumps(data).encode())
+                managed.append(policy)
+                changes.callback(policy.unlink)
+                with activated(session, changes, lambda: None):
+                    yield witness
+        if any(path.exists() for path in managed):
+            raise RuntimeError('private registry trust files survived the fixture')
+        report['tls_fixture'] = {'authorities': 3, 'profile_configuration_removed': True,
+                                 'host_servers_reaped': True}
+    return provision
+
+
+def reference_fixture(root, guest, vm, ssh, ssh_config, env, wait_ready, terminate, toggle_proxy, report):
+    @contextmanager
+    def provision(session, image):
+        if session.connection.root != root:
+            raise RuntimeError('registry trust requires the disposable reference profile')
+        session.connection.connect()
+        session.connection.close()
+        if session.connection.server_version['platform'] != 'Docker Engine - Community':
+            raise RuntimeError('TLS fixture requires the pinned Docker Engine')
+
+        installed = []
+        with endpoints(root, image) as (witness, trusted, unrelated, host_proxy):
+            registry, _ = witness
+            with ExitStack() as changes:
+                for authority in registry.routes:
+                    directory = '/etc/docker/certs.d/' + authority
+                    guest('sudo', '-n', 'test', '!', '-e', directory, timeout=8)
+                    guest('sudo', '-n', 'install', '-d', '-m', '0755', directory, timeout=8)
+                    changes.callback(guest, 'sudo', '-n', 'rmdir', '--', directory, timeout=8)
+                    certificate = directory + '/ca.crt'
+                    changes.callback(guest, 'sudo', '-n', 'rm', '-f', '--', certificate, timeout=8)
+                    staged = f'/tmp/cf-ref/owned-ca-{len(installed)}.pem'
+                    guest('test', '!', '-e', staged, timeout=8)
+                    source = unrelated if authority == registry.blind else trusted
+                    vm('copy', source, f'r:{staged}', timeout=15)
+                    changes.callback(guest, 'rm', '--', staged, timeout=8)
+                    guest('sudo', '-n', 'install', '-m', '0644', staged, certificate, timeout=8)
+                    digest = guest('sha256sum', certificate, timeout=8).split()[0]
+                    if digest != hashlib.sha256(source.read_bytes()).hexdigest():
+                        raise RuntimeError('reference registry certificate changed in transfer')
+                    installed.append((directory, staged))
+
+                path = root / 'owned-registry-tls-ssh.log'
+                log = changes.enter_context(path.open('x'))
+                changes.callback(path.unlink)
+                proxy = subprocess.Popen([
+                    ssh, '-F', ssh_config, '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
+                    '-o', 'ExitOnForwardFailure=yes', '-N', '-R',
+                    f'127.0.0.1:0:127.0.0.1:{host_proxy}', 'lima-r',
+                ], env=env, stdout=log, stderr=log)
+                changes.callback(terminate, proxy)
+
+                def allocation():
+                    parsed = re.search(rb'Allocated port ([0-9]+) for remote forward', path.read_bytes())
+                    return int(parsed[1]) if parsed else None
+
+                wait_ready(proxy, allocation, time.monotonic() + 15, 'owned registry TLS reverse forward')
+                port = allocation()
+                if port is None or not 1024 <= port <= 65535:
+                    raise RuntimeError('invalid reference registry proxy port')
+                toggle_proxy((f'HTTPS_PROXY=http://127.0.0.1:{port}', 'NO_PROXY=127.0.0.1,localhost'))
+                with activated(session, changes, lambda: toggle_proxy(())):
+                    yield witness
+
+        if proxy.poll() is None or path.exists():
+            raise RuntimeError('reference registry relay survived teardown')
+        for directory, staged in installed:
+            guest('sudo', '-n', 'test', '!', '-e', directory, timeout=8)
+            guest('test', '!', '-e', staged, timeout=8)
+        report['tls_fixture'] = {'authorities': 3, 'reference_ca_files_removed': True,
+                                 'reverse_relay_reaped': True, 'host_servers_reaped': True}
+
+    return provision

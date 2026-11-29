@@ -124,6 +124,7 @@ pub struct HvfBootOptions {
     pub trace_guest_readiness: bool,
     pub enable_native_launch: bool,
     pub native_airgap: bool,
+    pub build_https_uplink: bool,
     pub enable_native_memory_bridge: bool,
     pub native_memory_admission: Option<Arc<NativeMemoryAdmission>>,
     pub leased_data_disk: Option<Arc<std::fs::File>>,
@@ -146,6 +147,7 @@ impl Default for HvfBootOptions {
             trace_guest_readiness: false,
             enable_native_launch: false,
             native_airgap: false,
+            build_https_uplink: false,
             enable_native_memory_bridge: false,
             native_memory_admission: None,
             leased_data_disk: None,
@@ -2994,10 +2996,11 @@ impl HvfBootRunner {
                 if native_observation.is_some() {
                     core_memory_controller.note_runtime_ready(now, &shared);
                 }
-                // Missing or expired observations keep the VM in the active
-                // policy. Only an authenticated empty ledger can arm shrink.
-                let active = native_observation.is_none_or(|(_, owned, _)| owned > 0);
-                native_workload_seen |= native_observation.is_some_and(|(_, owned, _)| owned > 0);
+                // Missing observations keep full capacity. Authenticated idle
+                // services still occupy ledger slots and need separate measured
+                // service-cgroup feedback before Core can adjust their target.
+                let active = native_observation.is_none_or(|(_, active, _)| active > 0);
+                native_workload_seen |= native_observation.is_some_and(|(_, active, _)| active > 0);
                 if last_native_active != Some(active) {
                     last_native_active = Some(active);
                     if active {
@@ -3984,7 +3987,8 @@ fn configure_virtio_runtime(
                     existing.clone()
                 } else {
                     let bridge = std::sync::Arc::new(std::sync::Mutex::new(
-                        NetworkPacketBridge::start_default().map_err(|error| error.to_string())?,
+                        NetworkPacketBridge::start(options.build_https_uplink)
+                            .map_err(|error| error.to_string())?,
                     ));
                     vm_state.devices.network_bridge = Some(bridge.clone());
                     bridge

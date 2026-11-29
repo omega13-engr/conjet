@@ -1,6 +1,7 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -12,12 +13,15 @@ use anyhow::{ensure, Context};
 use conjet_launch_service::handshake::unhex;
 use conjet_launch_service::oci::PackageEncoding;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
-use super::{archive, client, image, private_directory, public_registry, request, STOP};
+use super::{
+    archive, client, image, private_directory, public_registry, registry_auth, request, STOP,
+};
 use crate::native::oci_stage;
 
 const MAX_STORED: u64 = 256 * 1024 * 1024;
-const MAX_DISK_STORED: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_DISK_STORED: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_IMAGES: usize = 16;
 const MAX_HEADERS: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
@@ -30,28 +34,56 @@ pub(super) struct Store {
     session_root: PathBuf,
     registry: Option<SocketAddr>,
     owned_registry: Option<SocketAddr>,
+    tls: Option<super::registry_tls::Trust>,
     public: public_registry::Pins,
+    resolved_public: BTreeMap<String, String>,
+    build_mirror: Option<super::build_mirror::Cache>,
     encoding: PackageEncoding,
     installed: BTreeMap<String, String>,
     _lock: File,
 }
 
 struct Reference<'a> {
-    repository: &'a str,
+    repository: Cow<'a, str>,
     manifest: &'a str,
-    origin: Origin,
+    origin: Origin<'a>,
 }
 
-enum Origin {
+#[derive(Clone, Copy)]
+enum Origin<'a> {
     Loopback(SocketAddr),
+    Tls(&'a str),
     Public,
 }
 
-struct Download {
+pub(super) struct Tagged<'a> {
+    pub(super) name: Cow<'a, str>,
+    pub(super) tag: &'a str,
+    repository: Cow<'a, str>,
+    origin: Origin<'a>,
+}
+
+impl Reference<'_> {
+    fn canonical(&self, manifest: &str) -> String {
+        match self.origin {
+            Origin::Public => format!("docker.io/{}@{manifest}", self.repository),
+            Origin::Loopback(address) => format!("{address}/{}@{manifest}", self.repository),
+            Origin::Tls(authority) => format!("{authority}/{}@{manifest}", self.repository),
+        }
+    }
+}
+
+struct Download<'a> {
     free: u64,
     created: Vec<PathBuf>,
     deadline: Instant,
     token: Option<public_registry::Token>,
+    local: Option<LocalAuth<'a>>,
+}
+
+struct LocalAuth<'a> {
+    credentials: &'a registry_auth::Credentials,
+    authorization: Option<String>,
 }
 
 fn incomplete_entry(name: &str) -> bool {
@@ -61,7 +93,14 @@ fn incomplete_entry(name: &str) -> bool {
 pub(super) struct Image {
     pub(super) metadata: request::Image,
     receipt: Value,
-    manifest: String,
+    pub(super) manifest: String,
+    fresh_manifest: bool,
+    fresh_index: Option<NewIndex>,
+}
+
+struct NewIndex {
+    proof: PathBuf,
+    downloaded_manifest: Option<String>,
 }
 
 fn suffix(digest: &str) -> anyhow::Result<&str> {
@@ -132,7 +171,13 @@ impl Store {
             (&lock).take(128).read_to_end(&mut version)?;
             ensure!(version == STORE_VERSION, "unrecognised image store version");
         }
-        for directory in ["images", "blobs", "blobs/sha256"] {
+        let indexes = root.join("indexes");
+        match fs::create_dir(&indexes) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        for directory in ["images", "blobs", "blobs/sha256", "indexes"] {
             let path = root.join(directory);
             ensure!(
                 path.canonicalize()? == path && path.is_dir(),
@@ -158,6 +203,7 @@ impl Store {
             session_root: session_root.to_owned(),
             registry,
             owned_registry: None,
+            tls: None,
             public: if allow_public {
                 public_registry::Pins::frozen()?
             } else {
@@ -169,32 +215,68 @@ impl Store {
                 PackageEncoding::Json
             },
             installed,
+            resolved_public: BTreeMap::new(),
+            build_mirror: None,
             _lock: lock,
         };
         store.recover()?;
         Ok(store)
     }
 
-    fn reference<'s>(&'s self, reference: &'s str) -> anyhow::Result<Reference<'s>> {
+    fn reference<'s>(&self, reference: &'s str) -> anyhow::Result<Reference<'s>> {
         let (name, manifest) = reference
             .rsplit_once('@')
             .context("native pull requires a pinned registry digest")?;
         suffix(manifest)?;
-        if let Some(repository) = self.public.repository(name, manifest) {
+        let hub = public_registry::hub_repository(name);
+        if let Some(repository) = self.public.repository(name, manifest).or_else(|| {
+            self.resolved_public
+                .get(manifest)
+                .filter(|repo| repo.as_str() == hub)
+                .map(String::as_str)
+        }) {
             return Ok(Reference {
-                repository,
+                repository: Cow::Owned(repository.to_owned()),
                 manifest,
                 origin: Origin::Public,
             });
         }
+        if self.public.enabled() {
+            if let Ok((repository, manifest)) = public_registry::pinned(reference) {
+                return Ok(Reference {
+                    repository,
+                    manifest,
+                    origin: Origin::Public,
+                });
+            }
+        }
+        let (origin, repository) = self.scoped(name)?;
+        Ok(Reference {
+            repository: repository.into(),
+            manifest,
+            origin,
+        })
+    }
+
+    fn scoped<'a>(&self, name: &'a str) -> anyhow::Result<(Origin<'a>, &'a str)> {
         let (authority, repository) = name
             .split_once('/')
             .context("native pull requires the allowlisted registry")?;
-        let registry = [self.registry, self.owned_registry]
-            .into_iter()
-            .flatten()
-            .find(|address| authority == address.to_string())
-            .context("image is outside the frozen public pins and allowlisted registry")?;
+        let origin = if self
+            .tls
+            .as_ref()
+            .is_some_and(|trust| trust.allows(authority))
+        {
+            Origin::Tls(authority)
+        } else {
+            Origin::Loopback(
+                [self.registry, self.owned_registry]
+                    .into_iter()
+                    .flatten()
+                    .find(|address| authority == address.to_string())
+                    .context("image is outside the frozen public pins and allowlisted registry")?,
+            )
+        };
         ensure!(
             repository.len() <= 200
                 && repository.split('/').all(|part| {
@@ -208,15 +290,44 @@ impl Store {
                 }),
             "native pull requires a valid repository at the allowlisted registry"
         );
-        Ok(Reference {
+        Ok((origin, repository))
+    }
+
+    pub(super) fn tagged<'a>(&self, reference: &'a str) -> anyhow::Result<Tagged<'a>> {
+        let component = reference.rsplit('/').next().context("missing repository")?;
+        let (name, tag) = if component.contains(':') {
+            reference.rsplit_once(':').expect("tag in final component")
+        } else {
+            (reference, "latest")
+        };
+        ensure!(public_registry::valid_tag(tag), "invalid registry tag");
+        if let Ok((origin, repository)) = self.scoped(name) {
+            return Ok(Tagged {
+                name: name.into(),
+                tag,
+                repository: repository.into(),
+                origin,
+            });
+        }
+        ensure!(
+            self.public.enabled(),
+            "public registry tag pulls are disabled"
+        );
+        let repository = public_registry::named(name)?;
+        Ok(Tagged {
+            name: format!("docker.io/{repository}").into(),
+            tag,
             repository,
-            manifest,
-            origin: Origin::Loopback(registry),
+            origin: Origin::Public,
         })
     }
 
     pub(super) fn use_owned_registry(&mut self, address: Option<SocketAddr>) {
         self.owned_registry = address;
+    }
+
+    pub(super) fn use_trusted_tls(&mut self, trust: super::registry_tls::Trust) {
+        self.tls = Some(trust);
     }
 
     fn path(&self, manifest: &str) -> anyhow::Result<PathBuf> {
@@ -274,6 +385,23 @@ impl Store {
     }
 
     fn recover(&self) -> anyhow::Result<()> {
+        for entry in self.root.join("indexes").read_dir()? {
+            let entry = entry?;
+            ensure!(entry.file_type()?.is_file(), "invalid index proof type");
+            let name = entry.file_name();
+            let name = name.to_str().context("invalid index proof name")?;
+            if name.starts_with(".tmp") {
+                fs::remove_file(entry.path())?;
+                continue;
+            }
+            let digest = format!("sha256:{name}");
+            suffix(&digest)?;
+            let bytes = oci_stage::read_bounded(&self.root, &entry.path(), METADATA)?;
+            let child = public_registry::verified_manifest(&bytes, &digest)?;
+            if !self.path(&child.digest)?.try_exists()? {
+                fs::remove_file(entry.path())?;
+            }
+        }
         let refs = self.inventory()?;
         for item in self.root.join("images").read_dir()? {
             let item = item?;
@@ -300,6 +428,14 @@ impl Store {
 
     fn stored_bytes(&self) -> anyhow::Result<u64> {
         let mut bytes = 0u64;
+        for entry in self.root.join("indexes").read_dir()? {
+            let metadata = entry?.metadata()?;
+            ensure!(
+                metadata.is_file() && metadata.len() <= METADATA as u64,
+                "invalid index proof cache entry"
+            );
+            bytes = bytes.saturating_add(metadata.len());
+        }
         for item in self.root.join("blobs/sha256").read_dir()? {
             bytes = bytes.saturating_add(item?.metadata()?.len());
         }
@@ -330,13 +466,28 @@ impl Store {
     }
 
     pub(super) fn get(&self, reference: &str) -> anyhow::Result<Option<Image>> {
-        let manifest = match reference
+        if let Some(manifest) = reference
             .strip_prefix(archive::LOCAL)
-            .and_then(|r| r.strip_prefix('@'))
+            .and_then(|reference| reference.strip_prefix('@'))
         {
-            Some(manifest) => manifest,
-            None => self.reference(reference)?.manifest,
-        };
+            return self.get_manifest(reference, manifest);
+        }
+        let name = self.reference(reference)?;
+        let proof = self.root.join("indexes").join(suffix(name.manifest)?);
+        if proof.try_exists()? {
+            let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
+            let resolved = public_registry::verified_manifest(&bytes, name.manifest)?;
+            let mut image =
+                self.get_manifest(&name.canonical(&resolved.digest), &resolved.digest)?;
+            if let Some(image) = &mut image {
+                image.metadata.reference = name.canonical(name.manifest);
+            }
+            return Ok(image);
+        }
+        self.get_manifest(reference, name.manifest)
+    }
+
+    fn get_manifest(&self, reference: &str, manifest: &str) -> anyhow::Result<Option<Image>> {
         let path = self.path(manifest)?;
         if !path.try_exists()? {
             return Ok(None);
@@ -347,6 +498,8 @@ impl Store {
             metadata,
             receipt,
             manifest: manifest.to_owned(),
+            fresh_manifest: false,
+            fresh_index: None,
         }))
     }
 
@@ -373,15 +526,54 @@ impl Store {
                 })
                 .cloned()
                 .or_else(|| self.public.reference_for(&manifest))
+                .or_else(|| {
+                    self.resolved_public
+                        .get(&manifest)
+                        .map(|repo| format!("docker.io/{repo}@{manifest}"))
+                })
                 .unwrap_or_else(|| format!("{}@{manifest}", archive::LOCAL));
             let receipt = self.receipt(&manifest)?;
             images.push(Image {
                 metadata: request::Image::new(reference, receipt.clone())?,
                 receipt,
                 manifest,
+                fresh_manifest: false,
+                fresh_index: None,
             });
         }
         Ok(images)
+    }
+
+    pub(super) fn add_size_summary(&self, image: &Image, info: &mut Value) -> anyhow::Result<()> {
+        let bytes = oci_stage::blob(&self.root, &image.manifest, METADATA)?;
+        let manifest: Value = serde_json::from_slice(&bytes)?;
+        let mut content = 0;
+        for digest in Self::references(&image.receipt)? {
+            let path = self.root.join("blobs/sha256").join(suffix(&digest)?);
+            content += oci_stage::open_bounded(&self.root, &path, MAX_DISK_STORED)?
+                .metadata()?
+                .len();
+        }
+        let encoding = package_encoding(&image.receipt)?;
+        let package = self.path(&image.manifest)?.join(package_name(encoding));
+        let unpacked = oci_stage::open_bounded(&self.root, &package, encoding.byte_limit())?
+            .metadata()?
+            .len();
+        let total = content + unpacked;
+        let platform = serde_json::json!({"os":"linux","architecture":"arm64"});
+        info["Size"] = Value::from(total);
+        info["Manifests"] = serde_json::json!([{
+            "ID":image.manifest, "Available":true, "Kind":"image",
+            "Descriptor":{"mediaType":manifest["mediaType"],"digest":image.manifest,"size":bytes.len(),"platform":platform},
+            "Size":{"Content":content,"Total":total},
+            "ImageData":{"Platform":platform,"Size":{"Unpacked":unpacked}}
+        }]);
+        Ok(())
+    }
+
+    pub(super) fn image_config(&self, image: &Image) -> anyhow::Result<Value> {
+        let bytes = oci_stage::blob(&self.root, &image.metadata.config_digest, METADATA)?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     pub(super) fn root(&self) -> &Path {
@@ -393,60 +585,17 @@ impl Store {
         repository: &str,
         digest: &str,
         manifest_request: bool,
-    ) -> anyhow::Result<(File, &'static str, bool)> {
-        let manifest = self
-            .public
-            .manifest_for(repository)
-            .context("registry repository is outside the frozen pins")?
-            .to_owned();
-        ensure!(
-            request::digest(digest),
-            "registry request requires a SHA-256 digest"
-        );
-        if manifest_request {
-            ensure!(
-                manifest == digest,
-                "registry manifest differs from its frozen pin"
-            );
+    ) -> anyhow::Result<(File, &'static str, String, bool)> {
+        ensure!(self.public.enabled(), "public build mirror is disabled");
+        if self.build_mirror.is_none() {
+            self.build_mirror = Some(super::build_mirror::Cache::new(
+                self.root.join("build-mirror"),
+            )?);
         }
-        let cached = self.path(&manifest)?.try_exists()?;
-        let image = self.prepare(&format!("docker.io/{repository}@{manifest}"))?;
-        ensure!(
-            Self::references(&image.receipt)?.contains(digest),
-            "registry blob is outside the frozen manifest"
-        );
-        let suffix = suffix(digest)?;
-        let path = self.root.join("blobs/sha256").join(suffix);
-        let bound = if manifest_request {
-            METADATA as u64
-        } else {
-            oci_stage::DISK_COMPRESSED_BUDGET
-        };
-        let mut file = oci_stage::open_bounded(&self.root, &path, bound)?;
-        let size = file.metadata()?.len();
-        ensure!(
-            oci_stage::digest_file(&mut file, size)? == suffix,
-            "registry object digest differs"
-        );
-        let content_type = if manifest_request {
-            let mut bytes = Vec::new();
-            (&mut file).take(size + 1).read_to_end(&mut bytes)?;
-            ensure!(bytes.len() as u64 == size, "registry manifest size changed");
-            file.rewind()?;
-            let value: Value = serde_json::from_slice(&bytes)?;
-            match value["mediaType"].as_str() {
-                Some("application/vnd.oci.image.manifest.v1+json") => {
-                    "application/vnd.oci.image.manifest.v1+json"
-                }
-                Some("application/vnd.docker.distribution.manifest.v2+json") => {
-                    "application/vnd.docker.distribution.manifest.v2+json"
-                }
-                _ => anyhow::bail!("unsupported pinned registry manifest type"),
-            }
-        } else {
-            "application/octet-stream"
-        };
-        Ok((file, content_type, cached))
+        self.build_mirror
+            .as_mut()
+            .unwrap()
+            .read(repository, digest, manifest_request)
     }
 
     pub(super) fn archive_layer_limit(&self) -> u64 {
@@ -456,8 +605,29 @@ impl Store {
         }
     }
 
-    pub(super) fn import(&self, archive: archive::Import<'_>) -> anyhow::Result<()> {
-        self.publish_blobs(&archive.manifest, archive.blobs)
+    pub(super) fn import(&self, images: Vec<archive::Import<'_>>) -> anyhow::Result<Vec<String>> {
+        let mut manifests = Vec::new();
+        let mut created = Vec::new();
+        for image in images {
+            match self.publish_blobs(&image.manifest, image.blobs) {
+                Ok(Some(blobs)) => {
+                    created.extend(blobs);
+                    manifests.push(image.manifest);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    for manifest in &manifests {
+                        fs::remove_dir_all(self.path(manifest)?)
+                            .context("cannot roll back a Docker archive image")?;
+                    }
+                    for path in created {
+                        fs::remove_file(path).context("cannot roll back a Docker archive blob")?;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(manifests)
     }
 
     pub(super) fn seed_layout(
@@ -512,7 +682,7 @@ impl Store {
                 },
             );
         }
-        self.publish_blobs(manifest, blobs)
+        self.publish_blobs(manifest, blobs).map(|_| ())
     }
 
     pub(super) fn seed_frozen_layout(&self, layout: &Path) -> anyhow::Result<()> {
@@ -549,11 +719,11 @@ impl Store {
         &self,
         manifest: &str,
         blobs: BTreeMap<String, archive::Blob<'_>>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<Vec<PathBuf>>> {
         let target = self.path(manifest)?;
         if target.try_exists()? {
             self.receipt(manifest)?;
-            return Ok(());
+            return Ok(None);
         }
         ensure!(
             self.root.join("images").read_dir()?.count() < MAX_IMAGES,
@@ -596,39 +766,276 @@ impl Store {
             Ok(())
         })();
         if result.is_err() {
-            for path in created {
+            for path in &created {
                 fs::remove_file(path).context("cannot roll back an archive blob")?;
             }
         }
-        result
+        result.map(|()| Some(created))
     }
 
-    pub(super) fn prepare(&mut self, reference: &str) -> anyhow::Result<Image> {
-        if let Some(image) = self.get(reference)? {
-            return Ok(image);
+    pub(super) fn prepare(
+        &mut self,
+        reference: &str,
+        credentials: Option<&registry_auth::Credentials>,
+    ) -> anyhow::Result<Image> {
+        if credentials.is_none() {
+            if let Some(image) = self.get(reference)? {
+                return Ok(image);
+            }
         }
         let name = self.reference(reference)?;
+        let mut download = self.download(name.origin, credentials)?;
+        if download.local.is_some() {
+            let mut proof = Vec::new();
+            self.receive_scoped(
+                name.origin,
+                &name.repository,
+                &format!("/v2/{}/manifests/{}", name.repository, name.manifest),
+                false,
+                METADATA,
+                &mut download,
+                &mut proof,
+            )?;
+            public_registry::verified_manifest(&proof, name.manifest)?;
+            if let Some(image) = self.get(reference)? {
+                return Ok(image);
+            }
+        }
+        self.prepare_digest(reference, name, download)
+    }
+
+    fn prepare_digest(
+        &mut self,
+        reference: &str,
+        name: Reference<'_>,
+        mut download: Download<'_>,
+    ) -> anyhow::Result<Image> {
+        self.receive(&name, "manifests", name.manifest, METADATA, &mut download)?;
+        let resolved = (|| {
+            let bytes = oci_stage::read_bounded(
+                &self.root,
+                &self.root.join("blobs/sha256").join(suffix(name.manifest)?),
+                METADATA,
+            )?;
+            let resolved = public_registry::verified_manifest(&bytes, name.manifest)?;
+            let proof = self.root.join("indexes").join(suffix(name.manifest)?);
+            if resolved.digest != name.manifest {
+                ensure!(
+                    proof.try_exists()? || self.root.join("indexes").read_dir()?.count() < 64,
+                    "native registry index cache capacity exceeded"
+                );
+            }
+            Ok::<_, anyhow::Error>((bytes, resolved, proof))
+        })();
+        let (bytes, resolved, proof) = match resolved {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                for path in download.created {
+                    fs::remove_file(path).context("cannot roll back registry manifest")?;
+                }
+                return Err(error);
+            }
+        };
+        if resolved.digest == name.manifest {
+            return self.prepare_reference(reference, &name, Some(resolved.size), download);
+        }
+        let child = Reference {
+            repository: name.repository.clone(),
+            manifest: &resolved.digest,
+            origin: name.origin,
+        };
+        let index_blob = self.root.join("blobs/sha256").join(suffix(name.manifest)?);
+        let downloaded_manifest = download
+            .created
+            .contains(&index_blob)
+            .then(|| name.manifest.to_owned());
+        let mut image = self.prepare_reference(
+            &name.canonical(&resolved.digest),
+            &child,
+            Some(resolved.size),
+            download,
+        )?;
+        if !proof.try_exists()? {
+            let mut pending = tempfile::NamedTempFile::new_in(self.root.join("indexes"))?;
+            pending.write_all(&bytes)?;
+            pending.as_file().sync_all()?;
+            pending.persist_noclobber(&proof)?;
+            File::open(self.root.join("indexes"))?.sync_all()?;
+            image.fresh_index = Some(NewIndex {
+                proof,
+                downloaded_manifest,
+            });
+        }
+        image.metadata.reference = name.canonical(name.manifest);
+        if matches!(name.origin, Origin::Public) {
+            let repository = name.repository.into_owned();
+            self.resolved_public.insert(resolved.digest, repository);
+        }
+        Ok(image)
+    }
+
+    pub(super) fn prepare_tagged(
+        &mut self,
+        tagged: &Tagged<'_>,
+        credentials: Option<&registry_auth::Credentials>,
+    ) -> anyhow::Result<Image> {
+        let mut download = self.download(tagged.origin, credentials)?;
+        if !matches!(tagged.origin, Origin::Public) {
+            let mut raw = Vec::new();
+            self.receive_scoped(
+                tagged.origin,
+                &tagged.repository,
+                &format!("/v2/{}/manifests/{}", tagged.repository, tagged.tag),
+                false,
+                METADATA,
+                &mut download,
+                &mut raw,
+            )?;
+            public_registry::resolve_manifest(&raw)?;
+            let digest = format!("sha256:{:x}", Sha256::digest(&raw));
+            let reference = format!("{}@{digest}", tagged.name);
+            if let Some(image) = self.get(&reference)? {
+                return Ok(image);
+            }
+            let name = Reference {
+                repository: tagged.repository.clone(),
+                manifest: &digest,
+                origin: tagged.origin,
+            };
+            return self.prepare_digest(&reference, name, download);
+        }
+        let repository = &tagged.repository;
+        let token = public_registry::Token::acquire(repository, download.deadline)?;
+        let resolved = token.resolve(repository, tagged.tag, download.deadline)?;
+        if repository.as_ref() == "moby/buildkit" && tagged.tag == "buildx-stable-1" {
+            ensure!(
+                super::buildkit::approved_manifest(&resolved.digest),
+                "Docker Hub's default BuildKit worker has an unqualified manifest {}",
+                resolved.digest
+            );
+        }
+        download.token = Some(token);
+        let reference = format!("{}@{}", tagged.name, resolved.digest);
+        let name = Reference {
+            repository: repository.clone(),
+            manifest: &resolved.digest,
+            origin: Origin::Public,
+        };
+        let image = self.prepare_reference(&reference, &name, Some(resolved.size), download)?;
+        self.resolved_public
+            .insert(resolved.digest, repository.to_string());
+        Ok(image)
+    }
+
+    pub(super) fn publish_owned_tag(
+        &self,
+        tagged: &Tagged<'_>,
+        image: &Image,
+    ) -> anyhow::Result<usize> {
+        let Origin::Loopback(address) = tagged.origin else {
+            anyhow::bail!("native pushes require an owned loopback registry");
+        };
+        let manifest = oci_stage::read_manifest(&self.root, &image.manifest)?;
+        let encoded = oci_stage::blob(&self.root, &image.manifest, METADATA)?;
+        let object: Value = serde_json::from_slice(&encoded)?;
+        let content_type = match object["mediaType"].as_str() {
+            Some("application/vnd.docker.distribution.manifest.v2+json") => {
+                "application/vnd.docker.distribution.manifest.v2+json"
+            }
+            None | Some("application/vnd.oci.image.manifest.v1+json") => {
+                "application/vnd.oci.image.manifest.v1+json"
+            }
+            _ => anyhow::bail!("unsupported native registry upload manifest"),
+        };
+        let deadline = Instant::now() + Duration::from_secs(110);
+        let client = super::registry_push::Upload::new(address, &tagged.repository, deadline);
+        for descriptor in std::iter::once(manifest.config).chain(manifest.layers) {
+            let key = suffix(&descriptor.digest)?;
+            let path = self.root.join("blobs/sha256").join(key);
+            let size = descriptor.size as u64;
+            let file = oci_stage::open_bounded(&self.root, &path, size)?;
+            ensure!(
+                file.metadata()?.len() == size,
+                "registry upload blob size differs"
+            );
+            client.blob(&descriptor.digest, size, file)?;
+        }
+        client.manifest(tagged.tag, &image.manifest, content_type, &encoded)?;
+        Ok(encoded.len())
+    }
+
+    fn download<'a>(
+        &self,
+        origin: Origin<'_>,
+        credentials: Option<&'a registry_auth::Credentials>,
+    ) -> anyhow::Result<Download<'a>> {
+        let local = if let Some(credentials) = credentials {
+            match origin {
+                Origin::Loopback(address) => credentials.validate_origin(address)?,
+                Origin::Tls(authority) => credentials.validate_tls_origin(authority)?,
+                Origin::Public => {
+                    anyhow::bail!("registry credentials require an allowlisted origin")
+                }
+            }
+            Some(LocalAuth {
+                credentials,
+                authorization: credentials.bearer_header(),
+            })
+        } else {
+            None
+        };
+        let seconds = if self.encoding == PackageEncoding::DiskV2 {
+            110
+        } else {
+            25
+        };
+        Ok(Download {
+            free: self.free_bytes()?,
+            created: Vec::new(),
+            deadline: Instant::now() + Duration::from_secs(seconds),
+            token: None,
+            local,
+        })
+    }
+
+    fn prepare_reference(
+        &self,
+        reference: &str,
+        name: &Reference<'_>,
+        manifest_size: Option<usize>,
+        mut download: Download<'_>,
+    ) -> anyhow::Result<Image> {
+        if let Some(image) = self.get_manifest(reference, name.manifest)? {
+            return Ok(image);
+        }
         ensure!(
             self.root.join("images").read_dir()?.count() < MAX_IMAGES,
             "ExternalSSD OCI image capacity exceeded"
         );
         let disk = self.encoding == PackageEncoding::DiskV2;
-        let mut download = Download {
-            free: self.free_bytes()?,
-            created: Vec::new(),
-            deadline: Instant::now() + Duration::from_secs(if disk { 110 } else { 25 }),
-            token: None,
-        };
         let mut total_layer = if disk {
             oci_stage::DISK_COMPRESSED_BUDGET as usize
         } else {
             LAYERS
         };
         let results = (|| {
-            self.receive(&name, "manifests", name.manifest, METADATA, &mut download)?;
+            self.receive(
+                name,
+                "manifests",
+                name.manifest,
+                manifest_size.unwrap_or(METADATA),
+                &mut download,
+            )?;
+            if let Some(size) = manifest_size {
+                let path = self.root.join("blobs/sha256").join(suffix(name.manifest)?);
+                ensure!(
+                    fs::metadata(path)?.len() == size as u64,
+                    "registry manifest size differs"
+                );
+            }
             let manifest = oci_stage::read_manifest(&self.root, name.manifest)?;
             self.receive(
-                &name,
+                name,
                 "blobs",
                 &manifest.config.digest,
                 manifest.config.size.min(METADATA),
@@ -639,7 +1046,7 @@ impl Store {
                     layer.size <= total_layer,
                     "OCI layer descriptors exceed network budget"
                 );
-                self.receive(&name, "blobs", &layer.digest, layer.size, &mut download)?;
+                self.receive(name, "blobs", &layer.digest, layer.size, &mut download)?;
                 total_layer -= layer.size;
             }
             ensure!(
@@ -652,8 +1059,11 @@ impl Store {
                 &self.path(name.manifest)?,
                 self.encoding,
             )?;
-            self.get(reference)?
-                .context("published OCI receipt is missing")
+            let mut image = self
+                .get_manifest(reference, name.manifest)?
+                .context("published OCI receipt is missing")?;
+            image.fresh_manifest = true;
+            Ok(image)
         })();
         if results.is_err() && !self.path(name.manifest)?.try_exists()? {
             for path in download.created {
@@ -673,7 +1083,7 @@ impl Store {
         kind: &str,
         digest: &str,
         bound: usize,
-        download: &mut Download,
+        download: &mut Download<'_>,
     ) -> anyhow::Result<()> {
         let expected = suffix(digest)?;
         let file = self.root.join("blobs/sha256").join(expected);
@@ -689,17 +1099,10 @@ impl Store {
         let bound = bound.min(download.free as usize);
         let mut pending = tempfile::NamedTempFile::new_in(file.parent().expect("blob parent"))?;
         let size = match name.origin {
-            Origin::Loopback(address) => receive(
-                address,
-                &format!("/v2/{}/{kind}/{digest}", name.repository),
-                bound,
-                download.deadline,
-                &mut pending,
-            )?,
             Origin::Public => {
                 if download.token.is_none() {
                     download.token = Some(public_registry::Token::acquire(
-                        name.repository,
+                        &name.repository,
                         download.deadline,
                     )?);
                 }
@@ -708,7 +1111,7 @@ impl Store {
                     .as_ref()
                     .expect("scoped public token")
                     .download(
-                        name.repository,
+                        &name.repository,
                         kind,
                         digest,
                         bound,
@@ -716,6 +1119,15 @@ impl Store {
                         &mut pending,
                     )?
             }
+            origin => self.receive_scoped(
+                origin,
+                &name.repository,
+                &format!("/v2/{}/{kind}/{digest}", name.repository),
+                kind == "blobs",
+                bound,
+                download,
+                &mut pending,
+            )?,
         };
         ensure!(
             oci_stage::digest_file(pending.as_file_mut(), size)? == expected,
@@ -726,6 +1138,78 @@ impl Store {
         download.free -= size;
         download.created.push(file);
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn receive_scoped(
+        &self,
+        origin: Origin<'_>,
+        repository: &str,
+        path: &str,
+        redirects: bool,
+        bound: usize,
+        download: &mut Download<'_>,
+        target: &mut impl Write,
+    ) -> anyhow::Result<u64> {
+        match origin {
+            Origin::Loopback(address) => {
+                receive_local(address, repository, path, bound, download, target)
+            }
+            Origin::Tls(authority) => {
+                let trust = self
+                    .tls
+                    .as_ref()
+                    .context("missing approved HTTPS registry")?;
+                let mut response = trust.get(
+                    authority,
+                    path,
+                    download
+                        .local
+                        .as_ref()
+                        .and_then(|value| value.authorization.as_deref()),
+                    redirects,
+                    bound,
+                    download.deadline,
+                    &self.root,
+                    target,
+                )?;
+                if response.status == 401 {
+                    let auth = download
+                        .local
+                        .as_mut()
+                        .filter(|value| value.authorization.is_none())
+                        .ok_or(registry_auth::Unauthorized)?;
+                    let basic = response
+                        .challenge
+                        .as_deref()
+                        .and_then(|value| value.split_ascii_whitespace().next())
+                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"));
+                    if !basic {
+                        return Err(registry_auth::Unauthorized.into());
+                    }
+                    let header = auth.credentials.basic_header()?;
+                    response = trust.get(
+                        authority,
+                        path,
+                        Some(&header),
+                        redirects,
+                        bound,
+                        download.deadline,
+                        &self.root,
+                        target,
+                    )?;
+                    if response.status == 200 {
+                        auth.authorization = Some(header);
+                    }
+                }
+                if matches!(response.status, 401 | 403) {
+                    return Err(registry_auth::Unauthorized.into());
+                }
+                ensure!(response.status == 200, "HTTPS registry request failed");
+                Ok(response.bytes)
+            }
+            Origin::Public => anyhow::bail!("public registry requires pinned transport"),
+        }
     }
 
     pub(super) fn ensure_guest(
@@ -806,8 +1290,7 @@ impl Store {
         &mut self,
         peer: &mut client::Connection,
         image: Image,
-    ) -> anyhow::Result<()> {
-        let removed = Self::references(&image.receipt)?;
+    ) -> anyhow::Result<u64> {
         if self.installed.contains_key(&image.metadata.config_digest) {
             // Another manifest can share the same config and the installed root.
             let mut keep = false;
@@ -828,17 +1311,51 @@ impl Store {
                 self.remove_guest_root(peer, &image.metadata.config_digest)?;
             }
         }
+        self.remove_cached_image(&image)
+    }
+
+    pub(super) fn rollback_full_pull(&mut self, image: &Image) -> anyhow::Result<()> {
+        if let Some(index) = &image.fresh_index {
+            fs::remove_file(&index.proof).context("cannot roll back registry index")?;
+        }
+        if image.fresh_manifest {
+            ensure!(
+                !self.installed.contains_key(&image.metadata.config_digest),
+                "cannot roll back an installed registry image"
+            );
+            self.remove_cached_image(image)?;
+        }
+        if let Some(digest) = image
+            .fresh_index
+            .as_ref()
+            .and_then(|index| index.downloaded_manifest.as_deref())
+        {
+            if !self.inventory()?.contains(digest) {
+                let path = self.root.join("blobs/sha256").join(suffix(digest)?);
+                fs::remove_file(path).context("cannot roll back registry index blob")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_cached_image(&mut self, image: &Image) -> anyhow::Result<u64> {
+        let removed = Self::references(&image.receipt)?;
         let retired = self
             .root
             .join("images")
             .join(format!(".deleted-{}", suffix(&image.manifest)?));
         fs::rename(self.path(&image.manifest)?, &retired)?;
         let used = self.inventory()?;
+        let mut reclaimed = 0u64;
         for digest in removed.difference(&used) {
-            fs::remove_file(self.root.join("blobs/sha256").join(suffix(digest)?))?;
+            let file = self.root.join("blobs/sha256").join(suffix(digest)?);
+            let bytes = file.metadata()?.len();
+            fs::remove_file(file)?;
+            reclaimed += bytes;
         }
         fs::remove_dir_all(retired)?;
-        Ok(())
+        self.resolved_public.remove(&image.manifest);
+        Ok(reclaimed)
     }
 }
 
@@ -852,19 +1369,116 @@ pub(super) fn remaining(deadline: Instant) -> anyhow::Result<Duration> {
     Ok(remaining.min(IO_TIMEOUT))
 }
 
-fn receive(
+fn receive_local(
     address: SocketAddr,
+    repository: &str,
     path: &str,
     bound: usize,
-    deadline: Instant,
+    download: &mut Download<'_>,
     target: &mut impl Write,
 ) -> anyhow::Result<u64> {
+    let deadline = download.deadline;
+    let mut response = local_request(
+        address,
+        path,
+        download
+            .local
+            .as_ref()
+            .and_then(|auth| auth.authorization.as_deref()),
+        deadline,
+    )?;
+    if response.status == 401 {
+        let auth = download
+            .local
+            .as_mut()
+            .filter(|auth| auth.authorization.is_none())
+            .ok_or(registry_auth::Unauthorized)?;
+        let challenge = response
+            .challenge
+            .as_deref()
+            .ok_or(registry_auth::Unauthorized)?;
+        let header = match registry_auth::Challenge::parse(challenge, address, repository)? {
+            registry_auth::Challenge::Basic => auth.credentials.basic_header()?,
+            registry_auth::Challenge::Bearer { request_target } => {
+                let basic = auth.credentials.basic_header()?;
+                let token_response =
+                    local_request(address, &request_target, Some(&basic), deadline)?;
+                let mut raw = Vec::new();
+                token_response.read(16 * 1024, deadline, &mut raw)?;
+                let document: Value = serde_json::from_slice(&raw)
+                    .map_err(|_| anyhow::anyhow!("invalid registry token response"))?;
+                let token = document["token"]
+                    .as_str()
+                    .or_else(|| document["access_token"].as_str())
+                    .filter(|value| registry_auth::valid_token(value))
+                    .context("registry token response is missing a usable bearer token")?;
+                format!("Bearer {token}")
+            }
+        };
+        response = local_request(address, path, Some(&header), deadline)?;
+        if response.status == 200 {
+            auth.authorization = Some(header);
+        }
+    }
+    response.read(bound, deadline, target)
+}
+
+struct LocalResponse {
+    reader: BufReader<TcpStream>,
+    status: u16,
+    length: Option<usize>,
+    challenge: Option<String>,
+}
+
+impl LocalResponse {
+    fn read(
+        mut self,
+        bound: usize,
+        deadline: Instant,
+        target: &mut impl Write,
+    ) -> anyhow::Result<u64> {
+        if matches!(self.status, 401 | 403) {
+            return Err(registry_auth::Unauthorized.into());
+        }
+        ensure!(self.status == 200, "registry request failed");
+        let length = self
+            .length
+            .filter(|length| *length <= bound)
+            .context("registry blob is missing its length or exceeds its bound")?;
+        let mut written = 0;
+        let mut buffer = [0; 8192];
+        while written < length {
+            self.reader
+                .get_ref()
+                .set_read_timeout(Some(remaining(deadline)?))?;
+            let count = buffer.len().min(length - written);
+            let read = self.reader.read(&mut buffer[..count])?;
+            ensure!(read > 0, "registry blob transfer was interrupted");
+            target.write_all(&buffer[..read])?;
+            written += read;
+        }
+        Ok(written as u64)
+    }
+}
+
+fn local_request(
+    address: SocketAddr,
+    path: &str,
+    authorization: Option<&str>,
+    deadline: Instant,
+) -> anyhow::Result<LocalResponse> {
     let mut socket = TcpStream::connect_timeout(&address, remaining(deadline)?)?;
     socket.set_write_timeout(Some(remaining(deadline)?))?;
-    write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/octet-stream\r\n\r\n")?;
+    write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/octet-stream\r\n")?;
+    if let Some(header) = authorization {
+        write!(socket, "Authorization: {header}\r\n")?;
+    }
+    socket.write_all(b"\r\n")?;
     let mut reader = BufReader::new(socket);
     let mut headers = 0usize;
+    let mut status = None;
     let mut length = None;
+    let mut challenge = None;
     loop {
         reader
             .get_ref()
@@ -878,10 +1492,17 @@ fn receive(
             "invalid registry HTTP headers"
         );
         if headers == 0 {
+            let mut fields = line.splitn(3, ' ');
             ensure!(
-                line.starts_with("HTTP/1.1 200 ") || line.starts_with("HTTP/1.0 200 "),
-                "registry request failed"
+                matches!(fields.next(), Some("HTTP/1.0" | "HTTP/1.1")),
+                "invalid registry status line"
             );
+            status = fields
+                .next()
+                .filter(|value| value.len() == 3)
+                .and_then(|value| value.parse::<u16>().ok())
+                .filter(|status| (100..600).contains(status));
+            ensure!(status.is_some(), "invalid registry status code");
         } else if line == "\r\n" {
             break;
         } else {
@@ -894,32 +1515,257 @@ fn receive(
             );
             if key.eq_ignore_ascii_case("content-length") {
                 ensure!(length.is_none(), "duplicate registry content length");
-                length = Some(value.trim().parse::<usize>()?);
+                length = Some(
+                    value
+                        .trim()
+                        .parse::<usize>()
+                        .map_err(|_| anyhow::anyhow!("invalid registry content length"))?,
+                );
+            }
+            if key.eq_ignore_ascii_case("www-authenticate") {
+                ensure!(
+                    challenge.is_none(),
+                    "duplicate registry authentication challenge"
+                );
+                challenge = Some(value.trim().to_owned());
             }
         }
         headers += read;
     }
-    let length = length
-        .filter(|length| *length <= bound)
-        .context("registry blob is missing its length or exceeds its bound")?;
-    let mut written = 0;
-    let mut buffer = [0; 8192];
-    while written < length {
-        reader
-            .get_ref()
-            .set_read_timeout(Some(remaining(deadline)?))?;
-        let count = buffer.len().min(length - written);
-        let read = reader.read(&mut buffer[..count])?;
-        ensure!(read > 0, "registry blob transfer was interrupted");
-        target.write_all(&buffer[..read])?;
-        written += read;
-    }
-    Ok(written as u64)
+    Ok(LocalResponse {
+        reader,
+        status: status.context("registry status is missing")?,
+        length,
+        challenge,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tagged_pulls_distinguish_trusted_hub_and_allowlisted_loopback() {
+        use std::os::unix::fs::PermissionsExt;
+        let temporary = tempfile::tempdir().unwrap();
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let address: SocketAddr = "127.0.0.1:41045".parse().unwrap();
+        let mut store = Store::open(
+            root.clone(),
+            root.parent().unwrap(),
+            None,
+            true,
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        let tagged = store
+            .tagged("docker.io/library/busybox:1.36.1-musl")
+            .unwrap();
+        assert_eq!(tagged.name, "docker.io/library/busybox");
+        assert_eq!(tagged.tag, "1.36.1-musl");
+        assert!(matches!(tagged.origin, Origin::Public));
+        assert!(store.tagged("127.0.0.1:41045/fixture/app").is_err());
+        assert!(store.tagged("example.test/fixture/app:latest").is_err());
+        store.use_owned_registry(Some(address));
+        let tagged = store.tagged("127.0.0.1:41045/fixture/app").unwrap();
+        assert_eq!(tagged.name, "127.0.0.1:41045/fixture/app");
+        assert_eq!(tagged.tag, "latest");
+        assert!(matches!(tagged.origin, Origin::Loopback(candidate) if candidate == address));
+        assert!(store.tagged("127.0.0.1:41046/fixture/app:test").is_err());
+        assert!(store.tagged("127.0.0.1:41045/fixture/../app").is_err());
+    }
+
+    #[test]
+    fn index_identity_survives_reopen_and_rejects_changed_proof() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let open = || {
+            Store::open(
+                root.clone(),
+                root.parent().unwrap(),
+                None,
+                true,
+                &serde_json::json!({}),
+            )
+            .unwrap()
+        };
+        let store = open();
+        let child = format!("sha256:{}", "b".repeat(64));
+        let config = format!("sha256:{}", "c".repeat(64));
+        let index = serde_json::to_vec(&serde_json::json!({"schemaVersion":2,
+            "mediaType":"application/vnd.oci.image.index.v1+json", "manifests":[{
+                "mediaType":"application/vnd.oci.image.manifest.v1+json", "digest":child,"size":512,
+                "platform":{"os":"linux","architecture":"arm64"}}]}))
+        .unwrap();
+        let pinned = format!("sha256:{:x}", Sha256::digest(&index));
+        let path = store.path(&child).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(
+            path.join("receipt.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "manifest_digest":child,"config_digest":config,"layers":[],"process":{}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let proof = root.join("indexes").join(suffix(&pinned).unwrap());
+        fs::write(&proof, &index).unwrap();
+        let reference = format!("postgres:16-alpine@{pinned}");
+        let check = |store: &Store| {
+            let image = store.get(&reference).unwrap().unwrap();
+            assert_eq!(image.manifest, child);
+            assert_eq!(
+                image.metadata.reference,
+                format!("docker.io/library/postgres@{pinned}")
+            );
+        };
+        check(&store);
+        drop(store);
+        let store = open();
+        check(&store);
+        fs::write(&proof, [index.as_slice(), b" "].concat()).unwrap();
+        assert!(store
+            .get(&reference)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("digest mismatch"));
+    }
+
+    #[test]
+    fn full_pull_retracts_only_new_manifest_and_blobs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = tempfile::tempdir().unwrap();
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let mut store = Store::open(
+            root.clone(),
+            root.parent().unwrap(),
+            None,
+            true,
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        let digest = |digit: &str| format!("sha256:{}", digit.repeat(64));
+        let existing = digest("a");
+        let published = digest("b");
+        let config = digest("c");
+        let index = digest("d");
+        let blob = |id: &str| root.join("blobs/sha256").join(suffix(id).unwrap());
+        for id in [&existing, &published, &config, &index] {
+            fs::write(blob(id), b"test blob").unwrap();
+        }
+        for manifest in [&existing, &published] {
+            let path = store.path(manifest).unwrap();
+            fs::create_dir(&path).unwrap();
+            fs::write(
+                path.join("receipt.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "manifest_digest":manifest,"config_digest":config,"layers":[],"process":{}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        let proof = root.join("indexes").join(suffix(&index).unwrap());
+        fs::write(&proof, b"test proof").unwrap();
+        let image = |store: &Store, id: &str| {
+            store
+                .get_manifest(&format!("{}@{id}", archive::LOCAL), id)
+                .unwrap()
+                .unwrap()
+        };
+
+        store.rollback_full_pull(&image(&store, &existing)).unwrap();
+        assert!(image(&store, &existing).manifest == existing);
+
+        let mut new_image = image(&store, &published);
+        new_image.fresh_manifest = true;
+        new_image.fresh_index = Some(NewIndex {
+            proof: proof.clone(),
+            downloaded_manifest: Some(index.clone()),
+        });
+        store.rollback_full_pull(&new_image).unwrap();
+        assert!(!store.path(&published).unwrap().exists());
+        assert!(!blob(&published).exists());
+        assert!(!blob(&index).exists());
+        assert!(!proof.exists());
+        assert!(store.path(&existing).unwrap().is_dir());
+        assert!(blob(&existing).is_file() && blob(&config).is_file());
+    }
+
+    #[test]
+    fn registry_errors_roll_back_downloaded_objects() {
+        use sha2::{Digest, Sha256};
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+        use std::thread;
+
+        let untouched = |root: &Path| {
+            assert_eq!(root.join("blobs/sha256").read_dir().unwrap().count(), 0);
+            assert_eq!(root.join("images").read_dir().unwrap().count(), 0);
+        };
+
+        for (status, body, expected) in [
+            ("200 OK", "wrong", "registry blob digest mismatch"),
+            ("404 Not Found", "", "registry request failed"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let root_path = root.path().canonicalize().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let config = format!("sha256:{:x}", Sha256::digest(b"right"));
+            let layer = serde_json::json!({
+                "mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",
+                "size":5,"digest":config
+            });
+            let manifest = serde_json::json!({
+                "schemaVersion":2,
+                "config":{"mediaType":"application/vnd.oci.image.config.v1+json","size":5,"digest":config},
+                "layers":[layer]
+            }).to_string();
+            let digest = format!("sha256:{:x}", Sha256::digest(manifest.as_bytes()));
+            let serve = thread::spawn(move || {
+                for (status, body) in [("200 OK", manifest.as_str()), (status, body)] {
+                    let (mut client, _) = listener.accept().unwrap();
+                    let mut request = BufReader::new(&client);
+                    loop {
+                        let mut line = String::new();
+                        request.read_line(&mut line).unwrap();
+                        if line == "\r\n" {
+                            break;
+                        }
+                        assert!(!line.is_empty());
+                    }
+                    write!(
+                        client,
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            });
+            let mut store = Store::open(
+                root_path.clone(),
+                root_path.parent().unwrap(),
+                Some(address),
+                false,
+                &serde_json::json!({}),
+            )
+            .unwrap();
+            let reference = format!("{address}/fixture@{digest}");
+            let result = store.prepare(&reference, None);
+            serve.join().unwrap();
+            assert_eq!(result.err().unwrap().to_string(), expected);
+            untouched(root.path());
+        }
+    }
 
     #[test]
     fn extent_mutation_keeps_the_blob_and_image_private() {
@@ -929,12 +1775,16 @@ mod tests {
             session_root: root.path().to_owned(),
             registry: None,
             owned_registry: None,
+            tls: None,
             public: public_registry::Pins::default(),
+            resolved_public: BTreeMap::new(),
+            build_mirror: None,
             encoding: PackageEncoding::DiskV2,
             installed: BTreeMap::new(),
             _lock: tempfile::tempfile().unwrap(),
         };
         fs::create_dir(root.path().join("images")).unwrap();
+        fs::create_dir(root.path().join("indexes")).unwrap();
         fs::create_dir_all(root.path().join("blobs/sha256")).unwrap();
         let mut source = tempfile::tempfile().unwrap();
         source.write_all(b"original").unwrap();

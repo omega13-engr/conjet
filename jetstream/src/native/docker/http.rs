@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use serde_json::{json, Value};
 
 use super::{Item, Owner, Rejected, BACKEND, PLATFORM};
@@ -23,10 +24,16 @@ struct Request {
     method: String,
     path: String,
     query: BTreeMap<String, String>,
+    raw_query: String,
+    create_options: BTreeMap<String, Vec<String>>,
+    image_names: Vec<String>,
     body: Vec<u8>,
     archive: Option<File>,
     close: bool,
     tcp_upgrade: bool,
+    buildkit_upgrade: Option<super::buildkit_hijack::Upgrade>,
+    websocket_accept: Option<String>,
+    registry_auth: Option<super::registry_auth::Credentials>,
 }
 
 type Result<T> = std::result::Result<T, Rejected>;
@@ -64,6 +71,7 @@ fn line(
     reader: &mut BufReader<UnixStream>,
     left: &mut usize,
     deadline: Instant,
+    accept_bare_lf: bool,
 ) -> Result<Option<String>> {
     let mut bytes = Vec::new();
     loop {
@@ -92,6 +100,7 @@ fn line(
         if consumed.is_some() {
             let bytes = bytes
                 .strip_suffix(b"\r\n")
+                .or_else(|| bytes.strip_suffix(b"\n").filter(|_| accept_bare_lf))
                 .ok_or_else(|| Rejected::bad("malformed HTTP line"))?;
             return String::from_utf8(bytes.to_vec())
                 .map(Some)
@@ -141,26 +150,6 @@ fn copy_body(
     Ok(())
 }
 
-fn read_exec_stdin(reader: &mut BufReader<UnixStream>) -> io::Result<Vec<u8>> {
-    use conjet_launch_service::wire::EXEC_STDIN_LIMIT;
-    let deadline = Instant::now() + READ_TIMEOUT;
-    let mut buffer = [0; EXEC_STDIN_LIMIT + 1];
-    let mut consumed = 0;
-    while consumed <= EXEC_STDIN_LIMIT {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::Error::other("native exec stdin deadline elapsed"));
-        }
-        reader.get_ref().set_read_timeout(Some(remaining))?;
-        let count = reader.read(&mut buffer[consumed..])?;
-        if count == 0 {
-            return Ok(buffer[..consumed].to_vec());
-        }
-        consumed += count;
-    }
-    Err(io::Error::other("native exec stdin exceeds 4096 bytes"))
-}
-
 #[cfg(test)]
 mod framing_tests {
     use super::*;
@@ -176,6 +165,23 @@ mod framing_tests {
             tail_offsets([&b"one\n\n"[..], &[]], [true, true], 1),
             [4, 0]
         );
+    }
+
+    #[test]
+    fn owned_registry_push_accepts_empty_sdk_auth_and_rejects_credentials() {
+        assert!(anonymous_registry_auth("e30="));
+        assert!(anonymous_registry_auth("e30"));
+        assert!(anonymous_registry_auth("eyJ1c2VybmFtZSI6bnVsbH0"));
+        assert!(!anonymous_registry_auth("e30é"));
+        assert!(!anonymous_registry_auth("eyJ1c2VybmFtZSI6ImZpeHR1cmUifQ"));
+    }
+
+    #[test]
+    fn log_chunks_keep_http_and_docker_framing_separate() {
+        let mut wire = Vec::new();
+        send_log_chunk(&mut wire, false, 2, b"err\n").unwrap();
+        send_log_chunk(&mut wire, true, 1, b"raw\n").unwrap();
+        assert_eq!(wire, b"c\r\n\x02\0\0\0\0\0\0\x04err\n\r\n4\r\nraw\n\r\n");
     }
 
     #[test]
@@ -195,9 +201,75 @@ mod framing_tests {
     }
 
     #[test]
+    fn buildkit_hijack_accepts_only_a_bodyless_h2c_upgrade() {
+        let (mut reader, _client) = request(
+            b"POST /v1.44/session HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nContent-Length: 0\r\n\r\nPRI * HTTP/2.0",
+        );
+        assert!(parse(&mut reader, None)
+            .unwrap()
+            .unwrap()
+            .buildkit_upgrade
+            .is_some());
+        let mut frame = String::new();
+        reader.read_to_string(&mut frame).unwrap();
+        assert_eq!(frame, "PRI * HTTP/2.0");
+
+        for invalid in [
+            "POST /grpc HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
+            "POST /grpc HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nContent-Length: 1\r\n\r\nx",
+            "POST /grpc HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /grpc? HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n",
+            "POST /grpc HTTP/1.1\r\nConnection: close, Upgrade\r\nUpgrade: h2c\r\n\r\n",
+            "POST /grpc HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nUpgrade: h2c\r\n\r\n",
+        ] {
+            let (mut reader, _client) = request(invalid.as_bytes());
+            assert!(matches!(parse(&mut reader, None), Err(Rejected(400, _))), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn dockerode_create_query_requires_matching_body() {
+        let (mut reader, _client) = request(b"POST /containers/create?name=owned&Cmd=%2Fbin%2Fecho&Cmd=ok&HostConfig=%7B%7D HTTP/1.1\r\n\r\n");
+        let scope = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(scope.query["name"], "owned");
+        let body = json!({"Cmd":["/bin/echo", "ok"], "HostConfig":{}});
+        assert!(verify_create_options(&body, &scope.create_options).is_ok());
+        let wrong = json!({"Cmd":["ok", "/bin/echo"], "HostConfig":{}});
+        assert!(verify_create_options(&wrong, &scope.create_options).is_err());
+
+        let (mut reader, _client) =
+            request(b"POST /containers/create?name=a&name=b HTTP/1.1\r\n\r\n");
+        assert!(matches!(parse(&mut reader, None),
+            Err(Rejected(400, message)) if message == "duplicate query option"));
+    }
+
+    #[test]
+    fn sdk_header_line_endings_and_container_removal_booleans() {
+        let (mut reader, _client) = request(
+            b"GET /v1.44/_ping HTTP/1.1\r\nUser-Agent: Docker.DotNet\r\nHost: d.sock:80\nConnection: close\n\r\n",
+        );
+        let ping = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(ping.path, "/v1.44/_ping");
+        assert!(ping.close);
+        for (term, want) in [
+            ("False", false),
+            ("True", true),
+            ("TRUE", true),
+            ("0", false),
+        ] {
+            assert_eq!(parse_boolean(Some(&term.into())).unwrap(), want);
+        }
+        assert!(parse_boolean(Some(&"no".into())).is_err());
+        let (mut reader, _client) = request(
+            b"POST /volumes/create HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\n{}\r\n0\r\n\r\n",
+        );
+        assert!(matches!(parse(&mut reader, None), Err(Rejected(400, _))));
+    }
+
+    #[test]
     fn archive_chunked_body_leaves_next_request_intact() {
         let scratch = tempfile::tempdir().unwrap();
-        let (mut reader, _client) = request(b"POST /v1.44/images/load HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n1\r\nd\r\n0\r\n\r\nGET /_ping HTTP/1.1\r\n\r\n");
+        let (mut reader, _client) = request(b"POST /v1.44/images/load HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTrailer: X-Archive\r\n\r\n3\r\nabc\r\n1\r\nd\r\n0\r\nX-Archive: complete\r\n\r\nGET /_ping HTTP/1.1\r\n\r\n");
         let loaded = parse(&mut reader, Some(scratch.path())).unwrap().unwrap();
         let mut body = String::new();
         loaded.archive.unwrap().read_to_string(&mut body).unwrap();
@@ -208,15 +280,19 @@ mod framing_tests {
     #[test]
     fn archive_framing_rejects_ambiguity_truncation_and_unbounded_chunks() {
         let scratch = tempfile::tempdir().unwrap();
+        let oversized_chunk = format!(
+            "Transfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+            super::super::archive::LIMIT + 1
+        );
         for (headers_and_body, status) in [
             (
                 &b"Content-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"[..],
                 400,
             ),
             (&b"Transfer-Encoding: chunked\r\n\r\n4\r\nab"[..], 400),
-            (&b"Transfer-Encoding: chunked\r\n\r\n4000001\r\n"[..], 413),
+            (oversized_chunk.as_bytes(), 413),
             (
-                &b"Transfer-Encoding: chunked\r\n\r\n0\r\nExtra: value\r\n\r\n"[..],
+                &b"Transfer-Encoding: chunked\r\n\r\n0\r\nMalformed-Trailer\r\n\r\n"[..],
                 400,
             ),
         ] {
@@ -227,44 +303,110 @@ mod framing_tests {
                 matches!(parse(&mut reader, Some(scratch.path())), Err(Rejected(code, _)) if code == status)
             );
         }
-        let (mut reader, _client) = request(b"POST /v1.44/containers/create HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
-        assert!(matches!(
-            parse(&mut reader, Some(scratch.path())),
-            Err(Rejected(400, _))
-        ));
+    }
+
+    #[test]
+    fn chunked_json_respects_body_limit_and_preserves_the_next_request() {
+        let (mut reader, _client) = request(b"POST /v1.44/volumes/create HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nX-Fixture: complete\r\n\r\nGET /_ping HTTP/1.1\r\n\r\n");
+        let created = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(created.body, b"{}");
+        assert!(created.archive.is_none());
+        assert_eq!(parse(&mut reader, None).unwrap().unwrap().path, "/_ping");
+
+        let oversized = format!(
+            "POST /volumes/create HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+            MAX_BODY + 1
+        );
+        let (mut reader, _client) = request(oversized.as_bytes());
+        assert!(matches!(parse(&mut reader, None), Err(Rejected(413, _))));
+    }
+}
+
+fn header_field(header: &str) -> Result<(&str, &str)> {
+    let (key, value) = header
+        .split_once(':')
+        .ok_or_else(|| Rejected::bad("malformed HTTP header"))?;
+    if key.is_empty()
+        || !key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte))
+        || !value
+            .bytes()
+            .all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte))
+    {
+        return Err(Rejected::bad("malformed HTTP header"));
+    }
+    Ok((key, value.trim()))
+}
+
+fn read_trailers(reader: &mut BufReader<UnixStream>, deadline: Instant) -> Result<()> {
+    let mut budget = MAX_HEADERS;
+    loop {
+        let trailer = line(reader, &mut budget, deadline, false)?
+            .ok_or_else(|| Rejected::bad("incomplete HTTP trailers"))?;
+        if trailer.is_empty() {
+            return Ok(());
+        }
+        let (name, _) = header_field(&trailer)?;
+        if [
+            "content-length",
+            "transfer-encoding",
+            "connection",
+            "host",
+            "expect",
+            "upgrade",
+        ]
+        .iter()
+        .any(|field| name.eq_ignore_ascii_case(field))
+        {
+            return Err(Rejected::bad("invalid HTTP trailer field"));
+        }
     }
 }
 
 fn copy_chunks(
     reader: &mut BufReader<UnixStream>,
-    writer: &mut File,
+    writer: &mut impl Write,
     deadline: Instant,
     mut budget: usize,
 ) -> Result<()> {
-    // Bound framing overhead independently of the decoded archive.
+    // Bound framing overhead independently of the decoded body.
     let mut framing = 1024 * 1024;
     loop {
-        let size = line(reader, &mut framing, deadline)?
-            .ok_or_else(|| Rejected::bad("missing Docker archive chunk"))?;
+        let size = line(reader, &mut framing, deadline, false)?
+            .ok_or_else(|| Rejected::bad("missing Docker body chunk"))?;
         if size.is_empty() || size.len() > 16 || !size.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Rejected::bad("invalid Docker archive chunk size"));
+            return Err(Rejected::bad("invalid Docker body chunk size"));
         }
         let count = usize::from_str_radix(&size, 16)
-            .map_err(|_| Rejected::bad("invalid Docker archive chunk size"))?;
+            .map_err(|_| Rejected::bad("invalid Docker body chunk size"))?;
         if count > budget {
-            return Err(Rejected(413, "Docker archive exceeds its bound".into()));
-        }
-        if count != 0 {
-            copy_body(reader, writer, count, deadline)?;
-            budget -= count;
-        }
-        if line(reader, &mut framing, deadline)?.as_deref() != Some("") {
-            return Err(Rejected::bad("invalid Docker archive chunk terminator"));
+            return Err(Rejected(
+                413,
+                "Docker request body exceeds its bound".into(),
+            ));
         }
         if count == 0 {
-            return Ok(());
+            return read_trailers(reader, deadline);
+        }
+        copy_body(reader, writer, count, deadline)?;
+        budget -= count;
+        if line(reader, &mut framing, deadline, false)?.as_deref() != Some("") {
+            return Err(Rejected::bad("invalid Docker body chunk terminator"));
         }
     }
+}
+
+fn anonymous_registry_auth(encoded: &str) -> bool {
+    let bytes = base64::engine::general_purpose::URL_SAFE
+        .decode(encoded)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded));
+    bytes
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|fields| fields.values().all(|value| value.is_null() || value == ""))
 }
 
 fn parse(
@@ -273,7 +415,7 @@ fn parse(
 ) -> Result<Option<Request>> {
     let mut left = MAX_HEADERS;
     let deadline = Instant::now() + READ_TIMEOUT;
-    let Some(first) = line(reader, &mut left, deadline)? else {
+    let Some(first) = line(reader, &mut left, deadline, true)? else {
         return Ok(None);
     };
     let mut fields = first.split(' ');
@@ -298,13 +440,23 @@ fn parse(
             .strip_prefix("/containers/")
             .and_then(|route| route.strip_suffix("/archive"))
             .is_some_and(super::request::name);
+    let push = method == "POST"
+        && path
+            .strip_prefix("/v1.44")
+            .unwrap_or(path)
+            .strip_prefix("/images/")
+            .is_some_and(|path| path.ends_with("/push"));
+    let pull = method == "POST" && matches!(path, "/v1.44/images/create" | "/images/create");
     let spooled = load || copy || build;
+    let accepts_body = matches!(method, "POST" | "PUT");
     let body_limit = if load {
         super::archive::LIMIT
     } else if copy {
         super::workload_copy::UPLOAD_LIMIT
     } else if build {
         super::build_api::CONTEXT_LIMIT
+    } else if method == "PUT" && super::swarm::task_files(path).is_some() {
+        32 * 1024
     } else {
         MAX_BODY
     };
@@ -314,34 +466,56 @@ fn parse(
     let mut close = false;
     let mut connection_upgrade = false;
     let mut tcp_upgrade = false;
+    let mut websocket_upgrade = false;
+    let mut buildkit_upgrade = super::buildkit_hijack::Endpoint::parse(method, path)
+        .map(super::buildkit_hijack::Upgrade::new);
+    let mut websocket_key = None;
+    let mut websocket_version = None;
+    let mut push_auth = false;
+    let mut registry_auth = None;
+    let websocket_route = method == "GET"
+        && path
+            .strip_prefix("/v1.44")
+            .unwrap_or(path)
+            .strip_prefix("/containers/")
+            .is_some_and(|path| path.ends_with("/attach/ws"));
     loop {
-        let header = line(reader, &mut left, deadline)?
+        let header = line(reader, &mut left, deadline, true)?
             .ok_or_else(|| Rejected::bad("incomplete HTTP headers"))?;
         if header.is_empty() {
             break;
         }
-        let (key, value) = header
-            .split_once(':')
-            .ok_or_else(|| Rejected::bad("malformed HTTP header"))?;
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte))
-            || !value
-                .bytes()
-                .all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte))
-        {
-            return Err(Rejected::bad("malformed HTTP header"));
+        let (key, value) = header_field(&header)?;
+        if let Some(upgrade) = &mut buildkit_upgrade {
+            upgrade.append(key, value)?;
         }
-        let value = value.trim();
+        if push && key.eq_ignore_ascii_case("x-registry-auth") {
+            if push_auth || !anonymous_registry_auth(value) {
+                return Err(Rejected::bad(
+                    "native registry push requires an anonymous auth configuration",
+                ));
+            }
+            push_auth = true;
+        }
+        if pull && key.eq_ignore_ascii_case("x-registry-auth") {
+            if registry_auth.is_some() {
+                return Err(Rejected::bad(
+                    "duplicate Docker registry authentication header",
+                ));
+            }
+            registry_auth = Some(
+                super::registry_auth::Credentials::decode(value)
+                    .map_err(|error| Rejected::bad(error.to_string()))?,
+            );
+        }
         if key.eq_ignore_ascii_case("transfer-encoding") {
-            if !spooled || chunked || !value.eq_ignore_ascii_case("chunked") {
+            if !accepts_body || chunked || !value.eq_ignore_ascii_case("chunked") {
                 return Err(Rejected::bad("unsupported Docker request body framing"));
             }
             chunked = true;
         }
         if key.eq_ignore_ascii_case("expect") {
-            if !spooled || expect || !value.eq_ignore_ascii_case("100-continue") {
+            if !accepts_body || expect || !value.eq_ignore_ascii_case("100-continue") {
                 return Err(Rejected::bad("unsupported Docker request expectation"));
             }
             expect = true;
@@ -374,58 +548,122 @@ fn parse(
         }
         if key.eq_ignore_ascii_case("upgrade") {
             tcp_upgrade |= value.eq_ignore_ascii_case("tcp");
+            websocket_upgrade |= value.eq_ignore_ascii_case("websocket");
+        }
+        if websocket_route {
+            if key.eq_ignore_ascii_case("sec-websocket-key")
+                && websocket_key.replace(value.to_owned()).is_some()
+            {
+                return Err(Rejected::bad("duplicate WebSocket key"));
+            }
+            if key.eq_ignore_ascii_case("sec-websocket-version")
+                && websocket_version.replace(value.to_owned()).is_some()
+            {
+                return Err(Rejected::bad("duplicate WebSocket version"));
+            }
         }
     }
+    if let Some(upgrade) = &buildkit_upgrade {
+        upgrade.validate(
+            connection_upgrade,
+            close,
+            size,
+            target.contains('?') || chunked || expect,
+        )?;
+    }
+    let websocket_accept = if websocket_route {
+        if !connection_upgrade
+            || !websocket_upgrade
+            || tcp_upgrade
+            || size.is_some_and(|size| size != 0)
+        {
+            return Err(Rejected::bad("expected WebSocket attach upgrade"));
+        }
+        Some(super::websocket::accept(
+            websocket_key.as_deref().unwrap_or(""),
+            websocket_version.as_deref().unwrap_or(""),
+        )?)
+    } else {
+        None
+    };
     let mut query = BTreeMap::new();
+    let mut image_names = Vec::new();
+    let save = method == "GET" && matches!(path, "/v1.44/images/get" | "/images/get");
+    let mut create_options = BTreeMap::<String, Vec<String>>::new();
+    let create = (method == "POST").then(|| path.strip_prefix("/v1.44").unwrap_or(path));
     for pair in raw_query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if query
-            .insert(decode(key)?, decode(&value.replace('+', " "))?)
-            .is_some()
-        {
+        let key = decode(key)?;
+        let value = decode(&value.replace('+', " "))?;
+        let duplicated = create == Some("/networks/create")
+            || (create == Some("/containers/create")
+                && !matches!(key.as_str(), "name" | "platform"));
+        if save && matches!(key.as_str(), "names" | "names[]") {
+            if value.is_empty() || image_names.len() >= super::archive::MAX_IMAGES {
+                return Err(Rejected::bad("invalid Docker image save names"));
+            }
+            image_names.push(value);
+        } else if duplicated {
+            create_options.entry(key).or_default().push(value);
+        } else if query.insert(key, value).is_some() {
             return Err(Rejected::bad("duplicate query option"));
         }
     }
-    let mut body = Vec::new();
-    let archive = if spooled {
-        use std::io::Seek;
-        if (chunked && size.is_some()) || (!chunked && size.unwrap_or(0) == 0) {
+    if chunked && size.is_some() {
+        return Err(Rejected::bad("invalid Docker request body framing"));
+    }
+    let count = size.unwrap_or(0);
+    let mut archive = if spooled {
+        if !chunked && count == 0 {
             return Err(Rejected::bad("invalid Docker archive framing"));
         }
         let root = archive_root
             .ok_or_else(|| Rejected(501, "native archive scratch is not configured".into()))?;
-        let mut spool = tempfile::tempfile_in(root)
-            .map_err(|_| Rejected::internal("cannot spool Docker archive"))?;
-        if expect {
-            reader
-                .get_ref()
-                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
-                .map_err(|_| Rejected::bad("Docker archive client disconnected"))?;
-        }
+        Some(
+            tempfile::tempfile_in(root)
+                .map_err(|_| Rejected::internal("cannot spool Docker archive"))?,
+        )
+    } else {
+        None
+    };
+    if expect && (chunked || count != 0) {
+        reader
+            .get_ref()
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .map_err(|_| Rejected::bad("Docker request client disconnected"))?;
+    }
+    let mut body = Vec::new();
+    if let Some(spool) = archive.as_mut() {
+        use std::io::Seek;
         let deadline = Instant::now() + ARCHIVE_READ_TIMEOUT;
         if chunked {
-            copy_chunks(reader, &mut spool, deadline, body_limit)?;
+            copy_chunks(reader, spool, deadline, body_limit)?;
         } else {
-            copy_body(reader, &mut spool, size.unwrap_or(0), deadline)?;
+            copy_body(reader, spool, count, deadline)?;
         }
         spool
             .rewind()
             .map_err(|_| Rejected::internal("cannot rewind Docker archive"))?;
-        Some(spool)
+    } else if chunked {
+        copy_chunks(reader, &mut body, deadline, body_limit)?;
     } else {
-        let count = size.unwrap_or(0);
         body.reserve_exact(count);
         copy_body(reader, &mut body, count, deadline)?;
-        None
-    };
+    }
     Ok(Some(Request {
         method: method.into(),
         path: path.into(),
         query,
+        raw_query: raw_query.to_owned(),
+        create_options,
+        image_names,
         body,
         archive,
         close,
         tcp_upgrade: connection_upgrade && tcp_upgrade,
+        buildkit_upgrade,
+        websocket_accept,
+        registry_auth,
     }))
 }
 
@@ -437,12 +675,14 @@ fn header(writer: &mut UnixStream, status: u16, lines: &str) -> io::Result<()> {
         204 => "No Content",
         304 => "Not Modified",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         408 => "Request Timeout",
         409 => "Conflict",
         413 => "Content Too Large",
         500 => "Internal Server Error",
         501 => "Not Implemented",
+        super::INSUFFICIENT_STORAGE => "Insufficient Storage",
         _ => "Error",
     };
     write!(
@@ -502,9 +742,17 @@ enum Action {
     Archive(File),
     WorkloadArchive(String, Option<File>),
     Wait(Arc<Item>, String, u64),
-    Attach(Arc<Item>, [bool; 2], u64, bool),
+    Attach {
+        item: Arc<Item>,
+        streams: [bool; 2],
+        generation: u64,
+        stdin: bool,
+        detach: Option<Vec<u8>>,
+        cursors: [usize; 2],
+        websocket: Option<String>,
+    },
     Logs(Arc<Item>, [bool; 2], u64, bool, Option<usize>),
-    Exec(Arc<super::exec::Entry>, Value),
+    Exec(Arc<super::exec::Entry>, super::exec::Start),
     Events(super::events::Subscription),
 }
 
@@ -518,8 +766,46 @@ fn stop_grace(query: &BTreeMap<String, String>) -> Result<u64> {
     })
 }
 
+fn parse_boolean(value: Option<&String>) -> Result<bool> {
+    match value.map(String::as_str) {
+        None | Some("0" | "f" | "F" | "false" | "False" | "FALSE") => Ok(false),
+        Some("1" | "t" | "T" | "true" | "True" | "TRUE") => Ok(true),
+        _ => Err(Rejected::bad("invalid Docker boolean query value")),
+    }
+}
+
 fn disabled(value: Option<&String>) -> bool {
     value.map_or(true, |value| matches!(value.as_str(), "0" | "false"))
+}
+
+fn verify_create_options(body: &Value, query: &BTreeMap<String, Vec<String>>) -> Result<()> {
+    fn matches_value(value: &Value, raw: &str) -> bool {
+        match value {
+            Value::String(value) => value == raw,
+            Value::Null => raw.is_empty(),
+            _ => serde_json::from_str::<Value>(raw).is_ok_and(|parsed| &parsed == value),
+        }
+    }
+
+    // Dockerode mirrors its JSON create options in the query, with a repeated
+    // key for each array member. Only the validated JSON body has semantics.
+    if query.iter().all(|(name, raw)| match body.get(name) {
+        Some(Value::Array(values)) => {
+            values.len() == raw.len()
+                && values
+                    .iter()
+                    .zip(raw)
+                    .all(|(value, raw)| matches_value(value, raw))
+        }
+        Some(value) => raw.len() == 1 && matches_value(value, &raw[0]),
+        None => false,
+    }) {
+        Ok(())
+    } else {
+        Err(Rejected::bad(
+            "create options in query must match the JSON body",
+        ))
+    }
 }
 
 fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
@@ -540,12 +826,28 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             path = &path[path.len() - rest.len() - 1..];
         }
     }
+    if let Some(swarm) = &owner.swarm {
+        if super::swarm::route(method, path) {
+            let target = if request.raw_query.is_empty() {
+                path.to_owned()
+            } else {
+                format!("{path}?{}", request.raw_query)
+            };
+            let (status, body) =
+                swarm.request(method, &target, &request.body, owner.memory_bytes)?;
+            return Ok(Action::Reply(if body.is_null() {
+                Reply::empty(status)
+            } else {
+                Reply::json(status, body)
+            }));
+        }
+    }
     let reply = match (method, path) {
         ("POST", "/build") => {
             if owner.build_client.is_none() {
                 return Err(Rejected(
                     501,
-                    "native Docker build client is not configured".into(),
+                    "Native Docker build requires local Docker CLI and Docker Buildx executables. Install both and restart this Conjet profile.".into(),
                 ));
             }
             let archive = request
@@ -574,14 +876,78 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 "ConjetContainerCapacity":super::CONTAINERS,
             }),
         ),
-        ("GET", "/info") if query.is_empty() => Reply::json(
-            200,
-            json!({
+        ("GET", "/info") if query.is_empty() => {
+            let containers = owner.ledger.lock().unwrap().active.clone();
+            let (mut running, mut paused, mut stopped) = (0, 0, 0);
+            for item in &containers {
+                match item.state().status() {
+                    "running" | "restarting" => running += 1,
+                    "paused" => paused += 1,
+                    _ => stopped += 1,
+                }
+            }
+            let mut info = json!({
                 "SystemTime":super::events::daemon_time()?,
-                "OSType":"linux","Architecture":"aarch64","NCPU":2,"MemTotal":2147483648u64,
-                "Containers":owner.ledger.lock().unwrap().active.len(),"Driver":BACKEND,
-            }),
-        ),
+                "OSType":"linux","Architecture":"aarch64","NCPU":super::super::session::NATIVE_VCPU_COUNT,"MemTotal":owner.memory_bytes,
+                "Containers":containers.len(),"ContainersRunning":running,
+                "ContainersPaused":paused,"ContainersStopped":stopped,"Driver":BACKEND,
+                "ExperimentalBuild":false,
+                "SecurityOptions":["name=seccomp,profile=builtin"],
+                // Docker's userns option means opt-out via UsernsMode=host.
+                // Conjet's per-workload mappings are always enforced.
+                "ConjetCapabilities":{"RootlessEngine":false,"CheckpointRestore":false,
+                    "MappedWorkloadUsers":true,"ManagedPlugins":false},
+                "Plugins":{"Volume":["local"],"Network":["bridge"],"Log":[]},
+                "LoggingDriver":"conjet",
+            });
+            if let Some(swarm) = &owner.swarm {
+                info["Swarm"] = swarm
+                    .info(owner.memory_bytes)
+                    .unwrap_or_else(|_| json!({"LocalNodeState":"error","ControlAvailable":false}));
+            }
+            Reply::json(200, info)
+        }
+        ("GET", "/plugins") => {
+            if query.keys().any(|key| key != "filters") {
+                return Err(Rejected::bad("invalid Docker plugin query"));
+            }
+            let filters = super::discovery::parse_filters(query.get("filters"))?;
+            if filters
+                .keys()
+                .any(|key| !matches!(key.as_str(), "enabled" | "capability"))
+                || filters.get("enabled").is_some_and(|values| {
+                    values
+                        .iter()
+                        .any(|value| !matches!(value.as_str(), "0" | "1" | "false" | "true"))
+                })
+            {
+                return Err(Rejected::bad("invalid Docker plugin filters"));
+            }
+            Reply::json(200, json!([]))
+        }
+        ("GET", path) if path.starts_with("/plugins/") && path.ends_with("/json") => {
+            let reference = path
+                .strip_prefix("/plugins/")
+                .and_then(|tail| tail.strip_suffix("/json"))
+                .ok_or_else(|| Rejected::bad("invalid Docker plugin reference"))?;
+            let reference = decode(reference)?;
+            if !query.is_empty()
+                || reference.is_empty()
+                || reference.len() > 128
+                || !reference
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-/@:".contains(&byte))
+            {
+                return Err(Rejected::bad("invalid Docker plugin reference"));
+            }
+            return Err(Rejected(404, "managed Docker plugin was not found".into()));
+        }
+        (_, path) if path == "/plugins" || path.starts_with("/plugins/") => {
+            return Err(Rejected(
+                501,
+                "native managed Docker plugins are unsupported".into(),
+            ));
+        }
         ("POST", "/containers/create") => {
             if query
                 .keys()
@@ -594,8 +960,26 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                     "only the Linux ARM64 create query is supported",
                 ));
             }
-            let config = serde_json::from_slice(&request.body)
+            let mut config: Value = serde_json::from_slice(&request.body)
                 .map_err(|_| Rejected::bad("invalid Docker request object"))?;
+            verify_create_options(&config, &request.create_options)?;
+            if let Some(fields) = config.as_object_mut() {
+                for (field, option) in
+                    [("name", "name"), ("Name", "name"), ("platform", "platform")]
+                {
+                    if let Some(value) = fields.remove(field) {
+                        if !value.is_null()
+                            && !value.as_str().is_some_and(|value| {
+                                query.get(option).is_some_and(|query| query == value)
+                            })
+                        {
+                            return Err(Rejected::bad(
+                                "container create route option differs from the body",
+                            ));
+                        }
+                    }
+                }
+            }
             let item = owner.create(query.get("name").map(String::as_str), config)?;
             Reply::json(201, json!({"Id":item.container.id,"Warnings":[]}))
         }
@@ -617,7 +1001,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             ) {
                 return Err(Rejected::bad("invalid Docker container size option"));
             }
-            let filters = super::discovery::Filters::parse(query.get("filters"))?;
+            let filters = super::discovery::Filters::containers(query.get("filters"))?;
             Reply::json(200, owner.list_containers(&filters, all))
         }
         ("GET", "/events") if query.is_empty() => {
@@ -631,15 +1015,37 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             reply
         }
         ("GET", "/events") => {
-            return Ok(Action::Events(super::events::Subscription::parse(query)?))
+            return Ok(Action::Events(super::events::Subscription::parse(query)?));
         }
         ("GET", "/networks") if query.keys().all(|key| key == "filters") => {
-            let filters = super::discovery::Filters::parse(query.get("filters"))?;
+            let filters = super::discovery::Filters::networks(query.get("filters"))?;
             Reply::json(200, owner.list_networks(&filters))
         }
-        ("POST", "/networks/create") if query.is_empty() => {
+        (_, _) if path.starts_with("/conjet/swarm/overlay/") && query.is_empty() => {
+            let vni = path
+                .trim_start_matches("/conjet/swarm/overlay/")
+                .parse()
+                .map_err(|_| Rejected::bad("invalid private overlay VNI"))?;
+            match method {
+                "POST" => {
+                    let plan = serde_json::from_slice(&request.body)
+                        .map_err(|_| Rejected::bad("invalid private overlay plan"))?;
+                    Reply::json(201, owner.create_overlay_members(vni, plan)?)
+                }
+                "GET" if request.body.is_empty() => {
+                    Reply::json(200, owner.overlay_member_packets(vni)?)
+                }
+                "DELETE" if request.body.is_empty() => {
+                    owner.delete_overlay_members(vni)?;
+                    Reply::empty(204)
+                }
+                _ => return Err(Rejected::bad("unsupported private overlay operation")),
+            }
+        }
+        ("POST", "/networks/create") => {
             let body = serde_json::from_slice(&request.body)
                 .map_err(|_| Rejected::bad("invalid Docker network request"))?;
+            verify_create_options(&body, &request.create_options)?;
             Reply::json(201, owner.create_network(body)?)
         }
         ("GET", "/volumes") if query.keys().all(|key| key == "filters") => {
@@ -683,10 +1089,12 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             match (method, operation) {
                 ("GET", "")
                     if query.iter().all(|(name, value)| {
-                        (name == "verbose" && disabled(Some(value)))
-                            || (name == "scope" && value.is_empty())
+                        name == "verbose" || (name == "scope" && value.is_empty())
                     }) =>
                 {
+                    // A standalone private bridge already includes all live
+                    // endpoints in inspect output, including verbose queries.
+                    parse_boolean(query.get("verbose"))?;
                     Reply::json(200, owner.inspect_network(&reference)?)
                 }
                 ("DELETE", "") if query.is_empty() => {
@@ -722,22 +1130,17 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             }
         }
         ("GET", "/images/get") => {
-            if query.len() != 1 || !request.body.is_empty() {
-                return Err(Rejected::bad("image save requires one image"));
+            if !query.is_empty() || request.image_names.is_empty() || !request.body.is_empty() {
+                return Err(Rejected::bad("invalid Docker image save options"));
             }
-            let name = query
-                .get("names")
-                .or_else(|| query.get("names[]"))
-                .filter(|name| !name.is_empty())
-                .ok_or_else(|| Rejected::bad("missing Docker image name"))?;
-            return Ok(Action::Archive(owner.save_archive(name)?));
+            return Ok(Action::Archive(owner.save_archives(&request.image_names)?));
         }
         ("GET", _) if path.starts_with("/images/") && path.ends_with("/get") => {
             if !query.is_empty() || !request.body.is_empty() {
                 return Err(Rejected::bad("unsupported image save option"));
             }
             return Ok(Action::Archive(
-                owner.save_archive(&image_reference(path, "/get")?)?,
+                owner.save_archives(&[image_reference(path, "/get")?])?,
             ));
         }
         ("GET", "/images/json") => {
@@ -779,6 +1182,15 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             let reference = image_reference(path, "/json")?;
             Reply::json(200, owner.inspect_image(&reference)?)
         }
+        ("GET", _) if path.starts_with("/images/") && path.ends_with("/history") => {
+            if !query.is_empty() {
+                return Err(Rejected::bad("unsupported image history option"));
+            }
+            Reply::json(
+                200,
+                owner.image_history(&image_reference(path, "/history")?)?,
+            )
+        }
         ("POST", _) if path.starts_with("/images/") && path.ends_with("/tag") => {
             let reference = image_reference(path, "/tag")?;
             if query
@@ -798,6 +1210,23 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             )?;
             Reply::empty(201)
         }
+        ("POST", _) if path.starts_with("/images/") && path.ends_with("/push") => {
+            if query.keys().any(|key| key != "tag") || !request.body.is_empty() {
+                return Err(Rejected::bad("invalid native registry push options"));
+            }
+            let repository = image_reference(path, "/push")?;
+            let tag = query.get("tag").map_or("latest", String::as_str);
+            let mut reply = Reply::json(200, owner.push_image(&repository, tag)?);
+            reply.data.push(b'\n');
+            reply
+        }
+        ("POST", "/images/prune") => {
+            if query.keys().any(|key| key != "filters") || !request.body.is_empty() {
+                return Err(Rejected::bad("invalid image prune options"));
+            }
+            let filters = super::discovery::parse_filters(query.get("filters"))?;
+            Reply::json(200, owner.prune_images(filters)?)
+        }
         ("POST", "/images/create") => {
             if query
                 .keys()
@@ -808,7 +1237,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 || !request.body.is_empty()
             {
                 return Err(Rejected::bad(
-                    "only pinned Linux ARM64 registry pulls are supported",
+                    "only Linux ARM64 registry pulls are supported",
                 ));
             }
             let from = query
@@ -817,8 +1246,17 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             let reference = query
                 .get("tag")
                 .filter(|value| !value.is_empty())
-                .map_or_else(|| from.to_owned(), |tag| format!("{from}@{tag}"));
-            let mut reply = Reply::json(200, owner.pull_image(&reference)?);
+                .map_or_else(
+                    || from.to_owned(),
+                    |tag| {
+                        let separator = if tag.contains(':') { '@' } else { ':' };
+                        format!("{from}{separator}{tag}")
+                    },
+                );
+            let mut reply = Reply::json(
+                200,
+                owner.pull_image(&reference, request.registry_auth.as_ref())?,
+            );
             reply.data.push(b'\n');
             reply
         }
@@ -839,7 +1277,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             let (id, operation) = path["/exec/".len()..]
                 .split_once('/')
                 .ok_or_else(|| Rejected::bad("invalid native exec route"))?;
-            if !super::request::name(id) || !query.is_empty() {
+            if !super::request::name(id) || (operation != "resize" && !query.is_empty()) {
                 return Err(Rejected::bad("invalid native exec identifier or query"));
             }
             let entry = owner.lookup_exec(id)?;
@@ -848,8 +1286,22 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                     if entry.stdin() && !request.tcp_upgrade {
                         return Err(Rejected::bad("exec stdin requires a TCP upgrade"));
                     }
-                    let handle = entry.reserve(&request.body)?;
-                    return Ok(Action::Exec(entry, handle));
+                    let start = entry.reserve(&request.body)?;
+                    return Ok(Action::Exec(entry, start));
+                }
+                ("POST", "resize") => {
+                    if query.len() != 2 {
+                        return Err(Rejected::bad("exec resize requires h and w"));
+                    }
+                    let dimension = |key| {
+                        query
+                            .get(key)
+                            .and_then(|value| value.parse::<u16>().ok())
+                            .filter(|dim| *dim != 0)
+                            .ok_or_else(|| Rejected::bad("invalid exec terminal dimensions"))
+                    };
+                    entry.resize(owner, dimension("h")?, dimension("w")?)?;
+                    Reply::empty(200)
                 }
                 ("GET", "json") => Reply::json(200, entry.inspect()),
                 _ => return Err(Rejected(501, "unsupported native exec operation".into())),
@@ -872,10 +1324,23 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
         return Err(Rejected::bad("invalid Docker container identifier"));
     }
     let item = owner.lookup(id)?;
+    if matches!((method, action), ("GET" | "POST", "checkpoints"))
+        || (method == "DELETE" && action.starts_with("checkpoints/"))
+        || (method == "POST"
+            && action == "start"
+            && (query.contains_key("checkpoint") || query.contains_key("checkpoint-dir")))
+    {
+        return Err(Rejected(
+            501,
+            "native checkpoint and restore are unsupported".into(),
+        ));
+    }
     let allowed_query: &[&str] = match (method, action) {
         ("HEAD" | "GET", "archive") => &["path"],
         ("PUT", "archive") => &["path", "noOverwriteDirNonDir", "copyUIDGID"],
-        ("POST", "attach") => &["stdin", "stdout", "stderr", "logs", "stream"],
+        ("POST", "attach") | ("GET", "attach/ws") => {
+            &["stdin", "stdout", "stderr", "logs", "stream", "detachKeys"]
+        }
         ("GET", "logs") => &[
             "stdout",
             "stderr",
@@ -912,16 +1377,16 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             return Ok(Action::WorkloadArchive(stat, archive));
         }
         ("PUT", "archive") => {
+            let copy_uid_gid = match query.get("copyUIDGID").map(String::as_str) {
+                None | Some("0" | "false") => false,
+                Some("1" | "true") => true,
+                _ => return Err(Rejected::bad("invalid workload archive ownership option")),
+            };
             if query
-                .get("copyUIDGID")
-                .is_some_and(|value| !matches!(value.as_str(), "0" | "false"))
-                || query
-                    .get("noOverwriteDirNonDir")
-                    .is_some_and(|value| !matches!(value.as_str(), "0" | "false" | "1" | "true"))
+                .get("noOverwriteDirNonDir")
+                .is_some_and(|value| !matches!(value.as_str(), "0" | "false" | "1" | "true"))
             {
-                return Err(Rejected::bad(
-                    "unsupported workload archive ownership or overwrite option",
-                ));
+                return Err(Rejected::bad("invalid workload archive overwrite option"));
             }
             let path = query
                 .get("path")
@@ -931,7 +1396,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
                 .as_ref()
                 .ok_or_else(|| Rejected::bad("missing workload archive body"))?;
             if !owner.accept_buildkit_config(&item, path, archive)? {
-                owner.workload_upload(&item, path, archive)?;
+                owner.workload_upload(&item, path, archive, copy_uid_gid)?;
             }
             Reply::empty(200)
         }
@@ -941,8 +1406,8 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             Reply::json(201, owner.create_exec(item, data)?)
         }
         ("POST", "start") => {
-            owner.start(&item)?;
-            let mut reply = Reply::empty(204);
+            let started = owner.start(&item)?;
+            let mut reply = Reply::empty(if started { 204 } else { 304 });
             reply.attributed = true;
             reply
         }
@@ -954,6 +1419,16 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             owner.rename(&item, name)?;
             Reply::empty(204)
         }
+        ("POST", "pause" | "unpause") => {
+            owner.pause(&item, action == "pause")?;
+            Reply::empty(204)
+        }
+        ("POST", "update") => {
+            let settings = serde_json::from_slice(body)
+                .map_err(|_| Rejected::bad("invalid Docker update body"))?;
+            owner.update_resources(&item, &settings)?;
+            Reply::json(200, json!({"Warnings":[]}))
+        }
         ("GET", "stats") => {
             if query.get("stream").is_none() || !disabled(query.get("stream")) {
                 return Err(Rejected::bad("native stats require stream=false"));
@@ -961,18 +1436,18 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             Reply::json(200, owner.stats(&item, !disabled(query.get("one-shot")))?)
         }
         ("POST", "stop" | "restart") => {
-            if query
-                .get("signal")
-                .is_some_and(|value| !matches!(value.as_str(), "SIGTERM" | "TERM" | "15"))
-            {
-                return Err(Rejected::bad("stop and restart support SIGTERM"));
-            }
             let grace = stop_grace(query)?;
+            let signal = super::request::stop_signal(
+                query
+                    .get("signal")
+                    .map(String::as_str)
+                    .or_else(|| item.container.config["StopSignal"].as_str()),
+            )?;
             if action == "restart" {
-                owner.restart(&item, grace)?;
+                owner.restart(&item, signal, grace)?;
                 Reply::empty(204)
             } else {
-                Reply::empty(if owner.stop(&item, super::TERM, grace)? {
+                Reply::empty(if owner.stop(&item, signal, grace)? {
                     204
                 } else {
                     304
@@ -999,35 +1474,80 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             let generation = item.state().generation;
             return Ok(Action::Wait(item, condition.to_owned(), generation));
         }
-        ("POST", "attach") => {
+        ("POST", "attach") | ("GET", "attach/ws") => {
             let stdin = !disabled(query.get("stdin"));
-            if !disabled(query.get("logs")) {
-                return Err(Rejected::bad("attachment replay is unsupported"));
-            }
-            if stdin && (item.container.config["OpenStdin"] != true || !request.tcp_upgrade) {
+            if stdin
+                && (item.container.config["OpenStdin"] != true
+                    || (!request.tcp_upgrade && request.websocket_accept.is_none()))
+            {
                 return Err(Rejected::bad(
-                    "attached stdin requires an open workload input and TCP upgrade",
+                    "attached stdin requires open workload input and a transport upgrade",
                 ));
             }
+            let keys = query.get("detachKeys");
+            let keys = if item.container.config["Tty"] == true || keys.is_some() {
+                Some(super::workload_input::detach_keys(
+                    keys.map_or("", String::as_str),
+                )?)
+            } else {
+                None
+            };
+            let detach = keys.filter(|_| item.container.config["Tty"] == true);
             let streams = ["stdout", "stderr"]
                 .map(|name| query.get(name).is_none() || !disabled(query.get(name)));
-            let generation = item.state().generation;
-            return Ok(Action::Attach(item, streams, generation, stdin));
+            let state = item.state();
+            let generation = state.generation;
+            // Snapshot the output positions before the upgrade and before this
+            // attachment can supply stdin.
+            let cursors = if disabled(query.get("logs")) {
+                state.terminal_for(generation).map_or_else(
+                    || state.live.each_ref().map(Vec::len),
+                    |terminal| [terminal.stdout.len(), terminal.stderr.len()],
+                )
+            } else {
+                [0; 2]
+            };
+            drop(state);
+            return Ok(Action::Attach {
+                item,
+                streams,
+                generation,
+                stdin,
+                detach,
+                cursors,
+                websocket: request.websocket_accept.clone(),
+            });
         }
         ("GET", "logs") => {
             if !disabled(query.get("timestamps"))
                 || !disabled(query.get("details"))
-                || ["since", "until"]
-                    .iter()
-                    .any(|key| query.get(*key).is_some_and(|value| value != "0"))
+                || query.get("until").is_some_and(|value| value != "0")
             {
                 return Err(Rejected::bad(
-                    "log time, duration and formatting filters are unsupported",
+                    "log duration and formatting filters are unsupported",
                 ));
+            }
+            let state = item.state();
+            if let Some(since) = query.get("since") {
+                let earliest = super::events::epoch_ns(since)
+                    .ok_or_else(|| Rejected::bad("invalid Docker log start timestamp"))?;
+                // A request at or before the generation start includes all
+                // output of this generation without filtering individual frames.
+                if earliest != 0
+                    && state
+                        .started_at
+                        .as_deref()
+                        .and_then(super::events::parse_daemon_time)
+                        .is_none_or(|start| earliest > start)
+                {
+                    return Err(Rejected::bad(
+                        "log time after workload start is unsupported",
+                    ));
+                }
             }
             let tail = query
                 .get("tail")
-                .filter(|value| value.as_str() != "all")
+                .filter(|value| !matches!(value.as_str(), "" | "all" | "-1"))
                 .map(|value| {
                     value
                         .parse::<usize>()
@@ -1037,7 +1557,8 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             let enabled = ["stdout", "stderr"]
                 .map(|name| query.get(name).is_none() || !disabled(query.get(name)));
             let follow = !disabled(query.get("follow"));
-            let generation = item.state().generation;
+            let generation = state.generation;
+            drop(state);
             return Ok(Action::Logs(item, enabled, generation, follow, tail));
         }
         ("GET", "json") => {
@@ -1052,19 +1573,23 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             );
             let container = &item.container;
             let mut config = container.config.clone();
-            let mut host = container.config["HostConfig"].clone();
-            config["Tty"] = json!(false);
-            let networks = state.network.as_ref().map_or_else(|| json!({}), |attachment| {
-                json!({(attachment.network.name.as_str()):attachment.inspect(state.network_address.as_deref())})
-            });
-            host["NetworkMode"] = json!(state
-                .network
+            let mut host = state
+                .resource_override
                 .as_ref()
+                .map_or(&container.config["HostConfig"], |(host, _)| host)
+                .clone();
+            config["Tty"] = json!(container.config["Tty"] == true);
+            let networks = state.network_settings();
+            host["NetworkMode"] = json!(state
+                .networks
+                .first()
                 .map_or("none", |attachment| attachment.network.name.as_str()));
             let specs = container.spec["argv"].as_array().expect("validated args");
             let mut lifecycle = json!({
-                "Status":status,"Running":status=="running","ExitCode":code,
+                "Status":status,"Running":matches!(status, "running" | "restarting" | "paused"),
+                "Paused":state.paused,"Restarting":state.restarting,"ExitCode":code,
                 "StartedAt":state.started_at.as_deref().unwrap_or("0001-01-01T00:00:00Z"),
+                "FinishedAt":state.finished_at.as_deref().unwrap_or("0001-01-01T00:00:00Z"),
                 "OOMKilled":state.terminal.as_ref().is_some_and(|terminal|
                     terminal.witness["exit"]["oom_killed"] == true),
                 "Error":state.error.as_deref().unwrap_or("")
@@ -1078,10 +1603,10 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
                     "Id":container.id,"Name":format!("/{}",container.name().as_str()),"Image":container.spec["image_digest"],
                     "Driver":BACKEND,"Platform":"linux","Path":specs[0],"Args":specs[1..],
                     "Mounts":container.mounts(),
-                    "RestartCount":state.generation,
+                    "RestartCount":state.restart_count,
                     "State":lifecycle,
                     "Config":config,"HostConfig":host,"NetworkSettings":{
-                        "Networks":networks, "Ports":item.port_metadata(state.network_address.is_some())
+                        "Networks":networks, "Ports":item.port_metadata(!state.network_addresses.is_empty())
                     },
                 }),
             );
@@ -1089,21 +1614,18 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             reply
         }
         ("DELETE", "") => {
-            if !disabled(query.get("link"))
-                || query
-                    .get("v")
-                    .is_some_and(|value| !matches!(value.as_str(), "0" | "1" | "false" | "true"))
-            {
+            if parse_boolean(query.get("link"))? {
                 return Err(Rejected::bad("unsupported container removal options"));
             }
-            // Docker's v flag removes anonymous volumes. Native mounts are
-            // explicitly named and released through their own endpoint.
-            owner.remove(
-                &item,
-                query
-                    .get("force")
-                    .is_some_and(|value| matches!(value.as_str(), "1" | "true")),
-            )?;
+            let volumes = parse_boolean(query.get("v"))?;
+            owner.remove(&item, parse_boolean(query.get("force"))?)?;
+            if volumes && item.container.anonymous_volume {
+                let volume = item.container.volume.as_ref().expect("anonymous volume");
+                match owner.remove_volume(&volume.name) {
+                    Ok(()) | Err(Rejected(404 | 409, _)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             Reply::empty(204)
         }
         _ => return Err(Rejected(501, "unsupported container operation".into())),
@@ -1167,10 +1689,26 @@ fn attach(
     item: &Item,
     enabled: [bool; 2],
     generation: u64,
+    cursors: [usize; 2],
     writer: &mut UnixStream,
 ) -> io::Result<()> {
-    header(writer, 101, "Connection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n")?;
-    send_output(item, enabled, generation, true, None, writer)
+    header(
+        writer,
+        101,
+        &format!(
+            "Connection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: {}\r\n",
+            output_type(item)
+        ),
+    )?;
+    send_output(item, enabled, generation, true, None, cursors, writer)
+}
+
+fn output_type(item: &Item) -> &'static str {
+    if item.container.config["Tty"] == true {
+        "application/vnd.docker.raw-stream"
+    } else {
+        "application/vnd.docker.multiplexed-stream"
+    }
 }
 
 fn tail_offsets(streams: [&[u8]; 2], enabled: [bool; 2], mut lines: usize) -> [usize; 2] {
@@ -1205,11 +1743,46 @@ fn send_output(
     enabled: [bool; 2],
     generation: u64,
     follow: bool,
-    mut tail: Option<usize>,
+    tail: Option<usize>,
+    cursors: [usize; 2],
     writer: &mut UnixStream,
 ) -> io::Result<()> {
+    let peer = writer.try_clone()?;
+    output_frames(
+        item,
+        enabled,
+        generation,
+        follow,
+        tail,
+        cursors,
+        || client_disconnected(&peer),
+        |stream, data| {
+            if item.container.config["Tty"] == true {
+                writer.write_all(data)
+            } else {
+                send_frame(writer, stream, data)
+            }
+        },
+    )
+}
+
+fn output_frames(
+    item: &Item,
+    enabled: [bool; 2],
+    generation: u64,
+    follow: bool,
+    mut tail: Option<usize>,
+    mut cursors: [usize; 2],
+    disconnected: impl Fn() -> bool,
+    mut emit: impl FnMut(u8, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let tty = item.container.config["Tty"] == true;
+    let enabled = if tty {
+        [enabled[0] || enabled[1], false]
+    } else {
+        enabled
+    };
     let deadline = Instant::now() + Duration::from_secs(35);
-    let mut cursors = [0; 2];
     loop {
         let mut state = item.state();
         let (frames, finished, failure) = loop {
@@ -1244,7 +1817,7 @@ fn send_output(
                 break (chunks, complete, failure);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || client_disconnected(writer) {
+            if remaining.is_zero() || disconnected() {
                 return Ok(());
             }
             let (next, _) = item
@@ -1259,12 +1832,12 @@ fn send_output(
             if chunk.is_empty() {
                 continue;
             }
-            send_frame(writer, index as u8 + 1, &chunk)?;
+            emit(index as u8 + 1, &chunk)?;
             cursors[index] += chunk.len();
         }
         if !follow || (empty && finished) {
             if let Some(error) = failure {
-                send_frame(writer, 3, error.as_bytes())?;
+                emit(3, error.as_bytes())?;
             }
             return Ok(());
         }
@@ -1290,12 +1863,23 @@ pub(super) fn client_disconnected(stream: &UnixStream) -> bool {
     ready > 0 && socket.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
 }
 
-fn send_frame(writer: &mut UnixStream, kind: u8, data: &[u8]) -> io::Result<()> {
+fn send_frame(writer: &mut impl Write, kind: u8, data: &[u8]) -> io::Result<()> {
     let mut frame = [0; 8];
     frame[0] = kind;
     frame[4..].copy_from_slice(&(data.len() as u32).to_be_bytes());
     writer.write_all(&frame)?;
     writer.write_all(data)
+}
+
+fn send_log_chunk(writer: &mut impl Write, tty: bool, kind: u8, data: &[u8]) -> io::Result<()> {
+    let size = data.len() + if tty { 0 } else { 8 };
+    write!(writer, "{size:x}\r\n")?;
+    if tty {
+        writer.write_all(data)?;
+    } else {
+        send_frame(writer, kind, data)?;
+    }
+    writer.write_all(b"\r\n")
 }
 
 fn await_request(reader: &BufReader<UnixStream>) -> io::Result<bool> {
@@ -1351,6 +1935,72 @@ pub(super) fn serve(
                 })
             );
         }
+        if let Some(upgrade) = request.buildkit_upgrade {
+            let bridge = owner
+                .build_client
+                .as_ref()
+                .and_then(|client| client.gateway.as_ref());
+            let Some(gateway) = bridge else {
+                Reply::json(
+                    501,
+                    json!({"message":"default Docker Buildx driver is unavailable"}),
+                )
+                .send(&mut stream, false, true)?;
+                break;
+            };
+            if upgrade.is_control()
+                && !super::buildkit_hijack::Upgrade::accept_control(&mut reader, &mut stream)?
+            {
+                break;
+            }
+            match gateway.connect(owner, &stream) {
+                Ok((lease, companion)) => {
+                    let result = upgrade.relay(companion, &mut reader, &mut stream);
+                    drop(lease);
+                    return result;
+                }
+                Err(Rejected(_, message)) if upgrade.is_control() => {
+                    return Err(io::Error::other(message));
+                }
+                Err(Rejected(status, message)) => {
+                    Reply::json(status, json!({"message": message})).send(
+                        &mut stream,
+                        false,
+                        true,
+                    )?;
+                    break;
+                }
+            }
+        }
+        if let Some(id) =
+            super::swarm::task_files(&request.path).filter(|_| request.method == "PUT")
+        {
+            let response = if !request.raw_query.is_empty() {
+                Err(Rejected::bad("unexpected internal Swarm file options"))
+            } else if owner
+                .swarm
+                .as_ref()
+                .is_some_and(|swarm| swarm.owns(&stream))
+            {
+                owner
+                    .stage_swarm_task_data(id, &request.body)
+                    .map(|()| Reply::empty(204))
+            } else {
+                Err(Rejected(
+                    403,
+                    "Swarm task data requires the packaged controller".into(),
+                ))
+            };
+            response
+                .unwrap_or_else(|Rejected(status, message)| {
+                    Reply::json(status, json!({"message":message}))
+                })
+                .send(&mut stream, false, close)?;
+            if close {
+                break;
+            }
+            continue;
+        }
         match dispatch(owner, &request) {
             Ok(Action::Reply(reply)) => reply.send(&mut stream, request.method == "HEAD", close)?,
             Ok(Action::Build(context, options)) => {
@@ -1370,10 +2020,14 @@ pub(super) fn serve(
                 break;
             }
             Ok(Action::Archive(mut spool)) => {
-                header(&mut stream, 200, &format!(
-                    "Content-Type: application/x-tar\r\nContent-Length: {}\r\nConnection: close\r\n",
-                    spool.metadata()?.len()
-                ))?;
+                header(
+                    &mut stream,
+                    200,
+                    &format!(
+                        "Content-Type: application/x-tar\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        spool.metadata()?.len()
+                    ),
+                )?;
                 io::copy(&mut spool, &mut stream)?;
                 break;
             }
@@ -1383,9 +2037,13 @@ pub(super) fn serve(
                     .map(File::metadata)
                     .transpose()?
                     .map_or(0, |info| info.len());
-                header(&mut stream, 200, &format!(
-                    "Content-Type: application/x-tar\r\nContent-Length: {bytes}\r\nX-Docker-Container-Path-Stat: {stat}\r\nConnection: close\r\n"
-                ))?;
+                header(
+                    &mut stream,
+                    200,
+                    &format!(
+                        "Content-Type: application/x-tar\r\nContent-Length: {bytes}\r\nX-Docker-Container-Path-Stat: {stat}\r\nConnection: close\r\n"
+                    ),
+                )?;
                 if let Some(spool) = &mut spool {
                     io::copy(spool, &mut stream)?;
                 }
@@ -1397,39 +2055,150 @@ pub(super) fn serve(
                 wait(&item, &condition, generation, &mut stream)?;
                 break;
             }
-            Ok(Action::Attach(item, streams, generation, stdin)) => {
-                if stdin {
-                    let Ok(_input) = item.input_attachment.try_lock() else {
-                        Reply::json(
-                            409,
-                            json!({"message":"native workload input already has an attachment"}),
-                        )
-                        .send(&mut stream, false, true)?;
-                        break;
-                    };
+            Ok(Action::Attach {
+                item,
+                streams,
+                generation,
+                stdin,
+                detach,
+                cursors,
+                websocket,
+            }) => {
+                let _input = if stdin {
+                    match item.input_attachment.try_lock() {
+                        Ok(input) => Some(input),
+                        Err(_) => {
+                            Reply::json(
+                                409,
+                                json!({"message":"native workload input already has an attachment"}),
+                            ).send(&mut stream, false, true)?;
+                            break;
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(accept) = websocket {
+                    header(
+                        &mut stream,
+                        101,
+                        &format!(
+                            "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n"
+                        ),
+                    )?;
+                    let socket = super::websocket::Socket::new(reader)?;
+                    std::thread::scope(|tasks| -> io::Result<()> {
+                        let channel = stream.try_clone()?;
+                        let input = tasks.spawn({
+                            let socket = &socket;
+                            let item = &item;
+                            move || {
+                                let mut reader = socket.reader();
+                                let outcome = if stdin {
+                                    let result = super::workload_input::relay(
+                                        owner,
+                                        &item,
+                                        generation,
+                                        &mut reader,
+                                        detach.as_deref(),
+                                    );
+                                    if matches!(result, Ok(true)) {
+                                        let _ = socket.close();
+                                    }
+                                    if matches!(result, Ok(false)) && !reader.ended {
+                                        return Ok(());
+                                    }
+                                    result.map(|_| ())
+                                } else {
+                                    super::websocket::consume(reader)
+                                };
+                                let _ = channel.shutdown(Shutdown::Both);
+                                item.changed.notify_all();
+                                outcome
+                            }
+                        });
+                        let output = output_frames(
+                            &item,
+                            streams,
+                            generation,
+                            true,
+                            None,
+                            cursors,
+                            || client_disconnected(&stream),
+                            |_, bytes| socket.send(bytes),
+                        );
+                        let _ = socket.close();
+                        let _ = stream.shutdown(Shutdown::Read);
+                        let received = input.join().map_err(|_| {
+                            io::Error::other("native WebSocket input worker stopped")
+                        })?;
+                        output.and(received)
+                    })?;
+                } else if stdin {
+                    reader
+                        .get_ref()
+                        .set_read_timeout(Some(Duration::from_millis(250)))?;
+                    let channel = reader.get_ref().try_clone()?;
                     std::thread::scope(|tasks| -> io::Result<()> {
                         let input = tasks.spawn(|| {
-                            super::workload_input::relay(owner, &item, generation, reader)
+                            let outcome = super::workload_input::relay(
+                                owner,
+                                &item,
+                                generation,
+                                reader,
+                                detach.as_deref(),
+                            );
+                            if matches!(outcome, Ok(true)) {
+                                let _ = channel.shutdown(Shutdown::Both);
+                                item.changed.notify_all();
+                            }
+                            outcome
                         });
-                        let output = attach(&item, streams, generation, &mut stream);
+                        let output = attach(&item, streams, generation, cursors, &mut stream);
                         let _ = stream.shutdown(Shutdown::Read);
                         let sent = input
                             .join()
                             .map_err(|_| io::Error::other("native input worker stopped"))?;
+                        if matches!(sent, Ok(true)) {
+                            return Ok(());
+                        }
                         output?;
                         if let Err(error) = sent {
-                            send_frame(&mut stream, 3, error.to_string().as_bytes())?;
+                            if item.container.config["Tty"] == true {
+                                stream.write_all(error.to_string().as_bytes())?;
+                            } else {
+                                send_frame(&mut stream, 3, error.to_string().as_bytes())?;
+                            }
                         }
                         Ok(())
                     })?;
                 } else {
-                    attach(&item, streams, generation, &mut stream)?;
+                    attach(&item, streams, generation, cursors, &mut stream)?;
                 }
                 break;
             }
             Ok(Action::Logs(item, streams, generation, follow, tail)) => {
-                header(&mut stream, 200, "Connection: close\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n")?;
-                send_output(&item, streams, generation, follow, tail, &mut stream)?;
+                header(
+                    &mut stream,
+                    200,
+                    &format!(
+                        "Connection: close\r\nTransfer-Encoding: chunked\r\nContent-Type: {}\r\n",
+                        output_type(&item)
+                    ),
+                )?;
+                let peer = stream.try_clone()?;
+                let tty = item.container.config["Tty"] == true;
+                output_frames(
+                    &item,
+                    streams,
+                    generation,
+                    follow,
+                    tail,
+                    [0; 2],
+                    || client_disconnected(&peer),
+                    |kind, data| send_log_chunk(&mut stream, tty, kind, data),
+                )?;
+                stream.write_all(b"0\r\n\r\n")?;
                 break;
             }
             Ok(Action::Events(subscription)) => {
@@ -1441,19 +2210,7 @@ pub(super) fn serve(
                 subscription.stream(owner, &mut stream)?;
                 break;
             }
-            Ok(Action::Exec(entry, handle)) => {
-                if entry.streaming() {
-                    let sent = header(&mut stream, 101, "Connection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n");
-                    if let Err(error) = sent {
-                        entry.fail("native exec client disconnected before start".into());
-                        return Err(error);
-                    }
-                    if let Err(error) = entry.run_stream(owner, &handle, &mut reader, &mut stream) {
-                        send_frame(&mut stream, 3, error.to_string().as_bytes())?;
-                    }
-                    break;
-                }
-                let completed = (!entry.stdin()).then(|| entry.run(owner, handle.clone(), None));
+            Ok(Action::Exec(entry, start)) => {
                 let (status, connection) = if request.tcp_upgrade {
                     (101, "Connection: Upgrade\r\nUpgrade: tcp\r\n")
                 } else {
@@ -1468,15 +2225,33 @@ pub(super) fn serve(
                     ),
                 );
                 if let Err(error) = sent {
-                    if completed.is_none() {
+                    if matches!(start, super::exec::Start::Run(_)) {
                         entry.fail("native exec client disconnected before start".into());
                     }
                     return Err(error);
                 }
-                let result = completed.unwrap_or_else(|| match read_exec_stdin(&mut reader) {
-                    Ok(input) => entry.run(owner, handle, Some(&input)),
-                    Err(error) => entry.fail(error.to_string()),
-                });
+                let handle = match start {
+                    super::exec::Start::Run(handle) => handle,
+                    super::exec::Start::AlreadyStarted(message) => {
+                        // Docker commits the response before checking whether a
+                        // non-detached exec already ran, then reports it in stdout.
+                        if entry.tty() {
+                            stream.write_all(message.as_bytes())?;
+                        } else {
+                            send_frame(&mut stream, 1, message.as_bytes())?;
+                        }
+                        break;
+                    }
+                };
+                if entry.stdin() {
+                    if let Err(error) = entry.run_stream(owner, &handle, &mut reader, &mut stream) {
+                        send_frame(&mut stream, 3, error.to_string().as_bytes())?;
+                    }
+                    break;
+                }
+                // Upgrade clients switch readers at the header boundary. Write
+                // the handshake before starting the guest process, as Docker does.
+                let result = entry.run(owner, handle);
                 if entry.tty() {
                     stream.write_all(&result.output[0])?;
                     if let Some(error) = result.error {

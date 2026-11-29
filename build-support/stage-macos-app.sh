@@ -132,6 +132,9 @@ DAEMON_BINARY_NAME="conjetd"
 PORT_HELPER_BINARY_NAME="conjet-port-helper"
 VMM_BINARY_NAME="Conjet Core"
 NETWORK_BINARY_NAME="conjet-network"
+BUILDKIT_BINARY_NAME="conjet-buildkit-bridge"
+SWARM_BINARY_NAME="conjet-swarm-companion"
+SWARM_PEER_BINARY_NAME="conjet-swarm-peer-linux-arm64"
 
 if [ ! -f "$ENTITLEMENTS" ]; then
   echo "entitlements file does not exist: $ENTITLEMENTS" >&2
@@ -187,6 +190,21 @@ if [ -f "$ROOT_DIR/jetstream/Cargo.toml" ]; then
   }
   cargo build --manifest-path "$ROOT_DIR/jetstream/Cargo.toml" --release --target-dir "$RUST_TARGET_DIR"
   "$ROOT_DIR/build-support/build-network-helper.sh" "$RUST_TARGET_DIR/release/$NETWORK_BINARY_NAME"
+  (
+    cd "$ROOT_DIR/buildkit-gateway"
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' \
+      -o "$RUST_TARGET_DIR/release/$BUILDKIT_BINARY_NAME" ./cmd/conjet-buildkit-bridge
+  )
+  (
+    cd "$ROOT_DIR/swarm-compatibility"
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' \
+      -o "$RUST_TARGET_DIR/release/$SWARM_BINARY_NAME" ./cmd/conjet-swarm-companion
+    if [ -n "$NATIVE_GUEST" ]; then
+      GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' \
+        -o "$RUST_TARGET_DIR/release/$SWARM_PEER_BINARY_NAME" ./cmd/conjet-swarm-peer
+      static_arm64_guest "$RUST_TARGET_DIR/release/$SWARM_PEER_BINARY_NAME"
+    fi
+  )
 fi
 
 rm -rf "$APP_BUNDLE"
@@ -208,19 +226,30 @@ if [ -x "$RUST_TARGET_DIR/release/jetstream" ]; then
   /usr/bin/ditto "$RUST_TARGET_DIR/release/jetstream" "$HELPER_VMM_TOOLS/$VMM_BINARY_NAME"
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$NETWORK_BINARY_NAME" "$APP_VMM_TOOLS/$NETWORK_BINARY_NAME"
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$NETWORK_BINARY_NAME" "$HELPER_VMM_TOOLS/$NETWORK_BINARY_NAME"
+  /usr/bin/ditto "$RUST_TARGET_DIR/release/$BUILDKIT_BINARY_NAME" "$APP_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
+  /usr/bin/ditto "$RUST_TARGET_DIR/release/$BUILDKIT_BINARY_NAME" "$HELPER_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
+  /usr/bin/ditto "$RUST_TARGET_DIR/release/$SWARM_BINARY_NAME" "$APP_VMM_TOOLS/$SWARM_BINARY_NAME"
+  /usr/bin/ditto "$RUST_TARGET_DIR/release/$SWARM_BINARY_NAME" "$HELPER_VMM_TOOLS/$SWARM_BINARY_NAME"
   if [ -n "$NATIVE_GUEST" ]; then
     for tools in "$APP_VMM_TOOLS" "$HELPER_VMM_TOOLS"; do
       install -m 0644 "$NATIVE_GUEST" "$tools/conjet-launchd-linux-arm64"
+      install -m 0644 "$RUST_TARGET_DIR/release/$SWARM_PEER_BINARY_NAME" "$tools/$SWARM_PEER_BINARY_NAME"
       if [ -n "$NATIVE_CORE_ASSETS" ]; then
         mkdir "$tools/NativeCore"
         install -m 0644 "$NATIVE_CORE_ASSETS/"{Image,conjet-memd,conjet-reclaimd} "$tools/NativeCore/"
         install -m 0644 "$NATIVE_CORE_ASSETS/"{boot-image,volume.tar.gz} "$tools/NativeCore/"
-        install -m 0644 "$ROOT_DIR/benchmarks/scenarios/docker-comparison-v1.json" "$tools/NativeCore/docker-client-pins.json"
         /usr/bin/ditto "$NATIVE_CORE_ASSETS/BootOCI" "$tools/NativeCore/BootOCI"
         install -m 0644 "$ROOT_DIR/build-support/native-core-kernel.sha512" "$tools/NativeCore/kernel.sha512"
       fi
     done
     if [ -n "$NATIVE_CORE_ASSETS" ]; then
+      if [ -d "$NATIVE_CORE_ASSETS/BuildKitOCI" ]; then
+        /usr/bin/ditto "$NATIVE_CORE_ASSETS/BuildKitOCI" "$APP_VMM_TOOLS/NativeCore/BuildKitOCI"
+      else
+        python3 "$ROOT_DIR/build-support/fetch-native-boot-layout.py" \
+          "$APP_VMM_TOOLS/NativeCore/BuildKitOCI" --image buildkit
+      fi
+      /usr/bin/ditto "$APP_VMM_TOOLS/NativeCore/BuildKitOCI" "$HELPER_VMM_TOOLS/NativeCore/BuildKitOCI"
       printf 'native-docker\n' > "$APP_TOOLS/native-docker-default"
       printf 'native-docker\n' > "$HELPER_TOOLS/native-docker-default"
     fi
@@ -349,6 +378,8 @@ codesign_tool "$HELPER_TOOLS/$PORT_HELPER_BINARY_NAME"
 if [ -x "$HELPER_VMM_TOOLS/$VMM_BINARY_NAME" ]; then
   codesign_tool "$HELPER_VMM_TOOLS/$VMM_BINARY_NAME"
   codesign_plain "$HELPER_VMM_TOOLS/$NETWORK_BINARY_NAME"
+  codesign_plain "$HELPER_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
+  codesign_plain "$HELPER_VMM_TOOLS/$SWARM_BINARY_NAME"
 fi
 codesign_plain "$HELPER_BINARY"
 codesign_plain "$HELPER_BUNDLE"
@@ -358,6 +389,8 @@ codesign_tool "$APP_TOOLS/$PORT_HELPER_BINARY_NAME"
 if [ -x "$APP_VMM_TOOLS/$VMM_BINARY_NAME" ]; then
   codesign_tool "$APP_VMM_TOOLS/$VMM_BINARY_NAME"
   codesign_plain "$APP_VMM_TOOLS/$NETWORK_BINARY_NAME"
+  codesign_plain "$APP_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
+  codesign_plain "$APP_VMM_TOOLS/$SWARM_BINARY_NAME"
 fi
 codesign_plain "$APP_BINARY"
 codesign_plain "$APP_BUNDLE"

@@ -36,6 +36,7 @@ curl --disable --fail --silent --show-error --location --max-redirs 4 \
 (cd "$stage" && shasum -a 512 -c "$root/build-support/native-core-kernel.sha512")
 
 python3 "$root/build-support/fetch-native-boot-layout.py" "$stage/BootOCI" > "$stage/boot-image"
+python3 "$root/build-support/fetch-native-boot-layout.py" "$stage/BuildKitOCI" --image buildkit
 mkdir "$stage/disk"
 truncate -s 16G "$stage/disk/volume.raw"
 chmod 0600 "$stage/disk/volume.raw"
@@ -47,4 +48,4 @@ mkdir -m 0755 "$output"
 install -m 0644 "$stage/Image" "$stage/conjet-memd" "$stage/conjet-reclaimd" "$output/"
 install -m 0644 "$root/build-support/native-core-kernel.sha512" "$output/kernel.sha512"
 install -m 0644 "$stage/boot-image" "$stage/volume.tar.gz" "$output/"
-mv "$stage/BootOCI" "$output/BootOCI"
+mv "$stage/BootOCI" "$stage/BuildKitOCI" "$output/"

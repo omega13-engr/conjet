@@ -1915,7 +1915,7 @@ private func waitForReadableFD(_ fd: Int32, timeoutMilliseconds: Int32) -> Bool 
     }
 }
 
-private func withUnixSocketAddress<Result>(
+func withUnixSocketAddress<Result>(
     path: String,
     _ body: (UnsafePointer<sockaddr>, socklen_t) throws -> Result
 ) throws -> Result {

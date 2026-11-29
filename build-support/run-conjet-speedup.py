@@ -165,10 +165,10 @@ def vm_paths(manifest, profile, endpoint):
     return paths
 
 
-def stop_owned(proc, endpoint, binaries, evidence):
+def stop_owned(proc, endpoint, binaries, evidence, *, request_timeout=30, wait_timeout=10):
     if proc is not None and proc.poll() is None:
         try:
-            daemon_request(endpoint, proc.pid, 'stop', timeout=30)
+            daemon_request(endpoint, proc.pid, 'stop', timeout=request_timeout)
             # Wake accept() so the daemon can observe its shutdown flag.
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
@@ -176,12 +176,12 @@ def stop_owned(proc, endpoint, binaries, evidence):
                     wake.connect(str(endpoint))
             except (FileNotFoundError, ConnectionRefusedError):
                 pass
-            proc.wait(timeout=10)
+            proc.wait(timeout=wait_timeout)
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
             evidence['graceful_stop_error'] = str(error)
             if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=10)
+                proc.wait(timeout=wait_timeout)
     # Each executable path is unique to this run, even if a child reparented.
     remaining = {pid: path for pid, path in processes().items()
                  if path.parent == binaries}

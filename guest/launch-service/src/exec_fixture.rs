@@ -99,7 +99,7 @@ pub(crate) fn receive_event(socket: i32) -> io::Result<Option<(u8, Vec<OwnedFd>)
     }
     let valid = match event {
         b'E' => received.len() <= 1,
-        b'M' => (1..=2).contains(&received.len()),
+        b'J' | b'M' => (1..=2).contains(&received.len()),
         b'V' => received.len() == 2,
         _ => received.is_empty(),
     };
@@ -193,6 +193,7 @@ pub(crate) fn execute(
     tty: bool,
     stdin: Option<Vec<u8>>,
     deadline: Instant,
+    publish: impl FnOnce(&crate::pty::Master),
 ) -> io::Result<ExecResult> {
     let input = if let Some(bytes) = stdin {
         let (reader, mut writer) = crate::workload_input::pipe()?;
@@ -206,6 +207,7 @@ pub(crate) fn execute(
     let (mut child, result_reader, master) = start(pidfd, id, spec, tty, input, deadline)?;
     type Reader = Box<dyn Read + Send>;
     let (out, err): (Reader, Reader) = if let Some(master) = master {
+        publish(&master);
         (Box::new(master), Box::new(io::empty()))
     } else {
         (
@@ -580,16 +582,24 @@ pub fn run_helper(
     let cgroup = if worker.is_dir() {
         worker
     } else {
-        crate::kernel_fixture::cgroup_scope(&workload, false, true)
+        crate::kernel_fixture::cgroup_scope(&workload, false, true, spec.service_cgroup)
     };
     crate::cgroups::write_control(&cgroup, "cgroup.procs", "0")?;
+    security::prepare_open_files(security::BUILDKIT_OPEN_FILES)?;
     security::clear_supplementary_groups()?;
-    let flags = libc::CLONE_NEWUSER
+    let mut flags = libc::CLONE_NEWUSER
         | libc::CLONE_NEWNS
         | libc::CLONE_NEWPID
         | libc::CLONE_NEWNET
         | libc::CLONE_NEWIPC
         | libc::CLONE_NEWUTS;
+    if !spec.namespaces.is_default() {
+        // Shared PID or IPC namespaces may belong to a different user
+        // namespace. Join them while the helper still holds guest authority.
+        let shared = libc::CLONE_NEWPID | libc::CLONE_NEWIPC;
+        checked(unsafe { libc::setns(TARGET_PIDFD, shared) })?;
+        flags &= !shared;
+    }
     checked(unsafe { libc::setns(TARGET_PIDFD, flags) })?;
     checked(unsafe { libc::setresgid(0, 0, 0) })?;
     checked(unsafe { libc::setresuid(0, 0, 0) })?;
@@ -605,8 +615,10 @@ pub fn run_helper(
         spec.build_snapshot.is_none(),
         if spec.buildkit_worker {
             security::WorkloadPolicy::BuildKitControl
+        } else if spec.docker_default_capabilities {
+            security::WorkloadPolicy::DockerDefault
         } else {
-            security::WorkloadPolicy::Standard
+            security::WorkloadPolicy::DockerRestricted
         },
     );
     let mut lifeline = [-1; 2];
@@ -621,14 +633,20 @@ pub fn run_helper(
         }
         let setup = (|| -> io::Result<()> {
             security::set_process_limits(
-                security::DEFAULT_OPEN_FILES,
-                security::DEFAULT_FILE_SIZE,
+                security::BUILDKIT_OPEN_FILES,
+                security::BUILDKIT_FILE_SIZE,
+                spec.open_files_limit,
             )?;
             security::drop_workload_identity(
                 spec.uid,
                 spec.gid,
                 &[],
-                security::WorkloadPolicy::Standard,
+                if spec.docker_default_capabilities {
+                    security::WorkloadPolicy::DockerDefault
+                } else {
+                    security::WorkloadPolicy::Standard
+                },
+                spec.docker_net_admin,
             )?;
             checked(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) })?;
             let mut poll = libc::pollfd {
@@ -642,6 +660,8 @@ pub fn run_helper(
                 return Err(io::Error::other("exec helper is no longer live"));
             }
             checked(unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) as i32 })?;
+            security::prepare_exec_signals()?;
+            security::install_syscall_denials(&spec.syscall_denials)?;
             filter.install()
         })();
         if setup.is_err() {

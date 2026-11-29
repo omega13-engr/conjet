@@ -20,6 +20,7 @@ use super::volume_disk::VolumeDisk;
 use crate::{HvfBootOptions, JetstreamConfig, MachineBuilder};
 use jetstream::vmm::config::BootSource;
 
+pub(super) const NATIVE_VCPU_COUNT: u8 = 2;
 pub(super) const ENDPOINT: &str = "native-launch.sock";
 pub(super) const KEY: &str = "launch.key";
 pub(super) const MANIFEST: &str = "native-session.json";
@@ -32,6 +33,9 @@ pub(super) struct Options {
     /// Existing directory in which to create a temporary private session.
     #[arg(long)]
     pub(super) scratch: PathBuf,
+    /// Maximum guest memory; Core continues to grow and reclaim within this ceiling.
+    #[arg(long, default_value_t = 2048, value_parser = clap::value_parser!(u64).range(512..=8192))]
+    memory_mib: u64,
     /// Verified Conjet Core AArch64 Linux Image.
     #[arg(long)]
     kernel: PathBuf,
@@ -86,6 +90,9 @@ pub(super) struct Options {
     /// Enable the bounded service pressure fixture on this diagnostic boot.
     #[arg(long, requires = "core_dynamic_memory")]
     core_pressure_fixture: bool,
+    /// Suppress one completed diagnostic exec reply in an isolated managed boot.
+    #[arg(long, requires = "core_dynamic_memory")]
+    lost_exec_reply_fixture: bool,
     /// Exclusively leased ext4 disk for the isolated native Core guest.
     #[arg(long, requires = "core_dynamic_memory")]
     volume_disk: Option<PathBuf>,
@@ -108,6 +115,7 @@ struct MemoryHelpers {
     reclaimd: Vec<u8>,
     core_admission: bool,
     core_pressure_fixture: bool,
+    lost_exec_reply_fixture: bool,
     trace_core_admission: bool,
 }
 
@@ -299,9 +307,15 @@ pub(super) fn host_monotonic_ns() -> Option<u64> {
     Some(stamp.tv_sec as u64 * 1_000_000_000 + stamp.tv_nsec as u64)
 }
 
+fn default_memory_mib() -> u64 {
+    2048
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Identity {
+    #[serde(default = "default_memory_mib")]
+    pub(super) memory_mib: u64,
     pub(super) pid: libc::pid_t,
     pub(super) image_digest: String,
 }
@@ -322,6 +336,15 @@ pub(super) fn serve(
                 && docker_root
                     .is_some_and(|root| { root.starts_with(super::docker::COMPARISON_SCRATCH) })),
         "the Core pressure fixture can share a volume disk only in a managed qualification profile"
+    );
+    ensure!(
+        !options.lost_exec_reply_fixture
+            || (parent.is_some()
+                && docker_root.is_some_and(|root| {
+                    root.starts_with(super::docker::COMPARISON_SCRATCH)
+                        && root.canonicalize().ok().as_deref() == Some(root)
+                })),
+        "lost-reply fixtures require a private managed qualification profile"
     );
     let kernel_expected = unhex::<64>(&options.kernel_sha512).context("invalid kernel SHA-512")?;
     let expected = unhex::<32>(&options.sha256).context("invalid executable SHA-256")?;
@@ -371,6 +394,7 @@ pub(super) fn serve(
                 reclaimd,
                 core_admission: options.core_dynamic_memory,
                 core_pressure_fixture: options.core_pressure_fixture,
+                lost_exec_reply_fixture: options.lost_exec_reply_fixture,
                 trace_core_admission: options.trace_core_admission,
             })
         })
@@ -405,6 +429,7 @@ pub(super) fn serve(
     );
     let key = random::<32>()?;
     let identity = Identity {
+        memory_mib: options.memory_mib,
         pid: std::process::id().try_into()?,
         image_digest,
     };
@@ -433,9 +458,10 @@ pub(super) fn serve(
             }),
         },
     )?;
+    let build_https_uplink = parent.is_some() && options.build_snapshot_disk;
     let machine = MachineBuilder::new(JetstreamConfig {
-        memory_mib: 2048,
-        vcpu_count: 2,
+        memory_mib: options.memory_mib,
+        vcpu_count: NATIVE_VCPU_COUNT,
         boot_source: BootSource {
             name: if parent.is_some() {
                 "native-docker"
@@ -450,7 +476,12 @@ pub(super) fn serve(
             swap_disk_path: None,
             serial_log_path: directory.join("serial.log"),
             docker_socket_path: directory.join("unused.sock"),
-            cmdline: "console=ttyAMA0 rdinit=/init --serve-native quiet".into(),
+            cmdline: if build_https_uplink {
+                "console=ttyAMA0 conjet.build_https=1 rdinit=/init --serve-native quiet"
+            } else {
+                "console=ttyAMA0 rdinit=/init --serve-native quiet"
+            }
+            .into(),
         },
     })
     .build()?;
@@ -508,6 +539,7 @@ pub(super) fn serve(
             require_conjet_ready: false,
             enable_native_launch: true,
             native_airgap: true,
+            build_https_uplink,
             enable_native_memory_bridge: memory_helpers.is_some(),
             native_memory_admission: boot_gate,
             leased_data_disk: volume.as_ref().map(|disk| Arc::clone(&disk.file)),
@@ -898,6 +930,9 @@ fn build_archive(
     append("dev/console", 0o020600, &[], 5, 1, 0, 0)?;
     append("dev/null", 0o020666, &[], 1, 3, 0, 0)?;
     append("dev/zero", 0o020666, &[], 1, 5, 0, 0)?;
+    append("dev/full", 0o020666, &[], 1, 7, 0, 0)?;
+    append("dev/random", 0o020666, &[], 1, 8, 0, 0)?;
+    append("dev/urandom", 0o020666, &[], 1, 9, 0, 0)?;
     if files.bind_filesystem {
         append("dev/fuse", 0o020600, &[], 10, 229, 0, 0)?;
     }
@@ -936,6 +971,17 @@ fn build_archive(
         if helpers.trace_core_admission {
             append(
                 core_admission::TRACE_MARKER.trim_start_matches('/'),
+                0o100400,
+                &[],
+                0,
+                0,
+                0,
+                0,
+            )?;
+        }
+        if helpers.lost_exec_reply_fixture {
+            append(
+                core_admission::LOST_EXEC_REPLY_MARKER.trim_start_matches('/'),
                 0o100400,
                 &[],
                 0,
@@ -1036,4 +1082,116 @@ fn build_archive(
     }
     append("TRAILER!!!", 0, &[], 0, 0, 0, 0)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod memory_configuration_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Command {
+        #[command(flatten)]
+        options: Options,
+    }
+
+    #[test]
+    fn boot_archive_provides_verified_standard_devices() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "conjet-devices-{}-{unique}.cpio",
+            std::process::id()
+        ));
+        build_archive(
+            &path,
+            b"init",
+            b"probe",
+            b"{}",
+            b"key",
+            None,
+            GuestBootFiles {
+                memory: None,
+                disk: None,
+                bind_filesystem: false,
+            },
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut offset = 0;
+        let mut devices = std::collections::BTreeMap::new();
+        while offset < bytes.len() {
+            let header = &bytes[offset..offset + 110];
+            assert_eq!(&header[..6], b"070701");
+            let field = |index: usize| {
+                usize::from_str_radix(
+                    std::str::from_utf8(&header[6 + index * 8..14 + index * 8]).unwrap(),
+                    16,
+                )
+                .unwrap()
+            };
+            let size = field(6);
+            let namesize = field(11);
+            let name =
+                std::str::from_utf8(&bytes[offset + 110..offset + 110 + namesize - 1]).unwrap();
+            if name.starts_with("dev/") {
+                devices.insert(name.to_owned(), (field(1), field(9), field(10)));
+            }
+            offset = (offset + 110 + namesize + 3) & !3;
+            offset = (offset + size + 3) & !3;
+        }
+        for (name, minor) in [
+            ("null", 3),
+            ("zero", 5),
+            ("full", 7),
+            ("random", 8),
+            ("urandom", 9),
+        ] {
+            assert_eq!(
+                devices.get(&format!("dev/{name}")),
+                Some(&(0o020666, 1, minor))
+            );
+        }
+    }
+
+    #[test]
+    fn native_memory_ceiling_is_bounded_and_retains_legacy_default() {
+        let base = [
+            "probe",
+            "--scratch",
+            "/tmp",
+            "--kernel",
+            "/Image",
+            "--kernel-sha512",
+            "unused",
+            "--executable",
+            "/probe",
+            "--sha256",
+            "unused",
+        ];
+        assert_eq!(
+            Command::try_parse_from(base).unwrap().options.memory_mib,
+            2048
+        );
+        for memory in ["512", "4096", "8192"] {
+            assert_eq!(
+                Command::try_parse_from(base.into_iter().chain(["--memory-mib", memory]))
+                    .unwrap()
+                    .options
+                    .memory_mib,
+                memory.parse::<u64>().unwrap()
+            );
+        }
+        for memory in ["0", "511", "8193"] {
+            assert!(
+                Command::try_parse_from(base.into_iter().chain(["--memory-mib", memory])).is_err()
+            );
+        }
+        let legacy: Identity =
+            serde_json::from_value(json!({"pid":1,"image_digest":"test"})).unwrap();
+        assert_eq!(legacy.memory_mib, 2048);
+    }
 }

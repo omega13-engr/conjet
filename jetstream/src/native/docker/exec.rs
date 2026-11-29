@@ -6,17 +6,19 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use conjet_launch_service::handshake::{hex, random, unhex};
-use conjet_launch_service::spec::{buildkit_control_exec, LaunchSpec};
+use conjet_launch_service::spec::{buildkit_control_exec, ExecOverrides, LaunchSpec};
 use conjet_launch_service::wire::{
     read_exec_stream, write_exec_input, write_exec_stream, Kind, WireError,
-    BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_CHUNK, EXEC_STREAM_INPUT,
+    BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_BUDGET_MS, EXEC_STREAM_CHUNK,
+    EXEC_STREAM_INPUT,
 };
 use serde_json::{json, Value};
 
-use super::{client, Item, Owner, Rejected, CHUNK};
+use super::{client, request, ExecStartup, Item, Owner, Rejected, CHUNK};
 
 const CAPACITY: usize = 32;
 const BUDGET_MS: u64 = 2000;
+const STARTUP_BUDGET: Duration = Duration::from_secs(5);
 
 enum State {
     Created,
@@ -24,11 +26,21 @@ enum State {
     Finished(i64),
 }
 
+pub(super) enum Start {
+    Run(Value),
+    AlreadyStarted(String),
+}
+
+struct Invocation {
+    argv: Vec<String>,
+    overrides: ExecOverrides,
+}
+
 pub(super) struct Entry {
     id: String,
     container: Arc<Item>,
     generation: u64,
-    argv: Vec<String>,
+    invocation: Invocation,
     output: [bool; 2],
     tty: bool,
     stdin: bool,
@@ -41,19 +53,24 @@ pub(super) struct Result {
     pub(super) error: Option<String>,
 }
 
-fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Vec<String>, Rejected> {
+fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Invocation, Rejected> {
     let options = value
         .as_object()
         .ok_or_else(|| Rejected::bad("expected a Docker exec request"))?;
     for (name, value) in options {
         let supported = match name.as_str() {
             "Cmd" => value.is_array(),
+            // The route has already selected the container. SDKs also send its
+            // identifier in the body, which the Docker handler does not use.
+            "Container" | "containerId" => value.is_string(),
             "AttachStdout" | "AttachStderr" => value.is_boolean(),
             "AttachStdin" => value.is_null() || value.is_boolean(),
-            "Privileged" => value.is_null() || value == false,
+            "Privileged" | "Detach" => value.is_null() || value == false,
+            "ConsoleSize" => value.is_null() || value == &json!([0, 0]),
             "Tty" => value.is_null() || value.is_boolean(),
-            "User" | "WorkingDir" | "DetachKeys" => value.is_null() || value == "",
-            "Env" => value.is_null() || value.as_array().is_some_and(Vec::is_empty),
+            "User" | "WorkingDir" => value.is_null() || value.is_string(),
+            "DetachKeys" | "detachKeys" => value.is_null() || value == "",
+            "Env" => value.is_null() || value.is_array(),
             _ => false,
         };
         if !supported {
@@ -71,16 +88,46 @@ fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Vec<Stri
         serde_json::from_value(value["Cmd"].clone())
             .map_err(|_| Rejected::bad("exec requires an argv array"))?,
     );
-    spec.validate_exec()
+    if let Some(user) = value["User"].as_str().filter(|user| !user.is_empty()) {
+        if user != format!("{}:{}", spec.uid, spec.gid)
+            && !(user == "root" && spec.uid == 0 && spec.gid == 0)
+        {
+            return Err(Rejected::bad(
+                "native exec user must match the container identity",
+            ));
+        }
+    }
+    let overrides = ExecOverrides {
+        environment: value
+            .get("Env")
+            .filter(|env| !env.is_null())
+            .map(request::strings)
+            .transpose()?
+            .unwrap_or_default(),
+        working_directory: value["WorkingDir"]
+            .as_str()
+            .filter(|cwd| !cwd.is_empty())
+            .map(str::to_owned),
+    };
+    if spec.buildkit_worker && !overrides.is_empty() {
+        return Err(Rejected::bad(
+            "cannot override BuildKit control exec defaults",
+        ));
+    }
+    spec.apply_exec_overrides(&overrides)
+        .and_then(|()| spec.validate_exec())
         .map_err(|error| Rejected::bad(error.to_string()))?;
-    Ok(spec.argv)
+    Ok(Invocation {
+        argv: spec.argv,
+        overrides,
+    })
 }
 
 impl Entry {
     fn open(
         item: Arc<Item>,
         generation: u64,
-        argv: Vec<String>,
+        invocation: Invocation,
         data: &Value,
     ) -> std::result::Result<Self, Rejected> {
         let id = hex(&random::<32>().map_err(|_| Rejected::internal("cannot allocate exec ID"))?);
@@ -88,7 +135,7 @@ impl Entry {
             id,
             container: item,
             generation,
-            argv,
+            invocation,
             output: [data["AttachStdout"] == true, data["AttachStderr"] == true],
             tty: data["Tty"] == true,
             stdin: data["AttachStdin"] == true,
@@ -105,16 +152,6 @@ impl Entry {
         self.stdin
     }
 
-    pub(super) fn streaming(&self) -> bool {
-        self.stdin
-            && buildkit_control_exec(
-                self.container.container.spec["image_digest"]
-                    .as_str()
-                    .unwrap_or_default(),
-                &self.argv,
-            )
-    }
-
     pub(super) fn inspect(&self) -> Value {
         let state = self.state.lock().unwrap();
         let spec = &self.container.container.spec;
@@ -123,12 +160,13 @@ impl Entry {
             "ID":self.id, "ContainerID":self.container.container.id,
             "Running":matches!(*state, State::Submitted),
             "ExitCode":match *state {State::Finished(code)=>Some(code), _=>None},
-            "ProcessConfig":{"entrypoint":self.argv[0],"arguments":self.argv[1..],"tty":self.tty,"user":user},
+            "ProcessConfig":{"entrypoint":self.invocation.argv[0],"arguments":self.invocation.argv[1..],
+                "tty":self.tty,"user":user},
             "OpenStdin":self.stdin, "OpenStdout":self.output[0], "OpenStderr":self.output[1],
         })
     }
 
-    pub(super) fn reserve(&self, body: &[u8]) -> std::result::Result<Value, Rejected> {
+    pub(super) fn reserve(&self, body: &[u8]) -> std::result::Result<Start, Rejected> {
         let data: Value =
             serde_json::from_slice(body).map_err(|_| Rejected::bad("invalid exec start body"))?;
         let data = data
@@ -137,7 +175,9 @@ impl Entry {
         for (name, value) in data {
             let supported = match name.as_str() {
                 "Detach" => value.is_null() || value == false,
-                "Tty" => value.is_null() || value.is_boolean(),
+                // Dockerode also includes its local stream option. AttachStdin
+                // from exec-create governs whether the guest receives input.
+                "Tty" | "stdin" => value.is_null() || value.is_boolean(),
                 "ConsoleSize" => value.is_null() || value == &json!([0, 0]),
                 _ => false,
             };
@@ -153,27 +193,30 @@ impl Entry {
             ));
         }
         let mut state = self.state.lock().unwrap();
-        if !matches!(*state, State::Created) {
-            return Err(Rejected(409, "native exec already submitted".into()));
-        }
-        if self.created.elapsed() >= Duration::from_secs(30) {
+        if matches!(*state, State::Created) && self.created.elapsed() >= Duration::from_secs(30) {
             return Err(Rejected(404, "native exec reservation expired".into()));
         }
         let no_longer_running = |container: &super::Lifecycle| {
             !container.started
+                || container.paused
                 || container.removed
                 || container.terminal.is_some()
                 || container.error.is_some()
                 || container.generation != self.generation
         };
+        // The admission handle can arrive before the init process is
+        // running. Ask the generation watcher to report readiness while
+        // keeping the command's execution budget and shared exec slot free.
+        let mut container = self.container.state();
+        if !no_longer_running(&container) && container.exec_startup == ExecStartup::Unobserved {
+            container.exec_startup = ExecStartup::Awaiting;
+        }
         let (container, _) = self
             .container
             .changed
-            .wait_timeout_while(
-                self.container.state(),
-                Duration::from_millis(500),
-                |container| !no_longer_running(container) && container.native_handle.is_none(),
-            )
+            .wait_timeout_while(container, STARTUP_BUDGET, |container| {
+                !no_longer_running(container) && container.exec_startup != ExecStartup::Ready
+            })
             .unwrap();
         if no_longer_running(&container) {
             return Err(Rejected(
@@ -181,12 +224,76 @@ impl Entry {
                 "native exec target is no longer running".into(),
             ));
         }
+        let existing = match *state {
+            State::Created => None,
+            State::Submitted => Some("is already running"),
+            State::Finished(_) => Some("has already run"),
+        };
+        if let Some(message) = existing {
+            return Ok(Start::AlreadyStarted(format!(
+                "exec command {} {message}\r\n",
+                self.id
+            )));
+        }
+        if container.exec_startup != ExecStartup::Ready {
+            return Err(Rejected(409, "native exec target is preparing".into()));
+        }
         let handle = container
             .native_handle
             .clone()
             .ok_or_else(|| Rejected(409, "native exec target is preparing".into()))?;
         *state = State::Submitted;
-        Ok(handle)
+        Ok(Start::Run(handle))
+    }
+
+    pub(super) fn resize(
+        &self,
+        owner: &Owner,
+        height: u16,
+        width: u16,
+    ) -> std::result::Result<(), Rejected> {
+        let handle = {
+            let state = self.state.lock().unwrap();
+            let container = self.container.state();
+            if !self.tty
+                || !matches!(*state, State::Submitted)
+                || container.generation != self.generation
+                || container.removed
+            {
+                return Err(Rejected(409, "native exec terminal is not active".into()));
+            }
+            container
+                .native_handle
+                .clone()
+                .ok_or_else(|| Rejected(409, "native exec terminal is preparing".into()))?
+        };
+        let mut peer = owner.scoped_peer()?;
+        let response = peer
+            .exchange(
+                Kind::ExecResize,
+                Kind::ExecResize,
+                &json!({"handle":handle,"budget_ms":500,"console_id":self.id,
+                    "height":height,"width":width}),
+                Duration::from_millis(750),
+            )
+            .map_err(|error| match error {
+                WireError::PeerError(code)
+                    if matches!(code.as_str(), "not_running" | "not_found" | "busy") =>
+                {
+                    Rejected(409, "native exec terminal is not active".into())
+                }
+                _ => Rejected::internal(format!("native exec terminal resize failed: {error}")),
+            })?;
+        if response["handle"] != handle
+            || response["console_id"] != self.id
+            || response["height"] != height
+            || response["width"] != width
+        {
+            return Err(Rejected::internal(
+                "native exec terminal resize lost its identity",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn fail(&self, error: String) -> Result {
@@ -197,14 +304,19 @@ impl Entry {
         }
     }
 
-    pub(super) fn run(&self, owner: &Owner, handle: Value, stdin: Option<&[u8]>) -> Result {
+    pub(super) fn run(&self, owner: &Owner, handle: Value) -> Result {
         let enabled = if self.tty {
             [self.output[0] || self.output[1], false]
         } else {
             self.output
         };
         let result = execute(
-            owner, handle, &self.argv, enabled, self.tty, stdin, BUDGET_MS,
+            owner,
+            handle,
+            (&self.invocation.argv, Some(&self.invocation.overrides)),
+            enabled,
+            self.tty.then_some(self.id.as_str()),
+            BUDGET_MS,
         );
         let (status, reply) = match result {
             Ok(result) => result,
@@ -223,11 +335,24 @@ impl Entry {
     ) -> anyhow::Result<()> {
         let result = (|| {
             let startup = Instant::now() + Duration::from_millis(500);
+            let digest = self.container.container.spec["image_digest"]
+                .as_str()
+                .unwrap_or_default();
+            let budget_ms = if buildkit_control_exec(digest, &self.invocation.argv) {
+                BUILDKIT_EXEC_BUDGET_MS
+            } else {
+                EXEC_STREAM_BUDGET_MS
+            };
             let mut guest = loop {
                 let opened = owner
                     .scoped_peer()
                     .map_err(|error| anyhow::anyhow!(error.1))?
-                    .exec_stream(handle, &self.argv, BUILDKIT_EXEC_BUDGET_MS);
+                    .exec_stream(
+                        handle,
+                        &self.invocation.argv,
+                        &self.invocation.overrides,
+                        budget_ms,
+                    );
                 match opened {
                     Err(error)
                         if matches!(error.downcast_ref::<WireError>(), Some(WireError::PeerError(code))
@@ -294,10 +419,9 @@ impl Entry {
 pub(super) fn execute(
     owner: &Owner,
     handle: Value,
-    argv: &[String],
+    process: (&[String], Option<&ExecOverrides>),
     enabled: [bool; 2],
-    tty: bool,
-    stdin: Option<&[u8]>,
+    console_id: Option<&str>,
     budget_ms: u64,
 ) -> std::result::Result<(i64, Result), String> {
     let deadline = Instant::now() + Duration::from_millis(budget_ms);
@@ -327,12 +451,14 @@ pub(super) fn execute(
         *control = Some(candidate);
     }
     let connected = control.as_mut().expect("exec peer");
+    let (argv, overrides) = process;
     let mut request = json!({"handle":handle,"budget_ms":budget_ms,"argv":argv});
-    if tty {
-        request["tty"] = json!(true);
+    if let Some(overrides) = overrides.filter(|settings| !settings.is_empty()) {
+        request["overrides"] = json!(overrides);
     }
-    if let Some(stdin) = stdin {
-        request["stdin"] = json!(base64::engine::general_purpose::STANDARD.encode(stdin));
+    if let Some(id) = console_id {
+        request["tty"] = json!(true);
+        request["console_id"] = json!(id);
     }
     let reply = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -468,7 +594,7 @@ impl Owner {
         item: Arc<Item>,
         data: Value,
     ) -> std::result::Result<Value, Rejected> {
-        let argv = apply_defaults(&data, &item.container.spec)?;
+        let invocation = apply_defaults(&data, &item.container.spec)?;
         let mut ledger = self.ledger.lock().unwrap();
         ledger.execs.retain(|entry| {
             if !matches!(*entry.state.lock().unwrap(), State::Created) {
@@ -481,7 +607,11 @@ impl Owner {
         });
         let generation = {
             let state = item.state();
-            if !state.started || state.removed || state.terminal.is_some() || state.error.is_some()
+            if !state.started
+                || state.paused
+                || state.removed
+                || state.terminal.is_some()
+                || state.error.is_some()
             {
                 return Err(Rejected(409, "native exec target is not running".into()));
             }
@@ -498,7 +628,7 @@ impl Owner {
                 return Err(Rejected(409, "native exec capacity is occupied".into()));
             }
         }
-        let entry = Arc::new(Entry::open(item, generation, argv, &data)?);
+        let entry = Arc::new(Entry::open(item, generation, invocation, &data)?);
         let receipt = json!({"Id":entry.id});
         ledger.execs.push_back(entry);
         Ok(receipt)
@@ -513,5 +643,107 @@ impl Owner {
             .find(|entry| id == entry.id)
             .cloned()
             .ok_or_else(|| Rejected(404, "native exec does not exist".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admitted_target_that_exits_before_readiness_cannot_reserve_an_exec() {
+        let item = Arc::new(Item {
+            container: super::super::Container {
+                id: "exec-fixture".into(),
+                name: Mutex::new("exec-fixture".into()),
+                config: Value::Null,
+                spec: Value::Null,
+                volume: None,
+                anonymous_volume: false,
+                bind: None,
+                created: 0,
+                healthcheck: None,
+                auto_remove: false,
+                buildkit_worker: false,
+                restart_policy: Default::default(),
+                cancel: Default::default(),
+            },
+            state: Mutex::new(super::super::Lifecycle {
+                started: true,
+                native_handle: Some(json!({"workload_id":"exec-fixture"})),
+                ..Default::default()
+            }),
+            control: Mutex::new(()),
+            input_attachment: Mutex::new(()),
+            changed: Default::default(),
+            published: Mutex::new(None),
+        });
+        let entry = Entry::open(
+            item.clone(),
+            0,
+            Invocation {
+                argv: vec!["/bin/true".into()],
+                overrides: Default::default(),
+            },
+            &Value::Null,
+        )
+        .unwrap();
+        std::thread::scope(|scope| {
+            let (finished, result) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                finished.send(entry.reserve(b"{}")).unwrap();
+            });
+            assert!(matches!(
+                result.recv_timeout(Duration::from_millis(100)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            item.state().error = Some("startup failed".into());
+            item.changed.notify_all();
+            assert!(matches!(
+                result.recv_timeout(Duration::from_secs(1)).unwrap(),
+                Err(Rejected(409, _))
+            ));
+        });
+    }
+
+    #[test]
+    fn sdk_container_fields_do_not_change_the_routed_exec() {
+        let spec = json!({
+            "image_digest": format!("sha256:{}", "a".repeat(64)),
+            "argv": ["/bin/sleep", "120"],
+            "env": [],
+            "cwd": "/",
+            "uid": 0,
+            "gid": 0,
+            "network": "none",
+            "limits": {"memory_bytes": 16 * 1024 * 1024, "pids": 4, "cpu_millicores": 500},
+        });
+        for field in ["Container", "containerId"] {
+            let request = json!({
+                (field): "sdk-metadata",
+                "Cmd": ["/bin/true"],
+                "AttachStdout": true,
+                "AttachStderr": true,
+                "ConsoleSize": null,
+            });
+            assert_eq!(apply_defaults(&request, &spec).unwrap().argv, ["/bin/true"]);
+        }
+        let request = json!({
+            "Cmd": ["/bin/true"],
+            "Env": ["TERM=conjet", "MODE=fixture"],
+            "WorkingDir": "/tmp",
+            "User": "0:0",
+        });
+        let parsed = apply_defaults(&request, &spec).unwrap();
+        assert_eq!(
+            parsed.overrides.environment,
+            ["TERM=conjet", "MODE=fixture"]
+        );
+        assert_eq!(parsed.overrides.working_directory.as_deref(), Some("/tmp"));
+        let ambiguous = json!({"Cmd":["/bin/true"],"Env":["TERM=a","TERM=b"]});
+        assert!(apply_defaults(&ambiguous, &spec).is_err());
+        let unsupported =
+            json!({"Container":"sdk-metadata", "Cmd":["/bin/true"], "Privileged":true});
+        assert!(apply_defaults(&unsupported, &spec).is_err());
     }
 }

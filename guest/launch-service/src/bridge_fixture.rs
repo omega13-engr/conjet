@@ -2,7 +2,7 @@ use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::size_of;
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -13,8 +13,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::bridge_dns;
+use crate::bridge_ipam::{AddressPlan, AssignedAddresses, BridgeIpam};
 use crate::security::checked;
 use crate::socket::wait;
+
+pub(crate) mod overlay;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const BRIDGE: &CStr = c"cjbridge0";
@@ -24,6 +27,7 @@ const BRIDGE_IP: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 const PEER_IP: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 const PREFIX: u8 = 30;
 const DNS_PORT: u16 = 53;
+pub(crate) const WORKLOAD_DNS_IP: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 11);
 const CANARY_PORT: u16 = 8080;
 const OWNED_LINK_GROUP: u32 = 287;
 pub(crate) const RESOLVER_CONFIG: &str = "nameserver 198.18.0.1\n";
@@ -178,7 +182,24 @@ impl Route {
         )
     }
 
-    fn default_route(&mut self, index: u32, gateway: Ipv4Addr) -> io::Result<()> {
+    fn address_ipv6(&mut self, index: u32, address: Ipv6Addr) -> io::Result<()> {
+        let mut message = vec![
+            libc::AF_INET6 as u8,
+            crate::bridge_ipam::PrivateIpv6::PREFIX,
+            libc::IFA_F_NODAD as u8,
+            libc::RT_SCOPE_UNIVERSE,
+        ];
+        message.extend_from_slice(&index.to_ne_bytes());
+        attribute(&mut message, libc::IFA_LOCAL, &address.octets());
+        attribute(&mut message, libc::IFA_ADDRESS, &address.octets());
+        self.request(
+            libc::RTM_NEWADDR,
+            (libc::NLM_F_CREATE | libc::NLM_F_EXCL) as u16,
+            &message,
+        )
+    }
+
+    fn default_route(&mut self, index: u32, gateway: Ipv4Addr, metric: u32) -> io::Result<()> {
         let mut message = vec![
             libc::AF_INET as u8,
             0,
@@ -195,6 +216,9 @@ impl Route {
         ];
         attribute(&mut message, libc::RTA_OIF, &index.to_ne_bytes());
         attribute(&mut message, libc::RTA_GATEWAY, &gateway.octets());
+        if metric != 0 {
+            attribute(&mut message, libc::RTA_PRIORITY, &metric.to_ne_bytes());
+        }
         self.request(
             libc::RTM_NEWROUTE,
             (libc::NLM_F_CREATE | libc::NLM_F_EXCL) as u16,
@@ -206,9 +230,9 @@ impl Route {
         self.request(libc::RTM_DELLINK, 0, &link_message(index, 0))
     }
 
-    fn attach_peer(&mut self, name: &CStr, target: &File) -> io::Result<u32> {
+    fn attach_peer(&mut self, name: &CStr, peer_name: &CStr, target: &File) -> io::Result<u32> {
         let mut peer = link_message(0, 0);
-        attribute(&mut peer, libc::IFLA_IFNAME, PEER.to_bytes_with_nul());
+        attribute(&mut peer, libc::IFLA_IFNAME, peer_name.to_bytes_with_nul());
         attribute(
             &mut peer,
             libc::IFLA_NET_NS_FD,
@@ -283,7 +307,7 @@ impl Links {
         let peer_namespace = File::open(format!("/proc/{pid}/ns/net"))?;
         // Register the peer in its final namespace, avoiding the separate
         // namespace move and its network grace period.
-        let port = self.route.attach_peer(PORT, &peer_namespace)?;
+        let port = self.route.attach_peer(PORT, PEER, &peer_namespace)?;
         self.port = Some(port);
         self.route
             .configure_link(port, true, &[(libc::IFLA_MASTER, &bridge.to_ne_bytes())])?;
@@ -328,8 +352,8 @@ fn assert_link_absent(name: &CStr) -> io::Result<()> {
     }
 }
 
-fn assert_address_absent(address: Ipv4Addr) -> io::Result<()> {
-    match TcpListener::bind((address, 0)) {
+fn assert_address_absent(address: impl Into<IpAddr>) -> io::Result<()> {
+    match TcpListener::bind((address.into(), 0)) {
         Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable => Ok(()),
         _ => Err(io::Error::other("fixture address remained usable")),
     }
@@ -441,15 +465,71 @@ fn in_namespace<T>(target: &File, work: impl FnOnce() -> io::Result<T>) -> io::R
     work()
 }
 
+pub(crate) const BUILD_DNS: Ipv4Addr = Ipv4Addr::new(172, 31, 64, 1);
+
+pub(crate) fn build_uplink_enabled() -> io::Result<bool> {
+    Ok(std::fs::read_to_string("/proc/cmdline")?
+        .split_ascii_whitespace()
+        .any(|arg| arg == "conjet.build_https=1"))
+}
+
+/// Create the child directly in the verified worker namespace. Its lifetime
+/// follows that namespace; isolated RUN steps never join it.
+pub(crate) fn attach_build_uplink(target: &File, address: Ipv4Addr) -> io::Result<()> {
+    let original = File::open("/proc/thread-self/ns/net")?;
+    let parent = interface_index(c"eth0")?;
+    let mut route = Route::open()?;
+    route.configure_link(parent, true, &[])?;
+    let mut link = link_message(0, 0);
+    attribute(&mut link, libc::IFLA_LINK, &parent.to_ne_bytes());
+    attribute(&mut link, libc::IFLA_IFNAME, b"cjbuild0\0");
+    attribute(
+        &mut link,
+        libc::IFLA_NET_NS_FD,
+        &target.as_raw_fd().to_ne_bytes(),
+    );
+    let mut info = Vec::new();
+    attribute(&mut info, libc::IFLA_INFO_KIND, b"ipvlan\0");
+    let mut data = Vec::new();
+    attribute(&mut data, 1, &0u16.to_ne_bytes()); // IFLA_IPVLAN_MODE = L2.
+    attribute(&mut info, libc::IFLA_INFO_DATA | NESTED, &data);
+    attribute(&mut link, libc::IFLA_LINKINFO | NESTED, &info);
+    route.request(
+        libc::RTM_NEWLINK,
+        (libc::NLM_F_CREATE | libc::NLM_F_EXCL) as u16,
+        &link,
+    )?;
+    let configured = in_namespace(target, || {
+        let index = interface_index(c"cjbuild0")?;
+        let mut route = Route::open()?;
+        route.configure_link(index, true, &[])?;
+        route.address_with_prefix(index, Ipv4Addr::new(172, 31, 64, address.octets()[3]), 24)?;
+        route.default_route(index, BUILD_DNS, 0)
+    });
+    enter_namespace(&original)?;
+    configured
+}
+
 const SHARED_PREFIX: u8 = 28;
+
+pub(crate) struct LinkEndpoint<'a> {
+    pub(crate) aliases: &'a [String],
+    pub(crate) project: Option<&'a str>,
+    pub(crate) ipam: Option<BridgeIpam>,
+}
 
 struct BridgePort {
     index: u32,
     name: CString,
+    peer_name: CString,
+    route_priority: u32,
     target: File,
+    target_identity: (u64, u64),
     address: Ipv4Addr,
+    ipv6: Option<Ipv6Addr>,
     aliases: Vec<String>,
     alias_project: Option<String>,
+    overlay_address_registered: bool,
 }
 
 struct SharedLinks {
@@ -457,10 +537,21 @@ struct SharedLinks {
     bridge: u32,
     namespace: File,
     scope: crate::spec::BridgeScope,
+    plan: Option<AddressPlan>,
     ports: [Option<BridgePort>; 8],
+    overlay_dns: Option<overlay::Zone>,
 }
 
-fn private_mac(scope: crate::spec::BridgeScope, address: Ipv4Addr, peer: bool) -> [u8; 6] {
+fn private_mac(
+    scope: crate::spec::BridgeScope,
+    address: Ipv4Addr,
+    peer: bool,
+    custom: bool,
+) -> [u8; 6] {
+    if custom {
+        let [a, b, c, d] = address.octets();
+        return [0x02, (scope.subnet() << 1) | u8::from(peer), a, b, c, d];
+    }
     [
         0x02,
         b'C',
@@ -472,7 +563,17 @@ fn private_mac(scope: crate::spec::BridgeScope, address: Ipv4Addr, peer: bool) -
 }
 
 impl SharedLinks {
-    fn create(scope: crate::spec::BridgeScope) -> io::Result<Self> {
+    fn create(scope: crate::spec::BridgeScope, plan: Option<AddressPlan>) -> io::Result<Self> {
+        if plan.is_some_and(|value| {
+            !value.valid()
+                || scope.has_default_route()
+                || scope == crate::spec::BridgeScope::BuiltIn
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid internal private IPAM plan",
+            ));
+        }
         checked(unsafe { libc::unshare(libc::CLONE_NEWNET) })?;
         let mut route = Route::open()?;
         let namespace = File::open("/proc/thread-self/ns/net")?;
@@ -482,26 +583,92 @@ impl SharedLinks {
             bridge,
             namespace,
             scope,
+            plan,
             ports: Default::default(),
+            overlay_dns: None,
         };
-        let gateway_mac = private_mac(scope, scope.gateway(), false);
+        let gateway = links.gateway();
+        let prefix = links.prefix();
+        let gateway_mac = private_mac(scope, gateway, false, plan.is_some());
         links
             .route
             .configure_link(bridge, false, &[(libc::IFLA_ADDRESS, &gateway_mac)])?;
         links.route.configure_link(bridge, true, &[])?;
-        links
-            .route
-            .address_with_prefix(bridge, scope.gateway(), SHARED_PREFIX)?;
+        links.route.address_with_prefix(bridge, gateway, prefix)?;
+        if let Some(ipv6) = plan.and_then(|value| value.ipv6) {
+            links.route.address_ipv6(bridge, ipv6.gateway)?;
+        }
         Ok(links)
+    }
+
+    fn gateway(&self) -> Ipv4Addr {
+        self.plan
+            .map_or_else(|| self.scope.gateway(), |plan| plan.ipv4.gateway)
+    }
+
+    fn prefix(&self) -> u8 {
+        self.plan.map_or(SHARED_PREFIX, |plan| plan.ipv4.prefix)
+    }
+
+    fn assigned(&self, slot: usize, ipam: Option<BridgeIpam>) -> io::Result<AssignedAddresses> {
+        if self.plan != ipam.map(|value| value.plan) || ipam.is_some_and(|value| !value.valid()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "private bridge address plan changed",
+            ));
+        }
+        let Some(ipam) = ipam else {
+            return Ok(AssignedAddresses {
+                address: Ipv4Addr::new(198, 18, self.scope.subnet(), 2 + slot as u8),
+                ipv6: None,
+            });
+        };
+        let occupied = || self.ports.iter().flatten();
+        let unavailable = || {
+            io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "configured bridge address is occupied",
+            )
+        };
+        let address = ipam
+            .plan
+            .ipv4
+            .allocate(ipam.requested.ipv4, |ip| {
+                occupied().any(|port| port.address == ip)
+            })
+            .ok_or_else(unavailable)?;
+        let ipv6 = ipam
+            .plan
+            .ipv6
+            .map(|pool| {
+                pool.allocate(ipam.requested.ipv6, |ip| {
+                    occupied().any(|port| port.ipv6 == Some(ip))
+                })
+                .ok_or_else(unavailable)
+            })
+            .transpose()?;
+        Ok(AssignedAddresses { address, ipv6 })
     }
 
     fn attach(
         &mut self,
         slot: usize,
         target: File,
-        aliases: &[String],
-        project: Option<&str>,
-    ) -> io::Result<Ipv4Addr> {
+        interface: u8,
+        route_priority: u32,
+        endpoint: LinkEndpoint<'_>,
+    ) -> io::Result<AssignedAddresses> {
+        let LinkEndpoint {
+            aliases,
+            project,
+            ipam,
+        } = endpoint;
+        if interface >= crate::spec::BridgeScope::SUBNET_COUNT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid peer interface",
+            ));
+        }
         if !(1..=2).contains(&aliases.len())
             || aliases.iter().enumerate().any(|(index, alias)| {
                 !bridge_dns::valid_name(alias)
@@ -528,6 +695,19 @@ impl SharedLinks {
                 "bridge alias is occupied",
             ));
         }
+        let AssignedAddresses { address, ipv6 } = self.assigned(slot, ipam)?;
+        if self
+            .overlay_dns
+            .as_ref()
+            .is_some_and(|zone| zone.contains(address))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "overlay address is occupied",
+            ));
+        }
+        let prefix = self.prefix();
+        let custom = self.plan.is_some();
         let owner = self
             .ports
             .get_mut(slot)
@@ -539,23 +719,34 @@ impl SharedLinks {
             ));
         }
         let name = CString::new(format!("cjport{slot}")).expect("numeric link name");
-        let address = Ipv4Addr::new(198, 18, self.scope.subnet(), 2 + slot as u8);
-        let index = self.route.attach_peer(&name, &target)?;
+        let peer_name = CString::new(format!("cjpeer{interface}")).expect("numeric peer name");
+        let identity = target.metadata()?;
+        let target_identity = (identity.dev(), identity.ino());
+        let index = self.route.attach_peer(&name, &peer_name, &target)?;
         *owner = Some(BridgePort {
             index,
             name,
+            peer_name,
+            route_priority,
             target,
+            target_identity,
             address,
+            ipv6,
             aliases: Vec::new(),
             alias_project: project.map(str::to_owned),
+            overlay_address_registered: false,
         });
         let port = owner.as_ref().expect("owned bridge port");
         let result = (|| {
             // Address slots are reused only after old links have been removed.
             // Keep the associated MACs stable for other namespaces' ARP caches.
-            let link_mac = private_mac(self.scope, address, false);
+            let link_mac = private_mac(self.scope, address, false, custom);
             self.route
                 .configure_link(index, false, &[(libc::IFLA_ADDRESS, &link_mac)])?;
+            if self.overlay_dns.is_some() {
+                self.route
+                    .configure_link(index, false, &[(libc::IFLA_MTU, &overlay::MTU)])?;
+            }
             self.route.configure_link(
                 index,
                 true,
@@ -564,14 +755,20 @@ impl SharedLinks {
             let configured = in_namespace(&port.target, || {
                 assert_link_absent(BRIDGE)?;
                 let mut route = Route::open()?;
-                let peer = interface_index(PEER)?;
-                let peer_mac = private_mac(self.scope, address, true);
+                let peer = interface_index(&port.peer_name)?;
+                let peer_mac = private_mac(self.scope, address, true, custom);
                 route.configure_link(peer, false, &[(libc::IFLA_ADDRESS, &peer_mac)])?;
+                if self.overlay_dns.is_some() {
+                    route.configure_link(peer, false, &[(libc::IFLA_MTU, &overlay::MTU)])?;
+                }
                 route.configure_link(peer, true, &[])?;
                 route.configure_link(interface_index(c"lo")?, true, &[])?;
-                route.address_with_prefix(peer, address, SHARED_PREFIX)?;
+                route.address_with_prefix(peer, address, prefix)?;
+                if let Some(ip) = ipv6 {
+                    route.address_ipv6(peer, ip)?;
+                }
                 if self.scope.has_default_route() {
-                    route.default_route(peer, self.scope.gateway())?;
+                    route.default_route(peer, self.scope.gateway(), route_priority)?;
                 }
                 Ok(())
             });
@@ -582,11 +779,22 @@ impl SharedLinks {
             self.detach(slot)?;
             return Err(error);
         }
-        owner.as_mut().expect("owned bridge port").aliases = aliases
+        let port = owner.as_mut().expect("owned bridge port");
+        port.aliases = aliases
             .iter()
             .map(|alias| alias.to_ascii_lowercase())
             .collect();
-        Ok(address)
+        if let Some(zone) = &self.overlay_dns {
+            if !zone.attach(address, port.aliases.clone()) {
+                self.detach(slot)?;
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "overlay address is occupied",
+                ));
+            }
+            port.overlay_address_registered = true;
+        }
+        Ok(AssignedAddresses { address, ipv6 })
     }
 
     fn receive_dns(&self, socket: &UdpSocket) -> io::Result<()> {
@@ -600,24 +808,29 @@ impl SharedLinks {
         {
             return Ok(());
         }
-        let reply = bridge_dns::answer(&packet[..count], |name| {
-            self.ports
-                .iter()
-                .flatten()
-                .filter_map(|port| {
-                    port.aliases
-                        .iter()
-                        .any(|alias| alias == name)
-                        .then_some(port.address)
-                })
-                .collect()
-        });
+        let reply = bridge_dns::answer(&packet[..count], |name| self.resolve(name));
         if let Some(reply) = reply
             && socket.send_to(&reply, source)? != reply.len()
         {
             return Err(io::ErrorKind::WriteZero.into());
         }
         Ok(())
+    }
+
+    fn resolve(&self, name: &str) -> Vec<Ipv4Addr> {
+        if let Some(zone) = &self.overlay_dns {
+            return zone.resolve(name);
+        }
+        self.ports
+            .iter()
+            .flatten()
+            .filter_map(|port| {
+                port.aliases
+                    .iter()
+                    .any(|alias| alias == name)
+                    .then_some(port.address)
+            })
+            .collect()
     }
 
     fn detach(&mut self, slot: usize) -> io::Result<()> {
@@ -632,12 +845,21 @@ impl SharedLinks {
         assert_link_absent(&port.name)?;
         assert_routes_absent(&port.name)?;
         let result = in_namespace(&port.target, || {
-            assert_link_absent(PEER)?;
-            assert_routes_absent(PEER)?;
-            assert_address_absent(port.address)
+            assert_link_absent(&port.peer_name)?;
+            assert_routes_absent(&port.peer_name)?;
+            assert_address_absent(port.address)?;
+            if let Some(address) = port.ipv6 {
+                assert_address_absent(address)?;
+            }
+            Ok(())
         });
         enter_namespace(&self.namespace)?;
         result?;
+        if port.overlay_address_registered
+            && let Some(zone) = &self.overlay_dns
+        {
+            zone.detach(port.address);
+        }
         *owner = None;
         Ok(())
     }
@@ -652,7 +874,11 @@ impl SharedLinks {
         self.bridge = 0;
         assert_link_absent(BRIDGE)?;
         assert_routes_absent(BRIDGE)?;
-        assert_address_absent(BRIDGE_IP)
+        assert_address_absent(self.gateway())?;
+        if let Some(ipv6) = self.plan.and_then(|plan| plan.ipv6) {
+            assert_address_absent(ipv6.gateway)?;
+        }
+        Ok(())
     }
 }
 
@@ -667,38 +893,21 @@ impl Drop for SharedLinks {
     }
 }
 
-pub(crate) struct NetworkOwner {
-    links: Arc<Mutex<SharedLinks>>,
-    workloads: [Option<[u8; 16]>; 8],
+pub(crate) struct DnsServer {
     stop: UnixStream,
-    dns: JoinHandle<io::Result<()>>,
+    worker: JoinHandle<io::Result<()>>,
 }
 
-impl NetworkOwner {
-    pub(crate) fn build_registry_listener(&self) -> io::Result<TcpListener> {
-        self.in_bridge(|links| {
-            let listener =
-                TcpListener::bind((links.scope.gateway(), crate::spec::BUILDKIT_REGISTRY_PORT))?;
-            listener.set_nonblocking(true)?;
-            Ok(listener)
-        })
-    }
-
-    pub(crate) fn new(scope: crate::spec::BridgeScope) -> io::Result<Self> {
-        let original = File::open("/proc/thread-self/ns/net")?;
-        let setup = (|| {
-            let links = SharedLinks::create(scope)?;
-            let dns = UdpSocket::bind((scope.gateway(), DNS_PORT))?;
-            dns.set_nonblocking(true)?;
-            Ok::<_, io::Error>((links, dns))
-        })();
-        enter_namespace(&original)?;
-        let (links, socket) = setup?;
-        let links = Arc::new(Mutex::new(links));
-        let registry = Arc::clone(&links);
+impl DnsServer {
+    fn start(
+        name: &str,
+        socket: UdpSocket,
+        receive: impl Fn(&UdpSocket) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
         let (stop, shutdown) = UnixStream::pair()?;
-        let dns = std::thread::Builder::new()
-            .name("private-bridge-dns".into())
+        let worker = std::thread::Builder::new()
+            .name(name.into())
             .spawn(move || {
                 let mut files = [shutdown.as_raw_fd(), socket.as_raw_fd()].map(|fd| libc::pollfd {
                     fd,
@@ -717,33 +926,169 @@ impl NetworkOwner {
                         return Ok(());
                     }
                     if files[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-                        return Err(io::Error::other("private bridge DNS socket failed"));
+                        return Err(io::Error::other("private DNS socket failed"));
                     }
-                    if let Err(error) = registry
-                        .lock()
-                        .expect("private bridge registry")
-                        .receive_dns(&socket)
+                    if let Err(error) = receive(&socket)
                         && error.kind() != io::ErrorKind::WouldBlock
                     {
-                        eprintln!("private bridge could not answer DNS: {error}");
+                        eprintln!("private resolver could not answer DNS: {error}");
                     }
                 }
             })?;
+        Ok(Self { stop, worker })
+    }
+
+    pub(crate) fn workload(
+        target: &File,
+        lookup: impl Fn((u64, u64), &str) -> Vec<Ipv4Addr> + Send + 'static,
+    ) -> io::Result<Self> {
+        let identity = target.metadata()?;
+        let identity = (identity.dev(), identity.ino());
+        let original = File::open("/proc/thread-self/ns/net")?;
+        let socket = in_namespace(target, || UdpSocket::bind((WORKLOAD_DNS_IP, DNS_PORT)));
+        enter_namespace(&original)?;
+        Self::start("workload-bridge-dns", socket?, move |socket| {
+            let mut packet = [0; bridge_dns::MAX_MESSAGE + 1];
+            let (count, source) = socket.recv_from(&mut packet)?;
+            if source.ip().is_loopback()
+                && let Some(reply) =
+                    bridge_dns::answer(&packet[..count], |name| lookup(identity, name))
+                && socket.send_to(&reply, source)? != reply.len()
+            {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn close(self) -> io::Result<()> {
+        let stopped = self.stop.shutdown(std::net::Shutdown::Both);
+        let joined = self
+            .worker
+            .join()
+            .map_err(|_| io::Error::other("private resolver panicked"))?;
+        stopped.and(joined)
+    }
+}
+
+pub(crate) struct NetworkOwner {
+    links: Arc<Mutex<SharedLinks>>,
+    workloads: [Option<[u8; 16]>; 8],
+    dns: DnsServer,
+    host_gateway: Option<TcpListener>,
+}
+
+impl NetworkOwner {
+    pub(crate) fn scope(&self) -> crate::spec::BridgeScope {
+        self.links.lock().expect("private bridge registry").scope
+    }
+
+    pub(crate) fn build_registry_listener(&self) -> io::Result<TcpListener> {
+        self.in_bridge(|links| {
+            let listener =
+                TcpListener::bind((links.scope.gateway(), crate::spec::BUILDKIT_REGISTRY_PORT))?;
+            listener.set_nonblocking(true)?;
+            Ok(listener)
+        })
+    }
+
+    pub(crate) fn new(
+        scope: crate::spec::BridgeScope,
+        plan: Option<AddressPlan>,
+    ) -> io::Result<Self> {
+        let original = File::open("/proc/thread-self/ns/net")?;
+        let setup = (|| {
+            let mut links = SharedLinks::create(scope, plan)?;
+            let dns = UdpSocket::bind((links.gateway(), DNS_PORT))?;
+            let host_gateway = (scope == crate::spec::BridgeScope::BuiltIn)
+                .then(|| {
+                    for address in [
+                        crate::gateway_redirect::HOST4,
+                        crate::gateway_redirect::HOST6,
+                    ] {
+                        links
+                            .route
+                            .address_with_prefix(links.bridge, address, SHARED_PREFIX)?;
+                    }
+                    crate::gateway_socket::start()
+                })
+                .transpose()?;
+            Ok::<_, io::Error>((links, dns, host_gateway))
+        })();
+        enter_namespace(&original)?;
+        let (links, socket, host_gateway) = setup?;
+        let links = Arc::new(Mutex::new(links));
+        let registry = Arc::clone(&links);
+        let dns = DnsServer::start("private-bridge-dns", socket, move |socket| {
+            registry
+                .lock()
+                .expect("private bridge registry")
+                .receive_dns(socket)
+        })?;
         Ok(Self {
             links,
             workloads: Default::default(),
-            stop,
             dns,
+            host_gateway,
         })
+    }
+
+    pub(crate) fn poll_host_gateway(&self) -> Option<(TcpStream, SocketAddrV4, u8, u16)> {
+        let listener = self.host_gateway.as_ref()?;
+        let (stream, peer) = listener.accept().ok()?;
+        let std::net::SocketAddr::V4(peer) = peer else {
+            return None;
+        };
+        let links = self.links.lock().expect("private bridge registry");
+        if !links
+            .ports
+            .iter()
+            .flatten()
+            .any(|port| port.address == *peer.ip())
+        {
+            return None;
+        }
+        let target = crate::gateway_socket::target(&stream).ok()?;
+        let family = if target.is_ipv4() { 4 } else { 6 };
+        Some((stream, peer, family, target.port()))
+    }
+
+    pub(crate) fn resolve_for(
+        &self,
+        requester: (u64, u64),
+        name: &str,
+    ) -> Option<(u32, Vec<Ipv4Addr>)> {
+        let links = self.links.lock().expect("private bridge registry");
+        let ports = links
+            .ports
+            .iter()
+            .flatten()
+            .filter(|port| !port.aliases.is_empty());
+        let source = ports
+            .clone()
+            .find(|port| port.target_identity == requester)?;
+        if links.scope == crate::spec::BridgeScope::BuiltIn {
+            let host = match name {
+                "host.docker.internal" => Some(crate::gateway_redirect::HOST4),
+                "host6.docker.internal" => Some(crate::gateway_redirect::HOST6),
+                _ => None,
+            };
+            if let Some(host) = host {
+                return Some((source.route_priority, vec![host]));
+            }
+        }
+        let addresses = links.resolve(name);
+        (!addresses.is_empty()).then_some((source.route_priority, addresses))
     }
 
     pub(crate) fn attach(
         &mut self,
         owner: [u8; 16],
         target: File,
-        aliases: &[String],
-        project: Option<&str>,
-    ) -> io::Result<Ipv4Addr> {
+        interface: u8,
+        route_priority: u32,
+        endpoint: LinkEndpoint<'_>,
+    ) -> io::Result<AssignedAddresses> {
         if self.workloads.contains(&Some(owner)) {
             return Err(io::Error::other(
                 "workload already owns a private bridge port",
@@ -754,7 +1099,8 @@ impl NetworkOwner {
             .iter()
             .position(Option::is_none)
             .ok_or_else(|| io::Error::other("private bridge capacity exhausted"))?;
-        let address = self.in_bridge(|links| links.attach(slot, target, aliases, project))?;
+        let address = self
+            .in_bridge(|links| links.attach(slot, target, interface, route_priority, endpoint))?;
         self.workloads[slot] = Some(owner);
         Ok(address)
     }
@@ -789,6 +1135,20 @@ impl NetworkOwner {
         })
     }
 
+    pub(crate) fn dial_datagram(&self, owner: [u8; 16], port: u16) -> io::Result<UdpSocket> {
+        let slot = self
+            .workloads
+            .iter()
+            .position(|entry| *entry == Some(owner))
+            .ok_or(io::ErrorKind::NotFound)?;
+        self.in_bridge(|links| {
+            let peer = links.ports[slot].as_ref().ok_or(io::ErrorKind::NotFound)?;
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+            socket.connect(SocketAddrV4::new(peer.address, port))?;
+            Ok(socket)
+        })
+    }
+
     fn in_bridge<T>(
         &self,
         operation: impl FnOnce(&mut SharedLinks) -> io::Result<T>,
@@ -802,10 +1162,7 @@ impl NetworkOwner {
     }
 
     pub(crate) fn close(self) -> io::Result<()> {
-        self.stop.shutdown(std::net::Shutdown::Both)?;
-        self.dns
-            .join()
-            .map_err(|_| io::Error::other("private bridge DNS panicked"))??;
+        self.dns.close()?;
         let original = File::open("/proc/thread-self/ns/net")?;
         let links = Arc::into_inner(self.links).expect("joined private bridge worker");
         let links = links.into_inner().expect("private bridge registry");
@@ -973,7 +1330,7 @@ pub fn check_shared() -> io::Result<()> {
     }
     let _proc = crate::kernel_fixture::ProcMount::new()?;
     let untouched = File::open("/proc/self/ns/net")?;
-    let mut bridge = SharedLinks::create(crate::spec::BridgeScope::Custom)?;
+    let mut bridge = SharedLinks::create(crate::spec::BridgeScope::Custom, None)?;
     let dns = UdpSocket::bind((BRIDGE_IP, DNS_PORT))?;
     dns.set_read_timeout(Some(TIMEOUT))?;
     let target =
@@ -988,7 +1345,17 @@ pub fn check_shared() -> io::Result<()> {
     enter_namespace(&bridge.namespace)?;
     configured?;
     if bridge
-        .attach(1, target(&failed)?, &["client".into()], None)
+        .attach(
+            1,
+            target(&failed)?,
+            0,
+            0,
+            LinkEndpoint {
+                aliases: &["client".into()],
+                project: None,
+                ipam: None,
+            },
+        )
         .is_ok()
         || bridge.ports[1].is_some()
     {
@@ -999,15 +1366,50 @@ pub fn check_shared() -> io::Result<()> {
     let server_ip = bridge.attach(
         0,
         target(&server)?,
-        &["service".into(), "instance".into()],
-        None,
+        0,
+        0,
+        LinkEndpoint {
+            aliases: &["service".into(), "instance".into()],
+            project: None,
+            ipam: None,
+        },
     )?;
-    let client_ip = bridge.attach(1, target(&client)?, &["client".into()], None)?;
+    let client_ip = bridge.attach(
+        1,
+        target(&client)?,
+        0,
+        0,
+        LinkEndpoint {
+            aliases: &["client".into()],
+            project: None,
+            ipam: None,
+        },
+    )?;
     if bridge
-        .attach(1, target(&failed)?, &["retry".into()], None)
+        .attach(
+            1,
+            target(&failed)?,
+            0,
+            0,
+            LinkEndpoint {
+                aliases: &["retry".into()],
+                project: None,
+                ipam: None,
+            },
+        )
         .is_ok()
         || bridge
-            .attach(2, target(&failed)?, &["Instance".into()], None)
+            .attach(
+                2,
+                target(&failed)?,
+                0,
+                0,
+                LinkEndpoint {
+                    aliases: &["Instance".into()],
+                    project: None,
+                    ipam: None,
+                },
+            )
             .is_ok()
         || server_ip == client_ip
     {
@@ -1031,7 +1433,18 @@ pub fn check_shared() -> io::Result<()> {
     // A replacement inherits the free address while the server and its
     // listening socket remain live.
     let mut replacement = FixtureProcess::spawn("--check-shared-bridge-peer")?;
-    if bridge.attach(1, target(&replacement)?, &["replacement".into()], None)? != client_ip {
+    if bridge.attach(
+        1,
+        target(&replacement)?,
+        0,
+        0,
+        LinkEndpoint {
+            aliases: &["replacement".into()],
+            project: None,
+            ipam: None,
+        },
+    )? != client_ip
+    {
         return Err(io::Error::other("bridge address was not reused"));
     }
     replacement.control.write_all(&[4])?;

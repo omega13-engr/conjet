@@ -1,0 +1,4 @@
+services:
+  probe:
+    build: .
+    image: conjet-cache-check:local

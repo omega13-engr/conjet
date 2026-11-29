@@ -45,6 +45,48 @@ The default policy is `secure-local`: Docker-published ports bind to
 `0.0.0.0:PORT` is mapped to loopback by default so local dashboards, databases,
 and development services are not exposed to the LAN by accident.
 
+## Native Docker private addresses
+
+A Native Docker internal bridge can use a custom private IPv4 pool and
+an IPv6 unique local address pool with a `/64` prefix. Set `EnableIPv6`
+when creating a dual-stack network. Each container endpoint may request
+a static address in either pool. Conjet reports the assigned addresses
+after the guest attaches the links and rejects addresses already held
+by a live endpoint. Internal bridges keep traffic inside the guest.
+
+## Native Docker host loopback
+
+Containers on the built-in Native Docker bridge can reach Mac TCP loopback
+services through `host.docker.internal` for `127.0.0.1` and
+`host6.docker.internal` for `::1`. Use the port exposed by the Mac service.
+The gateway names are available on the built-in bridge. A container using
+`--network none` or a private custom bridge has no path through this gateway.
+The guest uses its built-in IPv4 bridge to reach either Mac loopback family.
+
+## Native Docker registry trust
+
+To pull from a private HTTPS registry, place `registry-trust.json` and its PEM
+CA bundles in the active Conjet profile directory, then restart that profile.
+List each registry and any separate blob host by its exact hostname and port.
+Use portless names for image references that omit the port.
+
+```json
+{
+  "authorities": {
+    "registry.example.test:5443": "registry-ca.pem",
+    "layers.example.test:6443": "layers-ca.pem"
+  },
+  "proxy": "127.0.0.1:3128"
+}
+```
+
+Omit `proxy` for direct HTTPS. With a proxy configured, these requests use HTTP
+CONNECT through the specified IPv4 loopback listener. TLS verifies the server
+hostname against the matching CA bundle. A blob redirect to a different listed
+authority starts a new TLS connection without the registry's credentials.
+The profile and trust files must belong to the user running Conjet. Use regular
+files in the profile directory and remove group and world write permissions.
+
 ## Commands
 
 ```sh

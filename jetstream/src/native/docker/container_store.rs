@@ -1,0 +1,227 @@
+//! Container records owned by a managed Docker profile.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
+
+use anyhow::{ensure, Context};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use conjet_launch_service::initial_files::{self, InitialFile};
+use conjet_launch_service::spec::valid_retained_layer_id;
+
+use super::{request, volume, CONTAINERS};
+
+const FILE: &str = "containers.json";
+const LIMIT: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Record {
+    pub(super) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replacement_name: Option<String>,
+    pub(super) created: u64,
+    pub(super) config: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) inherited_volume: Option<volume::InheritedVolume>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) initial_files: Vec<InitialFile>,
+    pub(super) image: String,
+    pub(super) generation: u64,
+    pub(super) started_at: Option<String>,
+    pub(super) exit_code: Option<i64>,
+    #[serde(default)]
+    pub(super) restart_count: u64,
+    #[serde(default)]
+    pub(super) manually_stopped: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) removing: bool,
+}
+
+pub(super) type Records = BTreeMap<String, Record>;
+
+pub(super) fn load(root: &Path) -> anyhow::Result<Records> {
+    let path = root.join(FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Records::new()),
+        result => result?,
+    };
+    let bytes = super::super::oci_stage::read_bounded(root, &path, LIMIT)?;
+    let records =
+        serde_json::from_slice::<Records>(&bytes).context("invalid container record file")?;
+    ensure!(
+        records.len() <= CONTAINERS,
+        "container record count exceeds capacity"
+    );
+    let mut names = std::collections::BTreeSet::new();
+    for (id, record) in &records {
+        ensure!(valid_retained_layer_id(id), "invalid saved container ID");
+        ensure!(
+            request::name(&record.name) && names.insert(&record.name),
+            "invalid or duplicate saved container name"
+        );
+        ensure!(
+            record.replacement_name.as_deref().is_none_or(|name| {
+                request::name(name)
+                    && record.name.split_once('_').is_some_and(|(id, suffix)| {
+                        id.len() == 12
+                            && suffix == name
+                            && id.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    && record.started_at.is_none()
+            }),
+            "invalid saved Compose replacement"
+        );
+        ensure!(
+            record.config.is_object()
+                && record.config["Image"].is_string()
+                && !record.image.is_empty()
+                && record.image.len() <= 512,
+            "invalid saved container configuration"
+        );
+        ensure!(
+            record.inherited_volume.as_ref().is_none_or(|volume| {
+                volume.valid()
+                    && super::volume::source(&record.config["HostConfig"]["VolumesFrom"])
+                        .is_ok_and(|source| source.is_some())
+            }),
+            "invalid saved inherited volume"
+        );
+        ensure!(
+            initial_files::valid(&record.initial_files),
+            "invalid saved initial files"
+        );
+        ensure!(
+            record
+                .exit_code
+                .is_none_or(|code| (0..=255).contains(&code))
+                && record
+                    .started_at
+                    .as_ref()
+                    .is_none_or(|time| time.len() <= 64),
+            "invalid saved container lifecycle"
+        );
+    }
+    Ok(records)
+}
+
+pub(super) fn save(root: &Path, records: &Records) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec(records)?;
+    ensure!(
+        records.len() <= CONTAINERS && bytes.len() <= LIMIT,
+        "container records exceed capacity"
+    );
+    atomic_write(root, FILE, &bytes)
+}
+
+pub(super) fn atomic_write(root: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(root.join(name))?;
+    File::open(root)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn container_records_retain_identity_configuration_and_exit_state() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        assert!(load(&root).unwrap().is_empty());
+        let id = "9".repeat(64);
+        let record = Record {
+            name: "owned".into(),
+            replacement_name: None,
+            created: 17,
+            config: json!({"Image":"tag:local"}),
+            inherited_volume: None,
+            initial_files: Vec::new(),
+            image: format!("docker.io/library/alpine@sha256:{}", "a".repeat(64)),
+            generation: 2,
+            started_at: Some("2026-11-28T00:00:00Z".into()),
+            exit_code: Some(143),
+            restart_count: 0,
+            manually_stopped: false,
+            removing: false,
+        };
+        let mut records = Records::from([(id.clone(), record)]);
+        save(&root, &records).unwrap();
+        let restored = load(&root).unwrap().remove(&id).unwrap();
+        assert_eq!(restored.name, "owned");
+        assert_eq!(restored.config["Image"], "tag:local");
+        assert_eq!(restored.generation, 2);
+        assert_eq!(restored.exit_code, Some(143));
+        assert!(restored.inherited_volume.is_none());
+
+        records.insert("1".repeat(64), restored);
+        save(&root, &records).unwrap();
+        assert!(load(&root).is_err());
+        save(&root, &Records::new()).unwrap();
+        assert!(load(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn inherited_volume_record_is_independent_of_the_source_container() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let id = "8".repeat(64);
+        let mut records = Records::from([(
+            id.clone(),
+            Record {
+                name: "dependent".into(),
+                replacement_name: None,
+                created: 17,
+                config: json!({"Image":"tag:local","HostConfig":{"VolumesFrom":["removed:ro"]}}),
+                inherited_volume: Some(volume::InheritedVolume {
+                    mount: conjet_launch_service::spec::VolumeMount {
+                        name: "shared".into(),
+                        inode: 42,
+                        read_only: true,
+                        docker_copy_up: Some(false),
+                        target: "/data".into(),
+                    },
+                    anonymous: false,
+                }),
+                initial_files: Vec::new(),
+                image: "tag:local".into(),
+                generation: 0,
+                started_at: None,
+                exit_code: None,
+                restart_count: 0,
+                manually_stopped: false,
+                removing: false,
+            },
+        )]);
+        save(&root, &records).unwrap();
+        let inherited = load(&root)
+            .unwrap()
+            .remove(&id)
+            .unwrap()
+            .inherited_volume
+            .unwrap();
+        assert_eq!(
+            (inherited.mount.name.as_str(), inherited.mount.inode),
+            ("shared", 42)
+        );
+        assert!(inherited.mount.read_only);
+
+        records
+            .get_mut(&id)
+            .unwrap()
+            .inherited_volume
+            .as_mut()
+            .unwrap()
+            .mount
+            .inode = 0;
+        save(&root, &records).unwrap();
+        assert!(load(&root).is_err());
+    }
+}

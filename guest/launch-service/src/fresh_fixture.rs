@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,13 +18,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::bridge_ipam::{AssignedAddresses, BridgeIpam};
 use crate::handshake::{hex, random};
 use crate::image_store::{self, ConnectionId};
 use crate::intent::{DIRECTORY, Intent};
 use crate::output::{Capture, drain};
-use crate::prepared::{CANCEL, ClaimError, RELEASE, SLOT_MEMORY_LIMIT, SLOT_TTL, Slot, TERMINATE};
+use crate::prepared::{
+    CANCEL, ClaimError, RELEASE, SLOT_MEMORY_LIMIT, SLOT_TTL, Slot, signal_command,
+};
 use crate::socket::Stream;
-use crate::spec::{BridgeScope, LaunchRequest, LaunchSpec, ValidatedLaunch};
+use crate::spec::{BridgeAttachment, BridgeScope, LaunchRequest, LaunchSpec, ValidatedLaunch};
 use crate::wire::{Frame, Kind, WireError, write_error};
 
 #[derive(Deserialize)]
@@ -114,9 +118,23 @@ struct Exec {
     budget_ms: u64,
     argv: Vec<String>,
     #[serde(default)]
+    overrides: crate::spec::ExecOverrides,
+    #[serde(default)]
     tty: bool,
     #[serde(default)]
+    console_id: Option<String>,
+    #[serde(default)]
     stdin: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecResize {
+    handle: Handle,
+    budget_ms: u64,
+    console_id: String,
+    height: u16,
+    width: u16,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +143,8 @@ struct ExecStream {
     handle: Handle,
     budget_ms: u64,
     argv: Vec<String>,
+    #[serde(default)]
+    overrides: crate::spec::ExecOverrides,
 }
 
 #[derive(Deserialize)]
@@ -197,19 +217,53 @@ struct NetworkRequest {
     operation: NetworkOperation,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayMember {
+    scope: BridgeScope,
+    plan: crate::bridge_ipam::AddressPlan,
+}
+
+struct OverlayRuntime {
+    scopes: [BridgeScope; 3],
+    fabric: crate::bridge_fixture::overlay::OverlayFabric,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum NetworkOperation {
+    LinkOverlay {
+        vni: u32,
+        members: [OverlayMember; 3],
+    },
+    UnlinkOverlay {
+        vni: u32,
+    },
+    InspectOverlay {
+        vni: u32,
+    },
     Connect {
         handle: Handle,
-        alias: String,
+        #[serde(default)]
+        alias: Option<String>,
+        #[serde(default)]
+        aliases: Vec<String>,
+        #[serde(default)]
+        alias_project: Option<String>,
         #[serde(default)]
         scope: Option<BridgeScope>,
+        #[serde(default)]
+        ipam: Option<BridgeIpam>,
     },
     Disconnect {
         handle: Handle,
+        #[serde(default)]
+        scope: Option<BridgeScope>,
     },
-    Remove,
+    Remove {
+        #[serde(default)]
+        scope: Option<BridgeScope>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -218,6 +272,14 @@ struct Dial {
     handle: Handle,
     budget_ms: u64,
     port: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CgroupControl {
+    handle: Handle,
+    budget_ms: u64,
+    operation: crate::wire::WorkloadControl,
 }
 
 #[derive(Deserialize)]
@@ -251,17 +313,21 @@ struct BuildRuntimeRequest {
 enum BuildOperation {
     Run,
     Status { stdout: usize, stderr: usize },
+    Input { data: Option<String> },
     Kill,
     Delete,
 }
 
 #[derive(Default)]
 struct BuildRuntime {
-    active: Option<ActiveBuild>,
+    active: Vec<ActiveBuild>,
+    sequence: u64,
     deleted: Vec<(Option<String>, String)>,
 }
 
 struct ActiveBuild {
+    open_stdin: bool,
+    offsets: [usize; 2],
     id: String,
     handle: Handle,
     owner: Option<String>,
@@ -275,7 +341,10 @@ struct WorkerBuild {
 
 struct HelperLaunch {
     spec: String,
+    namespace_targets: crate::namespace_mount::PinnedTargets,
+    initial_files: Vec<crate::initial_files::InitialFile>,
     open_stdin: bool,
+    tty: bool,
     live_mounts: Option<LiveMounts>,
     build_owner: Option<String>,
 }
@@ -300,6 +369,9 @@ enum VolumeOperation {
     },
     Remove {
         name: String,
+    },
+    RemoveLayer {
+        id: String,
     },
 }
 
@@ -330,6 +402,13 @@ impl VolumeOperation {
             Self::Inspect { name } => json!(volumes::inspect(&name).map_err(error)?),
             Self::Remove { name } => {
                 volumes::remove(&name).map_err(error)?;
+                json!({"removed": true})
+            }
+            Self::RemoveLayer { id } => {
+                crate::workload_layers::remove(&id).map_err(|failure| match failure.kind() {
+                    io::ErrorKind::WouldBlock => ("in_use", "native workload layer is in use"),
+                    _ => error(failure),
+                })?;
                 json!({"removed": true})
             }
         };
@@ -394,6 +473,17 @@ impl Phase {
     }
 }
 
+#[derive(Clone)]
+struct NetworkAttachment {
+    scope: BridgeScope,
+    interface: u8,
+    route_priority: u32,
+    aliases: Vec<String>,
+    alias_project: Option<String>,
+    ipam: Option<BridgeIpam>,
+    address: Option<AssignedAddresses>,
+}
+
 struct Record {
     handle: Handle,
     sequence: u64,
@@ -406,25 +496,24 @@ struct Record {
     exit: Option<Value>,
     helper_failed: bool,
     network_cleanup: &'static str,
-    network_scope: Option<BridgeScope>,
-    network_aliases: Vec<String>,
-    network_alias_project: Option<String>,
-    network_address: Option<std::net::Ipv4Addr>,
+    network_enabled: bool,
+    networks: Vec<NetworkAttachment>,
     trace: Option<Trace>,
     slot: Option<Slot>,
     slot_expires: Option<Instant>,
     slot_expired: bool,
     memory_limit_bytes: u64,
     volume: Option<crate::spec::VolumeMount>,
-    bind_lease: Option<String>,
+    bind_leases: Vec<String>,
     build_snapshot: Option<crate::build_snapshot::Snapshot>,
     build_runtime_owned: bool,
     build_parent: Option<String>,
     buildkit_worker: bool,
     buildkit_registry: bool,
+    service_cgroup: bool,
     core_admission_deadline: Option<Instant>,
     cancelled: bool,
-    terminate_requested: bool,
+    terminate_requested: Option<u8>,
     control: Option<UnixStream>,
     input: Option<fs::File>,
     stdout: Capture,
@@ -446,12 +535,12 @@ impl Record {
         if self.buildkit_worker {
             return crate::kernel_fixture::build_cgroup_path(id);
         }
-        crate::kernel_fixture::cgroup_scope(id, self.slot.is_some(), oci)
+        crate::kernel_fixture::cgroup_scope(id, self.slot.is_some(), oci, self.service_cgroup)
     }
 
     fn pending_core_admission(&self, now: Instant) -> bool {
         self.phase == Phase::Accepted
-            && !self.terminate_requested
+            && self.terminate_requested.is_none()
             && self
                 .core_admission_deadline
                 .is_some_and(|deadline| now < deadline)
@@ -498,14 +587,33 @@ impl Record {
         if let Some(snapshot) = &self.build_snapshot {
             state["build_snapshot"] = json!(snapshot);
         }
-        if let Some(address) = self.network_address {
-            state["network_address"] = json!(address);
+        if let Some(address) = self.primary_network().and_then(|entry| entry.address) {
+            state["network_address"] = json!(address.address);
+            state["network_addresses"] = Value::Array(
+                self.networks
+                    .iter()
+                    .filter_map(|entry| {
+                        entry.address.map(|assigned| {
+                            let mut endpoint = json!(assigned);
+                            endpoint["scope"] = json!(entry.scope);
+                            endpoint
+                        })
+                    })
+                    .collect(),
+            );
         }
         if let Some(slot) = &self.slot {
             state["prepared_claimed"] = json!(slot.claimed());
             state["prepared_expired"] = json!(self.slot_expired);
         }
         state
+    }
+
+    fn primary_network(&self) -> Option<&NetworkAttachment> {
+        self.networks
+            .iter()
+            .filter(|entry| entry.address.is_some())
+            .min_by_key(|entry| entry.route_priority)
     }
 
     fn cancel(&mut self) {
@@ -532,14 +640,14 @@ impl Record {
         }
     }
 
-    fn terminate(&mut self) -> io::Result<()> {
-        if self.cancelled || self.terminate_requested || self.phase.terminal() {
+    fn terminate(&mut self, signal: u8) -> io::Result<()> {
+        if self.cancelled || self.terminate_requested.is_some() || self.phase.terminal() {
             return Ok(());
         }
         if let Some(control) = &mut self.control {
-            control.write_all(&[TERMINATE])?;
+            control.write_all(&[signal_command(signal)])?;
         }
-        self.terminate_requested = true;
+        self.terminate_requested = Some(signal);
         Ok(())
     }
 }
@@ -554,9 +662,10 @@ struct Ledger {
     core_watcher: bool,
     records: VecDeque<Record>,
     pressure: bool,
-    pressure_helper: Option<std::process::Child>,
+    pressure_helper: Option<crate::pressure_fixture::Canary>,
     evictions: u64,
     exec_active: bool,
+    exec_terminal: Option<(Handle, String, crate::pty::Master)>,
     exec_streams: usize,
     exec_output: Option<PendingExecOutput>,
     archive_downloads: usize,
@@ -570,7 +679,49 @@ struct PendingExecOutput {
     expires: Instant,
 }
 
+fn live_datagram_scope(ledger: &Ledger, handle: &Handle) -> Option<crate::spec::BridgeScope> {
+    if ledger.closing {
+        return None;
+    }
+    ledger
+        .record(&handle.workload_id)
+        .filter(|record| {
+            record.handle == *handle
+                && record.phase == Phase::Running
+                && !record.cancelled
+                && record.terminate_requested.is_none()
+        })
+        .and_then(Record::primary_network)
+        .map(|entry| entry.scope)
+}
+
 impl Ledger {
+    fn namespace_owner(&self, handle: &Handle, shareable_ipc: bool) -> Result<OwnedFd, Failure> {
+        self.record(&handle.workload_id)
+            .filter(|record| {
+                record.handle == *handle
+                    && record.phase == Phase::Running
+                    && !record.cancelled
+                    && record.terminate_requested.is_none()
+            })
+            .and_then(|record| record.exec_context.as_ref())
+            .filter(|(spec, _)| {
+                !shareable_ipc || spec.namespaces.ipc == crate::namespaces::IpcNamespace::Shareable
+            })
+            .ok_or((
+                "namespace_unavailable",
+                "owned workload namespace is no longer joinable",
+            ))?
+            .1
+            .try_clone()
+            .map_err(|_| {
+                (
+                    "namespace_unavailable",
+                    "could not retain owned workload namespace",
+                )
+            })
+    }
+
     fn archive_target(&self, handle: &Handle) -> Result<&(LaunchSpec, OwnedFd), Failure> {
         if self.closing {
             return Err(("busy", "native archive service is draining"));
@@ -581,7 +732,7 @@ impl Ledger {
             .ok_or(("not_found", "unknown native workload"))?;
         if record.phase == Phase::Running
             && !record.cancelled
-            && !record.terminate_requested
+            && record.terminate_requested.is_none()
             && let Some(target) = &record.exec_context
         {
             return Ok(target);
@@ -595,7 +746,7 @@ impl Ledger {
             record.buildkit_worker
                 && record.phase == Phase::Running
                 && !record.cancelled
-                && !record.terminate_requested
+                && record.terminate_requested.is_none()
                 && cgroup == format!("conjet-native-{id}/workloads/active/{id}/{id}")
         })
     }
@@ -604,6 +755,7 @@ impl Ledger {
         &self,
         handle: &Handle,
         argv: Vec<String>,
+        overrides: &crate::spec::ExecOverrides,
     ) -> Result<(LaunchSpec, OwnedFd, [u8; 16]), Failure> {
         let record = self
             .record(&handle.workload_id)
@@ -622,8 +774,15 @@ impl Ledger {
             .ok_or(("not_running", "native exec requires a live OCI process"))?;
         let mut spec = spec.clone();
         spec.set_exec_argv(argv);
-        spec.validate_exec()
-            .map_err(|_| ("invalid_spec", "invalid native exec argv"))?;
+        if spec.buildkit_worker && !overrides.is_empty() {
+            return Err((
+                "invalid_spec",
+                "cannot override BuildKit control exec defaults",
+            ));
+        }
+        spec.apply_exec_overrides(overrides)
+            .and_then(|()| spec.validate_exec())
+            .map_err(|_| ("invalid_spec", "invalid native exec process options"))?;
         let pidfd = pidfd
             .try_clone()
             .map_err(|_| ("busy", "cannot retain native exec target"))?;
@@ -776,6 +935,22 @@ impl Ledger {
         observing: bool,
     ) -> crate::core_admission::Observation {
         let owned = self.active().count();
+        // A service is eligible for Core's measured working-set policy once its
+        // process is running. Start, termination, cleanup and live guest calls
+        // still hold the ordinary full-capacity admission policy.
+        let idle_services =
+            if self.exec_active || self.exec_streams > 0 || self.archive_downloads > 0 {
+                0
+            } else {
+                self.active()
+                    .filter(|record| {
+                        record.service_cgroup
+                            && record.phase == Phase::Running
+                            && !record.cancelled
+                            && record.terminate_requested.is_none()
+                    })
+                    .count()
+            };
         let pending = self
             .records
             .iter_mut()
@@ -792,7 +967,11 @@ impl Ledger {
                 }
             })
             .collect();
-        crate::core_admission::Observation { owned, pending }
+        crate::core_admission::Observation {
+            owned,
+            idle_services,
+            pending,
+        }
     }
 
     fn has_pending_core_admission(&self, now: Instant) -> bool {
@@ -812,7 +991,7 @@ impl Ledger {
             .filter(|record| record.handle.boot_id == boot && record.sequence == grant.sequence)
             .ok_or(("stale_generation", "Core admission identity changed"))?;
         if record.phase != Phase::Accepted
-            || record.terminate_requested
+            || record.terminate_requested.is_some()
             || record
                 .core_admission_deadline
                 .is_none_or(|deadline| now >= deadline)
@@ -826,34 +1005,28 @@ impl Ledger {
 
     fn set_pressure(&mut self, pressure: bool) {
         self.pressure = pressure;
-        if pressure
-            && let Some(record) = self.records.back_mut()
-            && !record.phase.terminal()
-            && !record.cancelled
-            && record.slot.as_ref().is_some_and(|slot| !slot.claimed())
-        {
-            record.cancel();
-            self.evictions = self.evictions.saturating_add(1);
+        if pressure {
+            for record in self.records.iter_mut().filter(|record| {
+                !record.phase.terminal()
+                    && !record.cancelled
+                    && record.slot.as_ref().is_some_and(|slot| !slot.claimed())
+            }) {
+                record.cancel();
+                self.evictions = self.evictions.saturating_add(1);
+            }
         }
     }
 
     fn set_pressure_fixture(&mut self, pressure: bool) -> io::Result<()> {
         if let Some(helper) = self.pressure_helper.as_mut() {
-            if helper.try_wait()?.is_none() {
-                if pressure {
-                    return Ok(());
-                }
-                helper.kill()?;
-                helper.wait()?;
+            if pressure && helper.running()? {
+                return Ok(());
             }
+            helper.close()?;
             self.pressure_helper = None;
         }
         if pressure {
-            self.pressure_helper = Some(
-                Command::new("/init")
-                    .arg("--verify-core-pressure-fixture")
-                    .spawn()?,
-            );
+            self.pressure_helper = Some(crate::pressure_fixture::Canary::start()?);
         }
         Ok(())
     }
@@ -866,6 +1039,7 @@ pub(crate) struct FreshFixture {
     oci: bool,
     core_admission: bool,
     core_pressure_fixture: bool,
+    lost_exec_reply: Option<AtomicBool>,
     trace_benchmark: bool,
     trace_core_latency: bool,
     bridge_available: bool,
@@ -874,7 +1048,11 @@ pub(crate) struct FreshFixture {
     ledger: Mutex<Ledger>,
     build_runtime: Mutex<BuildRuntime>,
     build_registry: Mutex<Option<BuildRegistry>>,
-    private_networks: Mutex<[Option<crate::bridge_fixture::NetworkOwner>; 2]>,
+    private_networks: Arc<
+        Mutex<[Option<crate::bridge_fixture::NetworkOwner>; BridgeScope::SUBNET_COUNT as usize]>,
+    >,
+    private_resolvers: Mutex<BTreeMap<[u8; 16], crate::bridge_fixture::DnsServer>>,
+    overlays: Mutex<BTreeMap<u32, OverlayRuntime>>,
     changed: Condvar,
 }
 
@@ -987,6 +1165,9 @@ impl FreshFixture {
         let core_admission = oci && Path::new(crate::core_admission::MARKER).try_exists()?;
         let core_pressure_fixture =
             core_admission && Path::new(crate::core_admission::PRESSURE_MARKER).try_exists()?;
+        let lost_exec_reply = (core_admission
+            && Path::new(crate::core_admission::LOST_EXEC_REPLY_MARKER).try_exists()?)
+        .then(|| AtomicBool::new(false));
         let trace_core_latency =
             core_admission && Path::new(crate::core_admission::TRACE_MARKER).try_exists()?;
         let image_digest = if let Some(digest) = oci_marker {
@@ -1064,6 +1245,7 @@ impl FreshFixture {
             oci,
             core_admission,
             core_pressure_fixture,
+            lost_exec_reply,
             trace_benchmark,
             trace_core_latency,
             bridge_available,
@@ -1072,7 +1254,9 @@ impl FreshFixture {
             ledger: Mutex::new(Ledger::default()),
             build_runtime: Mutex::default(),
             build_registry: Mutex::default(),
-            private_networks: Mutex::new(Default::default()),
+            private_networks: Default::default(),
+            overlays: Default::default(),
+            private_resolvers: Default::default(),
             changed: Condvar::new(),
         }))
     }
@@ -1157,16 +1341,13 @@ impl FreshFixture {
         let argv = spec.argv.iter().map(String::as_str).collect::<Vec<_>>();
         let benchmark = self.benchmark_digest.as_ref() == Some(&spec.image_digest);
         let mode = match argv.as_slice() {
-            _ if self.oci
-                && (spec.network == "none" || spec.network_alias.is_some())
-                && !prepared =>
-            {
+            _ if self.oci && (spec.network == "none" || spec.network_alias.is_some()) => {
                 "native-oci"
             }
             _ if self.oci => {
                 return Err((
                     "unsupported_option",
-                    "OCI requires a fresh constrained launch with no network or a private DNS alias",
+                    "OCI requires constrained launch networking",
                 ));
             }
             _ if spec.docker_resource_defaults => {
@@ -1212,17 +1393,28 @@ impl FreshFixture {
         }
         let scope = spec.bridge_scope();
         let bridge = scope.is_some();
-        if prepared
-            && (bridge
-                || spec.limits.memory_bytes > SLOT_MEMORY_LIMIT
-                || !matches!(mode, "once" | "memory-canary" | "benchmark" | "native"))
-        {
-            return Err((
-                "unsupported_option",
-                "preparation requires no network and at most 32 MiB",
-            ));
+        if prepared {
+            let allowed = if self.oci {
+                self.core_admission
+                    && !build
+                    && ready.request().initial_files.is_empty()
+                    && spec.oci_prepare_allowed()
+            } else {
+                !bridge
+                    && spec.limits.memory_bytes <= SLOT_MEMORY_LIMIT
+                    && matches!(mode, "once" | "memory-canary" | "benchmark" | "native")
+            };
+            if !allowed {
+                return Err((
+                    "unsupported_option",
+                    "invalid private, bounded preparation request",
+                ));
+            }
         }
-        if bridge && !self.oci && (!self.bridge_available || scope == Some(BridgeScope::BuiltIn)) {
+        if bridge
+            && !self.oci
+            && (!self.bridge_available || scope.is_some_and(|scope| scope.subnet() != 0))
+        {
             return Err((
                 "unsupported_option",
                 "private bridge unavailable in this guest",
@@ -1249,6 +1441,47 @@ impl FreshFixture {
         hash.update(serde_json::to_vec(request).expect("typed request"));
         let body: [u8; 32] = hash.finalize().into();
         let mut ledger = self.ledger.lock().expect("fresh ledger");
+        use crate::namespaces::{IpcNamespace, PidNamespace};
+        let as_handle = |owner: &crate::namespaces::NamespaceOwner| Handle {
+            boot_id: owner.boot_id.clone(),
+            workload_id: owner.workload_id.clone(),
+        };
+        let pid = match &spec.namespaces.pid {
+            PidNamespace::Workload(owner) => Some(as_handle(owner)),
+            _ => None,
+        };
+        let ipc = match &spec.namespaces.ipc {
+            IpcNamespace::Workload(owner) => Some(as_handle(owner)),
+            _ => None,
+        };
+        let namespace_deadline = deadline.min(Instant::now() + Duration::from_millis(1250));
+        for handle in pid.iter().chain(ipc.iter()) {
+            if handle.boot_id != boot {
+                return Err((
+                    "namespace_unavailable",
+                    "namespace owner belongs to another boot",
+                ));
+            }
+            ledger = self.wait_for_workload_start(ledger, handle, namespace_deadline);
+        }
+        let namespace_targets = crate::namespace_mount::PinnedTargets {
+            pid: pid
+                .as_ref()
+                .map(|handle| ledger.namespace_owner(handle, false))
+                .transpose()?,
+            ipc: if spec.namespaces.ipc == IpcNamespace::Guest {
+                Some(crate::namespace_mount::guest_shm().map_err(|_| {
+                    (
+                        "namespace_unavailable",
+                        "guest shared memory is unavailable",
+                    )
+                })?)
+            } else {
+                ipc.as_ref()
+                    .map(|handle| ledger.namespace_owner(handle, true))
+                    .transpose()?
+            },
+        };
         if let Some(volume) = &spec.volume {
             if !self.oci || !crate::volume_disk::guest::available() {
                 return Err(("unsupported_option", "native volume disk is not configured"));
@@ -1259,8 +1492,8 @@ impl FreshFixture {
                 return Err(("stale_generation", "native volume inode changed"));
             }
         }
-        if let Some(bind) = &spec.bind {
-            crate::bind_mount::source(&bind.lease)
+        for bind in spec.host_binds() {
+            crate::bind_mount::source(bind)
                 .map_err(|_| ("not_found", "native bind lease is unavailable"))?;
         }
         if mode != "benchmark"
@@ -1279,10 +1512,10 @@ impl FreshFixture {
             }
             return Ok((Kind::State, record.state()));
         }
-        if spec.bind.as_ref().is_some_and(|bind| {
+        if spec.host_binds().any(|bind| {
             ledger
                 .active()
-                .any(|record| record.bind_lease.as_deref() == Some(bind.lease.as_str()))
+                .any(|record| record.bind_leases.contains(&bind.lease))
         }) {
             return Err(("busy", "native bind lease already owns a workload"));
         }
@@ -1298,7 +1531,7 @@ impl FreshFixture {
                     worker.buildkit_worker
                         && worker.phase == Phase::Running
                         && !worker.cancelled
-                        && !worker.terminate_requested
+                        && worker.terminate_requested.is_none()
                         && worker.volume.as_ref().is_some_and(|volume| {
                             volume.name == live.volume.name && volume.inode == live.volume.inode
                         })
@@ -1345,22 +1578,41 @@ impl FreshFixture {
         if ledger.closing {
             return Err(("busy", "fresh fixture is draining"));
         }
+        if prepared
+            && ledger
+                .active()
+                .any(|record| record.slot.as_ref().is_some_and(|slot| !slot.claimed()))
+        {
+            return Err(("busy", "the bounded prepared slot is already owned"));
+        }
         if spec.buildkit_worker && ledger.active().any(|record| record.buildkit_worker) {
             return Err(("busy", "native BuildKit worker already owns the workspace"));
         }
-        let network_aliases: Vec<_> = spec.aliases().cloned().collect();
-        if !network_aliases.is_empty()
-            && (!self.oci
-                || ledger.active().any(|record| {
-                    record.network_scope == scope
-                        && crate::spec::network_aliases_conflict(
-                            &record.network_aliases,
-                            record.network_alias_project.as_deref(),
-                            &network_aliases,
-                            spec.network_alias_project.as_deref(),
-                        )
-                }))
-        {
+        let endpoints: Vec<_> = scope
+            .into_iter()
+            .map(|scope| BridgeAttachment {
+                scope,
+                aliases: spec.aliases().cloned().collect(),
+                alias_project: spec.network_alias_project.clone(),
+                ipam: spec.bridge_ipam,
+            })
+            .chain(spec.additional_networks.iter().cloned())
+            .collect();
+        if endpoints.iter().any(|candidate| {
+            !candidate.aliases.is_empty()
+                && (!self.oci
+                    || ledger.active().any(|record| {
+                        record.networks.iter().any(|entry| {
+                            entry.scope == candidate.scope
+                                && crate::spec::network_aliases_conflict(
+                                    &entry.aliases,
+                                    entry.alias_project.as_deref(),
+                                    &candidate.aliases,
+                                    candidate.alias_project.as_deref(),
+                                )
+                        })
+                    }))
+        }) {
             return Err(("unsupported_option", "private network alias is unavailable"));
         }
         if prepared
@@ -1405,13 +1657,17 @@ impl FreshFixture {
         }
         let id: [u8; 16] = random().map_err(|_| ("busy", "secure workload ID unavailable"))?;
         if let Some(volume) = &spec.volume {
-            crate::volume_disk::guest::initialize_mount(volume, spec.uid == 0 && spec.gid == 0)
-                .map_err(|_| {
-                    (
-                        "storage_failed",
-                        "cannot initialize native volume ownership",
-                    )
-                })?;
+            crate::volume_disk::guest::initialize_mount(
+                volume,
+                &spec.image_digest,
+                spec.uid == 0 && spec.gid == 0,
+            )
+            .map_err(|_| {
+                (
+                    "storage_failed",
+                    "cannot initialize native volume ownership",
+                )
+            })?;
         }
         let record = Record {
             handle: Handle {
@@ -1428,10 +1684,20 @@ impl FreshFixture {
             exit: None,
             helper_failed: false,
             network_cleanup: if bridge { "pending" } else { "not_applicable" },
-            network_scope: scope,
-            network_aliases,
-            network_alias_project: spec.network_alias_project.clone(),
-            network_address: None,
+            network_enabled: scope.is_some(),
+            networks: endpoints
+                .into_iter()
+                .enumerate()
+                .map(|(interface, endpoint)| NetworkAttachment {
+                    scope: endpoint.scope,
+                    interface: interface as u8,
+                    route_priority: interface as u32,
+                    aliases: endpoint.aliases,
+                    alias_project: endpoint.alias_project,
+                    ipam: endpoint.ipam,
+                    address: None,
+                })
+                .collect(),
             trace: ((benchmark && self.trace_benchmark) || self.trace_core_latency).then(|| {
                 Trace {
                     admitted: Instant::now(),
@@ -1447,15 +1713,16 @@ impl FreshFixture {
                 .volume
                 .clone()
                 .or_else(|| live.as_ref().map(|build| build.volume.clone())),
-            bind_lease: spec.bind.as_ref().map(|bind| bind.lease.clone()),
+            bind_leases: spec.host_binds().map(|bind| bind.lease.clone()).collect(),
             build_snapshot: spec.build_snapshot.clone(),
             build_runtime_owned: build,
             build_parent: live.as_ref().map(|build| build.owner.clone()),
             buildkit_worker: spec.buildkit_worker,
             buildkit_registry: spec.buildkit_registry(),
+            service_cgroup: spec.service_cgroup,
             core_admission_deadline: self.core_admission.then_some(deadline),
             cancelled: false,
-            terminate_requested: false,
+            terminate_requested: None,
             control: None,
             input: None,
             stdout: Capture::default(),
@@ -1481,7 +1748,10 @@ impl FreshFixture {
         let mode = mode.to_owned();
         let oci_process = self.oci.then(|| HelperLaunch {
             spec: serde_json::to_string(spec).expect("validated OCI spec"),
+            namespace_targets,
+            initial_files: request.initial_files.clone(),
             open_stdin: spec.open_stdin,
+            tty: spec.tty,
             build_owner: if spec.buildkit_worker {
                 Some(hex(&id))
             } else {
@@ -1531,7 +1801,7 @@ impl FreshFixture {
                     .core_admission_deadline
                     .is_some_and(|deadline| now >= deadline);
                 if record.cancelled
-                    || (self.core_admission && (expired || record.terminate_requested))
+                    || (self.core_admission && (expired || record.terminate_requested.is_some()))
                 {
                     record.exec = "failed";
                     if bridge {
@@ -1609,7 +1879,9 @@ impl FreshFixture {
             record.control = None;
             record.exec_context = None;
             record.input = None;
-            record.network_address = None;
+            for network in &mut record.networks {
+                network.address = None;
+            }
             if let Some(slot) = &mut record.slot {
                 slot.discard();
             }
@@ -1648,7 +1920,7 @@ impl FreshFixture {
         {
             let mut ledger = self.ledger.lock().expect("fresh ledger");
             if let Some(worker) = ledger.record_mut(owner) {
-                worker.terminate_requested = true;
+                worker.terminate_requested = Some(libc::SIGTERM as u8);
             }
             loop {
                 let mut pending = false;
@@ -1681,22 +1953,48 @@ impl FreshFixture {
             }
         }
         let mut runtime = self.build_runtime.lock().expect("build runtime");
-        if runtime
-            .active
-            .as_ref()
-            .is_some_and(|build| build.owner.as_deref() == Some(owner))
-        {
+        let mut index = 0;
+        while index < runtime.active.len() {
+            if runtime.active[index].owner.as_deref() != Some(owner) {
+                index += 1;
+                continue;
+            }
+            let active = &runtime.active[index];
             let mut ledger = self.ledger.lock().expect("fresh ledger");
-            let active = runtime.active.as_ref().expect("checked worker build");
             let record = ledger
                 .record_mut(&active.handle.workload_id)
                 .filter(|record| record.phase == Phase::Removed && record.handle == active.handle)
                 .ok_or_else(|| io::Error::other("missing terminal worker RUN ownership"))?;
             record.build_runtime_owned = false;
-            let active = runtime.active.take().expect("checked worker build");
+            let active = runtime.active.remove(index);
             runtime.deleted.push((active.owner, active.id));
         }
         Ok(())
+    }
+
+    fn capture_build_output(&self, id: &str, data: &[u8], stderr: bool) {
+        let mut ledger = self.ledger.lock().expect("fresh ledger");
+        loop {
+            let Some(record) = ledger.record_mut(id) else {
+                return;
+            };
+            let capacity = crate::spec::workload_output_limit(&record.image_digest);
+            let captured = if stderr {
+                &mut record.stderr
+            } else {
+                &mut record.stdout
+            };
+            if !record.build_runtime_owned
+                || record.cancelled
+                || record.terminate_requested.is_some()
+                || captured.bytes.len() + data.len() <= capacity
+            {
+                captured.append_bounded(data, capacity);
+                self.changed.notify_all();
+                return;
+            }
+            ledger = self.changed.wait(ledger).expect("fresh ledger");
+        }
     }
 
     fn run_helper(
@@ -1721,11 +2019,33 @@ impl FreshFixture {
         } else {
             (None, None)
         };
-        let input_fd = input_reader.as_ref().map(AsRawFd::as_raw_fd);
-        let build_fds = oci_process
+        let (terminal, slave) = if oci_process.as_ref().is_some_and(|spec| spec.tty) {
+            let (master, slave) = crate::pty::pair()?;
+            master.nonblocking()?;
+            command
+                .stdout(Stdio::from(slave.try_clone()?))
+                .stderr(Stdio::from(slave.try_clone()?));
+            (Some(master), Some(slave))
+        } else {
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            (None, None)
+        };
+        let input_fd = slave
+            .as_ref()
+            .or(input_reader.as_ref())
+            .map(AsRawFd::as_raw_fd);
+        let build_mounts = oci_process
             .as_ref()
             .and_then(|oci| oci.live_mounts.as_ref())
-            .map(LiveMounts::descriptors);
+            .map(LiveMounts::transfer)
+            .transpose()?;
+        let inherited_build_fds = build_mounts.as_ref().map(|(fds, _)| fds.clone());
+        let initial_files = crate::initial_files::guest::seal(
+            oci_process
+                .as_ref()
+                .map_or(&[], |launch| launch.initial_files.as_slice()),
+        )?;
+        let initial_files_fd = initial_files.as_ref().map(AsRawFd::as_raw_fd);
         if oci_process.is_some() {
             command.process_group(0);
             let owner_pid = std::process::id() as libc::pid_t;
@@ -1743,11 +2063,11 @@ impl FreshFixture {
                     if libc::getppid() != owner_pid {
                         return Err(io::Error::from_raw_os_error(libc::ECHILD));
                     }
-                    if let Some(fd) = input_fd {
+                    for fd in [input_fd, initial_files_fd].into_iter().flatten() {
                         crate::security::checked(libc::fcntl(fd, libc::F_SETFD, 0))?;
                     }
-                    for fd in build_fds.into_iter().flatten() {
-                        crate::security::checked(libc::fcntl(fd, libc::F_SETFD, 0))?;
+                    for fd in inherited_build_fds.iter().flatten() {
+                        crate::security::checked(libc::fcntl(*fd, libc::F_SETFD, 0))?;
                     }
                     Ok(())
                 });
@@ -1757,11 +2077,11 @@ impl FreshFixture {
         if let Some(fd) = input_fd {
             command.env(crate::workload_input::FD_ENV, fd.to_string());
         }
-        if let Some(fds) = build_fds {
-            command.env(
-                crate::build_snapshot::mounts::LIVE_FDS,
-                fds.map(|fd| fd.to_string()).join(","),
-            );
+        if let Some(fd) = initial_files_fd {
+            command.env(crate::initial_files::guest::FD_ENV, fd.to_string());
+        }
+        if let Some((_, encoded)) = build_mounts {
+            command.env(crate::build_snapshot::mounts::LIVE_FDS, encoded);
         }
         let build_owner = oci_process
             .as_ref()
@@ -1774,9 +2094,7 @@ impl FreshFixture {
                 "--run-fresh-fixture",
                 &std::process::id().to_string(),
                 &hex(&id),
-                &limits.memory_bytes.to_string(),
-                &limits.pids.to_string(),
-                &limits.cpu_millicores.to_string(),
+                &serde_json::to_string(&limits).map_err(io::Error::other)?,
                 if mode == "crash-supervisor" {
                     "hold"
                 } else {
@@ -1787,37 +2105,47 @@ impl FreshFixture {
             ])
             .args(oci_process.as_ref().map(|oci| &oci.spec))
             .stdin(Stdio::from(OwnedFd::from(helper)))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .spawn()?;
         // The command retains its configured stdin. Close the helper-side
         // control descriptor here so an early helper exit yields EOF.
         drop(command);
-        drop(input_reader);
+        drop(initial_files);
+        drop(slave);
         drop(oci_process.as_mut().and_then(|oci| oci.live_mounts.take()));
         let helper_spawned = self.trace_core_latency.then(Instant::now);
         let process_group = -(child.id() as libc::pid_t);
-        let out = child.stdout.take().expect("piped stdout");
-        let err = child.stderr.take().expect("piped stderr");
+        let terminal_input = terminal
+            .as_ref()
+            .cloned()
+            .zip(input_reader)
+            .map(|(master, input)| {
+                let stopped = Arc::new(AtomicBool::new(false));
+                let input_stop = Arc::clone(&stopped);
+                let worker = thread::spawn(move || master.forward_input(input, &input_stop));
+                (stopped, worker)
+            });
+        let pipe_stdout = child.stdout.take();
+        let pipe_stderr = child.stderr.take();
         let output_owner = Arc::clone(self);
         let output_id = workload.clone();
         let stdout = thread::spawn(move || {
-            drain(out, |data| {
-                output_owner.update(&output_id, |record| {
-                    let capacity = crate::spec::workload_output_limit(&record.image_digest);
-                    record.stdout.append_bounded(data, capacity);
-                });
-            })
+            let capture = |data: &[u8]| output_owner.capture_build_output(&output_id, data, false);
+            match terminal {
+                Some(master) => drain(master, capture),
+                None => drain(pipe_stdout.expect("piped stdout"), capture),
+            }
         });
         let error_owner = Arc::clone(self);
         let error_id = workload.clone();
-        let stderr = thread::spawn(move || {
-            drain(err, |data| {
-                error_owner.update(&error_id, |record| {
-                    let capacity = crate::spec::workload_output_limit(&record.image_digest);
-                    record.stderr.append_bounded(data, capacity);
-                });
+        let stderr = pipe_stderr.map(|pipe| {
+            thread::spawn(move || {
+                drain(pipe, |data| {
+                    error_owner.capture_build_output(&error_id, data, true);
+                })
             })
+        });
+        let namespace_transfer = oci_process.as_mut().map_or(Ok(()), |launch| {
+            std::mem::take(&mut launch.namespace_targets).send(peer.as_raw_fd())
         });
         self.update(&workload, |record| {
             record.mark_at("helper_spawned", helper_spawned);
@@ -1825,8 +2153,12 @@ impl FreshFixture {
             record.input = input_writer;
             if record.cancelled {
                 let _ = record.control.as_mut().unwrap().write_all(&[CANCEL]);
-            } else if record.terminate_requested {
-                let _ = record.control.as_mut().unwrap().write_all(&[TERMINATE]);
+            } else if let Some(signal) = record.terminate_requested {
+                let _ = record
+                    .control
+                    .as_mut()
+                    .unwrap()
+                    .write_all(&[signal_command(signal)]);
             }
         });
         let mut removed = false;
@@ -1834,6 +2166,7 @@ impl FreshFixture {
         let mut oom_killed = false;
         let mut network_removed = !bridge;
         let result = (|| -> io::Result<()> {
+            namespace_transfer?;
             while let Some((event, mut descriptors)) =
                 crate::exec_fixture::receive_event(peer.as_raw_fd())?
             {
@@ -1878,36 +2211,93 @@ impl FreshFixture {
                         let mut response =
                             UnixStream::from(descriptors.pop().expect("bridge response"));
                         let target = fs::File::from(descriptors.pop().expect("bridge target"));
-                        let (scope, aliases, project, buildkit_registry) = {
+                        let (mut attached, buildkit_registry, needs_resolver) = {
                             let ledger = self.ledger.lock().expect("fresh ledger");
                             let record = ledger.record(&workload).expect("owned workload");
                             (
-                                record.network_scope.expect("leased bridge scope"),
-                                record.network_aliases.clone(),
-                                record.network_alias_project.clone(),
+                                record.networks.clone(),
                                 record.buildkit_registry,
+                                !record.buildkit_worker,
                             )
                         };
                         let mut networks = self.private_networks.lock().expect("private bridges");
-                        let private = &mut networks[scope.subnet() as usize];
-                        if private.is_none() {
-                            *private = Some(crate::bridge_fixture::NetworkOwner::new(scope)?);
+                        for endpoint in &mut attached {
+                            let scope = endpoint.scope;
+                            let private = &mut networks[scope.subnet() as usize];
+                            if private.is_none() {
+                                *private = Some(crate::bridge_fixture::NetworkOwner::new(
+                                    scope,
+                                    endpoint.ipam.map(|plan| plan.plan),
+                                )?);
+                            }
+                            let private = private.as_mut().expect("private bridge");
+                            if private.scope() != scope {
+                                return Err(io::Error::other(
+                                    "private bridge scope does not match",
+                                ));
+                            }
+                            let build_uplink =
+                                buildkit_registry && crate::bridge_fixture::build_uplink_enabled()?;
+                            let listener = buildkit_registry
+                                .then(|| private.build_registry_listener())
+                                .transpose()?;
+                            let address = private.attach(
+                                id,
+                                target.try_clone()?,
+                                endpoint.interface,
+                                if build_uplink {
+                                    100
+                                } else {
+                                    endpoint.route_priority
+                                },
+                                crate::bridge_fixture::LinkEndpoint {
+                                    aliases: &endpoint.aliases,
+                                    project: endpoint.alias_project.as_deref(),
+                                    ipam: endpoint.ipam,
+                                },
+                            )?;
+                            endpoint.address = Some(address);
+                            if build_uplink {
+                                crate::bridge_fixture::attach_build_uplink(
+                                    &target,
+                                    address.address,
+                                )?;
+                            }
+                            if let Some(listener) = listener {
+                                *self.build_registry.lock().expect("build registry") =
+                                    Some(BuildRegistry {
+                                        owner: workload.clone(),
+                                        address: address.address,
+                                        listener,
+                                    });
+                            }
                         }
-                        let private = private.as_mut().expect("private bridge");
-                        let listener = buildkit_registry
-                            .then(|| private.build_registry_listener())
-                            .transpose()?;
-                        let address = private.attach(id, target, &aliases, project.as_deref())?;
-                        if let Some(listener) = listener {
-                            *self.build_registry.lock().expect("build registry") =
-                                Some(BuildRegistry {
-                                    owner: workload.clone(),
-                                    address,
-                                    listener,
-                                });
+                        if needs_resolver {
+                            let mut resolvers =
+                                self.private_resolvers.lock().expect("workload resolvers");
+                            if resolvers.contains_key(&id) {
+                                return Err(io::Error::other(
+                                    "workload resolver is already registered",
+                                ));
+                            }
+                            let directory = Arc::clone(&self.private_networks);
+                            let resolver = crate::bridge_fixture::DnsServer::workload(
+                                &target,
+                                move |owner, name| {
+                                    directory
+                                        .lock()
+                                        .expect("private bridges")
+                                        .iter()
+                                        .flatten()
+                                        .filter_map(|entry| entry.resolve_for(owner, name))
+                                        .min_by_key(|(priority, _)| *priority)
+                                        .map_or_else(Vec::new, |(_, addresses)| addresses)
+                                },
+                            )?;
+                            resolvers.insert(id, resolver);
                         }
                         self.update(&workload, |record| {
-                            record.network_address = Some(address);
+                            record.networks = attached;
                             record.revision += 1;
                         });
                         response.write_all(&[1])?;
@@ -1957,14 +2347,13 @@ impl FreshFixture {
                                 Some(json!({"code": libc::WEXITSTATUS(status)}))
                             } else if libc::WIFSIGNALED(status) {
                                 let signal = libc::WTERMSIG(status);
-                                Some(if signal == libc::SIGKILL && oom_killed {
-                                    json!({"signal":signal,"oom_killed":true})
-                                } else {
-                                    json!({"signal":signal})
-                                })
+                                Some(json!({"signal":signal}))
                             } else {
                                 None
                             };
+                            if oom_killed && let Some(exit) = &mut record.exit {
+                                exit["oom_killed"] = json!(true);
+                            }
                             record.change(Phase::Cleaning);
                         });
                     }
@@ -1998,9 +2387,21 @@ impl FreshFixture {
         if result.is_err() {
             let _ = peer.shutdown(std::net::Shutdown::Both);
             self.update(&workload, |record| record.control = None);
-            child.kill()?;
+            if child.try_wait()?.is_none()
+                && let Err(error) = child.kill()
+                && child.try_wait()?.is_none()
+            {
+                return Err(error);
+            }
         }
         let finished = child.wait()?;
+        if let Some((input_stop, input)) = terminal_input {
+            input_stop.store(true, Ordering::Release);
+            self.update(&workload, |record| record.input = None);
+            if let Ok(Err(error)) = input.join() {
+                eprintln!("native terminal input closed: {error}");
+            }
+        }
         let recovered = result.is_err() || !finished.success() || !removed;
         if recovered {
             if let Some(owner) = oci_process
@@ -2023,13 +2424,21 @@ impl FreshFixture {
             println!("conjet-launchd recovered helper failure for {}", hex(&id));
         }
         let stdout = stdout.join();
-        let stderr = stderr.join();
+        let stderr = stderr.map(thread::JoinHandle::join);
         stdout.map_err(|_| io::Error::other("stdout reader failed"))??;
-        stderr.map_err(|_| io::Error::other("stderr reader failed"))??;
+        if let Some(stderr) = stderr {
+            stderr.map_err(|_| io::Error::other("stderr reader failed"))??;
+        }
         Ok(recovered)
     }
 
     fn release_private_network(&self, id: [u8; 16]) -> io::Result<()> {
+        let resolver = self
+            .private_resolvers
+            .lock()
+            .expect("workload resolvers")
+            .remove(&id);
+        let mut cleaned = resolver.map_or(Ok(()), |resolver| resolver.close());
         for network in self
             .private_networks
             .lock()
@@ -2037,29 +2446,154 @@ impl FreshFixture {
             .iter_mut()
             .flatten()
         {
-            network.detach(id)?;
+            let detached = network.detach(id);
+            cleaned = cleaned.and(detached);
         }
-        Ok(())
+        cleaned
     }
 
     fn network(&self, operation: NetworkOperation, boot: &str, deadline: Instant) -> Reply {
         let mut networks = self.private_networks.lock().expect("private bridges");
         let mut ledger = self.ledger.lock().expect("fresh ledger");
-        if ledger.closing || deadline <= Instant::now() {
-            return Err(("busy", "private bridge is draining"));
+        if ledger.closing
+            || deadline <= Instant::now()
+            || ledger
+                .active()
+                .any(|record| record.phase == Phase::CleanupFailed)
+        {
+            return Err(("busy", "private bridge is draining or unresolved"));
         }
-        let (handle, requested) = match operation {
-            NetworkOperation::Remove => {
+        let (handle, scope, connection) = match operation {
+            NetworkOperation::LinkOverlay { vni, members } => {
+                let mut overlays = self.overlays.lock().expect("private overlay registry");
+                let first = members[0].plan.ipv4;
+                if overlays.contains_key(&vni)
+                    || overlays.len() >= 8
+                    || members.iter().enumerate().any(|(index, item)| {
+                        !item.plan.valid()
+                            || item.plan.ipv6.is_some()
+                            || item.scope.has_default_route()
+                            || item.scope == BridgeScope::BuiltIn
+                            || item.plan.ipv4.subnet != first.subnet
+                            || item.plan.ipv4.prefix != first.prefix
+                            || networks[item.scope.subnet() as usize].is_some()
+                            || members[..index].iter().any(|earlier| {
+                                earlier.scope.subnet() == item.scope.subnet()
+                                    || earlier.plan.ipv4.gateway == item.plan.ipv4.gateway
+                            })
+                    })
+                {
+                    return Err((
+                        "unsupported_option",
+                        "expected three unused private overlay member plans",
+                    ));
+                }
+
+                let scopes = members.map(|item| item.scope);
+                let mut local = Vec::with_capacity(members.len());
+                for member in members {
+                    match crate::bridge_fixture::NetworkOwner::new(member.scope, Some(member.plan))
+                    {
+                        Ok(network) => local.push(network),
+                        Err(_) => {
+                            for network in local {
+                                let _ = network.close();
+                            }
+                            return Err((
+                                "setup_failed",
+                                "could not create a private member bridge",
+                            ));
+                        }
+                    }
+                }
+                let local: [_; 3] = local.try_into().unwrap_or_else(|_| unreachable!());
+                let fabric =
+                    match crate::bridge_fixture::overlay::OverlayFabric::connect(&local, vni) {
+                        Ok(fabric) => fabric,
+                        Err(_) => {
+                            for network in local {
+                                let _ = network.close();
+                            }
+                            return Err((
+                                "setup_failed",
+                                "could not connect the private VXLAN fabric",
+                            ));
+                        }
+                    };
+                for network in local {
+                    let index = network.scope().subnet();
+                    networks[index as usize] = Some(network);
+                }
+                overlays.insert(vni, OverlayRuntime { scopes, fabric });
+                return Ok((Kind::Network, json!({"linked": true})));
+            }
+            NetworkOperation::InspectOverlay { vni } => {
+                let overlays = self.overlays.lock().expect("private overlay registry");
+                let overlay = overlays
+                    .get(&vni)
+                    .ok_or(("not_found", "private overlay fabric is absent"))?;
+                let packets = overlay
+                    .fabric
+                    .packets()
+                    .map_err(|_| ("io_failed", "could not measure owned overlay packets"))?;
+                return Ok((Kind::Network, json!({"packets": packets})));
+            }
+            NetworkOperation::UnlinkOverlay { vni } => {
+                let mut overlays = self.overlays.lock().expect("private overlay registry");
+                let Some(overlay) = overlays.get(&vni) else {
+                    return Ok((Kind::Network, json!({"removed": true})));
+                };
                 if ledger.active().any(|record| {
                     record
-                        .network_scope
-                        .as_ref()
-                        .is_some_and(|scope| scope.subnet() == 0)
-                        && !record.network_aliases.is_empty()
+                        .networks
+                        .iter()
+                        .any(|entry| overlay.scopes.contains(&entry.scope))
+                }) {
+                    return Err(("busy", "overlay fabric still owns workloads"));
+                }
+                let overlay = overlays.remove(&vni).expect("owned overlay fabric");
+                let mut cleanup = overlay.fabric.close();
+                for scope in overlay.scopes {
+                    if let Some(owner) = networks[scope.subnet() as usize].take() {
+                        cleanup = cleanup.and(owner.close());
+                    }
+                }
+                cleanup.map_err(|_| ("cleanup_failed", "cannot verify private overlay removal"))?;
+                return Ok((Kind::Network, json!({"removed": true})));
+            }
+            NetworkOperation::Remove { scope } => {
+                let scope = scope.unwrap_or(BridgeScope::Custom);
+                if scope == BridgeScope::BuiltIn {
+                    return Err(("unsupported_option", "cannot remove the built-in bridge"));
+                }
+                let subnet = scope.subnet();
+                if self
+                    .overlays
+                    .lock()
+                    .expect("private overlay registry")
+                    .values()
+                    .any(|overlay| {
+                        overlay
+                            .scopes
+                            .iter()
+                            .any(|member| member.subnet() == subnet)
+                    })
+                {
+                    return Err(("busy", "overlay member requires fabric teardown"));
+                }
+                if ledger.active().any(|record| {
+                    record
+                        .networks
+                        .iter()
+                        .any(|entry| entry.scope.subnet() == subnet)
                 }) {
                     return Err(("busy", "private bridge still owns workloads"));
                 }
-                if let Some(owned) = networks[BridgeScope::Custom.subnet() as usize].take() {
+                let network = &mut networks[subnet as usize];
+                if network.as_ref().is_some_and(|owner| owner.scope() != scope) {
+                    return Err(("not_found", "private bridge scope does not match"));
+                }
+                if let Some(owned) = network.take() {
                     owned
                         .close()
                         .map_err(|_| ("cleanup_failed", "cannot verify bridge removal"))?;
@@ -2069,24 +2603,46 @@ impl FreshFixture {
             NetworkOperation::Connect {
                 handle,
                 alias,
+                mut aliases,
+                alias_project,
                 scope,
+                ipam,
             } => {
                 let scope = scope.unwrap_or(BridgeScope::Custom);
-                if !crate::bridge_dns::valid_name(&alias) {
-                    return Err(("unsupported_option", "invalid private network alias"));
+                if let Some(alias) = alias {
+                    if !aliases.is_empty() {
+                        return Err((
+                            "unsupported_option",
+                            "duplicate private network alias fields",
+                        ));
+                    }
+                    aliases.push(alias);
+                }
+                let endpoint = BridgeAttachment {
+                    scope,
+                    aliases,
+                    alias_project,
+                    ipam,
+                };
+                if !endpoint.aliases_valid() {
+                    return Err(("unsupported_option", "invalid private network aliases"));
                 }
                 if ledger.active().any(|record| {
-                    record.network_scope == Some(scope)
-                        && record
-                            .network_aliases
-                            .iter()
-                            .any(|name| name.eq_ignore_ascii_case(&alias))
+                    record.networks.iter().any(|entry| {
+                        entry.scope == scope
+                            && crate::spec::network_aliases_conflict(
+                                &entry.aliases,
+                                entry.alias_project.as_deref(),
+                                &endpoint.aliases,
+                                endpoint.alias_project.as_deref(),
+                            )
+                    })
                 }) {
                     return Err(("busy", "private network alias is already owned"));
                 }
-                (handle, Some((scope, alias)))
+                (handle, Some(scope), Some(endpoint))
             }
-            NetworkOperation::Disconnect { handle } => (handle, None),
+            NetworkOperation::Disconnect { handle, scope } => (handle, scope, None),
         };
         if handle.boot_id != boot {
             return Err(("stale_generation", "unexpected native workload boot ID"));
@@ -2098,60 +2654,143 @@ impl FreshFixture {
                 "not_running",
                 "native network requires the current running workload",
             ))?;
-        let (_, pidfd) = record.exec_context.as_ref().ok_or((
-            "unsupported_option",
-            "workload was not admitted with bridge permissions",
-        ))?;
-        let scope = record.network_scope.ok_or((
-            "unsupported_option",
-            "workload was not admitted with bridge permissions",
-        ))?;
-        let network = &mut networks[scope.subnet() as usize];
+        if !record.network_enabled || record.buildkit_worker {
+            return Err((
+                "unsupported_option",
+                "workload cannot change its private bridge attachments",
+            ));
+        }
         let id = crate::handshake::unhex::<16>(&handle.workload_id)
             .map_err(|_| ("malformed", "invalid workload ID"))?;
-        if let Some((desired_scope, alias)) = requested {
-            if desired_scope != scope {
-                return Err((
-                    "unsupported_option",
-                    "cannot change a running workload's bridge scope",
-                ));
+        let scope = scope
+            .or_else(|| record.primary_network().map(|entry| entry.scope))
+            .ok_or(("not_found", "workload has no bridge port"))?;
+        let network = &mut networks[scope.subnet() as usize];
+        if network.as_ref().is_some_and(|owner| owner.scope() != scope) {
+            return Err(("not_found", "private bridge scope does not match"));
+        }
+        let live = record
+            .networks
+            .iter()
+            .position(|entry| entry.scope == scope);
+        let address = if let Some(BridgeAttachment {
+            aliases,
+            alias_project,
+            ipam,
+            ..
+        }) = connection
+        {
+            if live.is_some() {
+                return Err(("busy", "workload already owns a port in this bridge"));
             }
-            if record.network_address.is_some() {
-                return Err(("busy", "workload already owns a bridge port"));
-            }
+            let interface = (0..BridgeScope::SUBNET_COUNT)
+                .find(|index| {
+                    !record
+                        .networks
+                        .iter()
+                        .any(|entry| entry.interface == *index)
+                })
+                .ok_or(("busy", "workload bridge attachment capacity is exhausted"))?;
+            let route_priority = match record
+                .networks
+                .iter()
+                .map(|entry| entry.route_priority)
+                .max()
+            {
+                Some(last) => last
+                    .checked_add(1)
+                    .ok_or(("busy", "workload bridge priority is exhausted"))?,
+                None => 0,
+            };
+            let (_, pidfd) = record.exec_context.as_ref().ok_or((
+                "unsupported_option",
+                "workload was not admitted with bridge permissions",
+            ))?;
             let target = crate::exec_fixture::target_network(pidfd)
                 .map_err(|_| ("not_running", "cannot retain its live network namespace"))?;
             if network.is_none() {
                 *network = Some(
-                    crate::bridge_fixture::NetworkOwner::new(scope)
-                        .map_err(|_| ("network_failed", "cannot create the private bridge"))?,
+                    crate::bridge_fixture::NetworkOwner::new(
+                        scope,
+                        ipam.map(|address| address.plan),
+                    )
+                    .map_err(|_| ("network_failed", "cannot create the private bridge"))?,
                 );
             }
             let address = network
                 .as_mut()
                 .expect("private bridge")
-                .attach(id, target, std::slice::from_ref(&alias), None)
-                .map_err(|_| ("network_failed", "private bridge peer attachment failed"))?;
-            record.network_address = Some(address);
-            record.network_aliases = vec![alias];
-            record.network_alias_project = None;
+                .attach(
+                    id,
+                    target,
+                    interface,
+                    route_priority,
+                    crate::bridge_fixture::LinkEndpoint {
+                        aliases: &aliases,
+                        project: alias_project.as_deref(),
+                        ipam,
+                    },
+                )
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::AddrInUse => (
+                        "address_in_use",
+                        "private bridge address is already allocated",
+                    ),
+                    _ => ("network_failed", "private bridge peer attachment failed"),
+                })?;
+            record.networks.push(NetworkAttachment {
+                scope,
+                interface,
+                route_priority,
+                aliases,
+                alias_project,
+                ipam,
+                address: Some(address),
+            });
+            Some(address)
         } else {
-            if record.network_address.is_none() {
-                return Err(("not_found", "workload has no bridge port"));
-            }
+            let index = live.ok_or(("not_found", "workload has no port in this bridge"))?;
             network
                 .as_mut()
                 .ok_or(("cleanup_failed", "private bridge was not allocated"))?
                 .detach(id)
                 .map_err(|_| ("cleanup_failed", "cannot verify peer removal"))?;
-            record.network_address = None;
-            record.network_aliases.clear();
-            record.network_alias_project = None;
-        }
+            record.networks.remove(index);
+            None
+        };
         record.revision += 1;
-        let response = json!({"network_address":record.network_address});
         self.changed.notify_all();
-        Ok((Kind::Network, response))
+        Ok((
+            Kind::Network,
+            json!({
+                "network_address": address.map(|endpoint| endpoint.address),
+                "network_ipv6": address.and_then(|endpoint| endpoint.ipv6),
+            }),
+        ))
+    }
+
+    pub(crate) fn poll_host_gateway(&self) -> Option<(std::net::TcpStream, u8, u16)> {
+        let networks = self.private_networks.lock().expect("private bridges");
+        let scope = crate::spec::BridgeScope::BuiltIn;
+        let owner = networks[scope.subnet() as usize].as_ref()?;
+        let (stream, address, family, port) = owner.poll_host_gateway()?;
+        let ledger = self.ledger.lock().expect("fresh ledger");
+        if ledger.closing
+            || !ledger.active().any(|record| {
+                record.phase == Phase::Running
+                    && !record.cancelled
+                    && record.terminate_requested.is_none()
+                    && record.networks.iter().any(|endpoint| {
+                        endpoint.scope == scope
+                            && endpoint
+                                .address
+                                .is_some_and(|owned| owned.address == *address.ip())
+                    })
+            })
+        {
+            return None;
+        }
+        Some((stream, family, port))
     }
 
     pub(crate) fn dial(&self, frame: &Frame, boot: &str) -> Result<std::net::TcpStream, Failure> {
@@ -2172,12 +2811,10 @@ impl FreshFixture {
         let scope = ledger
             .record(&request.handle.workload_id)
             .filter(|record| {
-                record.handle == request.handle
-                    && record.phase == Phase::Running
-                    && record.network_address.is_some()
-                    && !ledger.closing
+                record.handle == request.handle && record.phase == Phase::Running && !ledger.closing
             })
-            .and_then(|record| record.network_scope)
+            .and_then(Record::primary_network)
+            .map(|entry| entry.scope)
             .ok_or((
                 "not_running",
                 "native TCP target has no active bridge lease",
@@ -2207,6 +2844,54 @@ impl FreshFixture {
             })
     }
 
+    pub(crate) fn serve_datagram(
+        &self,
+        frame: &Frame,
+        boot: &str,
+        stream: &mut Stream,
+        shutting_down: impl Fn() -> bool,
+    ) -> Result<(), WireError> {
+        let owned = (|| -> Result<_, Failure> {
+            let request: Dial = frame
+                .decode()
+                .map_err(|_| ("malformed", "invalid native UDP target"))?;
+            if !(1..=500).contains(&request.budget_ms) || request.port == 0 {
+                return Err(("malformed", "invalid native UDP port or connect budget"));
+            }
+            if request.handle.boot_id != boot {
+                return Err(("stale_generation", "unexpected native workload boot ID"));
+            }
+            let id = crate::handshake::unhex::<16>(&request.handle.workload_id)
+                .map_err(|_| ("malformed", "invalid native workload ID"))?;
+            let networks = self.private_networks.lock().expect("private bridges");
+            let ledger = self.ledger.lock().expect("fresh ledger");
+            let scope = live_datagram_scope(&ledger, &request.handle)
+                .ok_or(("not_running", "native UDP target has no live bridge lease"))?;
+            let peer = networks[scope.subnet() as usize]
+                .as_ref()
+                .ok_or(("not_running", "private bridge is absent"))?
+                .dial_datagram(id, request.port)
+                .map_err(|_| ("connection_failed", "could not open native UDP target"))?;
+            Ok((request.handle, scope, peer))
+        })();
+        let (handle, scope, target) = match owned {
+            Ok(owned) => owned,
+            Err((code, message)) => return write_error(stream, frame.id, code, message),
+        };
+        Frame::write(
+            &mut *stream,
+            Kind::DialDatagram,
+            frame.id,
+            &json!({"connected": true}),
+        )?;
+        let _ = crate::datagram_relay::pump(stream, &target, || {
+            shutting_down()
+                || live_datagram_scope(&self.ledger.lock().expect("fresh ledger"), &handle)
+                    != Some(scope)
+        });
+        Ok(())
+    }
+
     pub(crate) fn serve_exec_stream(
         &self,
         frame: &Frame,
@@ -2227,7 +2912,7 @@ impl FreshFixture {
             if ledger.closing || ledger.exec_streams >= 2 {
                 return Err(("busy", "native exec stream slots are occupied"));
             }
-            let target = ledger.exec_target(&request.handle, request.argv)?;
+            let target = ledger.exec_target(&request.handle, request.argv, &request.overrides)?;
             if request.budget_ms > crate::wire::EXEC_STREAM_BUDGET_MS
                 && !crate::spec::buildkit_control_exec(&target.0.image_digest, &target.0.argv)
             {
@@ -2276,7 +2961,7 @@ impl FreshFixture {
         Ok(())
     }
 
-    fn wait_for_archive_start<'a>(
+    fn wait_for_workload_start<'a>(
         &self,
         ledger: MutexGuard<'a, Ledger>,
         handle: &Handle,
@@ -2291,7 +2976,7 @@ impl FreshFixture {
                         && ledger.record(&handle.workload_id).is_some_and(|record| {
                             record.handle == *handle
                                 && !record.cancelled
-                                && !record.terminate_requested
+                                && record.terminate_requested.is_none()
                                 && matches!(
                                     record.phase,
                                     Phase::Accepted
@@ -2421,12 +3106,12 @@ impl FreshFixture {
             let deadline = started + Duration::from_millis(request.budget_ms);
             let ready_by = deadline.min(started + Duration::from_secs(1));
             let ledger = self.ledger.lock().expect("fresh ledger");
-            let mut ledger = self.wait_for_archive_start(ledger, &request.handle, ready_by);
+            let mut ledger = self.wait_for_workload_start(ledger, &request.handle, ready_by);
             if Instant::now() >= ready_by {
                 return Err(("deadline_exceeded", "native archive startup expired"));
             }
             let (spec, pidfd) = ledger.archive_target(&request.handle)?;
-            let uid = spec.uid;
+            let ids = (spec.uid, spec.gid);
             let target = pidfd
                 .try_clone()
                 .map_err(|_| ("busy", "cannot retain native archive target"))?;
@@ -2439,7 +3124,7 @@ impl FreshFixture {
                     request.archive,
                     connection,
                     &request.handle.workload_id,
-                    uid,
+                    ids,
                 )
                 .map_err(archive_failure)?;
             Ok((request.handle, deadline, target, upload))
@@ -2598,6 +3283,8 @@ impl FreshFixture {
                 let expires = deadline(request.budget_ms)?;
                 if let Some(handle) = request.workload {
                     check(&guard, &handle)?;
+                    guard = self.wait_for_workload_start(guard, &handle, expires);
+                    check(&guard, &handle)?;
                     if !self.oci
                         || !guard
                             .record(&handle.workload_id)
@@ -2645,20 +3332,21 @@ impl FreshFixture {
                         }),
                     ));
                 }
-                Ok((
-                    Kind::Inspect,
-                    json!({
-                        "boot_id": boot,
-                        "image_digest": self.image_digest,
-                        "last_sequence": guard.highest_sequence,
-                        "workload": guard.records.back().map(Record::state),
-                        "installed_images": guard.images.snapshot(),
-                        "disk_image_store": crate::image_store::disk_store_enabled(),
-                        "exec_active": guard.exec_active,
-                        "exec_streams": guard.exec_streams,
-                        "active_workloads": guard.active().map(Record::state).collect::<Vec<_>>(),
-                    }),
-                ))
+                let mut public = json!({
+                    "boot_id": boot,
+                    "image_digest": self.image_digest,
+                    "last_sequence": guard.highest_sequence,
+                    "workload": guard.records.back().map(Record::state),
+                    "installed_images": guard.images.snapshot(),
+                    "disk_image_store": crate::image_store::disk_store_enabled(),
+                    "exec_active": guard.exec_active,
+                    "exec_streams": guard.exec_streams,
+                    "active_workloads": guard.active().map(Record::state).collect::<Vec<_>>(),
+                });
+                if let Some(dropped) = &self.lost_exec_reply {
+                    public["lost_exec_reply_observed"] = json!(dropped.load(Ordering::Acquire));
+                }
+                Ok((Kind::Inspect, public))
             }
             Kind::Image if self.oci => {
                 let request: image_store::Request = parse(frame)?;
@@ -2745,6 +3433,58 @@ impl FreshFixture {
                 }
                 Ok((Kind::Memory, snapshot))
             }
+            Kind::WorkloadControl if self.oci => {
+                use crate::wire::WorkloadControl;
+                let request: CgroupControl = parse(frame)?;
+                let expires = deadline(request.budget_ms)?;
+                check(&guard, &request.handle)?;
+                guard = self.wait_for_workload_start(guard, &request.handle, expires);
+                check(&guard, &request.handle)?;
+                if guard.closing {
+                    return Err(("busy", "native workload registry is draining"));
+                }
+                let record = guard
+                    .record_mut(&request.handle.workload_id)
+                    .filter(|record| {
+                        record.phase == Phase::Running
+                            && !record.buildkit_worker
+                            && record.build_parent.is_none()
+                    })
+                    .ok_or(("not_running", "control requires a running workload"))?;
+                if Instant::now() >= expires {
+                    return Err(("deadline_exceeded", "workload control budget elapsed"));
+                }
+                let path = record.cgroup_path(true);
+                let error = |_| {
+                    (
+                        "control_failed",
+                        "native cgroup control could not be confirmed",
+                    )
+                };
+                match request.operation {
+                    WorkloadControl::Freeze { frozen } => {
+                        crate::cgroups::freeze(&path, frozen, expires).map_err(error)?;
+                    }
+                    WorkloadControl::Limits {
+                        limits,
+                        disable_swap,
+                    } => {
+                        if !limits.valid_docker()
+                            || (disable_swap
+                                && (limits.memory_bytes == 0 || limits.memory_swap_bytes.is_some()))
+                        {
+                            return Err(("invalid_spec", "invalid Docker resource update"));
+                        }
+                        crate::cgroups::update_limits(&path, limits, disable_swap)
+                            .map_err(error)?;
+                        record.memory_limit_bytes = limits.memory_bytes;
+                    }
+                }
+                Ok((
+                    Kind::WorkloadControl,
+                    json!({"handle": request.handle, "confirmed": true}),
+                ))
+            }
             Kind::Volume if self.oci => {
                 let request: VolumeRequest = parse(frame)?;
                 if request.boot_id != boot {
@@ -2813,6 +3553,13 @@ impl FreshFixture {
             Kind::Exec if self.oci => {
                 let request: Exec = parse(frame)?;
                 let expires = deadline(request.budget_ms)?;
+                if request
+                    .console_id
+                    .as_deref()
+                    .is_some_and(|id| !request.tty || crate::handshake::unhex::<32>(id).is_err())
+                {
+                    return Err(("invalid_spec", "invalid exec terminal identity"));
+                }
                 let stdin = request
                     .stdin
                     .map(|encoded| {
@@ -2829,12 +3576,27 @@ impl FreshFixture {
                 if guard.closing || guard.exec_active || guard.exec_output.is_some() {
                     return Err(("busy", "the native exec slot is already owned"));
                 }
-                let (spec, target, id) = guard.exec_target(&request.handle, request.argv)?;
+                let (spec, target, id) =
+                    guard.exec_target(&request.handle, request.argv, &request.overrides)?;
                 guard.exec_active = true;
                 drop(guard);
-                let result =
-                    crate::exec_fixture::execute(target, id, spec, request.tty, stdin, expires);
+                let publish = |master: &crate::pty::Master| {
+                    if let Some(console_id) = request.console_id {
+                        let mut guard = self.ledger.lock().expect("fresh ledger");
+                        guard.exec_terminal = Some((request.handle, console_id, master.clone()));
+                    }
+                };
+                let result = crate::exec_fixture::execute(
+                    target,
+                    id,
+                    spec,
+                    request.tty,
+                    stdin,
+                    expires,
+                    publish,
+                );
                 let mut guard = self.ledger.lock().expect("fresh ledger");
+                guard.exec_terminal = None;
                 guard.exec_active = false;
                 self.changed.notify_all();
                 match result {
@@ -2850,6 +3612,34 @@ impl FreshFixture {
                         ))
                     }
                 }
+            }
+            Kind::ExecResize if self.oci => {
+                let request: ExecResize = parse(frame)?;
+                let expiry = deadline(request.budget_ms)?;
+                check(&guard, &request.handle)?;
+                if request.height == 0 || request.width == 0 {
+                    return Err(("invalid_spec", "invalid terminal dimensions"));
+                }
+                if guard.closing || Instant::now() >= expiry {
+                    return Err(("busy", "native exec terminal is unavailable"));
+                }
+                let (_, _, master) = guard
+                    .exec_terminal
+                    .as_ref()
+                    .filter(|(handle, id, _)| {
+                        *handle == request.handle && *id == request.console_id
+                    })
+                    .ok_or(("not_running", "native exec terminal is not active"))?;
+                master
+                    .resize(request.height, request.width)
+                    .map_err(|_| ("control_failed", "native exec terminal resize failed"))?;
+                Ok((
+                    Kind::ExecResize,
+                    json!({
+                        "handle": request.handle, "console_id": request.console_id,
+                        "height": request.height, "width": request.width,
+                    }),
+                ))
             }
             Kind::ExecOutput if self.oci => {
                 let request: ExecOutput = parse(frame)?;
@@ -2876,7 +3666,7 @@ impl FreshFixture {
                     crate::workload_copy::Operation::Stat { .. }
                         | crate::workload_copy::Operation::Begin(_)
                 ) {
-                    guard = self.wait_for_archive_start(guard, &request.handle, expires);
+                    guard = self.wait_for_workload_start(guard, &request.handle, expires);
                     check(&guard, &request.handle)?;
                 }
                 if guard.closing {
@@ -2893,7 +3683,7 @@ impl FreshFixture {
                     .filter(|record| record.phase == Phase::Running)
                     .and_then(|record| record.exec_context.as_ref())
                     .ok_or(("not_running", "archive requires a running native workload"))?;
-                let uid = spec.uid;
+                let ids = (spec.uid, spec.gid);
                 let target = pidfd
                     .try_clone()
                     .map_err(|_| ("busy", "cannot retain native archive target"))?;
@@ -2912,7 +3702,7 @@ impl FreshFixture {
                         request.operation,
                         connection,
                         &request.handle.workload_id,
-                        uid,
+                        ids,
                     )
                     .map_err(archive_failure)?;
                 Ok((Kind::Copy, reply))
@@ -2984,9 +3774,11 @@ impl FreshFixture {
                         record.cancel();
                         self.changed.notify_all();
                     }
-                    (Kind::Cancel, Some(15)) if self.oci => {
+                    (Kind::Cancel, Some(signal))
+                        if self.oci && crate::spec::valid_workload_signal(signal) =>
+                    {
                         record
-                            .terminate()
+                            .terminate(signal)
                             .map_err(|_| ("control_failed", "native termination channel failed"))?;
                         if self.core_admission {
                             self.changed.notify_all();
@@ -3124,6 +3916,18 @@ impl FreshFixture {
         connection: ConnectionId,
     ) -> Result<(), WireError> {
         let reply = self.operation(&frame, boot, connection);
+        if let Some(dropped) = &self.lost_exec_reply
+            && frame.kind == Kind::Exec
+            && matches!(&reply, Ok((Kind::Exec, state)) if state["exit_code"] == 0)
+            && frame
+                .decode::<Exec>()
+                .is_ok_and(|request| request.argv == ["/bin/echo", "conjet-owned-daemon-reply"])
+            && !dropped.swap(true, Ordering::AcqRel)
+        {
+            // The successful exec has completed. Returning without its frame
+            // leaves the caller to detect the missing reply on this connection.
+            return Ok(());
+        }
         stream.deadline(Some(Instant::now() + Duration::from_secs(2)));
         match reply {
             Ok((kind, reply)) => Frame::write(stream, kind, frame.id, &reply),
@@ -3183,7 +3987,7 @@ impl FreshFixture {
                 .is_some_and(|record| {
                     record.buildkit_registry
                         && !record.cancelled
-                        && !record.terminate_requested
+                        && record.terminate_requested.is_none()
                         && !record.phase.terminal()
                 })
     }
@@ -3212,7 +4016,7 @@ impl FreshFixture {
         owner: &str,
         id: &str,
     ) -> Result<(LaunchSpec, WorkerBuild), Failure> {
-        let (pidfd, volume, snapshotter) = {
+        let (pidfd, volume, worker_image, snapshotter) = {
             let ledger = self.ledger.lock().expect("fresh ledger");
             let record = ledger
                 .record(owner)
@@ -3220,7 +4024,7 @@ impl FreshFixture {
                     record.phase == Phase::Running
                         && record.buildkit_worker
                         && !record.cancelled
-                        && !record.terminate_requested
+                        && record.terminate_requested.is_none()
                 })
                 .ok_or(("stale_generation", "BuildKit worker lease ended"))?;
             let (worker, pidfd) = record
@@ -3239,6 +4043,7 @@ impl FreshFixture {
                     .try_clone()
                     .map_err(|_| ("busy", "could not retain BuildKit process lease"))?,
                 volume,
+                worker.image_digest.clone(),
                 snapshotter,
             )
         };
@@ -3274,13 +4079,31 @@ impl FreshFixture {
                 "could not retain live BuildKit root identity",
             )
         })?;
-        let (mut spec, hosts) = crate::build_snapshot::bundle::parse_live(
+        let mut intake = crate::build_snapshot::bundle::parse_live(
             &bundle.config,
             snapshot,
             &self.image_digest,
+            &worker_image,
             snapshotter,
         )
         .map_err(|reason| ("unsupported_option", reason))?;
+        let spec = &mut intake.spec;
+        if intake.inherit_worker_network {
+            let proxy = format!(
+                "http://{}:{}",
+                BridgeScope::BuiltIn.gateway(),
+                crate::spec::BUILDKIT_REGISTRY_PORT
+            );
+            for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+                if !spec
+                    .env
+                    .iter()
+                    .any(|value| value.starts_with(&format!("{name}=")))
+                {
+                    spec.env.push(format!("{name}={proxy}"));
+                }
+            }
+        }
         let home = spec.env.iter().position(|value| value.starts_with("HOME="));
         if home.is_none_or(|index| spec.env[index] == "HOME=") {
             let home_value = bundle.default_home(spec.uid).map_err(|_| {
@@ -3303,15 +4126,43 @@ impl FreshFixture {
                 "could not detach verified BuildKit snapshot",
             )
         })?;
-        let mounts = LiveMounts::capture(detached, &bundle.executor, &bundle.cache, &hosts)
-            .map_err(|_| {
-                (
-                    "invalid_spec",
-                    "could not pin verified BuildKit auxiliary mounts",
-                )
-            })?;
+        let mounts = LiveMounts::capture(
+            detached,
+            &bundle.executor,
+            &bundle.cache,
+            &root,
+            &pidfd,
+            &intake,
+        )
+        .map_err(|error| {
+            eprintln!("BuildKit auxiliary mount verification failed: {error}");
+            (
+                "invalid_spec",
+                "could not pin verified BuildKit auxiliary mounts",
+            )
+        })?
+        .with_session_mounts(&root, &pidfd, &intake)
+        .map_err(|reason| ("invalid_spec", reason))?
+        .with_data_mounts(
+            &bundle,
+            crate::build_snapshot::guest::WorkerMountScope {
+                root: &root,
+                pidfd: &pidfd,
+                mountinfo: &mountinfo,
+                volume_name: &volume.name,
+                snapshotter,
+            },
+            &intake,
+        )
+        .map_err(|error| {
+            eprintln!("BuildKit RUN data mount verification failed: {error}");
+            (
+                "invalid_spec",
+                "could not pin verified BuildKit RUN data mount",
+            )
+        })?;
         Ok((
-            spec,
+            intake.spec,
             WorkerBuild {
                 owner: owner.to_owned(),
                 volume,
@@ -3346,8 +4197,15 @@ impl FreshFixture {
                 _ => Err(("stale_generation", "build runtime was already deleted")),
             };
         }
-        if matches!(request.operation, BuildOperation::Run) && runtime.active.is_none() {
-            if runtime.deleted.len() >= BUILD_GENERATIONS {
+        if matches!(request.operation, BuildOperation::Run)
+            && !runtime
+                .active
+                .iter()
+                .any(|b| b.id == request.id && b.owner == owner)
+        {
+            if runtime.sequence >= BUILD_GENERATIONS as u64
+                || runtime.active.len() >= OCI_CONCURRENCY
+            {
                 return Err(("busy", "build runtime boot generation budget is exhausted"));
             }
             let (spec, live) = if let Some(owner) = &owner {
@@ -3365,9 +4223,11 @@ impl FreshFixture {
             let expires = Instant::now() + Duration::from_secs(3);
             // A locally allocated sequence must not consume the host
             // adapter's authenticated request sequence.
+            runtime.sequence += 1;
             let launch = LaunchRequest {
+                initial_files: Vec::new(),
                 boot_id: boot.to_owned(),
-                sequence: BUILD_SEQUENCE_BASE + runtime.deleted.len() as u64 + 1,
+                sequence: BUILD_SEQUENCE_BASE + runtime.sequence,
                 operation_id: Some(hex(&intent)),
                 budget_ms: 3000,
                 spec,
@@ -3375,23 +4235,26 @@ impl FreshFixture {
             let launch = launch
                 .validate()
                 .map_err(|error| (error.code(), "invalid build launch"))?;
-            let (_, state) = self.admit(launch, boot, expires, false, true, live)?;
+            let open_stdin = launch.request().spec.open_stdin;
+            let (_, mut state) = self.admit(launch, boot, expires, false, true, live)?;
+            state["stdin"] = json!(open_stdin);
             let handle = serde_json::from_value(state["handle"].clone())
                 .expect("typed build workload handle");
-            runtime.active = Some(ActiveBuild {
+            runtime.active.push(ActiveBuild {
+                open_stdin,
+                offsets: [0, 0],
                 id: request.id,
                 handle,
                 owner,
             });
             return Ok(state);
         }
-        let active = runtime
+        let index = runtime
             .active
-            .as_ref()
+            .iter()
+            .position(|b| b.id == request.id && b.owner == owner)
             .ok_or(("not_found", "unknown build runtime ID"))?;
-        if active.id != request.id || active.owner != owner {
-            return Err(("busy", "another build runtime owns this worker"));
-        }
+        let active = &mut runtime.active[index];
         let handle = &active.handle;
         let mut ledger = self.ledger.lock().expect("fresh ledger");
         let record = ledger
@@ -3402,16 +4265,67 @@ impl FreshFixture {
                 "build runtime ownership could not be reconciled",
             ))?;
         match request.operation {
-            BuildOperation::Run => Ok(record.state()),
+            BuildOperation::Run => {
+                let mut state = record.state();
+                state["stdin"] = json!(active.open_stdin);
+                Ok(state)
+            }
             BuildOperation::Status { stdout, stderr } => {
-                if stdout > record.stdout.bytes.len() || stderr > record.stderr.bytes.len() {
+                if stdout < active.offsets[0]
+                    || stdout - active.offsets[0] > record.stdout.bytes.len()
+                {
                     return Err(("malformed", "invalid build output cursor"));
                 }
+                if stderr < active.offsets[1]
+                    || stderr - active.offsets[1] > record.stderr.bytes.len()
+                {
+                    return Err(("malformed", "invalid build output cursor"));
+                }
+                record
+                    .stdout
+                    .acknowledge(&mut active.offsets[0], stdout)
+                    .map_err(|_| ("malformed", "invalid build stdout cursor"))?;
+                record
+                    .stderr
+                    .acknowledge(&mut active.offsets[1], stderr)
+                    .map_err(|_| ("malformed", "invalid build stderr cursor"))?;
+                self.changed.notify_all();
                 let mut state = record.state();
                 state["cancelled"] = json!(record.cancelled);
-                state["build_output"] =
-                    output_bundle(record, stdout, stderr, record.phase.terminal());
+                let mut output = output_bundle(record, 0, 0, record.phase.terminal());
+                for (name, base) in [("stdout", stdout), ("stderr", stderr)] {
+                    let next = output[name]["next_offset"].as_u64().unwrap();
+                    output[name]["offset"] = json!(base);
+                    output[name]["next_offset"] = json!(base as u64 + next);
+                }
+                state["build_output"] = output;
                 Ok(state)
+            }
+            BuildOperation::Input { data } => {
+                if record.phase.terminal() {
+                    return Err(("input_closed", "build already exited"));
+                }
+                let Some(writer) = record.input.as_mut() else {
+                    return Ok(json!({"accepted": false}));
+                };
+                let accepted = if let Some(data) = data {
+                    const LIMIT: usize = crate::workload_input::CHUNK;
+                    if data.len() > LIMIT.div_ceil(3) * 4 {
+                        return Err(("malformed", "build input too large"));
+                    }
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .map_err(|_| ("malformed", "invalid build input encoding"))?;
+                    if bytes.is_empty() || bytes.len() > LIMIT {
+                        return Err(("malformed", "invalid build input size"));
+                    }
+                    crate::workload_input::write(writer, &bytes)
+                        .map_err(|_| ("input_closed", "build input pipe closed"))?
+                } else {
+                    record.input = None;
+                    true
+                };
+                Ok(json!({"accepted": accepted}))
             }
             BuildOperation::Kill => {
                 record.cancel();
@@ -3423,7 +4337,7 @@ impl FreshFixture {
                     return Err(("busy", "build runtime cleanup has not been verified"));
                 }
                 record.build_runtime_owned = false;
-                runtime.active = None;
+                runtime.active.remove(index);
                 runtime.deleted.push((owner, request.id));
                 Ok(json!({"deleted": true}))
             }
@@ -3433,6 +4347,7 @@ impl FreshFixture {
     pub(crate) fn drain(&self, deadline: Instant) -> bool {
         let mut ledger = self.ledger.lock().expect("fresh ledger");
         ledger.closing = true;
+        let pressure_cleaned = ledger.set_pressure_fixture(false).is_ok();
         loop {
             if !ledger.exec_active
                 && ledger.exec_streams == 0
@@ -3444,7 +4359,20 @@ impl FreshFixture {
                     .active()
                     .any(|record| record.phase == Phase::CleanupFailed);
                 drop(ledger);
+                let resolvers = std::mem::take(
+                    &mut *self.private_resolvers.lock().expect("workload resolvers"),
+                );
+                let leaked = !resolvers.is_empty();
+                for (_, resolver) in resolvers {
+                    let _ = resolver.close();
+                }
+                let cleaned = cleaned && !leaked && pressure_cleaned;
                 let mut networks = self.private_networks.lock().expect("private bridges");
+                let fabrics =
+                    std::mem::take(&mut *self.overlays.lock().expect("private overlay registry"));
+                let cleaned = fabrics.into_values().fold(cleaned, |result, runtime| {
+                    runtime.fabric.close().is_ok() && result
+                });
                 return networks
                     .iter_mut()
                     .filter_map(Option::take)

@@ -25,11 +25,14 @@ jobs:
         with:
           swift-version: ${{ env.SWIFT_VERSION }}
 
-      - name: Set up Go for host networking
+      - name: Set up Go for native host tools
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version-file: network-helper/go.mod
-          cache-dependency-path: network-helper/go.sum
+          go-version-file: buildkit-gateway/go.mod
+          cache-dependency-path: |
+            network-helper/go.sum
+            buildkit-gateway/go.sum
+            swarm-compatibility/go.sum
 
       - name: Show Swift version
         run: swift --version
