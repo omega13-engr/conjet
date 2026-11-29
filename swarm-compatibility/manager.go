@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
@@ -31,26 +30,20 @@ type managerIdentity struct {
 	NodeID  string
 }
 
-func validControlAddress(value string) bool {
-	address, err := netip.ParseAddrPort(value)
-	return err == nil && address.Addr() == netip.AddrFrom4([4]byte{127, 0, 0, 1}) && address.Port() >= 1024
-}
-
-func startManager(profile, startup context.Context, root, controlDir string, engine *engineClient,
-	cpus, memory int64, listenAddress, joinAddress, joinToken string) (*localManager, error) {
-	state := filepath.Join(root, "state")
+func (a *adapter) startNewManager(startup context.Context,
+	listenAddress, joinAddress, joinToken string) (*localManager, error) {
+	state := filepath.Join(a.root, "state")
 	if err := os.Mkdir(state, 0700); err != nil {
 		return nil, err
 	}
-	manager, err := launchManager(profile, startup, controlDir, state, engine, cpus, memory,
-		listenAddress, joinAddress, joinToken)
+	manager, err := a.launchManager(startup, state, listenAddress, joinAddress, joinToken)
 	if err != nil {
 		return nil, errors.Join(err, os.RemoveAll(state))
 	}
 	var address string
 	if manager.control != nil {
 		address, err = manager.node.RemoteAPIAddr()
-		if err == nil && !validControlAddress(address) {
+		if err == nil && !a.network.owns(address) {
 			err = errors.New("Swarm opened an invalid control endpoint")
 		}
 	}
@@ -64,9 +57,8 @@ func startManager(profile, startup context.Context, root, controlDir string, eng
 	return manager, nil
 }
 
-func resumeManager(profile, startup context.Context, root, controlDir string, engine *engineClient,
-	cpus, memory int64) (*localManager, error) {
-	state := filepath.Join(root, "state")
+func (a *adapter) resumeManager(startup context.Context) (*localManager, error) {
+	state := filepath.Join(a.root, "state")
 	info, err := os.Lstat(state)
 	if err != nil {
 		return nil, err
@@ -88,11 +80,10 @@ func resumeManager(profile, startup context.Context, root, controlDir string, en
 		return nil, err
 	}
 	if json.Unmarshal(record, &identity) != nil || !taskID.MatchString(identity.NodeID) ||
-		(identity.Address != "" && !validControlAddress(identity.Address)) {
+		(identity.Address != "" && !a.network.owns(identity.Address)) {
 		return nil, errors.New("invalid persisted Swarm identity")
 	}
-	manager, err := launchManager(profile, startup, controlDir, state, engine, cpus, memory,
-		identity.Address, "", "")
+	manager, err := a.launchManager(startup, state, identity.Address, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -130,10 +121,9 @@ func writeManagerIdentity(state string, identity managerIdentity) error {
 	return errors.Join(directory.Sync(), directory.Close())
 }
 
-func launchManager(profile, startup context.Context, controlDir, state string, engine *engineClient,
-	cpus, memory int64, address, joinAddress, joinToken string) (*localManager, error) {
-	controlPath := filepath.Join(controlDir, "ctl")
-	ctx, cancel := context.WithCancel(profile)
+func (a *adapter) launchManager(startup context.Context, state, address, joinAddress, joinToken string) (*localManager, error) {
+	controlPath := filepath.Join(a.controlDir, "ctl")
+	ctx, cancel := context.WithCancel(a.profile)
 	started := false
 	defer func() {
 		if !started {
@@ -143,18 +133,20 @@ func launchManager(profile, startup context.Context, controlDir, state string, e
 	if len(controlPath) >= 104 {
 		return nil, errors.New("Swarm local control socket path is too long")
 	}
+	hostname, advertise := "conjet-local", ""
+	availability := api.NodeAvailabilityActive
+	if a.network.member.IsValid() {
+		hostname, advertise = a.network.member.String(), address
+		availability = api.NodeAvailabilityDrain
+	}
 	config := &node.Config{
-		Hostname:         "conjet-local",
-		StateDir:         state,
-		ListenControlAPI: controlPath,
-		ListenRemoteAPI:  address,
-		JoinAddr:         joinAddress,
-		JoinToken:        joinToken,
-		Executor: &nativeExecutor{engine: engine, name: "conjet-local",
-			cpus: cpus, memory: memory, profile: identity.NewID(),
+		Hostname: hostname, StateDir: state, ListenControlAPI: controlPath,
+		ListenRemoteAPI: address, AdvertiseRemoteAPI: advertise,
+		JoinAddr: joinAddress, JoinToken: joinToken,
+		Executor: &nativeExecutor{engine: a.engine, name: hostname,
+			cpus: a.cpus, memory: a.memory, profile: identity.NewID(),
 			dependencies: agent.NewDependencyManager(nil)},
-		Availability:    api.NodeAvailabilityActive,
-		NetworkProvider: networkallocator.InertProvider{},
+		Availability: availability, NetworkProvider: networkallocator.InertProvider{},
 	}
 	n, err := node.New(config)
 	if err != nil {

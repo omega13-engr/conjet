@@ -118,6 +118,9 @@ func (e *nativeExecutor) SetNetworkBootstrapKeys([]*api.EncryptionKey) error {
 }
 
 func (e *nativeExecutor) Controller(task *api.Task) (exec.Controller, error) {
+	if e.engine == nil {
+		return nil, errors.New("Swarm control peer cannot execute workload tasks")
+	}
 	spec := task.Spec.GetContainer()
 	if !taskID.MatchString(task.ID) || spec == nil || spec.Image == "" {
 		return nil, errors.New("invalid native Swarm task identity or image")

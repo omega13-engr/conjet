@@ -19,7 +19,8 @@ func TestManagerDiscardsStateOnlyOnLeave(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(root)
-	original, err := startManager(ctx, ctx, root, root, nil, 1, 512<<20, "127.0.0.1:0", "", "")
+	a := &adapter{profile: ctx, root: root, controlDir: root, cpus: 1, memory: 512 << 20}
+	original, err := a.startNewManager(ctx, "127.0.0.1:0", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +50,7 @@ func TestManagerDiscardsStateOnlyOnLeave(t *testing.T) {
 	if _, err := os.Stat(record); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := resumeManager(ctx, ctx, root, root, nil, 1, 512<<20)
+	restored, err := a.resumeManager(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,6 +27,7 @@ type adapter struct {
 	engine     *engineClient
 	root       string
 	controlDir string
+	network    controlNetwork
 	cpus       int64
 	memory     int64
 
@@ -82,7 +83,7 @@ func (a *adapter) restore(ctx context.Context) error {
 	if a.manager != nil {
 		return status.Error(codes.FailedPrecondition, "Swarm manager already active")
 	}
-	m, err := resumeManager(a.profile, ctx, a.root, a.controlDir, a.engine, a.cpus, a.memory)
+	m, err := a.resumeManager(ctx)
 	if err != nil {
 		return err
 	}
@@ -96,7 +97,7 @@ func (a *adapter) dispatch(w http.ResponseWriter, r *http.Request) bool {
 	var err error
 	switch {
 	case r.Method == "GET" && path == "/conjet/swarm-info":
-		a.info(ctx, w)
+		writeJSON(w, http.StatusOK, a.info(ctx))
 	case r.Method == "POST" && path == "/swarm/init":
 		err = a.init(w, r)
 	case r.Method == "POST" && path == "/swarm/join":
@@ -144,7 +145,7 @@ func (a *adapter) dispatch(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (a *adapter) info(ctx context.Context, w http.ResponseWriter) {
+func (a *adapter) info(ctx context.Context) map[string]any {
 	a.mu.Lock()
 	manager := a.manager
 	a.mu.Unlock()
@@ -166,11 +167,7 @@ func (a *adapter) info(ctx context.Context, w http.ResponseWriter) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, state)
-}
-
-func validLocalListen(listen, advertise string) bool {
-	return listen == advertise && (listen == "127.0.0.1:0" || validControlAddress(listen))
+	return state
 }
 
 func (a *adapter) init(w http.ResponseWriter, r *http.Request) error {
@@ -178,10 +175,11 @@ func (a *adapter) init(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &request); err != nil {
 		return err
 	}
-	if !validLocalListen(request.ListenAddr, request.AdvertiseAddr) {
+	listen, valid := a.network.listen(request.ListenAddr, request.AdvertiseAddr)
+	if !valid {
 		return status.Error(codes.InvalidArgument, "expected a private local Swarm address")
 	}
-	m, err := a.start(r.Context(), request.ListenAddr, "", "")
+	m, err := a.start(r.Context(), listen, "", "")
 	if err != nil {
 		return err
 	}
@@ -197,14 +195,15 @@ func (a *adapter) join(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &request); err != nil {
 		return err
 	}
-	if len(request.RemoteAddrs) != 1 || !validLocalListen(request.ListenAddr, request.AdvertiseAddr) ||
+	listen, valid := a.network.listen(request.ListenAddr, request.AdvertiseAddr)
+	if len(request.RemoteAddrs) != 1 || !valid ||
 		!strings.HasPrefix(request.JoinToken, "SWMTKN-1-") || len(request.JoinToken) > 512 {
 		return status.Error(codes.InvalidArgument, "expected a local Swarm join configuration")
 	}
-	if remote := request.RemoteAddrs[0]; !validControlAddress(remote) || remote == request.ListenAddr {
-		return status.Error(codes.InvalidArgument, "expected a private manager loopback endpoint")
+	if remote := request.RemoteAddrs[0]; !a.network.permits(remote) || remote == listen {
+		return status.Error(codes.InvalidArgument, "expected an admitted private Swarm manager endpoint")
 	}
-	if _, err := a.start(r.Context(), request.ListenAddr, request.RemoteAddrs[0], request.JoinToken); err != nil {
+	if _, err := a.start(r.Context(), listen, request.RemoteAddrs[0], request.JoinToken); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusOK)
@@ -217,7 +216,7 @@ func (a *adapter) start(ctx context.Context, listen, address, token string) (*lo
 	if a.manager != nil {
 		return nil, status.Error(codes.FailedPrecondition, "Swarm manager already active")
 	}
-	m, err := startManager(a.profile, ctx, a.root, a.controlDir, a.engine, a.cpus, a.memory, listen, address, token)
+	m, err := a.startNewManager(ctx, listen, address, token)
 	if err != nil {
 		return nil, err
 	}

@@ -134,6 +134,7 @@ VMM_BINARY_NAME="Conjet Core"
 NETWORK_BINARY_NAME="conjet-network"
 BUILDKIT_BINARY_NAME="conjet-buildkit-bridge"
 SWARM_BINARY_NAME="conjet-swarm-companion"
+SWARM_PEER_BINARY_NAME="conjet-swarm-peer-linux-arm64"
 
 if [ ! -f "$ENTITLEMENTS" ]; then
   echo "entitlements file does not exist: $ENTITLEMENTS" >&2
@@ -198,6 +199,11 @@ if [ -f "$ROOT_DIR/jetstream/Cargo.toml" ]; then
     cd "$ROOT_DIR/swarm-compatibility"
     CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' \
       -o "$RUST_TARGET_DIR/release/$SWARM_BINARY_NAME" ./cmd/conjet-swarm-companion
+    if [ -n "$NATIVE_GUEST" ]; then
+      GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' \
+        -o "$RUST_TARGET_DIR/release/$SWARM_PEER_BINARY_NAME" ./cmd/conjet-swarm-peer
+      static_arm64_guest "$RUST_TARGET_DIR/release/$SWARM_PEER_BINARY_NAME"
+    fi
   )
 fi
 
@@ -227,6 +233,7 @@ if [ -x "$RUST_TARGET_DIR/release/jetstream" ]; then
   if [ -n "$NATIVE_GUEST" ]; then
     for tools in "$APP_VMM_TOOLS" "$HELPER_VMM_TOOLS"; do
       install -m 0644 "$NATIVE_GUEST" "$tools/conjet-launchd-linux-arm64"
+      install -m 0644 "$RUST_TARGET_DIR/release/$SWARM_PEER_BINARY_NAME" "$tools/$SWARM_PEER_BINARY_NAME"
       if [ -n "$NATIVE_CORE_ASSETS" ]; then
         mkdir "$tools/NativeCore"
         install -m 0644 "$NATIVE_CORE_ASSETS/"{Image,conjet-memd,conjet-reclaimd} "$tools/NativeCore/"

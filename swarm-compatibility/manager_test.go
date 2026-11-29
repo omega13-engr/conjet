@@ -18,7 +18,8 @@ func TestActualSwarmKitManagerRegistersAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Remove(root)
-	manager, err := startManager(ctx, ctx, root, root, nil, 4, 4<<30, "127.0.0.1:0", "", "")
+	a := &adapter{profile: ctx, root: root, controlDir: root, cpus: 4, memory: 4 << 30}
+	manager, err := a.startNewManager(ctx, "127.0.0.1:0", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
