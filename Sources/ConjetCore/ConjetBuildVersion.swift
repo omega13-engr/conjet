@@ -2,7 +2,7 @@ import Foundation
 
 public enum ConjetBuildVersion {
     public static func display(
-        executable: String = CommandLine.arguments.first ?? ""
+        executable: String = Bundle.main.executableURL?.path ?? CommandLine.arguments[0]
     ) -> String {
         var directory = URL(fileURLWithPath: executable)
             .resolvingSymlinksInPath()
