@@ -1,12 +1,15 @@
-"""Unimplemented conformance contracts; replace each failure with its real fixture."""
+"""Docker Swarm lifecycle, workload, data and recovery contracts."""
 import base64
 import hashlib
+import http.client
 import json
+import re
+import time
 import unittest
 import uuid
 
-from support import API, alpine, demultiplex
-from swarm_support import manager
+from support import API, alpine, container, demultiplex, exec_command
+from swarm_support import Manager, manager
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -214,9 +217,273 @@ class CompatibilityTests(unittest.TestCase):
                         'secret_sha256': secret_hash, 'config_sha256': config_hash})
 
     def test_overlay_routing(self):
-        'DC-083: Multi-node overlay discovery, VIP and routing mesh reach healthy tasks across nodes.'
-        self.fail('UNIMPLEMENTED DC-083; no runtime compatibility evidence')
+        'DC-083: Verify two remote tasks over overlay DNS, the service VIP and the routing mesh on an owned three-node cluster.'
+        session = self.compatibility
+        name = 'conjet-overlay-' + uuid.uuid4().hex[:12]
+        service_name, network_name = name + '-app', name + '-net'
+        fixture_body = b'owned-overlay-vip-response'
+        published = 23830
+
+        with session.owned_swarm_nodes() as nodes:
+            peers = [type(session)(node.connection) for node in nodes]
+            engines = [Manager(self, peer, None) for peer in peers]
+            manager, *workers = engines
+            members = []
+            network = service = None
+            try:
+                manager.node = manager.request('POST', '/swarm/init', 200, {
+                    'ListenAddr': '0.0.0.0:2377', 'AdvertiseAddr': nodes[0].address + ':2377',
+                    'DataPathAddr': nodes[0].address,
+                })
+                members.append(manager)
+                tokens = manager.request('GET', '/swarm', 200)['JoinTokens']
+                for node, worker in zip(nodes[1:], workers, strict=True):
+                    node.verify_control_to(nodes[0])
+                    joining = Manager(self, type(session)(node.connection.peer(timeout=30)), None)
+                    joining.request('POST', '/swarm/join', 200, {
+                        'ListenAddr': '0.0.0.0:2377', 'AdvertiseAddr': node.address + ':2377',
+                        'DataPathAddr': node.address, 'RemoteAddrs': [nodes[0].address + ':2377'],
+                        'JoinToken': tokens['Worker'],
+                    })
+                    members.append(worker)
+                    worker.node = worker.request('GET', '/info', 200)['Swarm']['NodeID']
+                cluster = manager.wait(lambda: manager.request('GET', '/nodes', 200),
+                                       lambda rows: len(rows) == 3 and all(
+                                           row['Status']['State'] == 'ready' for row in rows),
+                                       'three independently owned Swarm nodes did not converge')
+                self.assertEqual({row['ID'] for row in cluster}, {item.node for item in engines})
+                network = manager.request('POST', '/networks/create', 201, {
+                    'Name': network_name, 'Driver': 'overlay', 'Attachable': True,
+                })['Id']
+                script = r'''
+cat >/tmp/serve <<'REPLY'
+#!/bin/sh
+while IFS= read -r row && [ "$row" != "$(printf '\r')" ]; do :; done
+printf 'HTTP/1.0 200 OK\r\nContent-Length: 26\r\n\r\nowned-overlay-vip-response'
+REPLY
+chmod 755 /tmp/serve
+exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
+'''
+                worker_image = nodes[0].owner.image
+                service = manager.request('POST', '/services/create', 201, {
+                    'Name': service_name,
+                    'TaskTemplate': {
+                        'ContainerSpec': {'Image': worker_image, 'Command': ['/bin/sh', '-ec'],
+                                          'Args': [script]},
+                        'Networks': [{'Target': network}],
+                        'Placement': {'Constraints': ['node.role==worker'], 'MaxReplicas': 1},
+                        'RestartPolicy': {'Condition': 'none'},
+                    },
+                    'Mode': {'Replicated': {'Replicas': 2}},
+                    'EndpointSpec': {'Mode': 'vip',
+                                     'Ports': [{'Protocol': 'tcp', 'TargetPort': 18080,
+                                                'PublishedPort': published, 'PublishMode': 'ingress'}]},
+                })['ID']
+                tasks = manager.wait(lambda: manager.current(service), lambda rows: len(rows) == 2,
+                                     'remote overlay tasks did not come up')
+                self.assertEqual({item['NodeID'] for item in tasks}, {member.node for member in workers})
+                vip, = [row['Addr'].split('/')[0] for row in manager.inspect(service)['Endpoint']['VirtualIPs']
+                        if row['NetworkID'] == network]
+                addresses = {route.split('/')[0] for item in tasks for attachment in item['NetworksAttachments']
+                             if attachment['Network']['ID'] == network for route in attachment['Addresses']}
+                self.assertEqual(len(addresses), 2)
+                self.assertNotIn(vip, addresses)
+                with container(self, peers[0], name + '-client', {'Image': worker_image,
+                        'Cmd': ['/bin/sleep', '90'], 'HostConfig': {'NetworkMode': network_name}}) as (reader, _):
+                    manager.request('POST', reader.removeprefix(API) + '/start', 204)
+                    for query, values in ((service_name, {vip}), ('tasks.' + service_name, addresses)):
+                        code, output, errors = exec_command(self, peers[0], reader,
+                                                            ['/bin/busybox', 'nslookup', query])
+                        self.assertEqual((code, errors), (0, b''), output)
+                        found = set(re.findall(rb'(?m)^Address:\s+([0-9.]+)\s*$', output))
+                        self.assertEqual(found, {item.encode() for item in values})
+                    for target in (vip, *sorted(addresses)):
+                        retrieved = exec_command(self, peers[0], reader, [
+                            '/bin/busybox', 'wget', '-q', '-T', '4', '-O', '-',
+                            'http://' + target + ':18080/',
+                        ])
+                        self.assertEqual(retrieved, (0, fixture_body, b''))
+
+                # The manager has no service replica. Its ingress must reach a worker.
+                for index, destination in enumerate(nodes):
+                    origin = nodes[(index + 1) % len(nodes)]
+                    self.assertEqual(origin.fetch_ingress(destination, published), fixture_body)
+            finally:
+                try:
+                    if service is not None:
+                        containers = [(row['NodeID'], row['Status'].get('ContainerStatus', {}).get('ContainerID'))
+                                      for row in manager.tasks(service)]
+                        manager.request('DELETE', '/services/' + service, (200, 404))
+                        for node, identifier in containers:
+                            if identifier and node in {worker.node for worker in workers}:
+                                owner = next(engine for engine in workers if engine.node == node)
+                                manager.wait(lambda: owner.session.request(
+                                    'GET', API + '/containers/' + identifier + '/json')[0],
+                                    lambda code: code == 404, 'worker task survived service deletion')
+                    if network is not None:
+                        manager.wait(lambda: manager.session.request('DELETE', API + '/networks/' + network)[0],
+                                     lambda code: code in (204, 404), 'overlay survived service deletion')
+                finally:
+                    for member in reversed(members):
+                        member.request('POST', '/swarm/leave?force=1', 200)
+                        self.assertEqual(member.request('GET', '/info', 200)['Swarm']['LocalNodeState'],
+                                         'inactive')
+
+        session.record({'three_owned_nodes': True, 'task_addresses_on_distinct_workers': True,
+                        'dns_service_vip_and_task_addresses_verified': True,
+                        'routing_mesh_forwarded_on_every_node': True, 'task_cleanup_verified': True})
 
     def test_quorum_recovery(self):
-        'DC-084: Three managers survive leader loss; partition and recovery preserve agreed state without duplicate ownership.'
-        self.fail('UNIMPLEMENTED DC-084; no runtime compatibility evidence')
+        'DC-084: Preserve three managers and unique replicated ownership across leader loss, minority partition and recovery.'
+        session = self.compatibility
+        name = 'conjet-swarm-data-quorum-' + uuid.uuid4().hex[:12]
+        original = b'owned-raft-record-before-loss'
+        later = b'owned-raft-record-after-election'
+
+        def encoded(data):
+            return base64.b64encode(data).decode('ascii')
+
+        with session.owned_swarm_nodes() as nodes:
+            peers = [type(session)(node.connection) for node in nodes]
+            managers = [Manager(self, peer, None) for peer in peers]
+            members = []
+            records = {}
+
+            def settled(candidates, excluded=None):
+                timeout = time.monotonic() + 45
+                while True:
+                    for manager in candidates:
+                        try:
+                            status, raw = manager.session.request('GET', API + '/nodes')
+                        except (OSError, http.client.HTTPException):
+                            continue
+                        if status == 200:
+                            rows = json.loads(raw)
+                            elected = [row['ID'] for row in rows if row.get('ManagerStatus', {}).get('Leader')]
+                            if len(elected) == 1 and elected[0] != excluded:
+                                for candidate in candidates:
+                                    if candidate.node == elected[0]:
+                                        return candidate
+                    self.assertLess(time.monotonic(), timeout, 'owned Swarm majority did not elect a leader')
+                    time.sleep(0.2)
+
+            def add(manager, suffix, payload):
+                record = manager.request('POST', '/configs/create', 201,
+                                         {'Name': name + suffix, 'Data': encoded(payload)})
+                self.assertRegex(record['ID'], r'^[0-9a-z]{25}$')
+                self.assertNotIn(record['ID'], records)
+                records[record['ID']] = suffix, payload
+
+            def data(manager, identifier, fields):
+                suffix, payload = fields
+                observed = manager.request('GET', '/configs/' + identifier, 200)
+                self.assertEqual((observed['ID'], observed['Spec']['Name']), (identifier, name + suffix))
+                self.assertEqual(base64.b64decode(observed['Spec']['Data'], validate=True), payload)
+
+            first = managers[0]
+            try:
+                first.node = first.request('POST', '/swarm/init', 200, {
+                    'ListenAddr': '0.0.0.0:2377', 'AdvertiseAddr': nodes[0].address + ':2377',
+                })
+                members.append(first)
+                tokens = first.request('GET', '/swarm', 200)['JoinTokens']
+                for node, manager in zip(nodes[1:], managers[1:], strict=True):
+                    node.verify_control_to(nodes[0])
+                    joining = Manager(self, type(session)(node.connection.peer(timeout=30)), None)
+                    joining.request('POST', '/swarm/join', 200, {
+                        'ListenAddr': '0.0.0.0:2377', 'AdvertiseAddr': node.address + ':2377',
+                        'RemoteAddrs': [nodes[0].address + ':2377'], 'JoinToken': tokens['Manager'],
+                    })
+                    members.append(manager)
+                    manager.node = manager.request('GET', '/info', 200)['Swarm']['NodeID']
+                leader = settled(managers)
+                rows = leader.wait(lambda: leader.request('GET', '/nodes', 200),
+                                   lambda rows: len(rows) == 3 and all(
+                                       node['Spec']['Role'] == 'manager' and node['Status']['State'] == 'ready'
+                                       and node.get('ManagerStatus', {}).get('Reachability') == 'reachable'
+                                       for node in rows),
+                                   'three owned managers did not reach quorum')
+                self.assertEqual({row['ID'] for row in rows}, {value.node for value in managers})
+                add(leader, '-original', original)
+                stopped = nodes[managers.index(leader)]
+                before_pid = stopped.daemon_pid()
+                stopped.stop()
+                majority = [manager for manager in managers if manager is not leader]
+                successor = settled(majority, excluded=leader.node)
+                add(successor, '-new-leader', later)
+                self.assertNotEqual(stopped.start(), before_pid)
+                leader.session.connection = stopped.connection
+                self.assertEqual(leader.request('GET', '/info', 200)['Swarm']['NodeID'], leader.node)
+                successor.wait(lambda: successor.request('GET', '/nodes', 200),
+                               lambda states: all(row.get('ManagerStatus', {}).get('Reachability') == 'reachable'
+                                                  for row in states),
+                               'restarted node did not regain voting reachability')
+                stable = settled(managers)
+                partitioned = nodes[managers.index(stable)]
+                isolated_pid = partitioned.daemon_pid()
+                with partitioned.partition():
+                    healthy = [manager for manager in managers if manager is not stable]
+                    live = settled(healthy, excluded=stable.node)
+                    for identifier, fields in records.items():
+                        data(live, identifier, fields)
+                    add(live, '-majority-only', b'owned-majority-partition-commit')
+                    isolated = type(session)(stable.session.connection.peer(timeout=5))
+                    payload = {'Name': name + '-isolated-write', 'Data': encoded(b'rejected minority write')}
+                    try:
+                        status, raw = isolated.request('POST', API + '/configs/create', payload)
+                    except (TimeoutError, http.client.RemoteDisconnected):
+                        pass
+                    else:
+                        self.assertIn(status, (500, 503), raw)
+                    visible = [row['Spec']['Name'] for row in live.request('GET', '/configs', 200)]
+                    self.assertNotIn(payload['Name'], visible)
+                    # The timed-out client call is ambiguous. Reap the isolated
+                    # daemon while its link is still down so it cannot retry or
+                    # forward a command when the partition heals.
+                    partitioned.stop()
+                self.assertNotEqual(partitioned.start(), isolated_pid)
+                stable.session.connection = partitioned.connection
+                recovered = settled(healthy)
+                partitioned.verify_control_to(nodes[managers.index(recovered)])
+
+                def recovery_members():
+                    states = recovered.request('GET', '/nodes', 200)
+                    session.runtime_measurements['quorum_recovery_members'] = [
+                        {'id': row['ID'], 'state': row['Status']['State'],
+                         'reachability': row.get('ManagerStatus', {}).get('Reachability')}
+                        for row in states
+                    ]
+                    return states
+
+                recovered.wait(recovery_members, lambda states: len(states) == 3 and all(
+                    row.get('ManagerStatus', {}).get('Reachability') == 'reachable' for row in states),
+                    'partitioned manager did not rejoin quorum')
+                nodes[managers.index(recovered)].verify_control_to(partitioned)
+
+                def reported_member():
+                    try:
+                        return stable.request('GET', '/info', 200)['Swarm']['NodeID']
+                    except (TimeoutError, http.client.RemoteDisconnected):
+                        return None
+
+                joined = stable.wait(reported_member, lambda identity: identity is not None,
+                                     'restarted manager did not report its persisted identity')
+                self.assertEqual(joined, stable.node)
+                for manager in managers:
+                    for identifier, fields in records.items():
+                        data(manager, identifier, fields)
+                    owned_configs = [row for row in manager.request('GET', '/configs', 200)
+                                     if row['Spec']['Name'].startswith(name + '-')]
+                    self.assertEqual({row['ID'] for row in owned_configs}, set(records))
+                    self.assertEqual(len(owned_configs), len(records))
+            finally:
+                active = [item for item, node in zip(managers, nodes, strict=True)
+                          if node.connection is not None and item in members]
+                if records and len(active) >= 2:
+                    owner = settled(active)
+                    for identifier in records:
+                        owner.request('DELETE', '/configs/' + identifier, (200, 204, 404))
+                for member in reversed(active):
+                    member.request('POST', '/swarm/leave?force=1', 200)
+        session.record({'three_managers_and_replaced_leader': True, 'majority_wrote_during_partition': True,
+                        'minority_write_did_not_commit': True, 'restored_members_agreed_on_unique_state': True})

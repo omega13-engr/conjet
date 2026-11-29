@@ -21,6 +21,9 @@ from compatibility.identity import DockerConnection, SCRATCH, production_sockets
 from compatibility.host_gateway import reference_fixture as host_gateway_fixture
 from compatibility.lost_reply import reference_probe
 from compatibility.mixed_pressure import reference_fixture as mixed_pressure_fixture
+from compatibility.published_ports import reference_ports
+from compatibility.reference_memory import resident_bytes
+from compatibility.reference_swarm import Nodes
 from compatibility.registry_tls_lane import reference_fixture as tls_fixture
 from compatibility.run import record_lane
 from compatibility.vpn_proxy import reference_fixture as vpn_proxy_fixture
@@ -311,12 +314,15 @@ ssh:
                 from compatibility.cases.core_metrics import linux_counters
 
                 def runtime_metrics():
-                    return {'linux': linux_counters(
+                    return {'host_resident_bytes': resident_bytes(lima, lima_home, proc),
+                            'linux': linux_counters(
                         guest('cat', '/proc/meminfo', timeout=5),
                         guest('cat', '/proc/pressure/memory', timeout=5),
                         guest('cat', '/proc/vmstat', timeout=5),
                     )}
 
+                swarm = Nodes(root, guest, lima, ssh, ssh_config, remote_dir, run_path,
+                              group, env, forbidden, wait_ready, terminate, report)
                 report['compatibility'] = record_lane(args.profile, client, ssh, report['identity'],
                                                       restart_engine=restart_engine, engine_rss=engine_rss,
                                                       published_tcp=published_tcp,
@@ -329,7 +335,10 @@ ssh:
                                                       host_gateway=host_gateway_fixture(root, guest, vm, ssh,
                                                           ssh_config, env, wait_ready, terminate, remote_dir, report),
                                                       vpn_proxy=vpn_proxy_fixture(root, guest, vm, ssh,
-                                                          ssh_config, env, wait_ready, terminate, remote_dir, report))
+                                                          ssh_config, env, wait_ready, terminate, remote_dir, report),
+                                                      swarm_nodes=swarm.allocate,
+                                                      port_fixture=lambda: reference_ports(root, guest, ssh,
+                                                          ssh_config, env, forbidden, wait_ready, terminate, report))
             if args.direct_egress_ip:
                 config = root / 'docker-config'
                 config.mkdir(mode=0o700)

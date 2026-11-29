@@ -27,6 +27,7 @@ from compatibility.host_gateway import native_fixture as host_gateway_fixture
 from compatibility.lost_reply import configure_native, native_probe
 from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
+from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.release_rehearsal import rehearse, verify_native_witness
 from compatibility.run import record_lane, selection
@@ -118,9 +119,14 @@ def qualify(args, root, report, token_server=None):
     if args.compatibility_profile and any(case['id'] == 'DC-034'
                                           for case in selection(args.compatibility_profile)):
         configure_pressure(env)
-    if args.memory_mib != 2048:
+    ports_selected = args.compatibility_profile and any(
+        case['id'] == 'DC-055' for case in selection(args.compatibility_profile))
+    if args.memory_mib != 2048 or ports_selected:
         (home / 'config.toml').write_text(
             f'[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\ndisk_gib = 16\ncpus = 2\nmemory_mib = {args.memory_mib}\nbackend = "hvf-experimental"\n')
+    if ports_selected:
+        with (home / 'config.toml').open('a') as configuration:
+            configuration.write('\n[network]\nbind_policy = "docker-strict"\n')
     report['configured_memory_mib'] = args.memory_mib
     report['endpoint'] = host
     report['app_version'] = plistlib.loads(
@@ -260,7 +266,8 @@ def qualify(args, root, report, token_server=None):
                                    host_gateway=host_gateway_fixture(report),
                                    vpn_proxy=vpn_proxy_fixture(report),
                                    release_rehearsal=partial(verify_native_witness,
-                                       witness=report.get('upgrade_rehearsal')))
+                                       witness=report.get('upgrade_rehearsal')),
+                                   port_fixture=lambda: native_ports(root, env, report))
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))

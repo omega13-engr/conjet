@@ -474,6 +474,8 @@
       "acceptance": "Eight-hour idle-stack soak measures host footprint, guest pressure, faults and IO without recurring reclaim oscillation.",
       "test_file": "cases/test_core.py",
       "test_name": "test_reclaim_stability",
+      "support_files": ["cases/support.py", "cases/core_metrics.py", "reference_memory.py"],
+      "timeout_seconds": 29400,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/646"
@@ -826,6 +828,8 @@
       "acceptance": "TCP and UDP publication, loopback versus LAN binding, ephemeral ports and collisions match selected platform contract.",
       "test_file": "cases/test_network.py",
       "test_name": "test_ports",
+      "timeout_seconds": 180,
+      "support_files": ["cases/support.py", "published_ports.py", "port_probe.c"],
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1233,6 +1237,8 @@
       "acceptance": "Multi-node overlay discovery, VIP and routing mesh reach healthy tasks across nodes.",
       "test_file": "cases/test_swarm.py",
       "test_name": "test_overlay_routing",
+      "timeout_seconds": 400,
+      "support_files": ["cases/support.py", "cases/swarm_support.py", "reference_swarm.py"],
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1245,6 +1251,8 @@
       "acceptance": "Three managers survive leader loss; partition and recovery preserve agreed state without duplicate ownership.",
       "test_file": "cases/test_swarm.py",
       "test_name": "test_quorum_recovery",
+      "timeout_seconds": 400,
+      "support_files": ["cases/support.py", "cases/swarm_support.py", "reference_swarm.py"],
       "status": "UNTESTED",
       "upstream_issues": []
     },

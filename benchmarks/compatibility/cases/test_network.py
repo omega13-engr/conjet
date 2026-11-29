@@ -478,8 +478,119 @@ class CompatibilityTests(unittest.TestCase):
                         'internal_to_outside': 'blocked', 'outside_to_internal': 'blocked'})
 
     def test_ports(self):
-        'DC-055: TCP and UDP publication, loopback versus LAN binding, ephemeral ports and collisions match selected platform contract.'
-        self.fail('UNIMPLEMENTED DC-055; no runtime compatibility evidence')
+        'DC-055: Transfer real TCP and UDP traffic over owned loopback and indexed LAN bindings.'
+        session = self.compatibility
+        name = 'conjet-port-formats-' + uuid.uuid4().hex[:12]
+        tcp, udp = '18081/tcp', '18080/udp'
+        publication = session.published_ports()
+        lan = publication.lan_address
+        self.assertTrue(ipaddress.IPv4Address(lan).is_private)
+        self.assertFalse(ipaddress.IPv4Address(lan).is_loopback)
+        encoded = publication.encoded_probe
+        chunks = [encoded[index:index + 480] for index in range(0, len(encoded), 480)]
+        startup = r'''
+set -eu
+printf '%s' "$@" | /bin/busybox base64 -d >/tmp/udp-probe
+chmod 755 /tmp/udp-probe
+/tmp/udp-probe &
+exec /bin/busybox nc -ll -s 0.0.0.0 -p 18081 -e /bin/cat
+'''
+        def request(method, path, allowed, body=None):
+            code, raw = session.request(method, path, body)
+            self.assertIn(code, allowed, raw)
+            return raw
+
+        def config(image, host, ports, command=None):
+            bindings = {}
+            for protocol, public in ports.items():
+                bindings[protocol] = [{'HostIp': host, 'HostPort': str(public)}]
+            return {'Image': image, 'ExposedPorts': {key: {} for key in bindings},
+                    'Cmd': command or ['/bin/sh', '-ec', startup, 'fixture', *chunks],
+                    'HostConfig': {'NetworkMode': 'bridge', 'PortBindings': bindings}}
+
+        def inspect_ports(path, host, wanted):
+            model = json.loads(request('GET', path + '/json', (200,)))
+            self.assertIs(model['State']['Running'], True)
+            bindings = model['NetworkSettings']['Ports']
+            self.assertEqual(set(bindings), set(wanted))
+            ports = {}
+            for key in wanted:
+                (published,) = bindings[key]
+                self.assertEqual(published['HostIp'], host)
+                ports[key] = int(published['HostPort'])
+                self.assertGreaterEqual(ports[key], 1024)
+            return ports
+
+        def tcp_echo(host, port, token):
+            with publication.tcp(host, port) as stream:
+                stream.settimeout(5)
+                stream.sendall(token)
+                buffer = bytearray()
+                while len(buffer) < len(token):
+                    piece = stream.recv(len(token) - len(buffer))
+                    self.assertTrue(piece, 'expected live TCP echo')
+                    buffer.extend(piece)
+                self.assertEqual(bytes(buffer), token)
+
+        def udp_echo(host, port, prefix):
+            canaries = (prefix + b'\0first', prefix + b'\x01second')
+            received = publication.udp(host, port, canaries)
+            self.assertEqual(received, tuple(b'=' + payload for payload in canaries))
+
+        def wait_listeners(target):
+            deadline = time.monotonic() + 8
+            while True:
+                status, out, error = exec_command(self, session, target,
+                                                  ['/bin/cat', '/proc/net/tcp', '/proc/net/udp'])
+                self.assertEqual((status, error), (0, b''), out)
+                if b':46A0 ' in out and b':46A1 ' in out:
+                    return
+                self.assertLess(time.monotonic(), deadline, out)
+                time.sleep(0.05)
+
+        def collision(image, host, protocol, port):
+            alias = name + '-collision-' + protocol.split('/')[1]
+            target = API + '/containers/' + alias
+            try:
+                status, body = session.request(
+                    'POST', API + '/containers/create?name=' + alias,
+                    config(image, host, {protocol: port}, ['/bin/sleep', '90']),
+                )
+                self.assertIn(status, (201, 400, 409, 500), body)
+                if status == 201:
+                    body = request('POST', target + '/start', (400, 409, 500))
+                    state = json.loads(request('GET', target + '/json', (200,)))['State']
+                    self.assertIs(state['Running'], False)
+                    self.assertTrue(state['StartedAt'].startswith('0001-01-01'))
+                else:
+                    request('GET', target + '/json', (404,))
+                self.assertRegex(json.loads(body)['message'].lower(),
+                                 r'already (?:in use|allocated)|address in use')
+            finally:
+                request('DELETE', target + '?force=true', (204, 404))
+
+        with alpine(self, session) as image:
+            for host, scope in (('127.0.0.1', 'loopback'), (lan, 'lan')):
+                ports = {}
+                with container(self, session, name + '-' + scope,
+                               config(image, host, {tcp: '', udp: ''})) as (target, _):
+                    request('POST', target + '/start', (204,))
+                    wait_listeners(target)
+                    ports = inspect_ports(target, host, (tcp, udp))
+                    other = lan if scope == 'loopback' else '127.0.0.1'
+                    for protocol, public in ports.items():
+                        publication.released(other, public, protocol.split('/')[1])
+                    tcp_echo(host, ports[tcp], scope.encode() + b'-tcp')
+                    udp_echo(host, ports[udp], scope.encode() + b'-udp')
+                    collision(image, host, tcp, ports[tcp])
+                    collision(image, host, udp, ports[udp])
+                    tcp_echo(host, ports[tcp], scope.encode() + b'-after-collision')
+                    udp_echo(host, ports[udp], scope.encode() + b'-after-collision')
+                for protocol, public in ports.items():
+                    publication.released(host, public, protocol.split('/')[1])
+        session.record({'tcp_udp_ephemeral_roundtrips': True, 'loopback_and_lan_addresses': True,
+                        'collisions_preserved_owner': True, 'addresses_bound_individually': True,
+                        'publication_ports_released': True})
 
     def test_idle_stream(self):
         'DC-056: A published TCP connection transfers on the same socket after more than five minutes of silence.'

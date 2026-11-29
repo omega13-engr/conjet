@@ -1,4 +1,5 @@
 """Installed database and Core pressure compatibility fixtures."""
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
@@ -138,8 +139,148 @@ class CompatibilityTests(unittest.TestCase):
                         'burst_rows_committed_and_verified': burst_rows})
 
     def test_reclaim_stability(self):
-        'DC-033: Eight-hour idle-stack soak measures host footprint, guest pressure, faults and IO without recurring reclaim oscillation.'
-        self.fail('UNIMPLEMENTED DC-033; no runtime compatibility evidence')
+        'DC-033: Eight real hours of idle PostgreSQL and Redis with guest faults, pressure, I/O and host memory checks.'
+        session = self.compatibility
+        prefix = 'conjet-idle-stack-' + uuid.uuid4().hex[:12]
+        duration = 8 * 60 * 60
+        interval = 300
+        postgres_pin = 'sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d'
+        redis_pin = 'sha256:52d1ea8a654b10f06af3ecda4e9dbcd035c7868b5c49ee7975de917f81de13db'
+        volumes = {name: prefix + '-' + name for name in ('postgres', 'redis')}
+        network = prefix + '-net'
+
+        def checked(method, path, expected, body=None):
+            status, raw = session.request(method, path, body)
+            self.assertEqual(status, expected, raw)
+            return raw
+
+        def command(path, args):
+            code, output, stderr = exec_command(self, session, path, args)
+            self.assertEqual(code, 0, output + stderr)
+            return output
+
+        # Read the Linux counters inside the long-lived guest. Docker exec would
+        # introduce admissions during the interval and perturb Core's idle policy.
+        collector = r'''
+set -eu
+index=0
+while [ "$index" -le 96 ]; do
+    /bin/busybox awk '{print "uptime", $1}' /proc/uptime
+    /bin/busybox awk '$1 ~ /^(pgmajfault|pgpgin|pgpgout|oom_kill)$/ {print $1, $2}' /proc/vmstat
+    /bin/busybox awk '{print "psi_" $1, $2, $5}' /proc/pressure/memory
+    [ "$index" -lt 96 ] || break
+    index=$((index+1))
+    /bin/sleep 300
+done
+'''
+        with (pinned_image(self, session, 'postgres', postgres_pin) as postgres,
+              pinned_image(self, session, 'redis', redis_pin) as redis,
+              alpine(self, session) as probe):
+            images = {'postgres': postgres, 'redis': redis, 'probe': probe}
+            paths, ids = {}, {}
+            try:
+                checked('POST', API + '/networks/create', 201,
+                        {'Name': network, 'Driver': 'bridge', 'Internal': True})
+                for volume in volumes.values():
+                    checked('POST', API + '/volumes/create', 201, {'Name': volume})
+                setup = {
+                    'postgres': {'Env': ['POSTGRES_USER=fixture', 'POSTGRES_DB=fixture',
+                                         'POSTGRES_PASSWORD=disposable-idle-stack-only']},
+                    'redis': {'Cmd': ['redis-server', '--appendonly', 'yes', '--appendfsync', 'always']},
+                    'probe': {'Cmd': ['/bin/sh', '-ec', collector]},
+                }
+                points = {'postgres': '/var/lib/postgresql/data', 'redis': '/data'}
+                with ExitStack() as workloads:
+                    for name in ('postgres', 'redis', 'probe'):
+                        options = {'NetworkMode': 'none', 'CgroupParent': 'conjet-services.slice'}
+                        if name in points:
+                            options['NetworkMode'] = network
+                            options['Mounts'] = [{'Type': 'volume', 'Source': volumes[name],
+                                                  'Target': points[name]}]
+                        paths[name], ids[name] = workloads.enter_context(container(self, session, prefix + '-' + name,
+                            {'Image': images[name], 'HostConfig': options, **setup[name]}))
+                    for name in ('postgres', 'redis'):
+                        checked('POST', paths[name] + '/start', 204)
+                    ready = ['/usr/local/bin/pg_isready', '-h', '127.0.0.1', '-U', 'fixture', '-d', 'fixture']
+                    deadline = time.monotonic() + 30
+                    while exec_command(self, session, paths['postgres'], ready)[0] != 0:
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.2)
+                    sql = ['/usr/local/bin/psql', '-U', 'fixture', '-d', 'fixture', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c']
+                    command(paths['postgres'], [*sql, "CREATE TABLE soak(value text); INSERT INTO soak VALUES ('stable');"])
+                    redis_cli = ['/usr/local/bin/redis-cli']
+                    self.assertEqual(command(paths['redis'], [*redis_cli, 'SET', 'fixture', 'steady']), b'OK\n')
+
+                    checked('POST', paths['probe'] + '/start', 204)
+                    start = time.monotonic()
+                    sample = session.runtime_sampler()
+                    epochs = []
+                    for step in range(duration // interval + 1):
+                        while (left := start + step * interval - time.monotonic()) > 0:
+                            time.sleep(left)
+                        epochs.append(sample(f'idle-{step:02d}'))
+                    self.assertGreaterEqual(time.monotonic() - start, duration)
+                    peer = type(session)(session.connection.peer(timeout=40))
+                    status, raw = peer.request('POST', paths['probe'] + '/wait?condition=not-running')
+                    self.assertEqual(status, 200, raw)
+                    self.assertEqual(json.loads(raw)['StatusCode'], 0, raw)
+                    raw = checked('GET', paths['probe'] + '/logs?stdout=true&stderr=true', 200)
+                    out, err = demultiplex(self, raw)
+                    self.assertEqual(err, b'')
+                    guest = {key: [] for key in ('uptime', 'pgmajfault', 'pgpgin', 'pgpgout',
+                                                  'oom_kill', 'psi_some', 'psi_full')}
+                    for line in out.decode().splitlines():
+                        key, value = line.split(' ', 1)
+                        if key.startswith('psi_'):
+                            rate, total = value.split()
+                            parsed = (float(rate.removeprefix('avg10=')), int(total.removeprefix('total=')))
+                        elif key == 'uptime':
+                            parsed = float(value)
+                        else:
+                            parsed = int(value)
+                        guest[key].append(parsed)
+                    for key, values in guest.items():
+                        self.assertEqual(len(values), duration // interval + 1, key)
+                        counters = [value[1] if isinstance(value, tuple) else value for value in values]
+                        self.assertEqual(counters, sorted(counters), key)
+                    self.assertGreaterEqual(guest['uptime'][-1] - guest['uptime'][0], duration)
+                    self.assertEqual(len(set(guest['oom_kill'])), 1)
+                    session.runtime_measurements['guest_interval_counters'] = guest
+
+                    # Keep the absolute target and memory counters for every sample.
+                    # Repeated direction changes after three settle windows are
+                    # the indicator of reclaim oscillation.
+                    if 'controller' in epochs[0]:
+                        controllers = [epoch['controller'] for epoch in epochs]
+                        footprints = [item['host_memory']['physical_footprint_bytes'] for item in controllers]
+                        targets = [item['target_mib'] for item in controllers[3:]]
+                        movements = [(end > begin) - (end < begin) for begin, end in zip(targets, targets[1:])]
+                        movements = [movement for movement in movements if movement]
+                        reversals = sum(a != b for a, b in zip(movements, movements[1:]))
+                        self.assertLessEqual(reversals, 1, targets)
+                        self.assertTrue(all(epoch['guest']['service_cgroup_populated'] for epoch in epochs[3:]))
+                        self.assertGreater(controllers[-1]['core_memory']['service_probes'],
+                                           controllers[0]['core_memory']['service_probes'])
+                        for state in controllers:
+                            self.assertEqual(state['balloon']['reclaim_failures'], 0)
+                    else:
+                        footprints = [epoch['host_resident_bytes'] for epoch in epochs]
+                    self.assertTrue(all(type(value) is int and value > 0 for value in footprints))
+                    for name in ('postgres', 'redis'):
+                        checked_model = json.loads(checked('GET', paths[name] + '/json', 200))
+                        self.assertEqual((checked_model['Id'], checked_model['State']['Running']),
+                                         (ids[name], True))
+                    rows = command(paths['postgres'], [*sql, 'SELECT value FROM soak'])
+                    cache = command(paths['redis'], [*redis_cli, 'GET', 'fixture'])
+                    self.assertEqual((rows, cache), (b'stable\n', b'steady\n'))
+            finally:
+                for volume in volumes.values():
+                    code, raw = session.request('DELETE', API + '/volumes/' + volume)
+                    self.assertIn(code, (204, 404), raw)
+                code, raw = session.request('DELETE', API + '/networks/' + network)
+                self.assertIn(code, (204, 404), raw)
+        session.record({'full_guest_idle_seconds': duration, 'pressure_fault_and_io_measured': True,
+                        'host_memory_measured': True, 'database_redis_sha256': hashlib.sha256(rows + cache).hexdigest()})
 
     def test_mixed_pressure(self):
         'DC-034: Overlap PostgreSQL transactions and a BuildKit RUN with real pressure, then confirm reclaim and preparation eviction.'

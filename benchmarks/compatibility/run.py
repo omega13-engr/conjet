@@ -101,7 +101,7 @@ def load_tests():
 class CaseSession:
     def __init__(self, connection, restart=None, engine_rss=None, published_tcp=None,
                  bind_stager=None, runtime_metrics=None, auth_registry=None, lost_reply=None,
-                 tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None):
+                 tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None):
         self.connection = connection
         self._restart = restart
         self.restarts = 0
@@ -118,6 +118,8 @@ class CaseSession:
         self._host_gateway = host_gateway
         self._vpn_proxy = vpn_proxy
         self._release_rehearsal = release_rehearsal
+        self._swarm_nodes = swarm_nodes
+        self._port_fixture = port_fixture
         self.runtime_measurements = {}
 
     def restart_engine(self, maintenance=None):
@@ -125,6 +127,22 @@ class CaseSession:
             raise RuntimeError('launcher did not provide verified engine restart')
         self.connection = self._restart() if maintenance is None else self._restart(maintenance)
         self.restarts += 1
+
+    def published_ports(self):
+        if self._port_fixture is None:
+            raise RuntimeError('launcher did not provide scoped TCP and UDP publication endpoints')
+        self.connection.connect()
+        self.connection.close()
+        return self._port_fixture()
+
+    @contextmanager
+    def owned_swarm_nodes(self):
+        if self._swarm_nodes is None:
+            raise RuntimeError('launcher did not provide a verified three-node Swarm topology')
+        self.connection.connect()
+        self.connection.close()
+        with self._swarm_nodes() as nodes:
+            yield nodes
 
     @contextmanager
     def bounded_disk_fixture(self, mebibytes):
@@ -325,9 +343,9 @@ def ignore_engine_bridge_recreation(inventory):
 
 def execute_case(test, connection, timeout, restart=None, engine_rss=None,
                  published_tcp=None, bind_stager=None, runtime_metrics=None, auth_registry=None,
-                 lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None):
+                 lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None):
     session = CaseSession(connection, restart, engine_rss, published_tcp, bind_stager, runtime_metrics,
-                          auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal)
+                          auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal, swarm_nodes, port_fixture)
     row = {'passed': False, 'cleanup': False}
     started = time.monotonic()
 
@@ -400,7 +418,7 @@ def same_engine_new_peer(before, after):
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
                 engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None,
-                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None):
+                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
@@ -440,7 +458,7 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
         prior_restarts = len(transitions)
         row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
                            restart if restart_engine else None, engine_rss, published_tcp, bind_stager,
-                           runtime_metrics, auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal)
+                           runtime_metrics, auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal, swarm_nodes, port_fixture)
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False
