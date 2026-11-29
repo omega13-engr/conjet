@@ -132,6 +132,11 @@ pub struct LaunchSpec {
     pub gid: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<Account>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::namespaces::Namespaces::is_default"
+    )]
+    pub namespaces: crate::namespaces::Namespaces,
     pub network: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_alias: Option<String>,
@@ -800,6 +805,7 @@ impl LaunchSpec {
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     pub(crate) fn oci_prepare_allowed(&self) -> bool {
         self.network == "none"
+            && self.namespaces.is_default()
             && (1..=crate::prepared::SLOT_MEMORY_LIMIT).contains(&self.limits.memory_bytes)
             && self.account.is_none()
             && !self.docker_resource_defaults
@@ -956,6 +962,17 @@ impl LaunchSpec {
 
     fn validate_process(&self, search_path: bool) -> Result<[u8; 32], SpecError> {
         let spec = self;
+        if !spec.namespaces.is_default()
+            && (!search_path
+                || !spec.namespaces.valid()
+                || spec.build_snapshot.is_some()
+                || spec.buildkit_worker
+                || spec.redis_bootstrap
+                || (spec.container_init
+                    && spec.namespaces.pid != crate::namespaces::PidNamespace::Private))
+        {
+            return Err(SpecError::Identity);
+        }
         if spec.device_aliases.len() > DeviceAlias::MAX
             || (!spec.device_aliases.is_empty()
                 && (!search_path || spec.build_snapshot.is_some() || spec.buildkit_worker))
@@ -1317,6 +1334,7 @@ mod tests {
                 uid: WORKLOAD_UID,
                 gid: WORKLOAD_GID,
                 account: None,
+                namespaces: Default::default(),
                 network: "none".into(),
                 network_alias: None,
                 secondary_network_alias: None,

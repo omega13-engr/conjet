@@ -99,7 +99,7 @@ pub(crate) fn receive_event(socket: i32) -> io::Result<Option<(u8, Vec<OwnedFd>)
     }
     let valid = match event {
         b'E' => received.len() <= 1,
-        b'M' => (1..=2).contains(&received.len()),
+        b'J' | b'M' => (1..=2).contains(&received.len()),
         b'V' => received.len() == 2,
         _ => received.is_empty(),
     };
@@ -587,12 +587,19 @@ pub fn run_helper(
     crate::cgroups::write_control(&cgroup, "cgroup.procs", "0")?;
     security::prepare_open_files(security::BUILDKIT_OPEN_FILES)?;
     security::clear_supplementary_groups()?;
-    let flags = libc::CLONE_NEWUSER
+    let mut flags = libc::CLONE_NEWUSER
         | libc::CLONE_NEWNS
         | libc::CLONE_NEWPID
         | libc::CLONE_NEWNET
         | libc::CLONE_NEWIPC
         | libc::CLONE_NEWUTS;
+    if !spec.namespaces.is_default() {
+        // Shared PID or IPC namespaces may belong to a different user
+        // namespace. Join them while the helper still holds guest authority.
+        let shared = libc::CLONE_NEWPID | libc::CLONE_NEWIPC;
+        checked(unsafe { libc::setns(TARGET_PIDFD, shared) })?;
+        flags &= !shared;
+    }
     checked(unsafe { libc::setns(TARGET_PIDFD, flags) })?;
     checked(unsafe { libc::setresgid(0, 0, 0) })?;
     checked(unsafe { libc::setresuid(0, 0, 0) })?;

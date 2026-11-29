@@ -242,6 +242,8 @@ impl Image {
             host_options,
             &[
                 "NetworkMode",
+                "PidMode",
+                "IpcMode",
                 "Memory",
                 "MemorySwap",
                 "MemoryReservation",
@@ -358,6 +360,12 @@ impl Image {
         {
             return Err(Rejected::bad("invalid native stdin options"));
         }
+        let namespaces = super::namespace::Request::parse(host)?;
+        if (!namespaces.is_default() && !mapped_ids)
+            || (host["Init"] == true && !namespaces.requires_private_pid())
+        {
+            return Err(Rejected::bad("invalid native namespace configuration"));
+        }
         let service_cgroup = match &host["CgroupParent"] {
             Value::Null => false,
             Value::String(name) if name.is_empty() => false,
@@ -379,6 +387,7 @@ impl Image {
             uid,
             gid,
             account,
+            namespaces: Default::default(),
             network: "none".into(),
             network_alias: None,
             secondary_network_alias: None,

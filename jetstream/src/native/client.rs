@@ -645,6 +645,7 @@ fn execute(
         uid: WORKLOAD_UID,
         gid: WORKLOAD_GID,
         account: None,
+        namespaces: Default::default(),
         network: "none".into(),
         network_alias: None,
         secondary_network_alias: None,

@@ -22,6 +22,9 @@ mod image_store;
 pub mod initial_files;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod kernel_fixture;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod namespace_mount;
+pub mod namespaces;
 pub mod oci;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod pressure_fixture;

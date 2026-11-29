@@ -650,6 +650,7 @@ fn process_spec(
         uid,
         gid,
         account: None,
+        namespaces: Default::default(),
         network: "none".into(),
         network_alias: None,
         secondary_network_alias: None,

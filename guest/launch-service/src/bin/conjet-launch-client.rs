@@ -62,6 +62,7 @@ fn launch(
             uid: conjet_launch_service::spec::WORKLOAD_UID,
             gid: conjet_launch_service::spec::WORKLOAD_GID,
             account: None,
+            namespaces: Default::default(),
             network,
             network_alias: None,
             secondary_network_alias: None,

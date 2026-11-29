@@ -161,6 +161,7 @@ fn prepare_container_devices(
     root: &CStr,
     devices: [File; 5],
     aliases: &[crate::spec::DeviceAlias],
+    namespaces: &crate::namespace_mount::NamespacePlan<'_>,
 ) -> io::Result<()> {
     mount_devices(root, &devices, aliases)?;
     let directory = Path::new(std::ffi::OsStr::from_bytes(root.to_bytes())).join("dev");
@@ -186,6 +187,12 @@ fn prepare_container_devices(
             if error.kind() == io::ErrorKind::AlreadyExists && shm.symlink_metadata()?.is_dir() => {
         }
         Err(error) => return Err(error),
+    }
+    if namespaces.mounts.no_shm {
+        return Ok(());
+    }
+    if let Some(mount) = namespaces.shared_memory() {
+        return crate::namespace_mount::attach(mount, &shm);
     }
     let target = CString::new(shm.as_os_str().as_bytes())?;
     security::checked(unsafe {
@@ -247,13 +254,16 @@ fn mount_cgroup(root: &CStr, source: File) -> io::Result<()> {
     })
 }
 
-fn mount_workload_proc(root: &CStr, pid_only: bool) -> io::Result<()> {
+fn mount_workload_proc(root: &CStr, pid_only: bool, shared: Option<&OwnedFd>) -> io::Result<()> {
     let target = Path::new(std::ffi::OsStr::from_bytes(root.to_bytes())).join("proc");
     match fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => return Err(io::Error::other("invalid workload /proc directory")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&target)?,
         Err(error) => return Err(error),
+    }
+    if let Some(mount) = shared {
+        return crate::namespace_mount::attach(mount, &target);
     }
     let target = CString::new(target.as_os_str().as_bytes())?;
     security::checked(unsafe {
@@ -773,6 +783,7 @@ impl Sandbox {
         snapshot_mount: Option<OwnedFd>,
         sysfs: Option<OwnedFd>,
         cgroup_path: Option<&Path>,
+        namespaces: &crate::namespace_mount::NamespacePlan<'_>,
         init_fd: Option<std::os::fd::RawFd>,
         before_filter: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
@@ -880,20 +891,20 @@ impl Sandbox {
         if self.redis_bootstrap {
             step(
                 "workload PID view",
-                mount_workload_proc(&self.new_root, true),
+                mount_workload_proc(&self.new_root, true, None),
             )?;
         }
         match self.policy {
             WorkloadPolicy::DockerDefault | WorkloadPolicy::DockerRestricted => {
                 step(
                     "container proc view",
-                    mount_workload_proc(&self.new_root, false),
+                    mount_workload_proc(&self.new_root, false, namespaces.mounts.proc.as_ref()),
                 )?;
             }
             WorkloadPolicy::BuildKitWorker => {
                 step(
                     "BuildKit worker proc view",
-                    mount_workload_proc(&self.new_root, false),
+                    mount_workload_proc(&self.new_root, false, None),
                 )?;
                 step(
                     "BuildKit native runtime",
@@ -911,7 +922,12 @@ impl Sandbox {
         if let Some(devices) = devices {
             step(
                 "native standard devices",
-                prepare_container_devices(&self.new_root, devices, &self.device_aliases),
+                prepare_container_devices(
+                    &self.new_root,
+                    devices,
+                    &self.device_aliases,
+                    namespaces,
+                ),
             )?;
         }
         if let Some(worker) = worker {

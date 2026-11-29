@@ -1,5 +1,6 @@
 """Security conformance fixtures and pending contracts."""
 
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
@@ -270,7 +271,101 @@ class CompatibilityTests(unittest.TestCase):
 
     def test_namespace_sharing(self):
         'DC-024: Verify private, host and container PID and IPC modes against guest identities without contaminating supervisor namespaces.'
-        self.fail('UNIMPLEMENTED DC-024; no runtime compatibility evidence')
+        session = self.compatibility
+        prefix = 'conjet-ns-' + uuid.uuid4().hex[:12]
+        marker = 'owned-' + prefix
+        shm = '/dev/shm/' + marker
+
+        def observe(path, command):
+            code, stdout, stderr = exec_command(self, session, path, command)
+            self.assertEqual((code, stderr), (0, b''), stdout)
+            return stdout
+
+        def namespace(path, component):
+            value = observe(path, ['/bin/busybox', 'readlink', '/proc/self/ns/' + component]).strip()
+            self.assertRegex(value, rb'^' + component.encode() + rb':\[[1-9][0-9]*\]$')
+            return value
+
+        def start(path):
+            status, raw = session.request('POST', path + '/start')
+            self.assertEqual(status, 204, raw)
+
+        def modes(path, pid, ipc):
+            status, raw = session.request('GET', path + '/json')
+            self.assertEqual(status, 200, raw)
+            info = json.loads(raw)['HostConfig']
+            self.assertEqual((info['PidMode'], info['IpcMode']), (pid, ipc))
+
+        with alpine(self, session) as image, ExitStack() as stack:
+            def instance(label, pid, ipc, process_marker):
+                specification = {'Image': image,
+                                 'Cmd': ['/bin/sh', '-c', 'while :; do sleep 120; done', process_marker],
+                                 'HostConfig': {'NetworkMode': 'none', 'PidMode': pid, 'IpcMode': ipc}}
+                path, identity = stack.enter_context(container(self, session, prefix + '-' + label, specification))
+                start(path)
+                modes(path, pid, ipc)
+                return path, identity
+
+            owner, owner_id = instance('owner', '', 'shareable', marker)
+            private, private_id = instance('private', '', 'private', marker + '-private')
+            shared_mode = 'container:' + owner_id
+            joined, _ = instance('joined', shared_mode, shared_mode, marker + '-joined')
+            host_a, _ = instance('host-a', 'host', 'host', marker + '-host-a')
+            host_b, _ = instance('host-b', 'host', 'host', marker + '-host-b')
+
+            for component in ('pid', 'ipc'):
+                identities = [namespace(path, component)
+                              for path in (owner, private, joined, host_a, host_b)]
+                self.assertEqual(identities[0], identities[2])
+                self.assertEqual(identities[3], identities[4])
+                self.assertEqual(len(set(identities)), 3)
+
+            # Only read PID 1 in the owned private/shared PID namespaces and
+            # borrow guest-level identity from the pair of host-scoped probes.
+            def init_arguments(path):
+                output = observe(path, ['/bin/busybox', 'cat', '/proc/1/cmdline'])
+                return output.rstrip(b'\0').split(b'\0')
+
+            self.assertIn(marker.encode(), init_arguments(owner))
+            self.assertEqual(init_arguments(joined), init_arguments(owner))
+            self.assertIn((marker + '-private').encode(), init_arguments(private))
+            self.assertNotIn(marker.encode(), init_arguments(private))
+            observe(owner, ['/bin/sh', '-ec', 'printf "%s\n" "$1" > "$2"', 'owner', marker, shm])
+            self.assertEqual(observe(joined, ['/bin/busybox', 'cat', shm]), (marker + '\n').encode())
+            for other in (private, host_a, host_b):
+                observe(other, ['/bin/busybox', 'test', '!', '-e', shm])
+            observe(owner, ['/bin/busybox', 'rm', shm])
+
+            negative = prefix + '-unshareable'
+            denied = API + '/containers/' + negative
+            canary = b'unshareable-donor-executed'
+            config = {'Image': image, 'Cmd': ['/bin/echo', canary.decode()],
+                      'HostConfig': {'NetworkMode': 'none', 'IpcMode': 'container:' + private_id}}
+            try:
+                code, raw = session.request('POST', API + '/containers/create?name=' + negative, config)
+                self.assertIn(code, (201, 400, 409, 500), raw)
+                if code == 201:
+                    code, raw = session.request('POST', denied + '/start')
+                    self.assertIn(code, (400, 409, 500), raw)
+                    self.assertRegex(json.loads(raw)['message'].lower(), r'ipc|shareable')
+                    code, inspected = session.request('GET', denied + '/json')
+                    self.assertEqual(code, 200, inspected)
+                    self.assertFalse(json.loads(inspected)['State']['Running'])
+                    code, logs = session.request('GET', denied + '/logs?stdout=1')
+                    self.assertIn(code, (200, 404), logs)
+                    self.assertNotIn(canary, logs)
+                else:
+                    self.assertRegex(json.loads(raw)['message'].lower(), r'ipc|shareable')
+                    self.assertEqual(session.request('GET', denied + '/json')[0], 404)
+            finally:
+                code, raw = session.request('DELETE', denied + '?force=1')
+                self.assertIn(code, (204, 404), raw)
+                self.assertEqual(session.request('GET', denied + '/json')[0], 404)
+
+        session.record({'pid': {'private_identity': True, 'shared_owner_init': True, 'same_host_identity': True},
+                        'ipc': {'private_identity': True, 'shared_owner_bytes': True, 'same_host_identity': True,
+                                'host_and_private_marker_absent': True,
+                                'nonshareable_donor_rejected_before_exec': True}})
 
     def test_privileged_devices(self):
         'DC-025: Safe virtual devices work and the pinned BuildKit worker starts within the disposable guest.'

@@ -319,6 +319,7 @@ struct WorkerBuild {
 
 struct HelperLaunch {
     spec: String,
+    namespace_targets: crate::namespace_mount::PinnedTargets,
     initial_files: Vec<crate::initial_files::InitialFile>,
     open_stdin: bool,
     tty: bool,
@@ -657,6 +658,32 @@ struct PendingExecOutput {
 }
 
 impl Ledger {
+    fn namespace_owner(&self, handle: &Handle, shareable_ipc: bool) -> Result<OwnedFd, Failure> {
+        self.record(&handle.workload_id)
+            .filter(|record| {
+                record.handle == *handle
+                    && record.phase == Phase::Running
+                    && !record.cancelled
+                    && record.terminate_requested.is_none()
+            })
+            .and_then(|record| record.exec_context.as_ref())
+            .filter(|(spec, _)| {
+                !shareable_ipc || spec.namespaces.ipc == crate::namespaces::IpcNamespace::Shareable
+            })
+            .ok_or((
+                "namespace_unavailable",
+                "owned workload namespace is no longer joinable",
+            ))?
+            .1
+            .try_clone()
+            .map_err(|_| {
+                (
+                    "namespace_unavailable",
+                    "could not retain owned workload namespace",
+                )
+            })
+    }
+
     fn archive_target(&self, handle: &Handle) -> Result<&(LaunchSpec, OwnedFd), Failure> {
         if self.closing {
             return Err(("busy", "native archive service is draining"));
@@ -1374,6 +1401,47 @@ impl FreshFixture {
         hash.update(serde_json::to_vec(request).expect("typed request"));
         let body: [u8; 32] = hash.finalize().into();
         let mut ledger = self.ledger.lock().expect("fresh ledger");
+        use crate::namespaces::{IpcNamespace, PidNamespace};
+        let as_handle = |owner: &crate::namespaces::NamespaceOwner| Handle {
+            boot_id: owner.boot_id.clone(),
+            workload_id: owner.workload_id.clone(),
+        };
+        let pid = match &spec.namespaces.pid {
+            PidNamespace::Workload(owner) => Some(as_handle(owner)),
+            _ => None,
+        };
+        let ipc = match &spec.namespaces.ipc {
+            IpcNamespace::Workload(owner) => Some(as_handle(owner)),
+            _ => None,
+        };
+        let namespace_deadline = deadline.min(Instant::now() + Duration::from_millis(1250));
+        for handle in pid.iter().chain(ipc.iter()) {
+            if handle.boot_id != boot {
+                return Err((
+                    "namespace_unavailable",
+                    "namespace owner belongs to another boot",
+                ));
+            }
+            ledger = self.wait_for_workload_start(ledger, handle, namespace_deadline);
+        }
+        let namespace_targets = crate::namespace_mount::PinnedTargets {
+            pid: pid
+                .as_ref()
+                .map(|handle| ledger.namespace_owner(handle, false))
+                .transpose()?,
+            ipc: if spec.namespaces.ipc == IpcNamespace::Guest {
+                Some(crate::namespace_mount::guest_shm().map_err(|_| {
+                    (
+                        "namespace_unavailable",
+                        "guest shared memory is unavailable",
+                    )
+                })?)
+            } else {
+                ipc.as_ref()
+                    .map(|handle| ledger.namespace_owner(handle, true))
+                    .transpose()?
+            },
+        };
         if let Some(volume) = &spec.volume {
             if !self.oci || !crate::volume_disk::guest::available() {
                 return Err(("unsupported_option", "native volume disk is not configured"));
@@ -1640,6 +1708,7 @@ impl FreshFixture {
         let mode = mode.to_owned();
         let oci_process = self.oci.then(|| HelperLaunch {
             spec: serde_json::to_string(spec).expect("validated OCI spec"),
+            namespace_targets,
             initial_files: request.initial_files.clone(),
             open_stdin: spec.open_stdin,
             tty: spec.tty,
@@ -2035,6 +2104,9 @@ impl FreshFixture {
                 })
             })
         });
+        let namespace_transfer = oci_process.as_mut().map_or(Ok(()), |launch| {
+            std::mem::take(&mut launch.namespace_targets).send(peer.as_raw_fd())
+        });
         self.update(&workload, |record| {
             record.mark_at("helper_spawned", helper_spawned);
             record.control = Some(owner);
@@ -2054,6 +2126,7 @@ impl FreshFixture {
         let mut oom_killed = false;
         let mut network_removed = !bridge;
         let result = (|| -> io::Result<()> {
+            namespace_transfer?;
             while let Some((event, mut descriptors)) =
                 crate::exec_fixture::receive_event(peer.as_raw_fd())?
             {

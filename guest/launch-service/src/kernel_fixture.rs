@@ -175,6 +175,7 @@ pub fn check(with_sandbox: bool) -> Result<(), Box<dyn std::error::Error>> {
             network: false,
             prepared: false,
             process: None,
+            namespace_targets: crate::namespace_mount::PinnedTargets::default(),
             stdin: None,
             live_mounts: None,
             build_owner: None,
@@ -285,6 +286,7 @@ pub fn run_helper(
     {
         return Err("unexpected BuildKit cgroup generation".into());
     }
+    let namespace_targets = crate::namespace_mount::PinnedTargets::receive(process.as_ref())?;
     run(
         id,
         limits,
@@ -295,6 +297,7 @@ pub fn run_helper(
             network: network == "bridge",
             prepared,
             process: process.as_ref(),
+            namespace_targets,
             stdin,
             live_mounts,
             build_owner: build_owner.as_deref(),
@@ -309,6 +312,7 @@ struct RunProfile<'a> {
     network: bool,
     prepared: bool,
     process: Option<&'a crate::spec::LaunchSpec>,
+    namespace_targets: crate::namespace_mount::PinnedTargets,
     stdin: Option<std::fs::File>,
     live_mounts: Option<crate::build_snapshot::mounts::LiveMounts>,
     build_owner: Option<&'a str>,
@@ -326,6 +330,7 @@ fn run(
         network,
         prepared,
         process,
+        namespace_targets,
         stdin,
         live_mounts,
         build_owner,
@@ -413,15 +418,20 @@ fn run(
         .then(Bridge::create)
         .transpose()?;
     inject(mode, "fault-bridge");
-    let probe = clone_and_reap(
-        &cgroup,
-        sandbox.as_ref(),
-        controlled,
-        mode,
-        bridge.as_mut(),
-        prepared,
-        process,
-    );
+    let probe = namespace_targets.plan(process).and_then(|namespaces| {
+        clone_and_reap(
+            &cgroup,
+            sandbox.as_ref(),
+            bridge.as_mut(),
+            ChildProfile {
+                controlled,
+                mode,
+                prepared,
+                process,
+                namespaces: &namespaces,
+            },
+        )
+    });
     if mode == "exhaust-memory" {
         eprintln!("workload memory.events: {}", cgroup.memory_events()?);
     }
@@ -478,15 +488,27 @@ fn run(
     Ok(())
 }
 
+struct ChildProfile<'a> {
+    controlled: bool,
+    mode: &'a str,
+    prepared: bool,
+    process: Option<&'a crate::spec::LaunchSpec>,
+    namespaces: &'a crate::namespace_mount::NamespacePlan<'a>,
+}
+
 fn clone_and_reap(
     cgroup: &WorkloadCgroup,
     sandbox: Option<&Sandbox>,
-    controlled: bool,
-    mode: &str,
     mut bridge: Option<&mut Bridge>,
-    prepared: bool,
-    process: Option<&crate::spec::LaunchSpec>,
+    profile: ChildProfile<'_>,
 ) -> io::Result<Option<i32>> {
+    let ChildProfile {
+        controlled,
+        mode,
+        prepared,
+        process,
+        namespaces,
+    } = profile;
     if controlled && cancellation_ready()? {
         return Ok(None);
     }
@@ -574,8 +596,7 @@ fn clone_and_reap(
         } else {
             libc::CLONE_NEWNET
         }
-        | libc::CLONE_NEWPID
-        | libc::CLONE_NEWIPC
+        | namespaces.clone_flags
         | libc::CLONE_NEWUTS;
     let placement = CloneArgs {
         flags: flags as u64 | 0x2_0000_0000, // Linux UAPI CLONE_INTO_CGROUP
@@ -595,7 +616,17 @@ fn clone_and_reap(
         )
     };
     if pid < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        return Err(
+            if process.is_some_and(|spec| !spec.namespaces.is_default()) {
+                io::Error::new(
+                    error.kind(),
+                    format!("clone into owned namespaces: {error}"),
+                )
+            } else {
+                error
+            },
+        );
     }
     if pid == 0 {
         drop(parent_ready);
@@ -649,6 +680,7 @@ fn clone_and_reap(
                 snapshot_mount,
                 sysfs_mount,
                 cgroup_view,
+                namespaces,
                 init.as_ref().map(AsRawFd::as_raw_fd),
                 || {
                     if prepared {

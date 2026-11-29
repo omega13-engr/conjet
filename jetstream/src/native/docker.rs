@@ -14,6 +14,7 @@ mod exec;
 mod health;
 mod http;
 mod image;
+mod namespace;
 mod network;
 mod network_ipam;
 mod port;
@@ -570,6 +571,10 @@ fn read_stream(
     }
 }
 
+fn namespace_rejection(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<WireError>(), Some(WireError::PeerError(code)) if code == "namespace_unavailable")
+}
+
 impl Native {
     fn begin(
         &mut self,
@@ -607,6 +612,10 @@ impl Native {
         let result = peer
             .exchange(Kind::Launch, Kind::State, &request, Duration::from_secs(2))
             .context("native launch outcome is unresolved");
+        if result.as_ref().is_err_and(namespace_rejection) {
+            self.pending.remove(&sequence);
+            return Err(result.expect_err("known namespace rejection"));
+        }
         let state = match result {
             Ok(state)
                 if state["handle"]["boot_id"] == peer.boot
@@ -3064,9 +3073,54 @@ impl Owner {
                 return Ok(false);
             }
         }
+        self.wait_for_namespace_donors(item)?;
         self.submit(item, false)?;
         Self::wait_for_network_start(item)?;
+        if !namespace::Request::parse(&item.container.config["HostConfig"])?.is_default() {
+            let state = item.wait_for(
+                |state| {
+                    state.native_handle.is_some()
+                        || state.terminal.is_some()
+                        || state.error.is_some()
+                },
+                3,
+            )?;
+            if state
+                .terminal
+                .as_ref()
+                .is_some_and(|result| result.witness["namespace_unavailable"] == true)
+            {
+                return Err(Rejected(
+                    409,
+                    "namespace owner changed before launch".into(),
+                ));
+            }
+        }
         Ok(true)
+    }
+
+    fn wait_for_namespace_donors(&self, item: &Item) -> Result<(), Rejected> {
+        for name in namespace::Request::parse(&item.container.config["HostConfig"])?.donors() {
+            let donor = self.lookup(name)?;
+            if std::ptr::eq(donor.as_ref(), item) {
+                return Err(Rejected::bad("container cannot join its own namespace"));
+            }
+            let state = donor.wait_for(
+                |state| {
+                    !state.started
+                        || state.terminal.is_some()
+                        || state.removed
+                        || state.error.is_some()
+                        || state.native_handle.is_some()
+                },
+                2,
+            )?;
+            if !state.started || state.terminal.is_some() || state.removed || state.error.is_some()
+            {
+                return Err(Rejected(409, "namespace owner is not running".into()));
+            }
+        }
+        Ok(())
     }
 
     fn resume_restart_policies(self: &Arc<Self>) {
@@ -3080,7 +3134,10 @@ impl Owner {
             };
             if resume {
                 let _control = item.control.lock().unwrap();
-                if let Err(error) = self.submit(&item, false) {
+                if let Err(error) = self
+                    .wait_for_namespace_donors(&item)
+                    .and_then(|()| self.submit(&item, false))
+                {
                     item.state().error = Some(error.1);
                     item.changed.notify_all();
                 }
@@ -3423,7 +3480,7 @@ impl Owner {
         for attachment in &state.networks {
             Self::check_network_address_lease(&ledger, item, attachment)?;
         }
-        let spec = Self::generation_spec(item, &state);
+        let spec = Self::launch_spec(&ledger, item, &state)?;
         workload_copy::validate_initial_launch(item, spec.as_ref(), &state.initial_files)?;
         let started_at = events::daemon_time()?;
         let previous_records = if ledger.saved_containers.contains_key(&item.container.id) {
@@ -3493,6 +3550,60 @@ impl Owner {
         Some(spec)
     }
 
+    fn launch_spec(
+        ledger: &Ledger,
+        item: &Item,
+        state: &Lifecycle,
+    ) -> Result<Option<Value>, Rejected> {
+        let mut spec = Self::generation_spec(item, state);
+        let requested = namespace::Request::parse(&item.container.config["HostConfig"])?;
+        if !requested.is_default() {
+            let namespaces =
+                requested.resolve(|name, ipc| Self::namespace_owner(ledger, item, name, ipc))?;
+            let launch = spec.get_or_insert_with(|| item.container.spec.clone());
+            launch["namespaces"] = json!(namespaces);
+        }
+        Ok(spec)
+    }
+
+    fn namespace_owner(
+        ledger: &Ledger,
+        consumer: &Item,
+        reference: &str,
+        ipc: bool,
+    ) -> Result<conjet_launch_service::namespaces::NamespaceOwner, Rejected> {
+        let owner = ledger
+            .active
+            .iter()
+            .find(|item| {
+                let container = &item.container;
+                reference == container.id
+                    || reference == &container.id[..12]
+                    || reference == container.name().as_str()
+            })
+            .ok_or_else(|| Rejected(404, "container namespace owner was not found".into()))?;
+        if std::ptr::eq(owner.as_ref(), consumer) {
+            return Err(Rejected::bad("container cannot join its own namespace"));
+        }
+        if ipc && !namespace::Request::parse(&owner.container.config["HostConfig"])?.ipc_shareable()
+        {
+            return Err(Rejected(
+                409,
+                "IPC namespace owner must be shareable".into(),
+            ));
+        }
+        let state = owner.state();
+        let handle = state
+            .native_handle
+            .as_ref()
+            .filter(|_| {
+                state.started && state.terminal.is_none() && !state.removed && state.error.is_none()
+            })
+            .ok_or_else(|| Rejected(409, "namespace owner has no active generation".into()))?;
+        serde_json::from_value(handle.clone())
+            .map_err(|_| Rejected::internal("invalid guest namespace owner identity"))
+    }
+
     fn begin_generation(
         &self,
         ledger: &mut Ledger,
@@ -3557,9 +3668,9 @@ impl Owner {
                 return;
             }
             match self.prepare_automatic_restart(&mut ledger, &item, &state) {
-                Ok(next) => {
+                Ok((next, next_spec)) => {
                     generation = next;
-                    spec = Self::generation_spec(&item, &state);
+                    spec = next_spec;
                     self.begin_generation(&mut ledger, &item, &mut state, generation, true);
                 }
                 Err(error) => {
@@ -3594,7 +3705,8 @@ impl Owner {
         ledger: &mut Ledger,
         item: &Item,
         state: &Lifecycle,
-    ) -> Result<u64, Rejected> {
+    ) -> Result<(u64, Option<Value>), Rejected> {
+        let spec = Self::launch_spec(ledger, item, state)?;
         for attachment in &state.networks {
             Self::check_network_address_lease(ledger, item, attachment)?;
         }
@@ -3611,7 +3723,7 @@ impl Owner {
         record.started_at = Some(events::daemon_time()?);
         record.exit_code = None;
         self.publish_containers(ledger, records)?;
-        Ok(next)
+        Ok((next, spec))
     }
 
     fn run_generation(&self, item: &Arc<Item>, generation: u64, spec: Option<&Value>) -> bool {
@@ -3691,6 +3803,15 @@ impl Owner {
             .begin(bound_spec.as_ref().unwrap_or(spec), &initial_files);
         let initial_files_pending = !initial_files.is_empty();
         drop(initial_files);
+        if admitted.as_ref().is_err_and(namespace_rejection) {
+            return Ok(Terminal {
+                code: 125,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                delivery_error: None,
+                witness: json!({"cleanup":"not_admitted", "namespace_unavailable":true}),
+            });
+        }
         let mut result = admitted.and_then(|mut admitted| {
             item.state().native_handle = Some(admitted.state["handle"].clone());
             item.changed.notify_all();
