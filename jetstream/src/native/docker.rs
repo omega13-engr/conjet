@@ -751,6 +751,7 @@ fn wait_for_native(
     let mut waits = 0;
     let mut awaiting_address = !item.state().networks.is_empty();
     let mut awaiting_health = item.container.healthcheck.is_some();
+    let mut observed_running = false;
     let mut next_observation = admitted + OBSERVE_INTERVAL;
     let mut teardown_deadline = None;
     let mut reconnected = false;
@@ -785,21 +786,26 @@ fn wait_for_native(
             )
         } else {
             waits += 1;
+            let (stdout, stderr, awaiting_exec) = {
+                let status = item.state();
+                (
+                    status.live[0].len(),
+                    status.live[1].len(),
+                    status.exec_startup == ExecStartup::Awaiting,
+                )
+            };
             // Probe intermediary states only for longer-running workloads so
-            // short operations can keep using the terminal-output fast path.
+            // short operations can keep using the terminal-output fast path
+            // until a network, health check or exec needs the running state.
             let after_revision = if now >= next_observation {
                 next_observation = now + OBSERVE_INTERVAL;
                 0
-            } else if awaiting_address || awaiting_health {
+            } else if awaiting_address || awaiting_health || awaiting_exec {
                 state["revision"]
                     .as_u64()
                     .context("invalid workload revision")?
             } else {
                 u64::MAX
-            };
-            let (stdout, stderr) = {
-                let status = item.state();
-                (status.live[0].len(), status.live[1].len())
             };
             peer.exchange(
                 Kind::Wait, Kind::State,
@@ -849,17 +855,21 @@ fn wait_for_native(
                 .map_err(|error| anyhow::anyhow!(error.1))?;
             initial_files_pending = false;
         }
-        if awaiting_address && state["phase"] == "running" {
+        if !observed_running && state["phase"] == "running" && state["exec"] == "confirmed" {
             let mut lifecycle = item.state();
-            lifecycle.network_addresses = registered_network_addresses(
-                &lifecycle.networks,
-                state["network_addresses"].clone(),
-            )?;
-            if let Some(port) = item.published.lock().unwrap().as_ref() {
-                port.set_target(Some(handle.clone()));
+            if awaiting_address {
+                lifecycle.network_addresses = registered_network_addresses(
+                    &lifecycle.networks,
+                    state["network_addresses"].clone(),
+                )?;
+                if let Some(port) = item.published.lock().unwrap().as_ref() {
+                    port.set_target(Some(handle.clone()));
+                }
+                awaiting_address = false;
             }
+            lifecycle.exec_startup = ExecStartup::Ready;
             item.changed.notify_all();
-            awaiting_address = false;
+            observed_running = true;
         }
         if let Some(live) = state.get("live_output") {
             item.publish_output(generation, live)?;
@@ -1085,6 +1095,14 @@ impl Container {
     }
 }
 
+#[derive(Default, PartialEq)]
+enum ExecStartup {
+    #[default]
+    Unobserved,
+    Awaiting,
+    Ready,
+}
+
 #[derive(Default)]
 struct Lifecycle {
     started: bool,
@@ -1102,6 +1120,7 @@ struct Lifecycle {
     previous: VecDeque<(u64, Arc<Terminal>)>,
     live: [Vec<u8>; 2],
     native_handle: Option<Value>,
+    exec_startup: ExecStartup,
     networks: Vec<network::Attachment>,
     network_addresses: BTreeMap<String, conjet_launch_service::bridge_ipam::AssignedAddresses>,
     health: Option<health::State>,
@@ -3892,6 +3911,7 @@ impl Owner {
         state.paused = false;
         state.live = Default::default();
         state.native_handle = None;
+        state.exec_startup = ExecStartup::Unobserved;
         state.network_addresses.clear();
         state.health = item
             .container

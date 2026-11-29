@@ -14,10 +14,11 @@ use conjet_launch_service::wire::{
 };
 use serde_json::{json, Value};
 
-use super::{client, request, Item, Owner, Rejected, CHUNK};
+use super::{client, request, ExecStartup, Item, Owner, Rejected, CHUNK};
 
 const CAPACITY: usize = 32;
 const BUDGET_MS: u64 = 2000;
+const STARTUP_BUDGET: Duration = Duration::from_secs(5);
 
 enum State {
     Created,
@@ -203,14 +204,19 @@ impl Entry {
                 || container.error.is_some()
                 || container.generation != self.generation
         };
+        // The admission handle can arrive before the init process is
+        // running. Ask the generation watcher to report readiness while
+        // keeping the command's execution budget and shared exec slot free.
+        let mut container = self.container.state();
+        if !no_longer_running(&container) && container.exec_startup == ExecStartup::Unobserved {
+            container.exec_startup = ExecStartup::Awaiting;
+        }
         let (container, _) = self
             .container
             .changed
-            .wait_timeout_while(
-                self.container.state(),
-                Duration::from_millis(500),
-                |container| !no_longer_running(container) && container.native_handle.is_none(),
-            )
+            .wait_timeout_while(container, STARTUP_BUDGET, |container| {
+                !no_longer_running(container) && container.exec_startup != ExecStartup::Ready
+            })
             .unwrap();
         if no_longer_running(&container) {
             return Err(Rejected(
@@ -228,6 +234,9 @@ impl Entry {
                 "exec command {} {message}\r\n",
                 self.id
             )));
+        }
+        if container.exec_startup != ExecStartup::Ready {
+            return Err(Rejected(409, "native exec target is preparing".into()));
         }
         let handle = container
             .native_handle
@@ -640,6 +649,62 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admitted_target_that_exits_before_readiness_cannot_reserve_an_exec() {
+        let item = Arc::new(Item {
+            container: super::super::Container {
+                id: "exec-fixture".into(),
+                name: Mutex::new("exec-fixture".into()),
+                config: Value::Null,
+                spec: Value::Null,
+                volume: None,
+                anonymous_volume: false,
+                bind: None,
+                created: 0,
+                healthcheck: None,
+                auto_remove: false,
+                buildkit_worker: false,
+                restart_policy: Default::default(),
+                cancel: Default::default(),
+            },
+            state: Mutex::new(super::super::Lifecycle {
+                started: true,
+                native_handle: Some(json!({"workload_id":"exec-fixture"})),
+                ..Default::default()
+            }),
+            control: Mutex::new(()),
+            input_attachment: Mutex::new(()),
+            changed: Default::default(),
+            published: Mutex::new(None),
+        });
+        let entry = Entry::open(
+            item.clone(),
+            0,
+            Invocation {
+                argv: vec!["/bin/true".into()],
+                overrides: Default::default(),
+            },
+            &Value::Null,
+        )
+        .unwrap();
+        std::thread::scope(|scope| {
+            let (finished, result) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                finished.send(entry.reserve(b"{}")).unwrap();
+            });
+            assert!(matches!(
+                result.recv_timeout(Duration::from_millis(100)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            item.state().error = Some("startup failed".into());
+            item.changed.notify_all();
+            assert!(matches!(
+                result.recv_timeout(Duration::from_secs(1)).unwrap(),
+                Err(Rejected(409, _))
+            ));
+        });
+    }
 
     #[test]
     fn sdk_container_fields_do_not_change_the_routed_exec() {
