@@ -533,7 +533,17 @@
       "test_file": "cases/test_images.py",
       "test_name": "test_registry_tls",
       "status": "UNTESTED",
-      "upstream_issues": []
+      "upstream_issues": [],
+      "support_files": [
+        "cases/support.py",
+        "cases/image_archives.py",
+        "cases/registry_tls_fixture.py",
+        "cases/registry_tls_certs.py",
+        "cases/registry_tls_proxy.py",
+        "registry_tls_lane.py"
+      ],
+      "required_restarts": 2,
+      "timeout_seconds": 180
     },
     {
       "id": "DC-038",

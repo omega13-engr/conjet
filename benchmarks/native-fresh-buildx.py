@@ -24,6 +24,7 @@ from compatibility.cases.registry_auth_fixture import reserve_registry, token_re
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, production_sockets
 from compatibility.lost_reply import configure_native, native_probe
+from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.run import record_lane, selection
 
 HERE = Path(__file__).resolve().parent
@@ -246,7 +247,7 @@ def qualify(args, root, report, token_server=None):
                 auth_registry = partial(token_registry, token_server) if token_server else None
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
                                    restart_engine=restart_engine, auth_registry=auth_registry,
-                                   lost_reply=lost_reply)
+                                   lost_reply=lost_reply, tls_registry=tls_fixture(home, report))
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))

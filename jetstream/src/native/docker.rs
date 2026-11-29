@@ -20,6 +20,7 @@ mod public_registry;
 mod registry;
 mod registry_auth;
 mod registry_push;
+mod registry_tls;
 mod request;
 mod restart_policy;
 mod volume;
@@ -77,6 +78,9 @@ pub(super) struct Options {
     image_store: Option<PathBuf>,
     #[arg(long, requires = "image_store")]
     registry: Option<SocketAddr>,
+    /// Use the profile's explicitly trusted private HTTPS registry authorities.
+    #[arg(long, requires = "image_store")]
+    registry_trust: Option<PathBuf>,
     /// Enable the isolated comparison's immutable public image references.
     #[arg(long, requires = "image_store")]
     pinned_public_registry: bool,
@@ -251,13 +255,24 @@ pub(super) fn serve(
     let store = options
         .image_store
         .map(|store_root| {
-            registry::Store::open(
+            let mut store = registry::Store::open(
                 store_root,
                 root,
                 options.registry,
                 options.pinned_public_registry,
                 &status,
-            )
+            )?;
+            if let Some(file) = &options.registry_trust {
+                ensure!(
+                    parent.is_some(),
+                    "registry trust requires a managed native profile"
+                );
+                store.use_trusted_tls(registry_tls::Trust::load(
+                    root.parent().context("missing registry trust profile")?,
+                    file,
+                )?);
+            }
+            Ok::<_, anyhow::Error>(store)
         })
         .transpose()?;
     if let Some(layout) = options.boot_layout {

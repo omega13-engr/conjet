@@ -34,6 +34,7 @@ pub(super) struct Store {
     session_root: PathBuf,
     registry: Option<SocketAddr>,
     owned_registry: Option<SocketAddr>,
+    tls: Option<super::registry_tls::Trust>,
     public: public_registry::Pins,
     resolved_public: BTreeMap<String, String>,
     build_mirror: Option<super::build_mirror::Cache>,
@@ -45,12 +46,13 @@ pub(super) struct Store {
 struct Reference<'a> {
     repository: Cow<'a, str>,
     manifest: &'a str,
-    origin: Origin,
+    origin: Origin<'a>,
 }
 
 #[derive(Clone, Copy)]
-enum Origin {
+enum Origin<'a> {
     Loopback(SocketAddr),
+    Tls(&'a str),
     Public,
 }
 
@@ -58,7 +60,7 @@ pub(super) struct Tagged<'a> {
     pub(super) name: Cow<'a, str>,
     pub(super) tag: &'a str,
     repository: Cow<'a, str>,
-    origin: Origin,
+    origin: Origin<'a>,
 }
 
 impl Reference<'_> {
@@ -66,6 +68,7 @@ impl Reference<'_> {
         match self.origin {
             Origin::Public => format!("docker.io/{}@{manifest}", self.repository),
             Origin::Loopback(address) => format!("{address}/{}@{manifest}", self.repository),
+            Origin::Tls(authority) => format!("{authority}/{}@{manifest}", self.repository),
         }
     }
 }
@@ -200,6 +203,7 @@ impl Store {
             session_root: session_root.to_owned(),
             registry,
             owned_registry: None,
+            tls: None,
             public: if allow_public {
                 public_registry::Pins::frozen()?
             } else {
@@ -246,23 +250,33 @@ impl Store {
                 });
             }
         }
-        let (registry, repository) = self.loopback(name)?;
+        let (origin, repository) = self.scoped(name)?;
         Ok(Reference {
             repository: repository.into(),
             manifest,
-            origin: Origin::Loopback(registry),
+            origin,
         })
     }
 
-    fn loopback<'a>(&self, name: &'a str) -> anyhow::Result<(SocketAddr, &'a str)> {
+    fn scoped<'a>(&self, name: &'a str) -> anyhow::Result<(Origin<'a>, &'a str)> {
         let (authority, repository) = name
             .split_once('/')
             .context("native pull requires the allowlisted registry")?;
-        let registry = [self.registry, self.owned_registry]
-            .into_iter()
-            .flatten()
-            .find(|address| authority == address.to_string())
-            .context("image is outside the frozen public pins and allowlisted registry")?;
+        let origin = if self
+            .tls
+            .as_ref()
+            .is_some_and(|trust| trust.allows(authority))
+        {
+            Origin::Tls(authority)
+        } else {
+            Origin::Loopback(
+                [self.registry, self.owned_registry]
+                    .into_iter()
+                    .flatten()
+                    .find(|address| authority == address.to_string())
+                    .context("image is outside the frozen public pins and allowlisted registry")?,
+            )
+        };
         ensure!(
             repository.len() <= 200
                 && repository.split('/').all(|part| {
@@ -276,7 +290,7 @@ impl Store {
                 }),
             "native pull requires a valid repository at the allowlisted registry"
         );
-        Ok((registry, repository))
+        Ok((origin, repository))
     }
 
     pub(super) fn tagged<'a>(&self, reference: &'a str) -> anyhow::Result<Tagged<'a>> {
@@ -287,12 +301,12 @@ impl Store {
             (reference, "latest")
         };
         ensure!(public_registry::valid_tag(tag), "invalid registry tag");
-        if let Ok((address, repository)) = self.loopback(name) {
+        if let Ok((origin, repository)) = self.scoped(name) {
             return Ok(Tagged {
                 name: name.into(),
                 tag,
                 repository: repository.into(),
-                origin: Origin::Loopback(address),
+                origin,
             });
         }
         ensure!(
@@ -310,6 +324,10 @@ impl Store {
 
     pub(super) fn use_owned_registry(&mut self, address: Option<SocketAddr>) {
         self.owned_registry = address;
+    }
+
+    pub(super) fn use_trusted_tls(&mut self, trust: super::registry_tls::Trust) {
+        self.tls = Some(trust);
     }
 
     fn path(&self, manifest: &str) -> anyhow::Result<PathBuf> {
@@ -740,12 +758,13 @@ impl Store {
         }
         let name = self.reference(reference)?;
         let mut download = self.download(name.origin, credentials)?;
-        if let (Origin::Loopback(address), Some(_)) = (name.origin, &download.local) {
+        if download.local.is_some() {
             let mut proof = Vec::new();
-            receive_local(
-                address,
+            self.receive_scoped(
+                name.origin,
                 &name.repository,
                 &format!("/v2/{}/manifests/{}", name.repository, name.manifest),
+                false,
                 METADATA,
                 &mut download,
                 &mut proof,
@@ -834,12 +853,13 @@ impl Store {
         credentials: Option<&registry_auth::Credentials>,
     ) -> anyhow::Result<Image> {
         let mut download = self.download(tagged.origin, credentials)?;
-        if let Origin::Loopback(address) = tagged.origin {
+        if !matches!(tagged.origin, Origin::Public) {
             let mut raw = Vec::new();
-            receive_local(
-                address,
+            self.receive_scoped(
+                tagged.origin,
                 &tagged.repository,
                 &format!("/v2/{}/manifests/{}", tagged.repository, tagged.tag),
+                false,
                 METADATA,
                 &mut download,
                 &mut raw,
@@ -919,14 +939,17 @@ impl Store {
 
     fn download<'a>(
         &self,
-        origin: Origin,
+        origin: Origin<'_>,
         credentials: Option<&'a registry_auth::Credentials>,
     ) -> anyhow::Result<Download<'a>> {
         let local = if let Some(credentials) = credentials {
-            let Origin::Loopback(address) = origin else {
-                anyhow::bail!("registry credentials require an allowlisted local origin");
-            };
-            credentials.validate_origin(address)?;
+            match origin {
+                Origin::Loopback(address) => credentials.validate_origin(address)?,
+                Origin::Tls(authority) => credentials.validate_tls_origin(authority)?,
+                Origin::Public => {
+                    anyhow::bail!("registry credentials require an allowlisted origin")
+                }
+            }
             Some(LocalAuth {
                 credentials,
                 authorization: credentials.bearer_header(),
@@ -1049,14 +1072,6 @@ impl Store {
         let bound = bound.min(download.free as usize);
         let mut pending = tempfile::NamedTempFile::new_in(file.parent().expect("blob parent"))?;
         let size = match name.origin {
-            Origin::Loopback(address) => receive_local(
-                address,
-                &name.repository,
-                &format!("/v2/{}/{kind}/{digest}", name.repository),
-                bound,
-                download,
-                &mut pending,
-            )?,
             Origin::Public => {
                 if download.token.is_none() {
                     download.token = Some(public_registry::Token::acquire(
@@ -1077,6 +1092,15 @@ impl Store {
                         &mut pending,
                     )?
             }
+            origin => self.receive_scoped(
+                origin,
+                &name.repository,
+                &format!("/v2/{}/{kind}/{digest}", name.repository),
+                kind == "blobs",
+                bound,
+                download,
+                &mut pending,
+            )?,
         };
         ensure!(
             oci_stage::digest_file(pending.as_file_mut(), size)? == expected,
@@ -1087,6 +1111,78 @@ impl Store {
         download.free -= size;
         download.created.push(file);
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn receive_scoped(
+        &self,
+        origin: Origin<'_>,
+        repository: &str,
+        path: &str,
+        redirects: bool,
+        bound: usize,
+        download: &mut Download<'_>,
+        target: &mut impl Write,
+    ) -> anyhow::Result<u64> {
+        match origin {
+            Origin::Loopback(address) => {
+                receive_local(address, repository, path, bound, download, target)
+            }
+            Origin::Tls(authority) => {
+                let trust = self
+                    .tls
+                    .as_ref()
+                    .context("missing approved HTTPS registry")?;
+                let mut response = trust.get(
+                    authority,
+                    path,
+                    download
+                        .local
+                        .as_ref()
+                        .and_then(|value| value.authorization.as_deref()),
+                    redirects,
+                    bound,
+                    download.deadline,
+                    &self.root,
+                    target,
+                )?;
+                if response.status == 401 {
+                    let auth = download
+                        .local
+                        .as_mut()
+                        .filter(|value| value.authorization.is_none())
+                        .ok_or(registry_auth::Unauthorized)?;
+                    let basic = response
+                        .challenge
+                        .as_deref()
+                        .and_then(|value| value.split_ascii_whitespace().next())
+                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"));
+                    if !basic {
+                        return Err(registry_auth::Unauthorized.into());
+                    }
+                    let header = auth.credentials.basic_header()?;
+                    response = trust.get(
+                        authority,
+                        path,
+                        Some(&header),
+                        redirects,
+                        bound,
+                        download.deadline,
+                        &self.root,
+                        target,
+                    )?;
+                    if response.status == 200 {
+                        auth.authorization = Some(header);
+                    }
+                }
+                if matches!(response.status, 401 | 403) {
+                    return Err(registry_auth::Unauthorized.into());
+                }
+                ensure!(response.status == 200, "HTTPS registry request failed");
+                Ok(response.bytes)
+            }
+            Origin::Public => anyhow::bail!("public registry requires pinned transport"),
+        }
     }
 
     pub(super) fn ensure_guest(
@@ -1652,6 +1748,7 @@ mod tests {
             session_root: root.path().to_owned(),
             registry: None,
             owned_registry: None,
+            tls: None,
             public: public_registry::Pins::default(),
             resolved_public: BTreeMap::new(),
             build_mirror: None,

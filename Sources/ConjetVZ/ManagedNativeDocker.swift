@@ -121,12 +121,15 @@ final class ManagedNativeDocker {
                         throw ConjetError.unavailable("Native Docker VM reported a session outside its profile")
                     }
                     self.session = session
+                    let registryTrust = paths.home.appendingPathComponent("registry-trust.json")
+                    let registryTrustArguments = manager.fileExists(atPath: registryTrust.path)
+                        ? ["--registry-trust", registryTrust.path] : []
                     let endpoint = try process([
                         "docker-serve", "--native-session", session.path, "--socket", paths.dockerSocket.path,
                         "--image", image, "--receipt", receipt.path, "--image-store", images.path,
                         "--pinned-public-registry", "--pinned-build-registry"
                     ] + (qualification?.coldImageStore == true ? [] : ["--boot-layout", layout.path])
-                      + (qualification?.registryArguments ?? []) + buildClient
+                      + (qualification?.registryArguments ?? []) + registryTrustArguments + buildClient
                       + (enableHostMounts ? ["--bind-root", binds.path] : []),
                     stdout: paths.logsDirectory.appendingPathComponent("native-docker.jsonl"),
                     stderrName: "native-docker.stderr.log")

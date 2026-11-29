@@ -77,7 +77,9 @@ impl Tags {
             Some((authority, path))
                 if authority
                     .parse::<std::net::SocketAddr>()
-                    .is_ok_and(|address| address.ip().is_loopback() && address.port() > 0) =>
+                    .is_ok_and(|address| address.ip().is_loopback() && address.port() > 0)
+                    || (authority.contains(':')
+                        && super::registry_tls::valid_authority(authority)) =>
             {
                 path
             }
@@ -230,6 +232,23 @@ mod tests {
         assert_eq!(tags.names_for(second).collect::<Vec<_>>(), ["local:latest"]);
         assert_eq!(tags.remove("local").as_deref(), Some("local:latest"));
         assert_eq!(tags.resolve("local"), "local");
+    }
+
+    #[test]
+    fn tag_keys_preserve_valid_https_registry_ports_and_reject_invalid_ones() {
+        let mut tags = Tags::default();
+        let repository = "registry.example.test:443/collection/image";
+        let source = format!("{repository}@sha256:{}", "a".repeat(64));
+        tags.insert(repository, "canary", source.clone()).unwrap();
+        assert_eq!(tags.resolve(&format!("{repository}:canary")), source);
+        for invalid in [
+            "registry.example.test:0/a",
+            "registry.example.test:0443/a",
+            "-registry.example.test:443/a",
+            "user@registry.example.test:443/a",
+        ] {
+            assert!(tags.insert(invalid, "canary", source.clone()).is_err());
+        }
     }
 
     #[test]

@@ -100,6 +100,25 @@ impl Credentials {
         Ok(())
     }
 
+    pub(super) fn validate_tls_origin(&self, authority: &str) -> anyhow::Result<()> {
+        if let Some(server) = self
+            .serveraddress
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            let server = server.strip_prefix("https://").unwrap_or(server);
+            ensure!(
+                server.strip_suffix('/').unwrap_or(server) == authority,
+                "registry credentials are for another origin"
+            );
+        }
+        ensure!(
+            self.identitytoken.as_deref().is_none_or(str::is_empty),
+            "registry refresh tokens are unavailable for scoped HTTPS pulls"
+        );
+        Ok(())
+    }
+
     pub(super) fn basic_header(&self) -> anyhow::Result<String> {
         let name = self
             .username

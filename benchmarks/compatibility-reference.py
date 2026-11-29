@@ -19,6 +19,7 @@ from compatibility.cases.registry_auth_fixture import reserve_registry, token_re
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, SCRATCH, production_sockets, sha256
 from compatibility.lost_reply import reference_probe
+from compatibility.registry_tls_lane import reference_fixture as tls_fixture
 from compatibility.run import record_lane
 
 
@@ -164,12 +165,19 @@ ssh:
             proxy_log = resources.enter_context(receipt.with_suffix('.ssh.log').open('x'))
             forbidden = production_sockets(docker)
 
+            proxy_environment = ()
+
+            def set_registry_proxy(values):
+                nonlocal proxy_environment
+                proxy_environment = values
+
             def start_daemon():
                 nonlocal daemon
                 offset = receipt.with_suffix('.dockerd.log').stat().st_size
                 daemon = subprocess.Popen([lima, '--tty=false', 'shell', '--workdir', '/tmp', 'r',
                     'sudo', '-n', 'env', f'PATH={remote_dir}/docker:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin',
-                    f'{remote_dir}/docker/dockerd', '--host', f'unix://{run_path}', '--group', group,
+                    *proxy_environment, f'{remote_dir}/docker/dockerd',
+                    '--host', f'unix://{run_path}', '--group', group,
                     '--data-root', '/var/lib/conjet-reference/docker', '--exec-root', '/run/conjet-reference',
                     '--pidfile', '/run/conjet-reference-dockerd.pid'], env=env, stdout=daemon_log, stderr=daemon_log)
                 wait_ready(daemon, lambda: ('API listen on ' + run_path).encode() in
@@ -311,7 +319,9 @@ ssh:
                                                       published_tcp=published_tcp,
                                                       bind_stager=stage_bind_fixtures,
                                                       runtime_metrics=runtime_metrics, auth_registry=auth_registry,
-                                                      lost_reply=reference_probe(guest, remote_dir, report))
+                                                      lost_reply=reference_probe(guest, remote_dir, report),
+                                                      tls_registry=tls_fixture(root, guest, vm, ssh, ssh_config,
+                                                          env, wait_ready, terminate, set_registry_proxy, report))
             if args.direct_egress_ip:
                 config = root / 'docker-config'
                 config.mkdir(mode=0o700)

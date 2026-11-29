@@ -1,6 +1,7 @@
 """Unimplemented conformance contracts; replace each failure with its real fixture."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import base64
 import gzip
 import hashlib
 import http.client
@@ -19,6 +20,7 @@ from urllib.parse import quote, urlencode
 import uuid
 
 import image_archives
+import registry_tls_fixture
 from registry_fixture import digest, request as registry_request, seed_owned_registry
 from support import API, alpine, container, demultiplex, pinned_image
 
@@ -239,8 +241,71 @@ class CompatibilityTests(unittest.TestCase):
                         'synthetic_credentials_echoed': False})
 
     def test_registry_tls(self):
-        'DC-037: Custom CA and proxy paths work; untrusted certificates and cross-origin credential forwarding are rejected.'
-        self.fail('UNIMPLEMENTED DC-037; no runtime compatibility evidence')
+        'DC-037: Pull with an owned CA and approved CONNECT, reject untrusted TLS and inspect credential isolation.'
+        session = self.compatibility
+
+        with alpine(self, session) as base:
+            (_, config, layers), = image_archives.records(self, image_archives.saved(self, session, base))
+            fixture_image = registry_tls_fixture.fixture_image(config, layers)
+            with session.tls_registry_witness(fixture_image) as (fixture, connections):
+                registry = fixture.origin + '/fixture/tls'
+                blind = fixture.blind + '/fixture/tls'
+                tag = registry + ':local'
+                forbidden = fixture.password.encode()
+                authorization = base64.urlsafe_b64encode(json.dumps({
+                    'username': fixture.username, 'password': fixture.password, 'serveraddress': fixture.origin,
+                }).encode())
+                label = 'conjet-registry-tls-' + uuid.uuid4().hex[:12]
+
+                def pull(name, *, authenticated):
+                    peer = session.connection.peer(timeout=60)
+                    headers = {'X-Registry-Auth': authorization.decode('ascii')} if authenticated else {}
+                    route = API + '/images/create?' + urlencode({'fromImage': name, 'tag': 'local',
+                                                                'platform': 'linux/arm64'})
+                    try:
+                        peer.request('POST', route, headers=headers)
+                        with peer.getresponse() as reply:
+                            data = reply.read(1024 * 1024 + 1)
+                            self.assertLessEqual(len(data), 1024 * 1024)
+                            self.assertTrue(forbidden not in data and authorization not in data,
+                                            'Docker response echoed fixture credentials')
+                            return reply.status, data
+                    finally:
+                        peer.close()
+
+                try:
+                    status, rejected = pull(blind, authenticated=False)
+                    self.assertIn(status, (200, 500), rejected[:1024])
+                    self.assertRegex(rejected.lower(), rb'certificate|unknown authority|x509')
+                    code, _ = session.request('GET', image_archives.image_path(blind + ':local') + '/json')
+                    self.assertEqual(code, 404, 'untrusted registry published an image')
+                    self.assertNotIn('unexpected_untrusted_http', fixture.events)
+
+                    status, transferred = pull(registry, authenticated=True)
+                    self.assertEqual(status, 200, transferred[:1024])
+                    lines = [json.loads(line) for line in transferred.splitlines() if line.strip()]
+                    self.assertTrue(lines)
+                    self.assertFalse(any(line.get('error') or line.get('errorDetail') for line in lines), lines)
+                    inspected = image_archives.inspect(self, session, tag)
+                    self.assertIn(registry + '@' + fixture.manifest, inspected['RepoDigests'])
+                    (_, configuration, _), = image_archives.records(self, image_archives.saved(self, session, tag))
+                    self.assertEqual('sha256:' + hashlib.sha256(configuration).hexdigest(), fixture.config)
+                    image_archives.runnable(self, session, label, tag, 'owned-registry-tls-origin')
+                    self.assertIn('origin_authenticated', fixture.events)
+                    self.assertIn('redirected_blob', fixture.events)
+                    self.assertIn('mirror_without_authorization', fixture.events)
+                    self.assertNotIn('mirror_received_authorization', fixture.events)
+                    self.assertEqual({target for kind, target in connections if kind == 'accepted'},
+                                     set(fixture.routes))
+                finally:
+                    image_archives.clean(self, session, tag)
+                    immutable = image_archives.image_path(registry + '@' + fixture.manifest)
+                    status, raw = session.request('DELETE', immutable)
+                    self.assertIn(status, (200, 404), raw)
+                session.record({'scoped_ca_verified': True, 'untrusted_ca_rejected': True,
+                                'approved_proxy_relayed_tls': True, 'redirected_blob_credential_free': True,
+                                'verified_image_content_ran': True, 'manifest_digest': fixture.manifest,
+                                'configuration_digest': fixture.config})
 
     def test_push_digests(self):
         'DC-038: Push and pull roundtrip preserve manifest identity; RepoDigests contains registry digest rather than config ID.'

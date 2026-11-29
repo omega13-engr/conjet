@@ -45,6 +45,30 @@ The default policy is `secure-local`: Docker-published ports bind to
 `0.0.0.0:PORT` is mapped to loopback by default so local dashboards, databases,
 and development services are not exposed to the LAN by accident.
 
+## Native Docker registry trust
+
+To pull from a private HTTPS registry, place `registry-trust.json` and its PEM
+CA bundles in the active Conjet profile directory, then restart that profile.
+List each registry and any separate blob host by its exact hostname and port.
+Use portless names for image references that omit the port.
+
+```json
+{
+  "authorities": {
+    "registry.example.test:5443": "registry-ca.pem",
+    "layers.example.test:6443": "layers-ca.pem"
+  },
+  "proxy": "127.0.0.1:3128"
+}
+```
+
+Omit `proxy` for direct HTTPS. With a proxy configured, these requests use HTTP
+CONNECT through the specified IPv4 loopback listener. TLS verifies the server
+hostname against the matching CA bundle. A blob redirect to a different listed
+authority starts a new TLS connection without the registry's credentials.
+The profile and trust files must belong to the user running Conjet. Use regular
+files in the profile directory and remove group and world write permissions.
+
 ## Commands
 
 ```sh
