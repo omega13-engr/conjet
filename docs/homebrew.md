@@ -32,18 +32,11 @@ Conjet uses semantic version tags for the production CLI/runtime:
 conjet-vX.Y.Z
 ```
 
-When `.github/workflows/release-conjet.yml` runs, it:
+The release manager signs the reviewed candidate through Xcode and staples the
+notarized DMG. A signed tag binds that file's checksum to its source revision.
+CI verifies the DMG, publishes the immutable release and opens a tap update PR.
+See the [release commands](release.md#publishing-a-cloud-signed-dmg).
 
-- builds and tests the Swift package,
-- signs `Conjet.app`, `conjet`, `conjetd`, and the bundled Conjet Core VMM,
-- creates and notarizes the release DMG,
-- publishes a GitHub release,
-- renders a binary Homebrew formula with the stapled DMG SHA256,
-- renders a Homebrew cask for `/Applications/Conjet.app`,
-- uploads the formula and cask as release assets,
-- commits the generated `Formula/conjet.rb` and `Casks/conjet.rb` updates to the default branch.
-
-The pushed `conjet-vX.Y.Z` tag is the source of truth for the release version.
 The DMG `bin/` directory must include `ConjetCoreVMM/Conjet Core` beside
 `conjetd`; Homebrew cask launches the daemon through `bin/conjetd`, and the
 daemon resolves the Jetstream VMM from that sibling directory. Binary

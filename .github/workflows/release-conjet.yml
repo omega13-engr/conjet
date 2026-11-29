@@ -1,407 +1,127 @@
-name: Conjet Release
-
+name: Publish verified Conjet DMG
 on:
-  push:
-    tags:
-      - conjet-v*.*.*
   workflow_dispatch:
     inputs:
       version:
-        description: Semantic version to release, without the conjet-v prefix
+        description: Version in the signed conjet-v tag
         required: true
-        default: 1.1.6
-
+        type: string
+      manifest:
+        description: SHA256 manifest digest from the release manager's ORAS push
+        required: true
+        type: string
+      publish:
+        description: Publish the verified DMG and open the Homebrew PR
+        type: boolean
+        default: false
 permissions:
-  contents: write
-  pull-requests: write
-
+  contents: read
 concurrency:
-  group: release-conjet-${{ github.ref }}
+  group: conjet-app-publication
   cancel-in-progress: false
-
 env:
-  SWIFT_VERSION: "6.1.0"
-  # Explicitly authorized one-time ad-hoc release; later tags remain notarized.
-  CONJET_ADHOC_RELEASE: ${{ github.ref == 'refs/tags/conjet-v3.1.1' }}
-
+  VERSION_INPUT: ${{ inputs.version }}
 jobs:
-  native-core-assets:
-    uses: ./.github/workflows/native-core-assets.yml
-
-  build:
-    name: Build, sign, notarize DMG
+  verify:
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-15
-    needs: native-core-assets
+    permissions:
+      contents: read
+      packages: read
     outputs:
-      tag: ${{ steps.meta.outputs.tag }}
-      version: ${{ steps.meta.outputs.version }}
-      artifact_base: ${{ steps.package.outputs.artifact_base }}
+      tag_object: ${{ steps.verify.outputs.tag_object }}
+      artifact_name: ${{ steps.verify.outputs.artifact_name }}
+      sha: ${{ steps.verify.outputs.sha }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-
-      - name: Set up Swift
-        uses: swift-actions/setup-swift@v2
+          persist-credentials: false
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1
         with:
-          swift-version: ${{ env.SWIFT_VERSION }}
-
-      - name: Set up Go for host networking
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: network-helper/go.mod
-          cache-dependency-path: network-helper/go.sum
-
-      - name: Show Swift version
-        run: swift --version
-
-      - name: Resolve release metadata
-        id: meta
-        run: |
-          set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            version="${{ inputs.version }}"
-            tag="conjet-v${version}"
-          else
-            tag="${GITHUB_REF_NAME}"
-            version="${tag#conjet-v}"
-          fi
-
-          if ! printf '%s\n' "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "invalid Conjet semantic version: ${version}" >&2
-            exit 1
-          fi
-
-          if [ "${tag}" != "conjet-v${version}" ]; then
-            echo "Conjet release tags must use conjet-vX.Y.Z" >&2
-            exit 1
-          fi
-
-          version_file="$(tr -d '[:space:]' < VERSION)"
-          if [ "${version_file}" != "${version}" ]; then
-            echo "VERSION (${version_file}) must match release version (${version})" >&2
-            exit 1
-          fi
-
-          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-
-      - name: Test Conjet
-        timeout-minutes: 10
-        run: swift test
-
-      - name: Test Jetstream and host networking
-        timeout-minutes: 10
-        run: |
-          cargo test --locked --workspace
-          go -C network-helper test -race ./...
-
-      - name: Import Developer ID certificate
-        if: env.CONJET_ADHOC_RELEASE != 'true'
-        id: certificate
+          version: 1.3.0
+      - name: Fetch one staged DMG and verify the signed release record
+        id: verify
         env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [ -z "${MACOS_CERTIFICATE_P12}" ]; then
-            echo "::error::MACOS_CERTIFICATE_P12 is required for production signing."
-            exit 1
-          fi
-          if [ -z "${MACOS_CERTIFICATE_PASSWORD}" ]; then
-            echo "MACOS_CERTIFICATE_PASSWORD is required when MACOS_CERTIFICATE_P12 is set" >&2
-            exit 1
-          fi
-
-          certificate_path="${RUNNER_TEMP}/developer-id.p12"
-          keychain_path="${RUNNER_TEMP}/conjet-signing.keychain-db"
-          keychain_password="$(uuidgen)"
-
-          printf '%s' "${MACOS_CERTIFICATE_P12}" | /usr/bin/base64 -D > "${certificate_path}"
-          security create-keychain -p "${keychain_password}" "${keychain_path}"
-          security set-keychain-settings -lut 21600 "${keychain_path}"
-          security unlock-keychain -p "${keychain_password}" "${keychain_path}"
-          security import "${certificate_path}" -P "${MACOS_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 -k "${keychain_path}"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "${keychain_password}" "${keychain_path}"
-          keychain_paths=("${keychain_path}")
-          while IFS= read -r keychain; do
-            if [ -n "${keychain}" ] && [ "${keychain}" != "${keychain_path}" ]; then
-              keychain_paths+=("${keychain}")
-            fi
-          done <<< "$(security list-keychains -d user | sed -E 's/^[[:space:]]*"([^"]*)"$/\1/')"
-          security list-keychains -d user -s "${keychain_paths[@]}"
-
-          identity="$(security find-identity -v -p codesigning "${keychain_path}" | awk -F '"' '/Developer ID Application/ { print $2; exit }')"
-          if [ -z "${identity}" ]; then
-            echo "no Developer ID Application identity found in imported certificate" >&2
-            security find-identity -v -p codesigning "${keychain_path}" >&2
-            exit 1
-          fi
-
-          echo "identity=${identity}" >> "${GITHUB_OUTPUT}"
-
-      - name: Report signing mode
-        env:
-          SIGNING_IDENTITY: ${{ steps.certificate.outputs.identity || '-' }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [ "${CONJET_ADHOC_RELEASE}" = "true" ]; then
-            echo "::warning::Conjet 3.1.1 is explicitly authorized as ad-hoc signed and NOT notarized."
-            exit 0
-          fi
-          if [ "${SIGNING_IDENTITY}" = "-" ] || [ -z "${SIGNING_IDENTITY}" ]; then
-            echo "::error::Production releases require Developer ID signing."
-            exit 1
-          fi
-          if [ -z "${APPLE_ID}" ] || [ -z "${APPLE_TEAM_ID}" ] || [ -z "${APPLE_APP_SPECIFIC_PASSWORD}" ]; then
-            echo "::error::Apple notarization credentials are required for production release."
-            exit 1
-          fi
-          echo "Developer ID signing and notarization credentials are configured."
-
-      - name: Build native Linux guest supervisor
-        run: |
-          set -euo pipefail
-          rustup target add aarch64-unknown-linux-musl
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-            cargo build --locked --release --target aarch64-unknown-linux-musl \
-            -p conjet-launch-service --bin conjet-launchd
-
-      - name: Download native Core assets
-        uses: actions/download-artifact@v4
-        with:
-          name: conjet-native-core-assets
-          path: native-core-assets
-
-      - name: Stage signed Conjet app bundle
-        env:
-          SIGNING_IDENTITY: ${{ steps.certificate.outputs.identity || '-' }}
-        run: |
-          set -euo pipefail
-          build-support/stage-macos-app.sh \
-            --configuration release \
-            --version "${{ steps.meta.outputs.version }}" \
-            --dist-dir dist \
-            --native-guest target/aarch64-unknown-linux-musl/release/conjet-launchd \
-            --native-core-assets native-core-assets \
-            --signing-identity "${SIGNING_IDENTITY}" \
-            --entitlements build-support/conjet-release.entitlements
-
-      - name: Inspect app signature
-        run: |
-          set -euo pipefail
-          /usr/bin/codesign --verify --deep --strict --verbose=2 dist/Conjet.app
-          /usr/bin/codesign -dvvv --entitlements :- dist/Conjet.app
-          /usr/bin/codesign -dvvv --entitlements :- "dist/Conjet.app/Contents/Resources/ConjetTools/conjetd"
-          /usr/bin/codesign -dvvv --entitlements :- "dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core"
-          test -x "dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core"
-          test "$(cat dist/Conjet.app/Contents/Resources/ConjetTools/native-docker-default)" = native-docker
-          cmp target/aarch64-unknown-linux-musl/release/conjet-launchd \
-            dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-launchd-linux-arm64
-
-      - name: Create release DMG
-        id: package
-        run: |
-          set -euo pipefail
-          version="${{ steps.meta.outputs.version }}"
-          arch="$(uname -m)"
-          artifact_base="conjet-${version}-macos-${arch}"
-          build-support/create-macos-dmg.sh \
-            --version "${version}" \
-            --dist-dir dist \
-            --arch "${arch}"
-          test -x "dist/dmg-staging/${artifact_base}/bin/ConjetCoreVMM/Conjet Core"
-          cmp "dist/dmg-staging/${artifact_base}/bin/native-docker-default" \
-            "dist/Conjet.app/Contents/Resources/ConjetTools/native-docker-default"
-          echo "artifact_base=${artifact_base}" >> "${GITHUB_OUTPUT}"
-
-      - name: Finalize DMG notarization and checksum
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: |
-          set -euo pipefail
-          dmg="dist/${{ steps.package.outputs.artifact_base }}.dmg"
-          if [ "${CONJET_ADHOC_RELEASE}" != "true" ]; then
-            build-support/notarize-macos-dmg.sh "${dmg}"
-          else
-            echo "::warning::Ad-hoc release: notarization and stapling are intentionally omitted."
-          fi
-          shasum -a 256 "${dmg}" > "${dmg}.sha256"
-          shasum -a 256 -c "${dmg}.sha256"
-
-      - name: Upload release artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.package.outputs.artifact_base }}
-          if-no-files-found: error
-          path: |
-            dist/*.dmg
-            dist/*.dmg.sha256
-
-  release:
-    name: Publish GitHub release, formula, and cask
-    runs-on: ubuntu-24.04
-    needs:
-      - build
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
-
-      - name: Download release artifact
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-
-      - name: Render Homebrew formula and cask
-        run: |
-          set -euo pipefail
-          artifact_base="${{ needs.build.outputs.artifact_base }}"
-          sha_file="$(find release-assets -name "${artifact_base}.dmg.sha256" -print -quit)"
-          if [ -z "${sha_file}" ]; then
-            echo "missing release checksum for ${artifact_base}.dmg" >&2
-            exit 1
-          fi
-          asset_sha="$(awk '{print $1}' "${sha_file}")"
-          artifact_arch="${artifact_base##*-macos-}"
-          mkdir -p homebrew-formula
-          mkdir -p homebrew-cask
-          build-support/render-homebrew-formula.sh \
-            "${{ needs.build.outputs.version }}" \
-            "${asset_sha}" \
-            "${GITHUB_REPOSITORY}" \
-            "${artifact_arch}" > homebrew-formula/conjet.rb
-          build-support/render-homebrew-cask.sh \
-            "${{ needs.build.outputs.version }}" \
-            "${asset_sha}" \
-            "${GITHUB_REPOSITORY}" \
-            "${artifact_arch}" > homebrew-cask/conjet.rb
-          ruby -c homebrew-formula/conjet.rb
-          ruby -c homebrew-cask/conjet.rb
-          grep -q 'binary "bin/conjet"' homebrew-cask/conjet.rb
-          grep -q 'binary "bin/conjetd"' homebrew-cask/conjet.rb
-          cp homebrew-cask/conjet.rb homebrew-cask/conjet-cask.rb
-
-      - name: Update Homebrew formula and cask
-        id: homebrew_update
-        env:
-          PUSH_TOKEN: ${{ secrets.CONJET_RELEASE_PR_TOKEN || github.token }}
-          GH_TOKEN: ${{ secrets.CONJET_RELEASE_PR_TOKEN || github.token }}
-        run: |
-          set -euo pipefail
-          version="${{ needs.build.outputs.version }}"
-          default_branch="${{ github.event.repository.default_branch }}"
-          update_branch="release/conjet-${version}-homebrew"
-
-          git fetch origin "${default_branch}"
-          git checkout -B "${default_branch}" "origin/${default_branch}"
-
-          cp homebrew-formula/conjet.rb Formula/conjet.rb
-          mkdir -p Casks
-          cp homebrew-cask/conjet.rb Casks/conjet.rb
-          printf '%s\n' "${version}" > VERSION
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Casks/conjet.rb Formula/conjet.rb VERSION
-          if git diff --cached --quiet; then
-            echo "Source formula and cask already up to date"
-            {
-              echo "changed=false"
-              echo "commit="
-              echo "pr="
-            } >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          git commit -m "chore(release): update conjet ${version}"
-          update_commit="$(git rev-parse HEAD)"
-          git remote set-url origin "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-
-          if git push origin "HEAD:${default_branch}"; then
-            {
-              echo "changed=true"
-              echo "commit=${update_commit}"
-              echo "pr="
-            } >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-
-          echo "::warning::Direct Homebrew update push to ${default_branch} was rejected; opening a pull request instead."
-          git push origin "HEAD:${update_branch}"
-          pr_url="$(gh pr view "${update_branch}" --repo "${GITHUB_REPOSITORY}" --json url --jq .url 2>/dev/null || true)"
-          if [ -z "${pr_url}" ]; then
-            pr_url="$(gh pr create \
-              --repo "${GITHUB_REPOSITORY}" \
-              --base "${default_branch}" \
-              --head "${update_branch}" \
-              --title "chore(release): update conjet ${version}" \
-              --body "Updates the Conjet Homebrew formula and cask for conjet-v${version} using the release DMG checksum generated by this workflow.")"
-          fi
-
-          {
-            echo "changed=true"
-            echo "commit=${update_commit}"
-            echo "pr=${pr_url}"
-          } >> "${GITHUB_OUTPUT}"
-
-      - name: Generate release notes
-        env:
-          HOMEBREW_UPDATE_COMMIT: ${{ steps.homebrew_update.outputs.commit }}
-          HOMEBREW_UPDATE_PR: ${{ steps.homebrew_update.outputs.pr }}
-        run: |
-          set -euo pipefail
-          notes="release-notes.md"
-          curated_notes="${{ needs.build.outputs.tag }}:docs/releases/conjet-${{ needs.build.outputs.version }}.md"
-          : > "${notes}"
-          if git cat-file -e "${curated_notes}" 2>/dev/null; then
-            git show "${curated_notes}" >> "${notes}"
-            printf '\n---\n\n' >> "${notes}"
-          fi
-          {
-            echo "Conjet v${{ needs.build.outputs.version }}"
-            echo
-            echo "Release tag: ${{ needs.build.outputs.tag }}"
-            echo "Commit: ${GITHUB_SHA}"
-            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            if [ -n "${HOMEBREW_UPDATE_COMMIT}" ]; then
-              echo "Homebrew update commit: ${HOMEBREW_UPDATE_COMMIT}"
-            fi
-            if [ -n "${HOMEBREW_UPDATE_PR}" ]; then
-              echo "Homebrew update PR: ${HOMEBREW_UPDATE_PR}"
-            fi
-            echo
-            echo "Assets:"
-            find release-assets -type f -print | sort | sed 's#^#- #'
-            printf '%s\n' "- homebrew-formula/conjet.rb"
-            printf '%s\n' "- homebrew-cask/conjet-cask.rb"
-          } >> "${notes}"
-
-      - name: Publish GitHub release
-        env:
+          MANIFEST: ${{ inputs.manifest }}
+          CONJET_RELEASE_SSH_KEY: ${{ vars.CONJET_RELEASE_SSH_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mapfile -t assets < <(find release-assets -type f -print | sort)
-          if [ "${#assets[@]}" -eq 0 ]; then
-            echo "no release assets found" >&2
-            exit 1
+          [[ "$VERSION_INPUT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$MANIFEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          registry="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')/release-staging"
+          echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io' EXIT
+          blob=$(oras manifest fetch "$registry@$MANIFEST" | jq -er '
+            select((.layers|length)==1) | .layers[0] |
+            select(.mediaType=="application/x-apple-diskimage") | .digest |
+            select(test("^sha256:[a-f0-9]{64}$"))')
+          mkdir verified
+          image="verified/conjet-${VERSION_INPUT}-macos-arm64.dmg"
+          oras blob fetch "$registry@$blob" --output "$image"
+          sha=$(build-support/verify-release-tag.sh "$VERSION_INPUT" "$image")
+          build-support/verify-release-dmg.sh "$image" "$VERSION_INPUT"
+          {
+            echo "tag_object=$(git rev-parse "refs/tags/conjet-v$VERSION_INPUT")"
+            echo "artifact_name=verified-dmg-$GITHUB_RUN_ATTEMPT"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-dmg-${{ github.run_attempt }}
+          path: verified/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    if: inputs.publish
+    needs: verify
+    environment: production-release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED: ${{ needs.verify.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.verify.outputs.artifact_name }}
+          path: verified
+      - name: Publish verified bytes and propose tap update
+        run: |
+          set -euo pipefail
+          tag="conjet-v$VERSION_INPUT"
+          base="conjet-${VERSION_INPUT}-macos-arm64.dmg"
+          cd verified
+          printf '%s  %s\n' "$EXPECTED" "$base" > "$base.sha256"
+          sha256sum -c "$base.sha256"
+          cd ..
+          # Reject a moved tag, including a replacement pointing to the same commit.
+          local_tag=$(git rev-parse "refs/tags/$tag")
+          remote_tag=$(git ls-remote --refs origin "refs/tags/$tag" | cut -f1)
+          [[ "$remote_tag" == "$local_tag" && "$local_tag" == "$VERIFIED_TAG" ]]
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --generate-notes --title "Conjet $VERSION_INPUT" \
+              "verified/$base" "verified/$base.sha256"
           fi
-          assets+=(
-            homebrew-formula/conjet.rb
-            homebrew-cask/conjet-cask.rb
-          )
-
-          gh release create "${{ needs.build.outputs.tag }}" "${assets[@]}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" \
-            --title "Conjet v${{ needs.build.outputs.version }}" \
-            --notes-file release-notes.md \
-            --latest
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" | jq -e \
+            --arg asset "$base" --arg digest "sha256:$EXPECTED" \
+            '.immutable == true and .draft == false and any(.assets[]; .name==$asset and .digest==$digest)'
+          git fetch origin main
+          git switch -c "release/tap-$VERSION_INPUT-$GITHUB_RUN_ID" origin/main
+          [[ "$(cat VERSION)" == "$VERSION_INPUT" ]]
+          build-support/render-homebrew-formula.sh "$VERSION_INPUT" "$EXPECTED" "$GITHUB_REPOSITORY" arm64 > Formula/conjet.rb
+          build-support/render-homebrew-cask.sh "$VERSION_INPUT" "$EXPECTED" "$GITHUB_REPOSITORY" arm64 > Casks/conjet.rb
+          ruby -c Formula/conjet.rb
+          ruby -c Casks/conjet.rb
+          git add Formula/conjet.rb Casks/conjet.rb
+          git diff --cached --quiet && exit 0
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "chore(release): update Homebrew to $VERSION_INPUT"
+          git push -u origin HEAD
+          gh pr create --base main --fill
+        env:
+          VERIFIED_TAG: ${{ needs.verify.outputs.tag_object }}

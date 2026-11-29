@@ -60,21 +60,10 @@ class Conjet < Formula
   def install_app_bundle(app_bundle)
     appdir = prefix/"Applications"
     appdir.install app_bundle
-    strip_extended_attributes(appdir/"Conjet.app")
 
     tools = appdir/"Conjet.app/Contents/Resources/ConjetTools"
     bin.install_symlink tools/"conjet" => "conjet"
     bin.install_symlink tools/"conjetd" => "conjetd"
-  end
-
-  def post_install
-    strip_extended_attributes(prefix/"Applications/Conjet.app")
-  end
-
-  def strip_extended_attributes(path)
-    return unless path.directory?
-
-    system "/usr/bin/xattr", "-cr", path
   end
 
   def caveats
