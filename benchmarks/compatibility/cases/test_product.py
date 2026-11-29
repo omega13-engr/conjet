@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import uuid
 
-from support import API
+from support import API, alpine, container, exec_command
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -156,5 +156,49 @@ class CompatibilityTests(unittest.TestCase):
                         'context_removed': True})
 
     def test_upgrade_rollback(self):
-        'DC-079: Installed candidate preserves supported data across upgrade and documented rollback using isolated copies.'
-        self.fail('UNIMPLEMENTED DC-079; no runtime compatibility evidence')
+        'DC-079: Preserve supported named-volume data across engine replacement and reopen isolated copies.'
+        session = self.compatibility
+        scope = 'conjet-rollback-' + uuid.uuid4().hex[:12]
+        markers = {
+            'appliance': b'owned-release-appliance-rollback-proof\n',
+            'native': b'owned-release-native-rollback-proof\n',
+        }
+
+        def checked(method, path, expected, body=None):
+            code, data = session.request(method, path, body)
+            self.assertIn(code, (expected,) if type(expected) is int else expected, data)
+            return data
+
+        def proof(image, logical_name, stage, *, write=False):
+            mounted = {'Type': 'volume', 'Source': f'{scope}-{logical_name}', 'Target': '/data'}
+            spec = {'Image': image, 'Cmd': ['/bin/sleep', '30'],
+                    'HostConfig': {'NetworkMode': 'none', 'Mounts': [mounted]}}
+            with container(self, session, f'{scope}-{logical_name}-{stage}', spec) as (path, _):
+                checked('POST', path + '/start', 204)
+                if write:
+                    marker = markers[logical_name].decode().rstrip('\n')
+                    self.assertEqual(exec_command(self, session, path, [
+                        '/bin/sh', '-ec', 'printf "%s\\n" "$1" >/data/proof', 'fixture', marker,
+                    ]), (0, b'', b''))
+                self.assertEqual(exec_command(self, session, path, ['/bin/cat', '/data/proof']),
+                                 (0, markers[logical_name], b''))
+
+        with alpine(self, session) as image:
+            try:
+                for logical_name in markers:
+                    checked('POST', API + '/volumes/create', 201, {'Name': f'{scope}-{logical_name}'})
+                    proof(image, logical_name, 'before', write=True)
+                session.restart_engine()
+                for logical_name in reversed(markers):
+                    proof(image, logical_name, 'reopened')
+                session.restart_engine()
+                for logical_name in markers:
+                    proof(image, logical_name, 'restored')
+            finally:
+                for logical_name in markers:
+                    checked('DELETE', f'{API}/volumes/{scope}-{logical_name}', (204, 404))
+        fingerprints = {name: hashlib.sha256(value).hexdigest() for name, value in markers.items()}
+        if session.connection.server_version['platform'] == 'Conjet Native OCI':
+            self.assertEqual(session.installed_upgrade_witness(), fingerprints)
+        session.record({'retained_disjoint_stores': True, 'reopened_installed_engine': True,
+                        'volume_sha256': fingerprints})

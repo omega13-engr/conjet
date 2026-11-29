@@ -28,6 +28,7 @@ from compatibility.lost_reply import configure_native, native_probe
 from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
+from compatibility.release_rehearsal import rehearse, verify_native_witness
 from compatibility.run import record_lane, selection
 from compatibility.vpn_proxy import native_fixture as vpn_proxy_fixture
 
@@ -257,7 +258,9 @@ def qualify(args, root, report, token_server=None):
                                    lost_reply=lost_reply, tls_registry=tls_fixture(home, report),
                                    mixed_pressure=mixed_pressure_fixture(),
                                    host_gateway=host_gateway_fixture(report),
-                                   vpn_proxy=vpn_proxy_fixture(report))
+                                   vpn_proxy=vpn_proxy_fixture(report),
+                                   release_rehearsal=partial(verify_native_witness,
+                                       witness=report.get('upgrade_rehearsal')))
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))
@@ -592,7 +595,11 @@ def main():
     mode.add_argument('--postgres-only', action='store_true')
     mode.add_argument('--tags-only', action='store_true')
     mode.add_argument('--expect-private-build-unavailable', action='store_true')
+    parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
+                        help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args()
+    if args.upgrade_baseline and not args.compatibility_profile:
+        parser.error('--upgrade-baseline requires a compatibility profile containing DC-079')
     args.evidence = args.evidence.resolve()
     if not args.evidence.is_relative_to(SCRATCH) or args.evidence.exists():
         parser.error('choose a new evidence file under ExternalSSD scratch')
@@ -604,6 +611,10 @@ def main():
     signal.signal(signal.SIGTERM, interrupt)
     try:
         profile = args.compatibility_profile
+        if args.upgrade_baseline:
+            if not any(case['id'] == 'DC-079' for case in selection(profile)):
+                parser.error('the selected compatibility profile does not contain DC-079')
+            rehearse(args.upgrade_baseline, args.app, args.docker, LAUNCH, peer_pid, production, report)
         with_registry = profile and any(case['id'] == 'DC-036' for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
         with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
