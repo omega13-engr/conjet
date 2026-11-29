@@ -10,7 +10,7 @@ jobs:
   native-core-assets:
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install the static guest compiler
         run: |
           sudo apt-get update
@@ -21,7 +21,7 @@ jobs:
           uapi="$(mktemp -d "${RUNNER_TEMP}/conjet-uapi.XXXXXX")"
           ln -s /usr/include/linux /usr/include/asm-generic "/usr/include/$(gcc -print-multiarch)/asm" "$uapi/"
           CONJET_NATIVE_UAPI_DIR="$uapi" bash build-support/build-native-core-assets.sh native-core-assets
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: conjet-native-core-assets
           path: native-core-assets/

@@ -218,14 +218,17 @@ final class GuestKernelConfigTests: XCTestCase {
         let caskTemplate = try String(contentsOf: caskTemplateURL, encoding: .utf8)
         let ciWorkflow = try String(contentsOf: ciWorkflowURL, encoding: .utf8)
         let releaseWorkflow = try String(contentsOf: releaseWorkflowURL, encoding: .utf8)
+        let releaseVerifier = try String(contentsOf: root.appendingPathComponent("build-support/verify-release-dmg.sh"), encoding: .utf8)
 
         let syntax = try ProcessRunner.run("/bin/bash", ["-n", dmgScriptURL.path])
         XCTAssertTrue(syntax.succeeded, syntax.stderr)
         XCTAssertTrue(dmgScript.contains(#"/usr/bin/ditto "$APP_BUNDLE/Contents/Resources/ConjetTools/ConjetCoreVMM" "$STAGING_ROOT/bin/ConjetCoreVMM""#))
         XCTAssertTrue(dmgScript.contains(#"/usr/bin/codesign --verify --strict "$STAGING_ROOT/bin/ConjetCoreVMM/Conjet Core""#))
-        XCTAssertTrue(caskTemplate.contains(#""{{staged_path}}/bin/ConjetCoreVMM""#))
+        XCTAssertTrue(caskTemplate.contains(#"binary "bin/conjetd""#))
+        XCTAssertFalse(caskTemplate.contains("/usr/bin/xattr"))
         XCTAssertTrue(ciWorkflow.contains(#"test -x "${mount_dir}/bin/ConjetCoreVMM/Conjet Core""#))
-        XCTAssertTrue(releaseWorkflow.contains(#"test -x "dist/dmg-staging/${artifact_base}/bin/ConjetCoreVMM/Conjet Core""#))
+        XCTAssertTrue(releaseWorkflow.contains("build-support/verify-release-dmg.sh"))
+        XCTAssertTrue(releaseVerifier.contains(#"test -x "$mount/bin/ConjetCoreVMM/Conjet Core""#))
     }
 
     func testCLIDirectKernelConjetCoreDownloadsAndValidatesKernelMetadata() throws {

@@ -39,4 +39,5 @@ fi
 /usr/bin/xcrun notarytool submit "${submit_args[@]}"
 /usr/bin/xcrun stapler staple "$DMG_PATH"
 /usr/bin/xcrun stapler validate "$DMG_PATH"
-/usr/sbin/spctl -a -vv -t open --context context:primary-signature "$DMG_PATH"
+version=$(basename "$DMG_PATH" | sed -E 's/^conjet-([0-9]+\.[0-9]+\.[0-9]+)-macos-arm64\.dmg$/\1/')
+"$(dirname "$0")/verify-release-dmg.sh" "$DMG_PATH" "$version"

@@ -10,19 +10,10 @@ Production runtime releases use semantic version tags:
 conjet-vX.Y.Z
 ```
 
-The pushed tag is the source of truth for the release version.
-
-Publishing a tag like `conjet-v0.1.0` runs `.github/workflows/release-conjet.yml`.
-The workflow builds `Conjet.app`, `conjet`, `conjetd`, and the bundled Conjet
-Core VMM, runs tests, signs the app bundle, creates a read-only DMG, publishes it to
-GitHub Releases, renders the Homebrew formula and cask from the final DMG checksum,
-commits `Formula/conjet.rb` and `Casks/conjet.rb` back to the default branch, and
-uploads the generated Homebrew package files to the release.
-
-The current production workflow requires Developer ID signing and Apple
-notarization credentials. It notarizes and staples the DMG before
-computing the published checksum. Ad-hoc signing is available for local
-packaging validation.
+Build candidates on reviewed main using the manually dispatched candidate workflow.
+The release manager signs locally with Xcode, tests the packaged app, and signs a
+Git record covering the final stapled DMG. Dispatch publication after staging those
+exact bytes. See [Publishing a cloud-signed DMG](#publishing-a-cloud-signed-dmg).
 
 Conjet 3.0.0 was authorized for ad-hoc signing. In that mode, persistent
 privileged-port authorization is unavailable. The existing
@@ -116,33 +107,71 @@ Release gates include fresh packaged compatibility, legacy rollback,
 independent review, required CI, Developer ID signing, notarization,
 stapling, and the final DMG checksum.
 
-Production notarized releases require these repository secrets:
+### Publishing a cloud-signed DMG
 
-- `MACOS_CERTIFICATE_P12`: base64-encoded Developer ID Application `.p12`
-- `MACOS_CERTIFICATE_PASSWORD`: password for the `.p12`
-- `APPLE_ID`: Apple ID used for notarization
-- `APPLE_TEAM_ID`: Apple Developer Team ID
-- `APPLE_APP_SPECIFIC_PASSWORD`: app-specific password for notarization
+Configure these repository settings before the first release:
 
-Optional release automation secret:
+- Protect main and release workflows with review. Restrict creation, update and deletion
+  of `conjet-v*` tags to authorized release managers.
+- Set the Actions variable `CONJET_RELEASE_SSH_KEY` to the trusted release manager's
+  Ed25519 **public** key (two fields, no comment). Keep the private key on the signing Mac.
+- Configure the `production-release` environment with required independent approval,
+  prevent self-review, and restrict deployments to main. Enable immutable releases
+  and allow Actions to create tap pull requests.
+- Create or link the private GHCR package `ghcr.io/omega13-engr/conjet/release-staging`
+  on first push. Give this repository Actions **read** access to the package.
+  Authenticate the signing Mac to GHCR for push and configure a local notarytool
+  Keychain profile. CI needs no Apple credentials. Install ORAS on the signing Mac.
 
-- `CONJET_RELEASE_PR_TOKEN`: fine-grained token with contents write permission
-  for pushing generated Homebrew updates through the repository's normal
-  Git and pull request rules. If omitted, the release workflow uses the
-  default GitHub Actions token.
-
-Manual release:
-
-```sh
-gh workflow run release-conjet.yml -f version=0.1.0
-```
-
-For normal releases, push a semantic version tag:
+From reviewed main with the intended VERSION, run:
 
 ```sh
-git tag conjet-v0.1.0
-git push origin conjet-v0.1.0
+gh workflow run release-candidate.yml --ref main
 ```
+
+Select its successful run ID and confirm its workflow, branch and commit. Set
+`RELEASE_SIGNING_KEY` to the SSH signing key path and
+`NOTARYTOOL_KEYCHAIN_PROFILE` to your configured local profile. In a clean checkout
+of that run's exact revision, using a fresh output directory:
+
+```sh
+set -eu
+commit=$(git rev-parse HEAD)
+version=$(cat VERSION)
+tag="conjet-v$version"
+test "$(gh run view "$RUN_ID" --json headSha --jq .headSha)" = "$commit"
+gh run download "$RUN_ID" -n "candidate-$commit" -D dist/candidate
+ditto -x -k dist/candidate/candidate.zip dist/candidate
+build-support/cloud-sign-macos-app.py dist/candidate/Conjet.app
+build-support/create-macos-dmg.sh --dist-dir dist/cloud-signed --arch arm64 --version "$version"
+base="conjet-$version-macos-arm64.dmg"
+image="dist/cloud-signed/$base"
+build-support/notarize-macos-dmg.sh "$image"
+build-support/verify-release-dmg.sh "$image" "$version"
+```
+
+Complete installed qualification on that DMG. Then stage it and authorize
+publication. Read the **manifest digest** from ORAS output. The SHA-256 in the
+signed tag is separately computed from the final DMG itself.
+
+```sh
+registry=ghcr.io/omega13-engr/conjet/release-staging
+(cd dist/cloud-signed && oras push "$registry:$commit" "$base:application/x-apple-diskimage")
+digest=$(shasum -a 256 < "$image" | awk '{print $1}')
+printf 'commit %s\nsha256 %s\n' "$commit" "$digest" |
+  git -c gpg.format=ssh -c user.signingKey="$RELEASE_SIGNING_KEY" tag -s "$tag" "$commit" -F -
+git push origin "refs/tags/$tag"
+# Default is a hosted verification rehearsal.
+gh workflow run release-conjet.yml --ref main -f version="$version" -f manifest="$MANIFEST_DIGEST"
+# After the rehearsal passes, repeat with -f publish=true and approve the environment.
+```
+
+The verifier reads a single GHCR blob, checks its signed record, CodeChum identity,
+bundled tools, app version, stapling and Gatekeeper. The protected job rechecks the
+digest and tag, publishes the verified artifact, checks GitHub's immutable asset
+digest and proposes the tap update. Review and merge that PR. For recovery after
+publication, rerun the workflow with the same inputs. A different existing asset
+fails verification. Never reuse an issued tag for different bytes.
 
 ## Conjet Core Jetstream Assets
 
@@ -211,8 +240,7 @@ build-support/create-macos-dmg.sh \
 
 Ad-hoc DMGs are useful for early distribution and structure/signing-order
 validation, but they are not Gatekeeper-notarized production distributables.
-Production releases should use Developer ID signing, notarization, and stapling
-in GitHub Actions.
+Production releases should use Developer ID signing, notarization, and stapling on the release manager’s Mac.
 
 ## AI-Assisted Release Work
 

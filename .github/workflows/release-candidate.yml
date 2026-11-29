@@ -1,0 +1,92 @@
+name: Conjet Release Candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  SWIFT_VERSION: "6.1.0"
+jobs:
+  native-core-assets:
+    uses: ./.github/workflows/native-core-assets.yml
+
+  build:
+    name: Build and test candidate
+    runs-on: macos-15
+    if: github.ref == 'refs/heads/main'
+    needs: native-core-assets
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Swift
+        uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2
+        with:
+          swift-version: ${{ env.SWIFT_VERSION }}
+
+      - name: Set up Go for host networking
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: network-helper/go.mod
+          cache-dependency-path: network-helper/go.sum
+
+      - name: Show Swift version
+        run: swift --version
+
+      - run: build-support/test-release-tag.sh
+
+      - name: Test Conjet
+        timeout-minutes: 10
+        run: swift test
+
+      - name: Test Jetstream and host networking
+        timeout-minutes: 10
+        run: |
+          cargo test --locked --workspace
+          go -C network-helper test -race ./...
+
+      - name: Build native Linux guest supervisor
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-unknown-linux-musl
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+            cargo build --locked --release --target aarch64-unknown-linux-musl \
+            -p conjet-launch-service --bin conjet-launchd
+
+      - name: Download native Core assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: conjet-native-core-assets
+          path: native-core-assets
+
+      - name: Stage release candidate
+        run: |
+          set -euo pipefail
+          build-support/stage-macos-app.sh \
+            --configuration release \
+            --version "$(cat VERSION)" \
+            --dist-dir dist \
+            --native-guest target/aarch64-unknown-linux-musl/release/conjet-launchd \
+            --native-core-assets native-core-assets \
+            --signing-identity "-" \
+            --entitlements build-support/conjet-release.entitlements
+
+      - name: Inspect app signature
+        run: |
+          set -euo pipefail
+          /usr/bin/codesign --verify --deep --strict --verbose=2 dist/Conjet.app
+          /usr/bin/codesign -dvvv --entitlements :- dist/Conjet.app
+          /usr/bin/codesign -dvvv --entitlements :- "dist/Conjet.app/Contents/Resources/ConjetTools/conjetd"
+          /usr/bin/codesign -dvvv --entitlements :- "dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core"
+          test -x "dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core"
+          test "$(cat dist/Conjet.app/Contents/Resources/ConjetTools/native-docker-default)" = native-docker
+          cmp target/aarch64-unknown-linux-musl/release/conjet-launchd \
+            dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-launchd-linux-arm64
+
+      - run: ditto -c -k --keepParent dist/Conjet.app candidate.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-${{ github.sha }}
+          path: candidate.zip
+          if-no-files-found: error
