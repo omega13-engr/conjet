@@ -1,0 +1,327 @@
+package swarm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/gogo/protobuf/proto"
+	"github.com/moby/swarmkit/v2/agent"
+	"github.com/moby/swarmkit/v2/agent/exec"
+	"github.com/moby/swarmkit/v2/api"
+)
+
+const taskLabel = "com.docker.swarm.task.id"
+const profileLabel = "dev.conjet.swarm.profile"
+
+var taskID = regexp.MustCompile(`^[a-z0-9]{25}$`)
+var containerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+type engineHTTPError struct{ code int }
+
+func (e engineHTTPError) Error() string { return "native Docker returned " + http.StatusText(e.code) }
+
+type engineClient struct{ http *http.Client }
+
+func newEngineClient(address string) (*engineClient, error) {
+	stat, err := os.Lstat(address)
+	if err != nil || stat.Mode()&os.ModeSocket == 0 {
+		return nil, errors.New("expected a private native engine Unix socket")
+	}
+	client := &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", address)
+		},
+		MaxIdleConns: 4, MaxIdleConnsPerHost: 4,
+	}}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &engineClient{http: client}, nil
+}
+
+func (e *engineClient) call(ctx context.Context, method, route string, in, out any, accept ...int) error {
+	var body io.Reader
+	if in != nil {
+		data, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(data)
+	}
+	return e.send(ctx, method, route, "application/json", body, out, accept...)
+}
+
+func (e *engineClient) send(ctx context.Context, method, route, contentType string,
+	body io.Reader, out any, accept ...int) error {
+	req, err := http.NewRequestWithContext(ctx, method, "http://conjet-native/v1.44"+route, body)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", contentType)
+	}
+	response, err := e.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	for _, code := range accept {
+		if response.StatusCode != code {
+			continue
+		}
+		if out != nil {
+			return json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(out)
+		}
+		_, err := io.Copy(io.Discard, io.LimitReader(response.Body, 1<<16))
+		return err
+	}
+	return engineHTTPError{response.StatusCode}
+}
+
+type nativeExecutor struct {
+	engine       *engineClient
+	name         string
+	profile      string
+	cpus         int64
+	memory       int64
+	dependencies exec.DependencyManager
+}
+
+var _ exec.Executor = (*nativeExecutor)(nil)
+
+func (e *nativeExecutor) Describe(context.Context) (*api.NodeDescription, error) {
+	return &api.NodeDescription{
+		Hostname: e.name,
+		Platform: &api.Platform{OS: "linux", Architecture: runtime.GOARCH},
+		Engine:   &api.EngineDescription{EngineVersion: "conjet-native"},
+		Resources: &api.Resources{
+			NanoCPUs: e.cpus * 1e9, MemoryBytes: e.memory,
+		},
+	}, nil
+}
+
+func (e *nativeExecutor) Configure(context.Context, *api.Node) error { return nil }
+
+func (e *nativeExecutor) SetNetworkBootstrapKeys([]*api.EncryptionKey) error {
+	// Single-node isolated tasks never allocate overlay endpoints.
+	return nil
+}
+
+func (e *nativeExecutor) Controller(task *api.Task) (exec.Controller, error) {
+	spec := task.Spec.GetContainer()
+	if !taskID.MatchString(task.ID) || spec == nil || spec.Image == "" {
+		return nil, errors.New("invalid native Swarm task identity or image")
+	}
+	if len(task.Networks) != 0 || len(task.Spec.Networks) != 0 || len(task.Volumes) != 0 ||
+		len(spec.Mounts) != 0 {
+		return nil, errors.New("isolated native Swarm tasks cannot allocate external dependencies")
+	}
+	return &controller{engine: e.engine, task: task.Copy(), profile: e.profile,
+		data: agent.Restrict(e.dependencies, task)}, nil
+}
+
+func (e *nativeExecutor) Secrets() exec.SecretsManager { return e.dependencies.Secrets() }
+func (e *nativeExecutor) Configs() exec.ConfigsManager { return e.dependencies.Configs() }
+
+type containerState struct {
+	ID     string
+	Config struct{ Labels map[string]string }
+	State  struct {
+		Running  bool
+		Pid      int
+		ExitCode int
+		Status   string
+	}
+}
+
+type controller struct {
+	engine  *engineClient
+	task    *api.Task
+	profile string
+	data    exec.DependencyGetter
+}
+
+var _ exec.Controller = (*controller)(nil)
+var _ exec.ContainerStatuser = (*controller)(nil)
+
+func (c *controller) name() string { return "conjet-task-" + c.task.ID }
+
+func (c *controller) inspect(ctx context.Context) (*containerState, error) {
+	var container containerState
+	err := c.engine.call(ctx, "GET", "/containers/"+c.name()+"/json", nil, &container, http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	if !containerID.MatchString(container.ID) || container.Config.Labels[taskLabel] != c.task.ID ||
+		container.Config.Labels[profileLabel] != c.profile {
+		return nil, errors.New("native container does not belong to this Swarm task")
+	}
+	return &container, nil
+}
+
+func (c *controller) Update(_ context.Context, task *api.Task) error {
+	// The manager creates a new task identity for changes to a workload spec.
+	if c.task.ID != task.ID || !proto.Equal(&c.task.Spec, &task.Spec) {
+		return exec.ErrTaskUpdateRejected
+	}
+	return nil
+}
+
+func (c *controller) Prepare(ctx context.Context) error {
+	spec := c.task.Spec.GetContainer()
+	label := map[string]string{
+		taskLabel: c.task.ID, profileLabel: c.profile,
+		"com.docker.swarm.service.id": c.task.ServiceID,
+	}
+	for key, value := range spec.Labels {
+		if !strings.HasPrefix(key, "com.docker.swarm.") && key != profileLabel {
+			label[key] = value
+		}
+	}
+	model := map[string]any{
+		"Image": spec.Image, "Labels": label,
+		"HostConfig": map[string]string{"NetworkMode": "none"},
+	}
+	files := len(spec.Secrets) != 0 || len(spec.Configs) != 0
+	if files {
+		// The engine must never save task file contents in retained
+		// container metadata. Swarm owns recreation of this task.
+		model["HostConfig"] = map[string]any{"NetworkMode": "none", "AutoRemove": true}
+	}
+	if len(spec.Command) != 0 {
+		model["Entrypoint"] = spec.Command
+	}
+	if len(spec.Args) != 0 {
+		model["Cmd"] = spec.Args
+	}
+	if len(spec.Env) != 0 {
+		model["Env"] = spec.Env
+	}
+	if spec.Dir != "" {
+		model["WorkingDir"] = spec.Dir
+	}
+	if spec.User != "" {
+		model["User"] = spec.User
+	}
+	err := c.engine.call(ctx, "POST", "/containers/create?name="+url.QueryEscape(c.name()),
+		model, nil, http.StatusCreated)
+	already := errors.Is(err, engineHTTPError{http.StatusConflict})
+	if err != nil && !already {
+		return err
+	}
+	owned, err := c.inspect(ctx)
+	if err != nil {
+		return err
+	}
+	if files && owned.State.Status == "created" {
+		if err := c.stageData(ctx, owned.ID, spec); err != nil {
+			return err
+		}
+	}
+	if already {
+		return exec.ErrTaskPrepared
+	}
+	return nil
+}
+
+func (c *controller) Start(ctx context.Context) error {
+	container, err := c.inspect(ctx)
+	if err != nil {
+		return err
+	}
+	if container.State.Running {
+		return exec.ErrTaskStarted
+	}
+	return c.engine.call(ctx, "POST", "/containers/"+container.ID+"/start",
+		nil, nil, http.StatusNoContent, http.StatusNotModified)
+}
+
+type taskExit int
+
+func (e taskExit) Error() string { return fmt.Sprintf("native task exited with status %d", e) }
+func (e taskExit) ExitCode() int { return int(e) }
+
+func (c *controller) Wait(ctx context.Context) error {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		container, err := c.inspect(ctx)
+		if err != nil {
+			return err
+		}
+		if container.State.Status == "exited" || container.State.Status == "dead" {
+			if code := container.State.ExitCode; code != 0 {
+				return taskExit(code)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *controller) Shutdown(ctx context.Context) error {
+	container, err := c.inspect(ctx)
+	if errors.Is(err, engineHTTPError{http.StatusNotFound}) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return c.engine.call(ctx, "POST", "/containers/"+container.ID+"/stop?t=5",
+		nil, nil, http.StatusNoContent, http.StatusNotModified, http.StatusNotFound)
+}
+
+func (c *controller) Terminate(ctx context.Context) error {
+	container, err := c.inspect(ctx)
+	if errors.Is(err, engineHTTPError{http.StatusNotFound}) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !container.State.Running {
+		return nil
+	}
+	return c.engine.call(ctx, "POST", "/containers/"+container.ID+"/kill?signal=SIGKILL",
+		nil, nil, http.StatusNoContent, http.StatusConflict, http.StatusNotFound)
+}
+
+func (c *controller) Remove(ctx context.Context) error {
+	container, err := c.inspect(ctx)
+	if errors.Is(err, engineHTTPError{http.StatusNotFound}) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return c.engine.call(ctx, "DELETE", "/containers/"+container.ID+"?force=1",
+		nil, nil, http.StatusNoContent, http.StatusNotFound)
+}
+
+func (c *controller) Close() error { return nil }
+
+func (c *controller) ContainerStatus(ctx context.Context) (*api.ContainerStatus, error) {
+	container, err := c.inspect(ctx)
+	if errors.Is(err, engineHTTPError{http.StatusNotFound}) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &api.ContainerStatus{ContainerID: container.ID, PID: int32(container.State.Pid),
+		ExitCode: int32(container.State.ExitCode)}, nil
+}

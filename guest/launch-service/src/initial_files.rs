@@ -10,7 +10,7 @@ use crate::spec::{ID_MAP_WIDTH, mount_paths_overlap, valid_bind_target};
 pub const MAX_FILES: usize = 8;
 pub const MAX_BYTES: usize = (crate::wire::MAX_PAYLOAD / 4) * 3;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InitialFile {
     pub target: String,
@@ -18,6 +18,8 @@ pub struct InitialFile {
     pub uid: u32,
     pub gid: u32,
     pub data: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only_task_data: bool,
 }
 
 impl fmt::Debug for InitialFile {
@@ -133,6 +135,7 @@ mod tests {
             uid: 1234,
             gid: 2345,
             data: "Zml4dHVyZQ==".into(),
+            read_only_task_data: false,
         };
         assert!(valid(std::slice::from_ref(&file)));
         assert!(!format!("{file:?}").contains(&file.data));

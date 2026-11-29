@@ -1,4 +1,4 @@
-//! Own the package's BuildKit companion and its private listening socket.
+//! Own a native Docker companion process and its private Unix listener.
 
 use std::fs;
 use std::io;
@@ -22,16 +22,13 @@ pub(super) struct Companion {
 impl Companion {
     pub(super) fn start(
         program: &Path,
-        docker: &Path,
-        config: &Path,
-        native_socket: &Path,
-        worker: &str,
         directory: TempDir,
+        configure: impl FnOnce(&mut Command, &Path),
     ) -> anyhow::Result<(Self, UnixStream)> {
         let address = directory.path().join("s");
         ensure!(
             address.as_os_str().as_encoded_bytes().len() < 104,
-            "native BuildKit socket name exceeds the host limit"
+            "native companion socket name exceeds the host limit"
         );
         let original = fs::symlink_metadata(program)?;
         ensure!(
@@ -40,31 +37,24 @@ impl Companion {
                 && original.mode() & 0o111 != 0
                 && original.mode() & 0o022 == 0
                 && (original.uid() == 0 || original.uid() == unsafe { libc::geteuid() }),
-            "invalid packaged default BuildKit companion"
+            "invalid packaged native Docker companion"
         );
-        let child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
-            .env("HOME", config)
+            .env("HOME", directory.path())
             .env("TMPDIR", directory.path())
             .arg("--listen")
-            .arg(&address)
-            .arg("--native")
-            .arg(native_socket)
-            .arg("--docker")
-            .arg(docker)
-            .arg("--docker-config")
-            .arg(config)
-            .arg("--worker")
-            .arg(worker)
-            .arg("--archive-root")
-            .arg(directory.path())
+            .arg(&address);
+        configure(&mut command, directory.path());
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .process_group(0)
             .spawn()
-            .context("start the packaged default BuildKit companion")?;
+            .context("start the packaged native Docker companion")?;
         let mut companion = Self {
             child,
             address,
@@ -73,7 +63,7 @@ impl Companion {
         let ready = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(status) = companion.child.try_wait()? {
-                anyhow::bail!("default BuildKit companion exited before readiness: {status}");
+                anyhow::bail!("native Docker companion exited before readiness: {status}");
             }
             match companion.connect() {
                 Ok(connection) => return Ok((companion, connection)),
@@ -82,7 +72,7 @@ impl Companion {
                         error.kind(),
                         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                     ) && Instant::now() < ready => {}
-                Err(error) => return Err(error).context("open the default BuildKit companion"),
+                Err(error) => return Err(error).context("open the native Docker companion"),
             }
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -97,6 +87,13 @@ impl Companion {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let stream = UnixStream::connect(&self.address)?;
+        if !self.owns(&stream)? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(stream)
+    }
+
+    pub(super) fn owns(&self, stream: &UnixStream) -> io::Result<bool> {
         let mut id: libc::pid_t = 0;
         let mut length = std::mem::size_of_val(&id) as libc::socklen_t;
         let result = unsafe {
@@ -111,10 +108,7 @@ impl Companion {
         if result != 0 {
             return Err(io::Error::last_os_error());
         }
-        if length as usize != std::mem::size_of_val(&id) || id != self.child.id() as libc::pid_t {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(stream)
+        Ok(length as usize == std::mem::size_of_val(&id) && id == self.child.id() as libc::pid_t)
     }
 }
 

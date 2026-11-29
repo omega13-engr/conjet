@@ -24,6 +24,7 @@ struct Request {
     method: String,
     path: String,
     query: BTreeMap<String, String>,
+    raw_query: String,
     create_options: BTreeMap<String, Vec<String>>,
     image_names: Vec<String>,
     body: Vec<u8>,
@@ -454,6 +455,8 @@ fn parse(
         super::workload_copy::UPLOAD_LIMIT
     } else if build {
         super::build_api::CONTEXT_LIMIT
+    } else if method == "PUT" && super::swarm::task_files(path).is_some() {
+        32 * 1024
     } else {
         MAX_BODY
     };
@@ -651,6 +654,7 @@ fn parse(
         method: method.into(),
         path: path.into(),
         query,
+        raw_query: raw_query.to_owned(),
         create_options,
         image_names,
         body,
@@ -822,6 +826,22 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             path = &path[path.len() - rest.len() - 1..];
         }
     }
+    if let Some(swarm) = &owner.swarm {
+        if super::swarm::route(method, path) {
+            let target = if request.raw_query.is_empty() {
+                path.to_owned()
+            } else {
+                format!("{path}?{}", request.raw_query)
+            };
+            let (status, body) =
+                swarm.request(method, &target, &request.body, owner.memory_bytes)?;
+            return Ok(Action::Reply(if body.is_null() {
+                Reply::empty(status)
+            } else {
+                Reply::json(status, body)
+            }));
+        }
+    }
     let reply = match (method, path) {
         ("POST", "/build") => {
             if owner.build_client.is_none() {
@@ -866,23 +886,26 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                     _ => stopped += 1,
                 }
             }
-            Reply::json(
-                200,
-                json!({
-                    "SystemTime":super::events::daemon_time()?,
-                    "OSType":"linux","Architecture":"aarch64","NCPU":super::super::session::NATIVE_VCPU_COUNT,"MemTotal":owner.memory_bytes,
-                    "Containers":containers.len(),"ContainersRunning":running,
-                    "ContainersPaused":paused,"ContainersStopped":stopped,"Driver":BACKEND,
-                    "ExperimentalBuild":false,
-                    "SecurityOptions":["name=seccomp,profile=builtin"],
-                    // Docker's userns option means opt-out via UsernsMode=host.
-                    // Conjet's per-workload mappings are always enforced.
-                    "ConjetCapabilities":{"RootlessEngine":false,"CheckpointRestore":false,
-                        "MappedWorkloadUsers":true,"ManagedPlugins":false},
-                    "Plugins":{"Volume":["local"],"Network":["bridge"],"Log":[]},
-                    "LoggingDriver":"conjet",
-                }),
-            )
+            let mut info = json!({
+                "SystemTime":super::events::daemon_time()?,
+                "OSType":"linux","Architecture":"aarch64","NCPU":super::super::session::NATIVE_VCPU_COUNT,"MemTotal":owner.memory_bytes,
+                "Containers":containers.len(),"ContainersRunning":running,
+                "ContainersPaused":paused,"ContainersStopped":stopped,"Driver":BACKEND,
+                "ExperimentalBuild":false,
+                "SecurityOptions":["name=seccomp,profile=builtin"],
+                // Docker's userns option means opt-out via UsernsMode=host.
+                // Conjet's per-workload mappings are always enforced.
+                "ConjetCapabilities":{"RootlessEngine":false,"CheckpointRestore":false,
+                    "MappedWorkloadUsers":true,"ManagedPlugins":false},
+                "Plugins":{"Volume":["local"],"Network":["bridge"],"Log":[]},
+                "LoggingDriver":"conjet",
+            });
+            if let Some(swarm) = &owner.swarm {
+                info["Swarm"] = swarm
+                    .info()
+                    .unwrap_or_else(|_| json!({"LocalNodeState":"error","ControlAvailable":false}));
+            }
+            Reply::json(200, info)
         }
         ("GET", "/plugins") => {
             if query.keys().any(|key| key != "filters") {
@@ -1914,6 +1937,35 @@ pub(super) fn serve(
                     break;
                 }
             }
+        }
+        if let Some(id) =
+            super::swarm::task_files(&request.path).filter(|_| request.method == "PUT")
+        {
+            let response = if !request.raw_query.is_empty() {
+                Err(Rejected::bad("unexpected internal Swarm file options"))
+            } else if owner
+                .swarm
+                .as_ref()
+                .is_some_and(|swarm| swarm.owns(&stream))
+            {
+                owner
+                    .stage_swarm_task_data(id, &request.body)
+                    .map(|()| Reply::empty(204))
+            } else {
+                Err(Rejected(
+                    403,
+                    "Swarm task data requires the packaged controller".into(),
+                ))
+            };
+            response
+                .unwrap_or_else(|Rejected(status, message)| {
+                    Reply::json(status, json!({"message":message}))
+                })
+                .send(&mut stream, false, close)?;
+            if close {
+                break;
+            }
+            continue;
         }
         match dispatch(owner, &request) {
             Ok(Action::Reply(reply)) => reply.send(&mut stream, request.method == "HEAD", close)?,

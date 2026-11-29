@@ -773,6 +773,11 @@ impl LaunchRequest {
                 || self.spec.buildkit_worker
                 || self.spec.build_snapshot.is_some()
                 || !crate::initial_files::valid(&self.initial_files)
+                || (self
+                    .initial_files
+                    .iter()
+                    .any(|file| file.read_only_task_data)
+                    && (self.spec.retained_layer.is_some() || self.spec.build_snapshot.is_some()))
                 || self.initial_files.iter().any(|file| {
                     self.spec
                         .host_binds()

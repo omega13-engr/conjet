@@ -28,6 +28,7 @@ mod registry_push;
 mod registry_tls;
 mod request;
 mod restart_policy;
+mod swarm;
 mod volume;
 mod websocket;
 mod workload_copy;
@@ -104,6 +105,9 @@ pub(super) struct Options {
     /// Verified OCI source for the package's private default BuildKit worker.
     #[arg(long, requires = "build_client_companion")]
     build_client_seed: Option<PathBuf>,
+    /// Packaged Swarm controller for this managed profile.
+    #[arg(long)]
+    swarm_companion: Option<PathBuf>,
     /// Retain verified source layers for exporting the base image.
     #[arg(long, requires = "image_store")]
     boot_layout: Option<PathBuf>,
@@ -331,6 +335,9 @@ pub(super) fn serve(
             )
         })
         .transpose()?;
+    let swarm = options
+        .swarm_companion
+        .map(|program| swarm::Gateway::new(program, &options.socket));
     serve_endpoint(
         options.socket,
         metadata,
@@ -342,7 +349,7 @@ pub(super) fn serve(
             .transpose()?,
         options.trace_requests,
         options.pinned_build_registry,
-        build_client,
+        (build_client, swarm),
     )
 }
 
@@ -440,7 +447,7 @@ fn serve_endpoint(
     bind_root: Option<bind::Root>,
     trace_requests: bool,
     pinned_build_registry: bool,
-    build_client: Option<build_api::Client>,
+    (build_client, swarm): (Option<build_api::Client>, Option<swarm::Gateway>),
 ) -> anyhow::Result<()> {
     let boot = &native.boot;
     let supervisor_pid = native.supervisor_pid;
@@ -457,6 +464,7 @@ fn serve_endpoint(
         bind_root,
         pinned_build_registry,
         build_client,
+        swarm,
     )?);
     // Managed boot logs retain the pinned registry's source and digest without
     // enabling the standalone diagnostic trace for general Docker requests.
@@ -537,6 +545,9 @@ fn serve_endpoint(
         .and_then(|client| client.gateway.as_ref())
         .map(|gateway| gateway.stop(&owner))
         .transpose();
+    if let Some(swarm) = &owner.swarm {
+        swarm.stop();
+    }
     owner.shutdown();
     for handler in handlers {
         let _ = handler.join();
@@ -1078,6 +1089,7 @@ struct Lifecycle {
     health: Option<health::State>,
     replacement_name: Option<String>,
     initial_files: Vec<conjet_launch_service::initial_files::InitialFile>,
+    retain_swarm_result: bool,
 }
 
 impl Lifecycle {
@@ -1276,6 +1288,7 @@ struct Owner {
     bind_root: Option<bind::Root>,
     pinned_build_registry: bool,
     build_client: Option<build_api::Client>,
+    swarm: Option<swarm::Gateway>,
     built_in_bridge: network::Network,
     exec_peer: Mutex<Option<client::Connection>>,
     event_changed: Condvar,
@@ -1289,6 +1302,7 @@ impl Owner {
         bind_root: Option<bind::Root>,
         pinned_build_registry: bool,
         build_client: Option<build_api::Client>,
+        swarm: Option<swarm::Gateway>,
     ) -> anyhow::Result<Self> {
         let tags = store
             .as_ref()
@@ -1317,6 +1331,7 @@ impl Owner {
             bind_root,
             pinned_build_registry,
             build_client,
+            swarm,
             built_in_bridge: network::Network::built_in(&native.boot),
             native: Mutex::new(native),
             ledger: Mutex::new(Ledger {
@@ -3850,7 +3865,7 @@ impl Owner {
                         .restart_policy
                         .after_exit(terminal.code, state.restart_count);
                 state.terminal = Some(Arc::new(terminal));
-                if item.container.auto_remove {
+                if item.container.auto_remove && !state.retain_swarm_result {
                     self.retire(&mut ledger, item, &mut state);
                 }
             }

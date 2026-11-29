@@ -54,6 +54,7 @@ jobs:
           cache-dependency-path: |
             network-helper/go.sum
             buildkit-gateway/go.sum
+            swarm-compatibility/go.sum
 
       - name: Show Swift version
         run: swift --version

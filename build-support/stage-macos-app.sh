@@ -133,6 +133,7 @@ PORT_HELPER_BINARY_NAME="conjet-port-helper"
 VMM_BINARY_NAME="Conjet Core"
 NETWORK_BINARY_NAME="conjet-network"
 BUILDKIT_BINARY_NAME="conjet-buildkit-bridge"
+SWARM_BINARY_NAME="conjet-swarm-companion"
 
 if [ ! -f "$ENTITLEMENTS" ]; then
   echo "entitlements file does not exist: $ENTITLEMENTS" >&2
@@ -193,6 +194,11 @@ if [ -f "$ROOT_DIR/jetstream/Cargo.toml" ]; then
     CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' \
       -o "$RUST_TARGET_DIR/release/$BUILDKIT_BINARY_NAME" ./cmd/conjet-buildkit-bridge
   )
+  (
+    cd "$ROOT_DIR/swarm-compatibility"
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' \
+      -o "$RUST_TARGET_DIR/release/$SWARM_BINARY_NAME" ./cmd/conjet-swarm-companion
+  )
 fi
 
 rm -rf "$APP_BUNDLE"
@@ -216,6 +222,8 @@ if [ -x "$RUST_TARGET_DIR/release/jetstream" ]; then
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$NETWORK_BINARY_NAME" "$HELPER_VMM_TOOLS/$NETWORK_BINARY_NAME"
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$BUILDKIT_BINARY_NAME" "$APP_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$BUILDKIT_BINARY_NAME" "$HELPER_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
+  /usr/bin/ditto "$RUST_TARGET_DIR/release/$SWARM_BINARY_NAME" "$APP_VMM_TOOLS/$SWARM_BINARY_NAME"
+  /usr/bin/ditto "$RUST_TARGET_DIR/release/$SWARM_BINARY_NAME" "$HELPER_VMM_TOOLS/$SWARM_BINARY_NAME"
   if [ -n "$NATIVE_GUEST" ]; then
     for tools in "$APP_VMM_TOOLS" "$HELPER_VMM_TOOLS"; do
       install -m 0644 "$NATIVE_GUEST" "$tools/conjet-launchd-linux-arm64"
@@ -364,6 +372,7 @@ if [ -x "$HELPER_VMM_TOOLS/$VMM_BINARY_NAME" ]; then
   codesign_tool "$HELPER_VMM_TOOLS/$VMM_BINARY_NAME"
   codesign_plain "$HELPER_VMM_TOOLS/$NETWORK_BINARY_NAME"
   codesign_plain "$HELPER_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
+  codesign_plain "$HELPER_VMM_TOOLS/$SWARM_BINARY_NAME"
 fi
 codesign_plain "$HELPER_BINARY"
 codesign_plain "$HELPER_BUNDLE"
@@ -374,6 +383,7 @@ if [ -x "$APP_VMM_TOOLS/$VMM_BINARY_NAME" ]; then
   codesign_tool "$APP_VMM_TOOLS/$VMM_BINARY_NAME"
   codesign_plain "$APP_VMM_TOOLS/$NETWORK_BINARY_NAME"
   codesign_plain "$APP_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
+  codesign_plain "$APP_VMM_TOOLS/$SWARM_BINARY_NAME"
 fi
 codesign_plain "$APP_BINARY"
 codesign_plain "$APP_BUNDLE"

@@ -1189,6 +1189,8 @@
       "acceptance": "Init and leave plus service create, inspect and remove expose correct task lifecycle.",
       "test_file": "cases/test_swarm.py",
       "test_name": "test_single_node",
+      "timeout_seconds": 240,
+      "support_files": ["cases/support.py", "cases/swarm_support.py"],
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/603"
@@ -1203,6 +1205,8 @@
       "acceptance": "Rolling service update, failure rollback, replicas and job modes follow declared policy.",
       "test_file": "cases/test_swarm.py",
       "test_name": "test_update_rollback",
+      "timeout_seconds": 240,
+      "support_files": ["cases/support.py", "cases/swarm_support.py"],
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1215,6 +1219,8 @@
       "acceptance": "Service secrets and configs have expected permissions, lifecycle and access restrictions.",
       "test_file": "cases/test_swarm.py",
       "test_name": "test_secrets_configs",
+      "timeout_seconds": 240,
+      "support_files": ["cases/support.py", "cases/swarm_support.py"],
       "status": "UNTESTED",
       "upstream_issues": []
     },

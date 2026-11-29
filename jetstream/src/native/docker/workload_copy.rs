@@ -136,6 +136,7 @@ impl Upload {
                 uid,
                 gid,
                 data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                read_only_task_data: false,
             });
         }
         Self::verify_trailer(file, end)?;
@@ -646,6 +647,51 @@ impl Owner {
                     _ => Rejected::internal(format!("{error:#}")),
                 })?;
         }
+        Ok(())
+    }
+
+    pub(super) fn stage_swarm_task_data(&self, id: &str, payload: &[u8]) -> Result<(), Rejected> {
+        let files: Vec<InitialFile> = serde_json::from_slice(payload)
+            .map_err(|_| Rejected::bad("invalid Swarm task data"))?;
+        if files.is_empty()
+            || files.iter().any(|file| !file.read_only_task_data)
+            || !initial_files::valid(&files)
+        {
+            return Err(Rejected::bad("invalid read-only Swarm task data"));
+        }
+        let item = self.lookup(id)?;
+        let task = item.container.config["Labels"]["com.docker.swarm.task.id"]
+            .as_str()
+            .unwrap_or_default();
+        if item.container.id != id
+            || !item.container.auto_remove
+            || task.len() != 25
+            || !task.bytes().all(|value| value.is_ascii_alphanumeric())
+            || item.container.config["Labels"]["dev.conjet.swarm.profile"]
+                .as_str()
+                .is_none()
+        {
+            return Err(Rejected::bad("target is not a disposable Swarm task"));
+        }
+        let _control = item.control.lock().unwrap();
+        let ledger = self.ledger.lock().unwrap();
+        let mut state = item.state();
+        if ledger.closing
+            || ledger.poisoned
+            || state.removed
+            || state.started
+            || (!state.initial_files.is_empty() && state.initial_files != files)
+        {
+            return Err(Rejected(
+                409,
+                "Swarm task data admission was already resolved".into(),
+            ));
+        }
+        validate_initial_launch(&item, None, &files)?;
+        state.initial_files = files;
+        // Keep only the terminal Docker metadata until Swarm's executor reads
+        // the status and removes the task. No retained layer or files exist.
+        state.retain_swarm_result = true;
         Ok(())
     }
 

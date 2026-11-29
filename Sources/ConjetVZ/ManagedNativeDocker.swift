@@ -86,6 +86,8 @@ final class ManagedNativeDocker {
         let images = state.appendingPathComponent("images", isDirectory: true)
         try makePrivateDirectory(images)
         let buildClient = configureBuildClient()
+        let swarmTool = assets.deletingLastPathComponent().appendingPathComponent("conjet-swarm-companion")
+        let swarm = manager.isExecutableFile(atPath: swarmTool.path) ? ["--swarm-companion", swarmTool.path] : []
         let binds = state.appendingPathComponent("binds", isDirectory: true)
         if enableHostMounts { try makePrivateDirectory(binds) }
         let kernel = assets.appendingPathComponent("Image")
@@ -129,7 +131,7 @@ final class ManagedNativeDocker {
                         "--image", image, "--receipt", receipt.path, "--image-store", images.path,
                         "--pinned-public-registry", "--pinned-build-registry"
                     ] + (qualification?.coldImageStore == true ? [] : ["--boot-layout", layout.path])
-                      + (qualification?.registryArguments ?? []) + registryTrustArguments + buildClient
+                      + (qualification?.registryArguments ?? []) + registryTrustArguments + buildClient + swarm
                       + (enableHostMounts ? ["--bind-root", binds.path] : []),
                     stdout: paths.logsDirectory.appendingPathComponent("native-docker.jsonl"),
                     stderrName: "native-docker.stderr.log")

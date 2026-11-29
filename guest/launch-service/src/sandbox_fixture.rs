@@ -392,8 +392,103 @@ fn prepare_file_mount_target(root: &Path, destination: &str) -> io::Result<()> {
     }
 }
 
+fn step(name: &str, result: io::Result<()>) -> io::Result<()> {
+    result.map_err(|error| io::Error::other(format!("{name}: {error}")))
+}
+
+fn mount_task_data(root: &Path, entry: &crate::initial_files::InitialFile) -> io::Result<()> {
+    use base64::Engine;
+
+    prepare_file_mount_target(root, &entry.target)?;
+    let target = CString::new(root.join(&entry.target[1..]).as_os_str().as_bytes())?;
+    // Mapped namespace root may write the private overlay but does not own
+    // its supervisor-owned parent. Keep the empty mountpoint in that overlay.
+    let scratch = root.join(format!(
+        ".task-data-{}",
+        crate::handshake::hex(&crate::handshake::random::<16>().map_err(io::Error::other)?),
+    ));
+    let source_root = CString::new(scratch.as_os_str().as_bytes())?;
+    step("task data staging directory", fs::create_dir(&scratch))?;
+    let mounted = security::checked(unsafe {
+        libc::mount(
+            c"tmpfs".as_ptr(),
+            source_root.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            c"mode=0700,size=128k".as_ptr().cast(),
+        )
+    });
+    if let Err(error) = mounted {
+        let _ = fs::remove_dir(&scratch);
+        return step("task data tmpfs", Err(error));
+    }
+
+    let file_path = scratch.join("data");
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file_path)?;
+        let mut bytes = base64::engine::general_purpose::STANDARD
+            .decode(&entry.data)
+            .map_err(|_| io::ErrorKind::InvalidData)?;
+        let written = file.write_all(&bytes);
+        bytes.fill(0);
+        written?;
+        step(
+            "task data ownership",
+            security::checked(unsafe { libc::fchown(file.as_raw_fd(), entry.uid, entry.gid) }),
+        )?;
+        file.set_permissions(std::fs::Permissions::from_mode(entry.mode))?;
+        let source = CString::new(file_path.as_os_str().as_bytes())?;
+        security::checked(unsafe {
+            libc::mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        })?;
+        let remounted = security::checked(unsafe {
+            libc::mount(
+                std::ptr::null(),
+                target.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND
+                    | libc::MS_REMOUNT
+                    | libc::MS_RDONLY
+                    | libc::MS_NODEV
+                    | libc::MS_NOEXEC
+                    | libc::MS_NOSUID,
+                std::ptr::null(),
+            )
+        });
+        if remounted.is_err() {
+            let _ = unsafe { libc::umount2(target.as_ptr(), libc::MNT_DETACH) };
+        }
+        step("read-only task data mount", remounted)
+    })();
+
+    let removed = fs::remove_file(&file_path).or_else(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    });
+    let unmounted = security::checked(unsafe { libc::umount2(source_root.as_ptr(), 0) });
+    let dropped = fs::remove_dir(&scratch);
+    result.and(removed).and(unmounted).and(dropped)
+}
+
 fn publish_initial_file(root: &Path, entry: &crate::initial_files::InitialFile) -> io::Result<()> {
     use base64::Engine;
+
+    if entry.read_only_task_data {
+        return mount_task_data(root, entry);
+    }
 
     let destination = Path::new(&entry.target);
     let parent = destination
@@ -787,9 +882,6 @@ impl Sandbox {
         init_fd: Option<std::os::fd::RawFd>,
         before_filter: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        fn step(name: &str, result: io::Result<()>) -> io::Result<()> {
-            result.map_err(|error| io::Error::other(format!("{name}: {error}")))
-        }
         // Open the trusted inode in the child's mount namespace. A descriptor
         // opened before clone refers to the parent's mount and cannot be used
         // for a bind here. The child still owns its inherited guest UID when

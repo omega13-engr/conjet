@@ -175,14 +175,20 @@ impl Gateway {
                 "default BuildKit worker did not publish its identity",
             ));
         }
-        match Companion::start(
-            &self.program,
-            &self.docker,
-            &self.config,
-            &self.native_socket,
-            &name,
-            directory,
-        ) {
+        match Companion::start(&self.program, directory, |command, scratch| {
+            command
+                .env("HOME", &self.config)
+                .arg("--native")
+                .arg(&self.native_socket)
+                .arg("--docker")
+                .arg(&self.docker)
+                .arg("--docker-config")
+                .arg(&self.config)
+                .arg("--worker")
+                .arg(&name)
+                .arg("--archive-root")
+                .arg(scratch);
+        }) {
             Ok((companion, stream)) => {
                 worker.companion = Some(companion);
                 worker.connections = 1;
