@@ -20,7 +20,7 @@ var nativeBridgeSpace = netip.MustParsePrefix("198.18.0.0/15")
 // The node's Swarm traffic uses SwarmKit mutual TLS. The separately published
 // management endpoint uses a per-peer capability held by the profile owner.
 func RunPeer(shutdown context.Context, state, managementInterface string, managementPort uint16,
-	member netip.Addr, network netip.Prefix, capability string) error {
+	member netip.Addr, network netip.Prefix, capability string, enginePort uint16, engineLease string, coordinator bool) error {
 	if !privatePeers(member, network) || !ownedAddress(member) {
 		return errors.New("Swarm member must own an address on its private cluster network")
 	}
@@ -52,11 +52,23 @@ func RunPeer(shutdown context.Context, state, managementInterface string, manage
 	}
 	defer listener.Close()
 
+	var engine *engineClient
+	if enginePort != 0 {
+		if decoded, err := hex.DecodeString(engineLease); enginePort < 1024 || err != nil || len(decoded) != 32 {
+			return errors.New("workload peer requires a scoped engine lease")
+		}
+		engine = newPeerEngine(enginePort, engineLease)
+		defer engine.http.CloseIdleConnections()
+	}
 	peer := &adapter{
+		engine: engine, coordinate: coordinator,
 		root: data, controlDir: controlDir, cpus: 1, memory: 512 << 20,
 		network: controlNetwork{member: member, subnet: network},
+		overlay: overlayAllocator(),
 	}
-	return serveAdapter(shutdown, listener, peer, peerManagement(peer, capability))
+	mesh := &MeshRelay{member: member, routes: make(map[string]*tcpRoute)}
+	defer mesh.close()
+	return serveAdapter(shutdown, listener, peer, peerManagement(peer, capability, mesh))
 }
 
 func privatePeers(member netip.Addr, network netip.Prefix) bool {
@@ -101,7 +113,7 @@ func managementAddress(name string) (netip.Addr, error) {
 	return address, nil
 }
 
-func peerManagement(peer *adapter, capability string) http.Handler {
+func peerManagement(peer *adapter, capability string, mesh *MeshRelay) http.Handler {
 	expected := []byte("Bearer " + capability)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), expected) != 1 {
@@ -110,11 +122,17 @@ func peerManagement(peer *adapter, capability string) http.Handler {
 		}
 		path := strings.TrimPrefix(r.URL.Path, "/v1.44")
 		switch {
+		case strings.HasPrefix(path, "/containers/"), strings.HasPrefix(path, "/exec/"):
+			peer.engine.relayContainer(w, r)
+		case mesh != nil && peer.engine != nil && strings.HasPrefix(path, "/conjet/overlay/routes/"):
+			mesh.ServeHTTP(w, r)
 		case r.Method == http.MethodGet && path == "/info":
 			writeJSON(w, http.StatusOK, map[string]any{"Swarm": peer.info(r.Context())})
 		case path == "/swarm", strings.HasPrefix(path, "/swarm/"),
 			path == "/nodes", strings.HasPrefix(path, "/nodes/"),
-			path == "/configs", strings.HasPrefix(path, "/configs/"):
+			path == "/configs", strings.HasPrefix(path, "/configs/"),
+			path == "/tasks",
+			peer.engine != nil && (strings.HasPrefix(path, "/services/") || strings.HasPrefix(path, "/networks/")):
 			if !peer.dispatch(w, r) {
 				http.NotFound(w, r)
 			}

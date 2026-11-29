@@ -1021,6 +1021,27 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             let filters = super::discovery::Filters::networks(query.get("filters"))?;
             Reply::json(200, owner.list_networks(&filters))
         }
+        (_, _) if path.starts_with("/conjet/swarm/overlay/") && query.is_empty() => {
+            let vni = path
+                .trim_start_matches("/conjet/swarm/overlay/")
+                .parse()
+                .map_err(|_| Rejected::bad("invalid private overlay VNI"))?;
+            match method {
+                "POST" => {
+                    let plan = serde_json::from_slice(&request.body)
+                        .map_err(|_| Rejected::bad("invalid private overlay plan"))?;
+                    Reply::json(201, owner.create_overlay_members(vni, plan)?)
+                }
+                "GET" if request.body.is_empty() => {
+                    Reply::json(200, owner.overlay_member_packets(vni)?)
+                }
+                "DELETE" if request.body.is_empty() => {
+                    owner.delete_overlay_members(vni)?;
+                    Reply::empty(204)
+                }
+                _ => return Err(Rejected::bad("unsupported private overlay operation")),
+            }
+        }
         ("POST", "/networks/create") => {
             let body = serde_json::from_slice(&request.body)
                 .map_err(|_| Rejected::bad("invalid Docker network request"))?;

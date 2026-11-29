@@ -27,6 +27,8 @@ pub(super) struct Network {
     pub scope: BridgeScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipam: Option<AddressPlan>,
+    #[serde(skip)]
+    pub overlay: Option<u32>,
     pub(super) labels: Value,
 }
 
@@ -45,6 +47,7 @@ impl Network {
             name: "bridge".into(),
             scope: BridgeScope::BuiltIn,
             ipam: None,
+            overlay: None,
             labels: json!({}),
         }
     }
@@ -96,6 +99,7 @@ impl Network {
             name: name.to_owned(),
             scope,
             ipam,
+            overlay: None,
             labels,
         })
     }
@@ -196,8 +200,13 @@ pub(super) fn load(root: &Path) -> anyhow::Result<Vec<Network>> {
 }
 
 pub(super) fn save(root: &Path, networks: &[Network]) -> anyhow::Result<()> {
-    validate_custom(networks)?;
-    let bytes = serde_json::to_vec(networks)?;
+    let saved: Vec<_> = networks
+        .iter()
+        .filter(|network| network.overlay.is_none())
+        .cloned()
+        .collect();
+    validate_custom(&saved)?;
+    let bytes = serde_json::to_vec(&saved)?;
     ensure!(
         bytes.len() <= LIMIT,
         "private bridge records exceed capacity"

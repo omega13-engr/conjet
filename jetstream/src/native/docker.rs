@@ -20,6 +20,7 @@ mod managed_companion;
 mod namespace;
 mod network;
 mod network_ipam;
+mod overlay;
 mod port;
 mod public_registry;
 mod registry;
@@ -1797,6 +1798,137 @@ impl Owner {
         Ok(json!({"Id":id,"Warning":""}))
     }
 
+    fn create_overlay_members(&self, vni: u32, config: overlay::Plan) -> Result<Value, Rejected> {
+        self.require_owned_overlay(vni)?;
+        let mut ledger = self.ledger.lock().unwrap();
+        if ledger.closing
+            || ledger.poisoned
+            || ledger.networks.iter().any(|net| net.overlay == Some(vni))
+        {
+            return Err(Rejected(
+                409,
+                "private overlay admission is unavailable".into(),
+            ));
+        }
+        let existing = std::iter::once(&self.built_in_bridge).chain(&ledger.networks);
+        let mut allocated = (0..BridgeScope::SUBNET_COUNT)
+            .filter(|subnet| existing.clone().all(|net| net.scope.subnet() != *subnet));
+        let mut created = Vec::with_capacity(config.members.len());
+        for (index, member) in config.members.iter().enumerate() {
+            if existing.clone().any(|net| net.name == member.name)
+                || config.members[..index]
+                    .iter()
+                    .any(|prior| prior.name == member.name || prior.gateway == member.gateway)
+            {
+                return Err(Rejected::bad(
+                    "private overlay member name or gateway is already in use",
+                ));
+            }
+            let scope = allocated
+                .next()
+                .ok_or_else(|| Rejected(409, "private overlay bridge capacity exhausted".into()))?;
+            let id =
+                hex(&random::<32>()
+                    .map_err(|_| Rejected::internal("allocate overlay member ID"))?);
+            let mut candidate = network::Network::new(
+                &json!({
+                    "Name": member.name, "Driver": "bridge", "Internal": true,
+                    "IPAM": {"Config": [{"Subnet": config.subnet, "Gateway": member.gateway}]},
+                }),
+                id,
+                scope,
+            )?;
+            if existing
+                .clone()
+                .any(|net| net.address_plan().overlaps(candidate.address_plan()))
+            {
+                return Err(Rejected(
+                    409,
+                    "private overlay address pool overlaps another network".into(),
+                ));
+            }
+            candidate.overlay = Some(vni);
+            created.push(candidate);
+        }
+        let wire: Vec<_> = created
+            .iter()
+            .map(|net| json!({"scope": net.scope, "plan": net.address_plan()}))
+            .collect();
+        let reply =
+            self.exchange_network(json!({"action":"link_overlay", "vni": vni, "members": wire}))?;
+        if reply["linked"] != true {
+            ledger.poisoned = true;
+            return Err(Rejected::internal(
+                "private overlay link acknowledgement was invalid",
+            ));
+        }
+        let identifiers: Vec<_> = created
+            .iter()
+            .map(|net| json!({"Id": net.id, "Name": net.name}))
+            .collect();
+        ledger.networks.extend(created);
+        Ok(json!({"members": identifiers}))
+    }
+
+    fn overlay_member_packets(&self, vni: u32) -> Result<Value, Rejected> {
+        self.require_owned_overlay(vni)?;
+        let ledger = self.ledger.lock().unwrap();
+        if !ledger
+            .networks
+            .iter()
+            .any(|network| network.overlay == Some(vni))
+        {
+            return Err(Rejected(404, "private overlay fabric is absent".into()));
+        }
+        self.exchange_network(json!({"action": "inspect_overlay", "vni": vni}))
+    }
+
+    fn delete_overlay_members(&self, vni: u32) -> Result<(), Rejected> {
+        self.require_owned_overlay(vni)?;
+        let mut ledger = self.ledger.lock().unwrap();
+        if ledger.closing || ledger.poisoned {
+            return Err(Rejected(
+                409,
+                "private overlay admission is unavailable".into(),
+            ));
+        }
+        if ledger.active.iter().any(|item| {
+            item.state()
+                .networks
+                .iter()
+                .any(|entry| entry.network.overlay == Some(vni))
+        }) {
+            return Err(Rejected(409, "private overlay still owns tasks".into()));
+        }
+        if !ledger.networks.iter().any(|net| net.overlay == Some(vni)) {
+            return Ok(());
+        }
+        let reply = self.exchange_network(json!({"action":"unlink_overlay", "vni": vni}))?;
+        if reply["removed"] != true {
+            ledger.poisoned = true;
+            return Err(Rejected::internal(
+                "private overlay removal acknowledgement was invalid",
+            ));
+        }
+        ledger.networks.retain(|net| net.overlay != Some(vni));
+        Ok(())
+    }
+
+    fn require_owned_overlay(&self, vni: u32) -> Result<(), Rejected> {
+        if !(4096..(1 << 24)).contains(&vni)
+            || !self
+                .archive_root
+                .as_ref()
+                .is_some_and(|path| path.starts_with(COMPARISON_SCRATCH))
+        {
+            return Err(Rejected(
+                403,
+                "private overlay requires an owned compatibility profile".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn list_networks(&self, filters: &discovery::Filters) -> Value {
         let ledger = self.ledger.lock().unwrap();
         json!(std::iter::once(&self.built_in_bridge)
@@ -1909,6 +2041,12 @@ impl Owner {
             .position(|network| network.matches(reference))
             .ok_or_else(|| Rejected(404, "private bridge was not found".into()))?;
         let network = &ledger.networks[index];
+        if network.overlay.is_some() {
+            return Err(Rejected(
+                409,
+                "overlay member requires fabric teardown".into(),
+            ));
+        }
         if ledger.active.iter().any(|item| {
             item.state()
                 .networks
@@ -1953,6 +2091,9 @@ impl Owner {
             return Err(Rejected::bad(
                 "the verified BuildKit worker owns its bridge",
             ));
+        }
+        if endpoint.is_some() && network.overlay.is_some() && !item.container.auto_remove {
+            return Err(Rejected::bad("private overlay tasks must be disposable"));
         }
         let attachment = endpoint
             .map(|endpoint| {
@@ -2826,6 +2967,13 @@ impl Owner {
             &ledger.networks,
             if buildkit_worker { &id[..12] } else { &name },
         )?;
+        if networks
+            .iter()
+            .any(|attachment| attachment.network.overlay.is_some())
+            && config["HostConfig"]["AutoRemove"] != true
+        {
+            return Err(Rejected::bad("private overlay tasks must be disposable"));
+        }
         if buildkit_worker && networks.len() > 1 {
             return Err(Rejected::bad(
                 "the verified BuildKit worker requires one bridge",

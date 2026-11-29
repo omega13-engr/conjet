@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use anyhow::ensure;
 use conjet_launch_service::{handshake::Key, relay};
@@ -321,6 +322,23 @@ fn serve_tcp(
     target: &Mutex<Option<Target>>,
     stopped: &AtomicBool,
 ) {
+    serve_tcp_streams(listener, stopped, |stream| {
+        let target = target.lock().unwrap().clone()?;
+        let endpoint = Arc::clone(&endpoint);
+        thread::Builder::new()
+            .name("native-port-relay".into())
+            .spawn(move || {
+                let _ = connect(&endpoint, stream, guest, &target);
+            })
+            .ok()
+    });
+}
+
+fn serve_tcp_streams(
+    listener: TcpListener,
+    stopped: &AtomicBool,
+    mut spawn: impl FnMut(TcpStream) -> Option<JoinHandle<()>>,
+) {
     let mut workers: Vec<JoinHandle<()>> = Vec::with_capacity(MAX_PEERS);
     while !stopped.load(Ordering::Acquire) {
         for index in (0..workers.len()).rev() {
@@ -328,22 +346,18 @@ fn serve_tcp(
                 let _ = workers.swap_remove(index).join();
             }
         }
+        if workers.len() == MAX_PEERS {
+            // Leave new connections in the kernel's bounded backlog until
+            // a relay finishes. Accepting here would discard a valid stream.
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
         match listener.accept() {
-            Ok((stream, _)) if workers.len() < MAX_PEERS => {
-                let target = target.lock().unwrap().clone();
-                if let Some(target) = target {
-                    let endpoint = Arc::clone(&endpoint);
-                    if let Ok(worker) = thread::Builder::new()
-                        .name("native-port-relay".into())
-                        .spawn(move || {
-                            let _ = connect(&endpoint, stream, guest, &target);
-                        })
-                    {
-                        workers.push(worker);
-                    }
+            Ok((stream, _)) => {
+                if let Some(worker) = spawn(stream) {
+                    workers.push(worker);
                 }
             }
-            Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 wait_listener(&listener);
@@ -393,6 +407,62 @@ fn connect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initializes_waiting_tcp_connection_when_a_relay_slot_opens() {
+        use std::io::{Read, Write};
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let inside = Arc::clone(&stopped);
+        let (accepted, ready) = mpsc::channel();
+        let relay = thread::spawn(move || {
+            serve_tcp_streams(listener, &inside, |mut stream| {
+                accepted.send(()).unwrap();
+                Some(thread::spawn(move || {
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut byte = [0; 1];
+                    if stream.read_exact(&mut byte).is_ok() {
+                        let _ = stream.write_all(&byte);
+                    }
+                }))
+            });
+        });
+        let exercise = || -> io::Result<[u8; 1]> {
+            let slots = (0..MAX_PEERS)
+                .map(|_| TcpStream::connect_timeout(&address, Duration::from_secs(1)))
+                .collect::<io::Result<Vec<_>>>()?;
+            for _ in &slots {
+                ready
+                    .recv_timeout(Duration::from_secs(1))
+                    .map_err(io::Error::other)?;
+            }
+            let mut pending = TcpStream::connect_timeout(&address, Duration::from_secs(1))?;
+            pending.set_read_timeout(Some(Duration::from_secs(1)))?;
+            pending.write_all(b"x")?;
+            // Let the accept loop observe the full set before releasing it.
+            thread::sleep(Duration::from_millis(50));
+            if ready.try_recv().is_ok() {
+                return Err(io::Error::other(
+                    "relay accepted more than its bounded slots",
+                ));
+            }
+            drop(slots);
+            let mut reply = [0; 1];
+            pending.read_exact(&mut reply)?;
+            Ok(reply)
+        };
+        let result = exercise();
+        stopped.store(true, Ordering::Release);
+        relay.join().unwrap();
+        assert_eq!(result.unwrap(), *b"x");
+    }
 
     #[test]
     fn accepts_ephemeral_and_explicit_loopback_ports() {

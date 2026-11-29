@@ -19,6 +19,8 @@ func main() {
 	management := flag.String("management-interface", "", "separate native management bridge interface")
 	port := flag.Uint("management-port", 0, "management TCP port")
 	check := flag.String("check-peer", "", "check one private cluster peer's control listener")
+	workerPort := flag.Uint("worker-port", 0, "owned Linux-to-native engine relay")
+	coordinator := flag.Bool("coordinator", false, "own the private overlay data plane")
 	flag.Parse()
 
 	member, badMember := netip.ParseAddr(*memberValue)
@@ -43,14 +45,14 @@ func main() {
 		}
 		return
 	}
-	if *state == "" || *management == "" || *port < 1024 || *port > 65535 {
+	if *state == "" || *management == "" || *port < 1024 || *port > 65535 || *workerPort > 65535 || (*coordinator && *workerPort == 0) {
 		flag.Usage()
 		os.Exit(64)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	if err := swarm.RunPeer(ctx, *state, *management, uint16(*port), member, subnet,
-		os.Getenv("CONJET_SWARM_PEER_CONTROL")); err != nil {
+		os.Getenv("CONJET_SWARM_PEER_CONTROL"), uint16(*workerPort), os.Getenv("CONJET_SWARM_PEER_ENGINE"), *coordinator); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

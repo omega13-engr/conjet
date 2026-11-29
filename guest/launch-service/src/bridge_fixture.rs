@@ -17,6 +17,8 @@ use crate::bridge_ipam::{AddressPlan, AssignedAddresses, BridgeIpam};
 use crate::security::checked;
 use crate::socket::wait;
 
+pub(crate) mod overlay;
+
 const TIMEOUT: Duration = Duration::from_secs(3);
 const BRIDGE: &CStr = c"cjbridge0";
 const PORT: &CStr = c"cjport0";
@@ -482,6 +484,7 @@ struct BridgePort {
     ipv6: Option<Ipv6Addr>,
     aliases: Vec<String>,
     alias_project: Option<String>,
+    overlay_address_registered: bool,
 }
 
 struct SharedLinks {
@@ -491,6 +494,7 @@ struct SharedLinks {
     scope: crate::spec::BridgeScope,
     plan: Option<AddressPlan>,
     ports: [Option<BridgePort>; 8],
+    overlay_dns: Option<overlay::Zone>,
 }
 
 fn private_mac(
@@ -536,6 +540,7 @@ impl SharedLinks {
             scope,
             plan,
             ports: Default::default(),
+            overlay_dns: None,
         };
         let gateway = links.gateway();
         let prefix = links.prefix();
@@ -646,6 +651,16 @@ impl SharedLinks {
             ));
         }
         let AssignedAddresses { address, ipv6 } = self.assigned(slot, ipam)?;
+        if self
+            .overlay_dns
+            .as_ref()
+            .is_some_and(|zone| zone.contains(address))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "overlay address is occupied",
+            ));
+        }
         let prefix = self.prefix();
         let custom = self.plan.is_some();
         let owner = self
@@ -674,6 +689,7 @@ impl SharedLinks {
             ipv6,
             aliases: Vec::new(),
             alias_project: project.map(str::to_owned),
+            overlay_address_registered: false,
         });
         let port = owner.as_ref().expect("owned bridge port");
         let result = (|| {
@@ -682,6 +698,10 @@ impl SharedLinks {
             let link_mac = private_mac(self.scope, address, false, custom);
             self.route
                 .configure_link(index, false, &[(libc::IFLA_ADDRESS, &link_mac)])?;
+            if self.overlay_dns.is_some() {
+                self.route
+                    .configure_link(index, false, &[(libc::IFLA_MTU, &overlay::MTU)])?;
+            }
             self.route.configure_link(
                 index,
                 true,
@@ -693,6 +713,9 @@ impl SharedLinks {
                 let peer = interface_index(&port.peer_name)?;
                 let peer_mac = private_mac(self.scope, address, true, custom);
                 route.configure_link(peer, false, &[(libc::IFLA_ADDRESS, &peer_mac)])?;
+                if self.overlay_dns.is_some() {
+                    route.configure_link(peer, false, &[(libc::IFLA_MTU, &overlay::MTU)])?;
+                }
                 route.configure_link(peer, true, &[])?;
                 route.configure_link(interface_index(c"lo")?, true, &[])?;
                 route.address_with_prefix(peer, address, prefix)?;
@@ -711,10 +734,21 @@ impl SharedLinks {
             self.detach(slot)?;
             return Err(error);
         }
-        owner.as_mut().expect("owned bridge port").aliases = aliases
+        let port = owner.as_mut().expect("owned bridge port");
+        port.aliases = aliases
             .iter()
             .map(|alias| alias.to_ascii_lowercase())
             .collect();
+        if let Some(zone) = &self.overlay_dns {
+            if !zone.attach(address, port.aliases.clone()) {
+                self.detach(slot)?;
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "overlay address is occupied",
+                ));
+            }
+            port.overlay_address_registered = true;
+        }
         Ok(AssignedAddresses { address, ipv6 })
     }
 
@@ -729,24 +763,29 @@ impl SharedLinks {
         {
             return Ok(());
         }
-        let reply = bridge_dns::answer(&packet[..count], |name| {
-            self.ports
-                .iter()
-                .flatten()
-                .filter_map(|port| {
-                    port.aliases
-                        .iter()
-                        .any(|alias| alias == name)
-                        .then_some(port.address)
-                })
-                .collect()
-        });
+        let reply = bridge_dns::answer(&packet[..count], |name| self.resolve(name));
         if let Some(reply) = reply
             && socket.send_to(&reply, source)? != reply.len()
         {
             return Err(io::ErrorKind::WriteZero.into());
         }
         Ok(())
+    }
+
+    fn resolve(&self, name: &str) -> Vec<Ipv4Addr> {
+        if let Some(zone) = &self.overlay_dns {
+            return zone.resolve(name);
+        }
+        self.ports
+            .iter()
+            .flatten()
+            .filter_map(|port| {
+                port.aliases
+                    .iter()
+                    .any(|alias| alias == name)
+                    .then_some(port.address)
+            })
+            .collect()
     }
 
     fn detach(&mut self, slot: usize) -> io::Result<()> {
@@ -771,6 +810,11 @@ impl SharedLinks {
         });
         enter_namespace(&self.namespace)?;
         result?;
+        if port.overlay_address_registered
+            && let Some(zone) = &self.overlay_dns
+        {
+            zone.detach(port.address);
+        }
         *owner = None;
         Ok(())
     }
@@ -988,14 +1032,7 @@ impl NetworkOwner {
                 return Some((source.route_priority, vec![host]));
             }
         }
-        let addresses: Vec<_> = ports
-            .filter_map(|port| {
-                port.aliases
-                    .iter()
-                    .any(|alias| alias == name)
-                    .then_some(port.address)
-            })
-            .collect();
+        let addresses = links.resolve(name);
         (!addresses.is_empty()).then_some((source.route_priority, addresses))
     }
 

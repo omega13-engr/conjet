@@ -10,7 +10,7 @@ import (
 
 func TestPeerManagementRequiresCapabilityAndKeepsWorkloadsOnEngine(t *testing.T) {
 	const token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	handler := peerManagement(&adapter{}, token)
+	handler := peerManagement(&adapter{}, token, nil)
 	for _, test := range []struct {
 		method, path, authorization string
 		status                      int

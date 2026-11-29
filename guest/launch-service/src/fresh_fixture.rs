@@ -217,9 +217,31 @@ struct NetworkRequest {
     operation: NetworkOperation,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayMember {
+    scope: BridgeScope,
+    plan: crate::bridge_ipam::AddressPlan,
+}
+
+struct OverlayRuntime {
+    scopes: [BridgeScope; 3],
+    fabric: crate::bridge_fixture::overlay::OverlayFabric,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum NetworkOperation {
+    LinkOverlay {
+        vni: u32,
+        members: [OverlayMember; 3],
+    },
+    UnlinkOverlay {
+        vni: u32,
+    },
+    InspectOverlay {
+        vni: u32,
+    },
     Connect {
         handle: Handle,
         #[serde(default)]
@@ -1030,6 +1052,7 @@ pub(crate) struct FreshFixture {
         Mutex<[Option<crate::bridge_fixture::NetworkOwner>; BridgeScope::SUBNET_COUNT as usize]>,
     >,
     private_resolvers: Mutex<BTreeMap<[u8; 16], crate::bridge_fixture::DnsServer>>,
+    overlays: Mutex<BTreeMap<u32, OverlayRuntime>>,
     changed: Condvar,
 }
 
@@ -1232,6 +1255,7 @@ impl FreshFixture {
             build_runtime: Mutex::default(),
             build_registry: Mutex::default(),
             private_networks: Default::default(),
+            overlays: Default::default(),
             private_resolvers: Default::default(),
             changed: Condvar::new(),
         }))
@@ -2428,12 +2452,123 @@ impl FreshFixture {
             return Err(("busy", "private bridge is draining or unresolved"));
         }
         let (handle, scope, connection) = match operation {
+            NetworkOperation::LinkOverlay { vni, members } => {
+                let mut overlays = self.overlays.lock().expect("private overlay registry");
+                let first = members[0].plan.ipv4;
+                if overlays.contains_key(&vni)
+                    || overlays.len() >= 8
+                    || members.iter().enumerate().any(|(index, item)| {
+                        !item.plan.valid()
+                            || item.plan.ipv6.is_some()
+                            || item.scope.has_default_route()
+                            || item.scope == BridgeScope::BuiltIn
+                            || item.plan.ipv4.subnet != first.subnet
+                            || item.plan.ipv4.prefix != first.prefix
+                            || networks[item.scope.subnet() as usize].is_some()
+                            || members[..index].iter().any(|earlier| {
+                                earlier.scope.subnet() == item.scope.subnet()
+                                    || earlier.plan.ipv4.gateway == item.plan.ipv4.gateway
+                            })
+                    })
+                {
+                    return Err((
+                        "unsupported_option",
+                        "expected three unused private overlay member plans",
+                    ));
+                }
+
+                let scopes = members.map(|item| item.scope);
+                let mut local = Vec::with_capacity(members.len());
+                for member in members {
+                    match crate::bridge_fixture::NetworkOwner::new(member.scope, Some(member.plan))
+                    {
+                        Ok(network) => local.push(network),
+                        Err(_) => {
+                            for network in local {
+                                let _ = network.close();
+                            }
+                            return Err((
+                                "setup_failed",
+                                "could not create a private member bridge",
+                            ));
+                        }
+                    }
+                }
+                let local: [_; 3] = local.try_into().unwrap_or_else(|_| unreachable!());
+                let fabric =
+                    match crate::bridge_fixture::overlay::OverlayFabric::connect(&local, vni) {
+                        Ok(fabric) => fabric,
+                        Err(_) => {
+                            for network in local {
+                                let _ = network.close();
+                            }
+                            return Err((
+                                "setup_failed",
+                                "could not connect the private VXLAN fabric",
+                            ));
+                        }
+                    };
+                for network in local {
+                    let index = network.scope().subnet();
+                    networks[index as usize] = Some(network);
+                }
+                overlays.insert(vni, OverlayRuntime { scopes, fabric });
+                return Ok((Kind::Network, json!({"linked": true})));
+            }
+            NetworkOperation::InspectOverlay { vni } => {
+                let overlays = self.overlays.lock().expect("private overlay registry");
+                let overlay = overlays
+                    .get(&vni)
+                    .ok_or(("not_found", "private overlay fabric is absent"))?;
+                let packets = overlay
+                    .fabric
+                    .packets()
+                    .map_err(|_| ("io_failed", "could not measure owned overlay packets"))?;
+                return Ok((Kind::Network, json!({"packets": packets})));
+            }
+            NetworkOperation::UnlinkOverlay { vni } => {
+                let mut overlays = self.overlays.lock().expect("private overlay registry");
+                let Some(overlay) = overlays.get(&vni) else {
+                    return Ok((Kind::Network, json!({"removed": true})));
+                };
+                if ledger.active().any(|record| {
+                    record
+                        .networks
+                        .iter()
+                        .any(|entry| overlay.scopes.contains(&entry.scope))
+                }) {
+                    return Err(("busy", "overlay fabric still owns workloads"));
+                }
+                let overlay = overlays.remove(&vni).expect("owned overlay fabric");
+                let mut cleanup = overlay.fabric.close();
+                for scope in overlay.scopes {
+                    if let Some(owner) = networks[scope.subnet() as usize].take() {
+                        cleanup = cleanup.and(owner.close());
+                    }
+                }
+                cleanup.map_err(|_| ("cleanup_failed", "cannot verify private overlay removal"))?;
+                return Ok((Kind::Network, json!({"removed": true})));
+            }
             NetworkOperation::Remove { scope } => {
                 let scope = scope.unwrap_or(BridgeScope::Custom);
                 if scope == BridgeScope::BuiltIn {
                     return Err(("unsupported_option", "cannot remove the built-in bridge"));
                 }
                 let subnet = scope.subnet();
+                if self
+                    .overlays
+                    .lock()
+                    .expect("private overlay registry")
+                    .values()
+                    .any(|overlay| {
+                        overlay
+                            .scopes
+                            .iter()
+                            .any(|member| member.subnet() == subnet)
+                    })
+                {
+                    return Err(("busy", "overlay member requires fabric teardown"));
+                }
                 if ledger.active().any(|record| {
                     record
                         .networks
@@ -4221,6 +4356,11 @@ impl FreshFixture {
                 }
                 let cleaned = cleaned && !leaked && pressure_cleaned;
                 let mut networks = self.private_networks.lock().expect("private bridges");
+                let fabrics =
+                    std::mem::take(&mut *self.overlays.lock().expect("private overlay registry"));
+                let cleaned = fabrics.into_values().fold(cleaned, |result, runtime| {
+                    runtime.fabric.close().is_ok() && result
+                });
                 return networks
                     .iter_mut()
                     .filter_map(Option::take)

@@ -137,7 +137,13 @@ func (a *adapter) launchManager(startup context.Context, state, address, joinAdd
 	availability := api.NodeAvailabilityActive
 	if a.network.member.IsValid() {
 		hostname, advertise = a.network.member.String(), address
-		availability = api.NodeAvailabilityDrain
+		if a.engine == nil || a.coordinate {
+			availability = api.NodeAvailabilityDrain
+		}
+	}
+	provider := a.overlay
+	if provider == nil {
+		provider = networkallocator.InertProvider{}
 	}
 	config := &node.Config{
 		Hostname: hostname, StateDir: state, ListenControlAPI: controlPath,
@@ -146,7 +152,7 @@ func (a *adapter) launchManager(startup context.Context, state, address, joinAdd
 		Executor: &nativeExecutor{engine: a.engine, name: hostname,
 			cpus: a.cpus, memory: a.memory, profile: identity.NewID(),
 			dependencies: agent.NewDependencyManager(nil)},
-		Availability: availability, NetworkProvider: networkallocator.InertProvider{},
+		Availability: availability, NetworkProvider: provider,
 	}
 	n, err := node.New(config)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -32,7 +33,10 @@ type engineHTTPError struct{ code int }
 
 func (e engineHTTPError) Error() string { return "native Docker returned " + http.StatusText(e.code) }
 
-type engineClient struct{ http *http.Client }
+type engineClient struct {
+	http  *http.Client
+	lease string
+}
 
 func newEngineClient(address string) (*engineClient, error) {
 	stat, err := os.Lstat(address)
@@ -47,6 +51,18 @@ func newEngineClient(address string) (*engineClient, error) {
 	}}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &engineClient{http: client}, nil
+}
+
+func newPeerEngine(port uint16, lease string) *engineClient {
+	address := netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 18, 1, 10}), port)
+	client := &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp4", address.String())
+		},
+		MaxIdleConns: 2, MaxIdleConnsPerHost: 2,
+	}}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &engineClient{http: client, lease: lease}
 }
 
 func (e *engineClient) call(ctx context.Context, method, route string, in, out any, accept ...int) error {
@@ -69,6 +85,9 @@ func (e *engineClient) send(ctx context.Context, method, route, contentType stri
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", contentType)
+	}
+	if e.lease != "" {
+		req.Header.Set("Authorization", "Bearer "+e.lease)
 	}
 	response, err := e.http.Do(req)
 	if err != nil {
@@ -100,10 +119,14 @@ type nativeExecutor struct {
 var _ exec.Executor = (*nativeExecutor)(nil)
 
 func (e *nativeExecutor) Describe(context.Context) (*api.NodeDescription, error) {
+	engine := &api.EngineDescription{EngineVersion: "conjet-native"}
+	if e.engine != nil && e.engine.lease != "" {
+		engine.Plugins = []api.PluginDescription{{Type: "Network", Name: "overlay"}}
+	}
 	return &api.NodeDescription{
 		Hostname: e.name,
 		Platform: &api.Platform{OS: "linux", Architecture: runtime.GOARCH},
-		Engine:   &api.EngineDescription{EngineVersion: "conjet-native"},
+		Engine:   engine,
 		Resources: &api.Resources{
 			NanoCPUs: e.cpus * 1e9, MemoryBytes: e.memory,
 		},
@@ -125,11 +148,42 @@ func (e *nativeExecutor) Controller(task *api.Task) (exec.Controller, error) {
 	if !taskID.MatchString(task.ID) || spec == nil || spec.Image == "" {
 		return nil, errors.New("invalid native Swarm task identity or image")
 	}
-	if len(task.Networks) != 0 || len(task.Spec.Networks) != 0 || len(task.Volumes) != 0 ||
-		len(spec.Mounts) != 0 {
+	if len(task.Volumes) != 0 || len(spec.Mounts) != 0 {
 		return nil, errors.New("isolated native Swarm tasks cannot allocate external dependencies")
 	}
-	return &controller{engine: e.engine, task: task.Copy(), profile: e.profile,
+	var assigned, overlay, serviceName string
+	if e.engine.lease != "" {
+		if len(spec.Configs) != 0 || len(spec.Secrets) != 0 {
+			return nil, errors.New("networked peer cannot project native task data")
+		}
+		for _, network := range task.Networks {
+			if network == nil || network.Network == nil {
+				return nil, errors.New("native peer received incomplete network allocation")
+			}
+			if network.Network.Spec.Ingress {
+				continue
+			}
+			if assigned != "" || len(network.Addresses) != 1 {
+				return nil, errors.New("native peer requires one allocated application overlay address")
+			}
+			address, invalid := netip.ParsePrefix(network.Addresses[0])
+			if invalid != nil || !address.Addr().Is4() || !address.Addr().IsPrivate() {
+				return nil, errors.New("native peer received an invalid overlay address")
+			}
+			assigned = address.Addr().String()
+			overlay = network.Network.ID
+		}
+		serviceName = task.ServiceAnnotations.Name
+		if !taskID.MatchString(overlay) || !networkName.MatchString(serviceName) {
+			return nil, errors.New("task network or service does not have an owned identity")
+		}
+		if assigned == "" {
+			return nil, errors.New("native peer task has no allocated overlay endpoint")
+		}
+	} else if len(task.Networks) != 0 || len(task.Spec.Networks) != 0 {
+		return nil, errors.New("isolated native Swarm tasks cannot allocate overlay dependencies")
+	}
+	return &controller{engine: e.engine, task: task.Copy(), profile: e.profile, assigned: assigned, overlay: overlay, serviceName: serviceName,
 		data: agent.Restrict(e.dependencies, task)}, nil
 }
 
@@ -148,10 +202,13 @@ type containerState struct {
 }
 
 type controller struct {
-	engine  *engineClient
-	task    *api.Task
-	profile string
-	data    exec.DependencyGetter
+	engine      *engineClient
+	task        *api.Task
+	profile     string
+	assigned    string
+	overlay     string
+	serviceName string
+	data        exec.DependencyGetter
 }
 
 var _ exec.Controller = (*controller)(nil)
@@ -194,6 +251,11 @@ func (c *controller) Prepare(ctx context.Context) error {
 	model := map[string]any{
 		"Image": spec.Image, "Labels": label,
 		"HostConfig": map[string]string{"NetworkMode": "none"},
+	}
+	if c.assigned != "" {
+		label["dev.conjet.swarm.overlay-address"] = c.assigned
+		label["dev.conjet.swarm.overlay-id"] = c.overlay
+		label["dev.conjet.swarm.service-name"] = c.serviceName
 	}
 	files := len(spec.Secrets) != 0 || len(spec.Configs) != 0
 	if files {

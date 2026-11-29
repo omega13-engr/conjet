@@ -18,6 +18,7 @@ import (
 	types "github.com/moby/moby/api/types/swarm"
 	"github.com/moby/moby/v2/daemon/cluster/convert"
 	"github.com/moby/swarmkit/v2/api"
+	"github.com/moby/swarmkit/v2/manager/allocator/networkallocator"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -28,6 +29,8 @@ type adapter struct {
 	root       string
 	controlDir string
 	network    controlNetwork
+	overlay    networkallocator.Provider
+	coordinate bool
 	cpus       int64
 	memory     int64
 
@@ -112,6 +115,10 @@ func (a *adapter) dispatch(w http.ResponseWriter, r *http.Request) bool {
 		if err == nil {
 			w.WriteHeader(http.StatusOK)
 		}
+	case a.overlay != nil && path == "/networks/create" && r.Method == "POST":
+		err = a.createOverlay(w, r)
+	case a.overlay != nil && strings.HasPrefix(path, "/networks/"):
+		err = a.overlayNetwork(w, r, strings.TrimPrefix(path, "/networks/"))
 	case r.Method == "POST" && path == "/services/create":
 		err = a.create(w, r)
 	case r.Method == "GET" && strings.HasPrefix(path, "/nodes/"):
@@ -170,13 +177,17 @@ func (a *adapter) info(ctx context.Context) map[string]any {
 	return state
 }
 
+func (a *adapter) validDataPath(address string) bool {
+	return address == "" || (a.network.member.IsValid() && address == a.network.member.String())
+}
+
 func (a *adapter) init(w http.ResponseWriter, r *http.Request) error {
-	var request struct{ ListenAddr, AdvertiseAddr string }
+	var request struct{ ListenAddr, AdvertiseAddr, DataPathAddr string }
 	if err := decode(r, &request); err != nil {
 		return err
 	}
 	listen, valid := a.network.listen(request.ListenAddr, request.AdvertiseAddr)
-	if !valid {
+	if !valid || !a.validDataPath(request.DataPathAddr) {
 		return status.Error(codes.InvalidArgument, "expected a private local Swarm address")
 	}
 	m, err := a.start(r.Context(), listen, "", "")
@@ -189,14 +200,14 @@ func (a *adapter) init(w http.ResponseWriter, r *http.Request) error {
 
 func (a *adapter) join(w http.ResponseWriter, r *http.Request) error {
 	var request struct {
-		ListenAddr, AdvertiseAddr, JoinToken string
-		RemoteAddrs                          []string
+		ListenAddr, AdvertiseAddr, DataPathAddr, JoinToken string
+		RemoteAddrs                                        []string
 	}
 	if err := decode(r, &request); err != nil {
 		return err
 	}
 	listen, valid := a.network.listen(request.ListenAddr, request.AdvertiseAddr)
-	if len(request.RemoteAddrs) != 1 || !valid ||
+	if len(request.RemoteAddrs) != 1 || !valid || !a.validDataPath(request.DataPathAddr) ||
 		!strings.HasPrefix(request.JoinToken, "SWMTKN-1-") || len(request.JoinToken) > 512 {
 		return status.Error(codes.InvalidArgument, "expected a local Swarm join configuration")
 	}
@@ -284,13 +295,19 @@ func (a *adapter) create(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	spec, err := parseService(r)
+	spec, err := a.parseService(r)
 	if err != nil {
 		return err
 	}
 	result, err := m.control.CreateService(r.Context(), &api.CreateServiceRequest{Spec: spec})
 	if err != nil {
 		return err
+	}
+	if err := a.realizeService(r.Context(), m, result.Service.ID, spec); err != nil {
+		cleanup, finish := context.WithTimeout(context.Background(), 4*time.Second)
+		defer finish()
+		_, removeErr := m.control.RemoveService(cleanup, &api.RemoveServiceRequest{ServiceID: result.Service.ID})
+		return errors.Join(err, removeErr)
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"ID": result.Service.ID})
 	return nil
@@ -313,6 +330,11 @@ func (a *adapter) service(ctx context.Context, w http.ResponseWriter, r *http.Re
 		}
 		writeJSON(w, http.StatusOK, service)
 	case r.Method == "DELETE" && suffix == "":
+		if a.coordinate {
+			if err := a.engine.call(ctx, "DELETE", "/conjet/overlay/services/"+id, nil, nil, http.StatusNoContent); err != nil {
+				return err
+			}
+		}
 		if _, err := m.control.RemoveService(ctx, &api.RemoveServiceRequest{ServiceID: id}); err != nil {
 			return err
 		}
@@ -322,7 +344,7 @@ func (a *adapter) service(ctx context.Context, w http.ResponseWriter, r *http.Re
 		if err != nil {
 			return status.Error(codes.InvalidArgument, "invalid service version")
 		}
-		spec, err := parseService(r)
+		spec, err := a.parseService(r)
 		if err != nil {
 			return err
 		}
@@ -377,14 +399,18 @@ func (a *adapter) listTasks(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func parseService(r *http.Request) (*api.ServiceSpec, error) {
+func (a *adapter) parseService(r *http.Request) (*api.ServiceSpec, error) {
 	var spec types.ServiceSpec
 	if err := decode(r, &spec); err != nil {
 		return nil, err
 	}
-	if spec.EndpointSpec == nil || spec.EndpointSpec.Mode != types.ResolutionModeDNSRR ||
+	if a.overlay != nil {
+		if err := validateOverlayService(spec); err != nil {
+			return nil, err
+		}
+	} else if spec.EndpointSpec == nil || spec.EndpointSpec.Mode != types.ResolutionModeDNSRR ||
 		len(spec.EndpointSpec.Ports) != 0 || len(spec.TaskTemplate.Networks) != 0 {
-		return nil, status.Error(codes.Unimplemented, "diagnostic manager supports isolated DNSRR tasks only")
+		return nil, status.Error(codes.Unimplemented, "isolated manager supports DNSRR tasks")
 	}
 	result, err := convert.ServiceSpecToGRPC(spec)
 	if err != nil {

@@ -27,6 +27,7 @@ from compatibility.host_gateway import native_fixture as host_gateway_fixture
 from compatibility.lost_reply import configure_native, native_probe
 from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
+from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.release_rehearsal import rehearse, verify_native_witness
@@ -251,13 +252,23 @@ def qualify(args, root, report, token_server=None):
             }
             if args.compatibility_profile:
                 bounded_disk = NativeDisk(home, report)
+                current_client = client
 
                 def restart_engine(maintenance=None):
+                    nonlocal current_client
                     LAUNCH['daemon_request'](control, proc.pid, 'vm-stop',
                                             timeout=remaining_case_timeout(30))
                     if maintenance is not None:
                         bounded_disk.transition(maintenance)
-                    return DockerConnection(endpoint, root, client.forbidden, start())
+                    current_client = DockerConnection(endpoint, root, client.forbidden, start())
+                    return current_client
+
+                selected = selection(args.compatibility_profile)
+                swarm_nodes = None
+                if any(case['id'] in ('DC-083', 'DC-084') for case in selected):
+                    report['native_swarm'] = {}
+                    swarm_nodes = native_swarm_fixture(
+                        lambda: current_client, core, selected, report['native_swarm'])
 
                 def abort_owned_case():
                     try:
@@ -283,6 +294,7 @@ def qualify(args, root, report, token_server=None):
                                    vpn_proxy=vpn_proxy_fixture(report),
                                    release_rehearsal=partial(verify_native_witness,
                                        witness=report.get('upgrade_rehearsal')),
+                                   swarm_nodes=swarm_nodes,
                                    port_fixture=lambda: native_ports(root, env, report),
                                    abort_lane=abort_owned_case)
                 report['compatibility'] = lane
