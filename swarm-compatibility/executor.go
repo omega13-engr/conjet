@@ -91,6 +91,12 @@ func (e *engineClient) send(ctx context.Context, method, route, contentType stri
 	}
 	response, err := e.http.Do(req)
 	if err != nil {
+		// SwarmKit recognizes the context sentinel when it cancels a task
+		// operation. net/http wraps it in a URL error, which the agent would
+		// otherwise report as a fatal workload failure.
+		if canceled := ctx.Err(); canceled != nil && errors.Is(err, canceled) {
+			return canceled
+		}
 		return err
 	}
 	defer response.Body.Close()

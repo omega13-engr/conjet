@@ -1,5 +1,6 @@
 """Docker Swarm lifecycle, workload, data and recovery contracts."""
 import base64
+from datetime import datetime
 import hashlib
 import http.client
 import json
@@ -52,7 +53,8 @@ class CompatibilityTests(unittest.TestCase):
         'DC-081: Rolling service update, failure rollback, replicas and job modes follow declared policy.'
         session = self.compatibility
         prefix = 'conjet-swarm-update-' + uuid.uuid4().hex[:12]
-        settings = {'Parallelism': 1, 'Order': 'start-first', 'Monitor': 5_000_000_000,
+        settings = {'Parallelism': 1, 'Order': 'start-first', 'Delay': 2_000_000_000,
+                    'Monitor': 5_000_000_000,
                     'FailureAction': 'rollback', 'MaxFailureRatio': 0}
         with alpine(self, session) as image, manager(self, session) as swarm:
             service_mode = {'Replicated': {'Replicas': 2}}
@@ -88,9 +90,47 @@ class CompatibilityTests(unittest.TestCase):
             with swarm.service(initial) as identity:
                 first, old_tasks = ready(identity, 'fixture-baseline')
                 swarm.update(identity, updated)
+
+                def replacements():
+                    tasks = swarm.tasks(identity)
+                    session.runtime_measurements['rolling_update_task_states'] = [
+                        {'slot': task['Slot'], 'id': task['ID'], 'desired': task['DesiredState'],
+                         'status': task['Status']} for task in tasks
+                    ]
+                    old = [task for task in tasks if task['ID'] in old_tasks]
+                    new = [task for task in tasks if task['ID'] not in old_tasks]
+                    return old, new
+
+                def one_slot_updated(pair):
+                    old, new = pair
+                    if len(new) != 1 or new[0]['Status']['State'] != 'running':
+                        return False
+                    return any(task['Slot'] != new[0]['Slot'] and task['DesiredState'] == 'running'
+                               and task['Status']['State'] == 'running' for task in old)
+
+                swarm.wait(replacements, one_slot_updated,
+                           'expected one replacement to run while the other original slot remained active')
                 second, new_tasks = ready(identity, 'fixture-updated', status='completed')
                 self.assertTrue(old_tasks.isdisjoint(new_tasks))
                 self.assertGreater(second['Version']['Index'], first['Version']['Index'])
+                self.assertEqual({key: second['Spec']['UpdateConfig'].get(key, 0) for key in settings},
+                                 settings)
+
+                old, new = swarm.wait(replacements, lambda pair: len(pair[0]) == 2 and all(
+                    task['Status']['State'] == 'shutdown' for task in pair[0]),
+                    'expected both original tasks to shut down after replacement')
+                originals = {task['Slot']: task for task in old}
+                self.assertEqual({task['ID'] for task in new}, new_tasks)
+                rollout_times = {}
+                for task in new:
+                    slot = task['Slot']
+                    started_at = task['Status']['Timestamp']
+                    stopped_at = originals[slot]['Status']['Timestamp']
+                    rollout_times[slot] = {'replacement_running': started_at, 'original_shutdown': stopped_at}
+                    running = datetime.fromisoformat(started_at)
+                    stopped = datetime.fromisoformat(stopped_at)
+                    self.assertLess(running, stopped, f"slot {task['Slot']} did not start before stopping")
+                session.runtime_measurements['rolling_update_timestamps'] = rollout_times
 
                 failing = spec('fixture-failure', 'printf "%s\\n" fixture-failure; exit 19')
                 swarm.update(identity, failing)
@@ -124,7 +164,21 @@ class CompatibilityTests(unittest.TestCase):
                 for task in complete:
                     self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
                     self.assertEqual(swarm.logs(task), (b'fixture-job\n', b''))
+
+            mode = {'GlobalJob': {}}
+            job = swarm.specification(image, prefix + '-global-job',
+                                      'printf "%s\\n" fixture-global-job', mode)
+            with swarm.service(job) as identity:
+                complete = swarm.wait(lambda: swarm.tasks(identity), lambda tasks: len(tasks) == 1
+                                      and tasks[0]['Status']['State'] == 'complete',
+                                      'global job did not complete on the eligible node')
+                task, = complete
+                self.assertEqual(task['NodeID'], swarm.node)
+                self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
+                self.assertEqual(swarm.inspect(identity)['Spec']['Mode'], mode)
+                self.assertEqual(swarm.logs(task), (b'fixture-global-job\n', b''))
         session.record({'replicas': 2, 'updated_tasks_changed': True,
+                        'serial_start_first': True, 'global_job_completed_on_eligible_node': True,
                         'failed_revision_rolled_back': True, 'replicated_job_completed': 3,
                         'replicated_job_peak_running': 1})
 
@@ -380,6 +434,29 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
                 self.assertEqual((observed['ID'], observed['Spec']['Name']), (identifier, name + suffix))
                 self.assertEqual(base64.b64decode(observed['Spec']['Data'], validate=True), payload)
 
+            def verify_reopened_node(manager):
+                # An owned listener can answer /version before its Raft
+                # manager is ready to produce /info. Poll a fresh, verified
+                # connection and still require the exact persisted identity.
+                peer = type(session)(manager.session.connection.peer(timeout=2))
+
+                def identity():
+                    try:
+                        return peer.request('GET', API + '/info')
+                    except (TimeoutError, http.client.RemoteDisconnected):
+                        return None
+
+                def ready(result):
+                    if result is None:
+                        return False
+                    code, payload = result
+                    self.assertIn(code, (200, 503), payload)
+                    return code == 200 and bool(json.loads(payload).get('Swarm', {}).get('NodeID'))
+
+                _, payload = manager.wait(identity, ready, 'reopened manager did not report its identity',
+                                          seconds=20)
+                self.assertEqual(json.loads(payload)['Swarm']['NodeID'], manager.node)
+
             first = managers[0]
             try:
                 first.node = first.request('POST', '/swarm/init', 200, {
@@ -413,7 +490,7 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
                 add(successor, '-new-leader', later)
                 self.assertNotEqual(stopped.start(), before_pid)
                 leader.session.connection = stopped.connection
-                self.assertEqual(leader.request('GET', '/info', 200)['Swarm']['NodeID'], leader.node)
+                verify_reopened_node(leader)
                 successor.wait(lambda: successor.request('GET', '/nodes', 200),
                                lambda states: all(row.get('ManagerStatus', {}).get('Reachability') == 'reachable'
                                                   for row in states),
@@ -460,15 +537,7 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
                     'partitioned manager did not rejoin quorum')
                 nodes[managers.index(recovered)].verify_control_to(partitioned)
 
-                def reported_member():
-                    try:
-                        return stable.request('GET', '/info', 200)['Swarm']['NodeID']
-                    except (TimeoutError, http.client.RemoteDisconnected):
-                        return None
-
-                joined = stable.wait(reported_member, lambda identity: identity is not None,
-                                     'restarted manager did not report its persisted identity')
-                self.assertEqual(joined, stable.node)
+                verify_reopened_node(stable)
                 for manager in managers:
                     for identifier, fields in records.items():
                         data(manager, identifier, fields)
