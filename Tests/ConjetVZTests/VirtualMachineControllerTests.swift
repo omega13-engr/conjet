@@ -1,4 +1,5 @@
 import ConjetCore
+import Darwin
 @testable import ConjetVZ
 import XCTest
 
@@ -35,6 +36,50 @@ final class VirtualMachineControllerTests: XCTestCase {
         XCTAssertFalse(manager.fileExists(atPath: session.path))
         XCTAssertEqual(try manager.destinationOfSymbolicLink(atPath: symlink.path), session.path)
         XCTAssertTrue(manager.fileExists(atPath: publicSession.path))
+    }
+
+    func testRetainedApplianceCleanupOnlyRemovesTheOwnedStaleSocket() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cjs-" + UUID().uuidString.prefix(8), isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("d").path
+
+        func bindListener() throws -> Int32 {
+            let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            guard fd >= 0 else { throw POSIXError(.EIO) }
+            do {
+                try withUnixSocketAddress(path: path) { address, length in
+                    guard Darwin.bind(fd, address, length) == 0, chmod(path, 0o600) == 0,
+                          Darwin.listen(fd, 16) == 0 else { throw POSIXError(.EIO) }
+                }
+                return fd
+            } catch {
+                Darwin.close(fd)
+                throw error
+            }
+        }
+
+        var fd = try bindListener()
+        defer { if fd >= 0 { Darwin.close(fd) } }
+        XCTAssertNil(RetainedApplianceSocket.capture(path: path, processID: Int32.max))
+        let owned = try XCTUnwrap(RetainedApplianceSocket.capture(path: path, processID: getpid()))
+        XCTAssertFalse(owned.removeIfStale())
+        XCTAssertEqual(Darwin.close(fd), 0)
+        fd = -1
+        XCTAssertTrue(owned.removeIfStale())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+
+        fd = try bindListener()
+        let displaced = try XCTUnwrap(RetainedApplianceSocket.capture(path: path, processID: getpid()))
+        XCTAssertEqual(Darwin.close(fd), 0)
+        fd = -1
+        XCTAssertEqual(Darwin.unlink(path), 0)
+        let replacement = Data("created by another owner".utf8)
+        try replacement.write(to: URL(fileURLWithPath: path))
+        XCTAssertTrue(displaced.removeIfStale())
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), replacement)
     }
 
     func testNetworkEnvironmentPreservesOverridesAndRejectsUnknownBackend() throws {
