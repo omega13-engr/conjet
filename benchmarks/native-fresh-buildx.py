@@ -30,7 +30,7 @@ from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixtur
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.release_rehearsal import rehearse, verify_native_witness
-from compatibility.run import record_lane, selection
+from compatibility.run import record_lane, remaining_case_timeout, selection
 from compatibility.vpn_proxy import native_fixture as vpn_proxy_fixture
 
 HERE = Path(__file__).resolve().parent
@@ -147,14 +147,14 @@ def qualify(args, root, report, token_server=None):
             with subprocess.Popen(argv, env={**env, **(updates or {})}, stdout=out,
                                   stderr=err, text=True, start_new_session=True) as command:
                 try:
-                    command.wait(timeout=timeout)
+                    command.wait(timeout=remaining_case_timeout(timeout))
                 except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
                     failure = error
                     try:
                         os.killpg(command.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                    command.wait(timeout=10)
+                    command.wait(timeout=remaining_case_timeout(10))
         stdout = stdout_path.read_text(errors='replace')
         stderr = stderr_path.read_text(errors='replace')
         result = subprocess.CompletedProcess(argv, command.returncode, stdout, stderr)
@@ -253,10 +253,26 @@ def qualify(args, root, report, token_server=None):
                 bounded_disk = NativeDisk(home, report)
 
                 def restart_engine(maintenance=None):
-                    LAUNCH['daemon_request'](control, proc.pid, 'vm-stop', timeout=30)
+                    LAUNCH['daemon_request'](control, proc.pid, 'vm-stop',
+                                            timeout=remaining_case_timeout(30))
                     if maintenance is not None:
                         bounded_disk.transition(maintenance)
                     return DockerConnection(endpoint, root, client.forbidden, start())
+
+                def abort_owned_case():
+                    try:
+                        LAUNCH['stop_owned'](proc, control, tools, report, request_timeout=4, wait_timeout=2)
+                    finally:
+                        LAUNCH['stop_owned'](None, control, core.parent, report)
+                    live = [path for path in LAUNCH['processes']().values() if path.is_relative_to(app)]
+                    if not live:
+                        for path in (endpoint, control):
+                            if path.is_socket():
+                                path.unlink()
+                    state = {'children_reaped': not live,
+                             'sockets_removed': not endpoint.exists() and not control.exists()}
+                    report['case_abort_cleanup'] = state
+                    return state
 
                 auth_registry = partial(token_registry, token_server) if token_server else None
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
@@ -267,7 +283,8 @@ def qualify(args, root, report, token_server=None):
                                    vpn_proxy=vpn_proxy_fixture(report),
                                    release_rehearsal=partial(verify_native_witness,
                                        witness=report.get('upgrade_rehearsal')),
-                                   port_fixture=lambda: native_ports(root, env, report))
+                                   port_fixture=lambda: native_ports(root, env, report),
+                                   abort_lane=abort_owned_case)
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))
@@ -531,7 +548,7 @@ def qualify(args, root, report, token_server=None):
         report['passed'] = True
     finally:
         ready_path = home / 'logs/native-boot.jsonl'
-        if ready_path.is_file():
+        if ready_path.is_file() and 'case_abort_cleanup' not in report:
             try:
                 ready = json.loads(ready_path.read_text().splitlines()[-1])
                 session = Path(ready['session'])

@@ -50,9 +50,9 @@ def buildkit(test, session, root, label):
     def call(selector, *arguments, timeout=25, redact=(), expected_exit=0):
         connection.connect()
         connection.close()
-        result = subprocess.run(
+        result = session.run_host(
             [DOCKER, '--config', config, *selector, *arguments],
-            cwd=root, env=env, capture_output=True, text=True, timeout=timeout,
+            cwd=root, env=env, text=True, timeout=timeout,
         )
         connection.connect()
         connection.close()

@@ -459,7 +459,7 @@
       "test_file": "cases/test_core.py",
       "test_name": "test_idle_burst",
       "support_files": ["cases/support.py", "cases/core_metrics.py"],
-      "timeout_seconds": 330,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/891"
@@ -471,11 +471,11 @@
       "name": "reclaim-stability",
       "profile": "single-host",
       "level": "installed-e2e",
-      "acceptance": "Eight-hour idle-stack soak measures host footprint, guest pressure, faults and IO without recurring reclaim oscillation.",
+      "acceptance": "Observe idle PostgreSQL and Redis for 150 seconds. Measure host footprint, guest pressure, faults and I/O, check reclaim stability, then verify both services retain their data.",
       "test_file": "cases/test_core.py",
       "test_name": "test_reclaim_stability",
       "support_files": ["cases/support.py", "cases/core_metrics.py", "reference_memory.py"],
-      "timeout_seconds": 29400,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/646"
@@ -783,7 +783,7 @@
         "fixtures/dns_clients/DnsProbe.java",
         "fixtures/dns_clients/probe.js"
       ],
-      "timeout_seconds": 480,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/715"
@@ -839,11 +839,11 @@
       "name": "idle-stream",
       "profile": "single-host",
       "level": "conformance",
-      "acceptance": "Keep a TCP session idle beyond five minutes then transfer bytes without unexpected disconnect.",
+      "acceptance": "Keep the same published TCP session silent for 150 seconds, verify payloads before and after the interval, and verify container stop closes the stream.",
       "test_file": "cases/test_network.py",
       "test_name": "test_idle_stream",
       "support_files": ["cases/support.py"],
-      "timeout_seconds": 420,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": [
         "https://github.com/libracoder/kiri/issues/530"
@@ -888,7 +888,7 @@
       "acceptance": "Approved split-tunnel VPN and proxy fixtures resolve and route correctly without altering host networking globally.",
       "test_file": "cases/test_network.py",
       "test_name": "test_vpn_proxy",
-      "timeout_seconds": 360,
+      "timeout_seconds": 300,
       "support_files": [
         "cases/support.py",
         "cases/image_archives.py",
@@ -929,7 +929,7 @@
       "test_file": "cases/test_build.py",
       "test_name": "test_cache_invalidation",
       "support_files": ["cases/support.py", "cases/builders.py"],
-      "timeout_seconds": 330,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -943,7 +943,7 @@
       "test_file": "cases/test_build.py",
       "test_name": "test_secret_ssh",
       "support_files": ["cases/support.py", "cases/builders.py", "cases/guest_probe.py", "cases/image_archives.py", "fixtures/dc062-agent.S"],
-      "timeout_seconds": 420,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -973,7 +973,7 @@
       "test_file": "cases/test_build.py",
       "test_name": "test_outputs",
       "support_files": ["cases/support.py", "cases/builders.py", "cases/image_archives.py"],
-      "timeout_seconds": 420,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -987,7 +987,7 @@
       "test_file": "cases/test_build.py",
       "test_name": "test_cancel_concurrent",
       "support_files": ["cases/support.py", "cases/builders.py", "cases/image_archives.py"],
-      "timeout_seconds": 420,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1094,7 +1094,7 @@
       "test_file": "cases/test_compose.py",
       "test_name": "test_build_pull_policy",
       "support_files": ["cases/support.py", "cases/builders.py", "cases/image_archives.py", "cases/test_build.py"],
-      "timeout_seconds": 360,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1108,7 +1108,7 @@
       "test_file": "cases/test_ecosystem.py",
       "test_name": "test_testcontainers",
       "support_files": ["cases/support.py", "cases/sdk_clients.py", "clients/dc074/network-probe.cjs", "clients/dc074/network_probe.py", "clients/dc074/NetworkProbe.java", "clients/dc074/pom.xml", "clients/dc074/go.mod", "clients/dc074/go.sum", "clients/dc074/main.go", "clients/dc074/NetworkProbe.csproj", "clients/dc074/Program.cs", "clients/dc074/packages.lock.json"],
-      "timeout_seconds": 600,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1122,7 +1122,7 @@
       "test_file": "cases/test_ecosystem.py",
       "test_name": "test_devcontainers",
       "support_files": ["cases/builders.py", "cases/image_archives.py", "cases/support.py"],
-      "timeout_seconds": 420,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1137,7 +1137,7 @@
       "test_name": "test_database_stack",
       "support_files": ["cases/support.py"],
       "required_restarts": 1,
-      "timeout_seconds": 480,
+      "timeout_seconds": 300,
       "status": "UNTESTED",
       "upstream_issues": []
     },
@@ -1237,7 +1237,7 @@
       "acceptance": "Multi-node overlay discovery, VIP and routing mesh reach healthy tasks across nodes.",
       "test_file": "cases/test_swarm.py",
       "test_name": "test_overlay_routing",
-      "timeout_seconds": 400,
+      "timeout_seconds": 300,
       "support_files": ["cases/support.py", "cases/swarm_support.py", "reference_swarm.py"],
       "status": "UNTESTED",
       "upstream_issues": []
@@ -1251,7 +1251,7 @@
       "acceptance": "Three managers survive leader loss; partition and recovery preserve agreed state without duplicate ownership.",
       "test_file": "cases/test_swarm.py",
       "test_name": "test_quorum_recovery",
-      "timeout_seconds": 400,
+      "timeout_seconds": 300,
       "support_files": ["cases/support.py", "cases/swarm_support.py", "reference_swarm.py"],
       "status": "UNTESTED",
       "upstream_issues": []

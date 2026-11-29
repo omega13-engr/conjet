@@ -53,8 +53,8 @@ def compose_command(test, connection, root, project, options, *, foreground=Fals
 
     def call(*args):
         verify()
-        result = subprocess.run([*cmd, *args], cwd=root, env=env, capture_output=True,
-                                text=True, timeout=timeout)
+        result = test.compatibility.run_host([*cmd, *args], cwd=root, env=env,
+                                             text=True, timeout=timeout)
         verify()
         return result
 

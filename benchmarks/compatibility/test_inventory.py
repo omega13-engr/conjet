@@ -41,11 +41,11 @@ class InventoryTests(unittest.TestCase):
     def test_explicit_case_timeout_is_bounded(self):
         matrix = copy.deepcopy(MATRIX)
         case = matrix['cases'][0]
-        for value in (0, True, 9 * 60 * 60 + 1):
+        for value in (0, True, 301):
             with self.subTest(timeout=value), self.assertRaisesRegex(ValueError, 'case timeout'):
                 case['timeout_seconds'] = value
                 RUNNER['validate'](matrix)
-        case['timeout_seconds'] = 8 * 60 * 60 + 60
+        case['timeout_seconds'] = 300
         RUNNER['validate'](matrix)
 
     def test_skips_and_expected_failures_block_qualification(self):

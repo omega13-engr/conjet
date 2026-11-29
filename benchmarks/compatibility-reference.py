@@ -25,7 +25,7 @@ from compatibility.published_ports import reference_ports
 from compatibility.reference_memory import resident_bytes
 from compatibility.reference_swarm import Nodes
 from compatibility.registry_tls_lane import reference_fixture as tls_fixture
-from compatibility.run import record_lane
+from compatibility.run import record_lane, remaining_case_timeout
 from compatibility.vpn_proxy import reference_fixture as vpn_proxy_fixture
 
 
@@ -115,13 +115,43 @@ ssh:
 
         def command(executable, *args, timeout=30, checked=True):
             return subprocess.run([executable, *args], env=env, text=True, capture_output=True,
-                                  timeout=timeout, check=checked)
+                                  timeout=remaining_case_timeout(timeout), check=checked)
 
         def vm(*args, **opts):
             return command(lima, '--tty=false', *args, **opts)
 
         def guest(*args, **opts):
             return vm('shell', '--workdir', '/tmp', 'r', *args, **opts).stdout.strip()
+
+        def abort_owned_case():
+            errors = []
+            if (lima_home / 'r').exists():
+                try:
+                    vm('stop', '--force', 'r', timeout=8, checked=False)
+                except subprocess.TimeoutExpired as error:
+                    errors.append(str(error))
+            live = [child for child in (proxy, daemon, proc)
+                    if child is not None and child.poll() is None]
+            for child in live:
+                child.terminate()
+            for child in live:
+                try:
+                    child.wait(timeout=remaining_case_timeout(1))
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=remaining_case_timeout(2))
+            if (lima_home / 'r').exists():
+                try:
+                    vm('delete', '--force', 'r', timeout=8, checked=False)
+                except subprocess.TimeoutExpired as error:
+                    errors.append(str(error))
+            socket.unlink(missing_ok=True)
+            state = {'vm_removed': not (lima_home / 'r').exists(),
+                     'children_reaped': all(child is None or child.poll() is not None
+                                            for child in (proxy, daemon, proc)),
+                     'socket_removed': not socket.exists(), 'errors': errors}
+            report['case_abort_cleanup'] = state
+            return state
 
         def daemon_pid():
             pid = guest('sudo', '-n', 'cat', '/run/conjet-reference-dockerd.pid', timeout=10)
@@ -338,7 +368,8 @@ ssh:
                                                           ssh_config, env, wait_ready, terminate, remote_dir, report),
                                                       swarm_nodes=swarm.allocate,
                                                       port_fixture=lambda: reference_ports(root, guest, ssh,
-                                                          ssh_config, env, forbidden, wait_ready, terminate, report))
+                                                          ssh_config, env, forbidden, wait_ready, terminate, report),
+                                                      abort_lane=abort_owned_case)
             if args.direct_egress_ip:
                 config = root / 'docker-config'
                 config.mkdir(mode=0o700)
@@ -366,9 +397,11 @@ ssh:
                     daemon.wait(timeout=20)
             finally:
                 if proc is not None:
-                    vm('stop', 'r', timeout=80, checked=False)
+                    if (lima_home / 'r').exists():
+                        vm('stop', 'r', timeout=80, checked=False)
                     terminate(proc)
-                    vm('delete', 'r', timeout=35, checked=False)
+                    if (lima_home / 'r').exists():
+                        vm('delete', 'r', timeout=35, checked=False)
                 report['cleanup'] = {'vm_removed': not (lima_home / 'r').exists(),
                                      'children_reaped': all(p is None or p.poll() is not None
                                                            for p in (proc, daemon, proxy)),

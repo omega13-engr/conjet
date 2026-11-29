@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 
 try:
@@ -47,10 +46,10 @@ def clients(test, scratch):
     yield 'python', '4.13.2', [sys.executable, '-B', SOURCES / 'network_probe.py'], {'PYTHONPATH': str(target)}
 
     def build(command, root, env):
-        result = subprocess.run(command, cwd=root, env={
+        result = test.compatibility.run_host(command, cwd=root, env={
             'PATH': '/opt/homebrew/bin:/usr/bin:/bin', 'HOME': str(scratch),
             'TMPDIR': str(scratch), **env,
-        }, text=True, capture_output=True, timeout=120)
+        }, text=True, timeout=120)
         test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     go = scratch / 'go'

@@ -1,6 +1,8 @@
 """Verify the matrix gate independently of an installed engine."""
 
 import copy
+import signal
+import subprocess
 import time
 import unittest
 from unittest.mock import patch
@@ -15,7 +17,8 @@ class DifferentialTests(unittest.TestCase):
         engine = 'a' * 64
         kernel = 'b' * 64
         row = {'passed': True, 'cleanup': True, 'observation': {'status': 200},
-               'fixture_sha256': run.case_hash(self.case)}
+               'fixture_sha256': run.case_hash(self.case),
+               'wall_budget_seconds': 60, 'elapsed_seconds': 1}
         lane = {'profile': 'all', 'matrix_sha256': run.sha256(run.MATRIX),
                 'harness_sha256': run.runner_hashes(), 'endpoint_verified_after': True,
                 'cases': {self.case['id']: row}}
@@ -88,6 +91,12 @@ class DifferentialTests(unittest.TestCase):
             with self.subTest(data=data), patch.dict(self.row(), data):
                 self.assertFalse(self.compare()['passed'])
 
+    def test_over_budget_or_unmeasured_receipt_cannot_pass(self):
+        for data in ({'elapsed_seconds': 61}, {'elapsed_seconds': None},
+                     {'wall_budget_seconds': 301}, {'timed_out': True}):
+            with self.subTest(data=data), patch.dict(self.row(), data):
+                self.assertFalse(self.compare()['passed'])
+
 
 class LaneCaseTests(unittest.TestCase):
     def execute_fixture(self, run_test, *, timeout=1, before=(), after=()):
@@ -107,10 +116,78 @@ class LaneCaseTests(unittest.TestCase):
                                 run.ignore_engine_bridge_recreation(changed))
 
     def test_timeout_records_failure_and_checks_cleanup(self):
-        row = self.execute_fixture(lambda: time.sleep(1), timeout=0.02)
+        row = self.execute_fixture(lambda: time.sleep(1), timeout=0.15)
         self.assertFalse(row['passed'])
         self.assertTrue(row['cleanup'])
         self.assertIn('deadline exceeded', row['details']['errors'][0])
+
+    def test_setup_timeout_aborts_owned_lane(self):
+        def stuck():
+            time.sleep(1)
+
+        calls = []
+        with patch.object(run.CaseSession, 'resources', side_effect=stuck):
+            row = run.execute_case(unittest.FunctionTestCase(lambda: self.fail('case unexpectedly ran')),
+                                   None, 0.1, abort_lane=lambda: calls.append('reaped'))
+        self.assertTrue(row['timed_out'])
+        self.assertEqual(row['timeout_phase'], 'setup')
+        self.assertEqual(calls, ['reaped'])
+        self.assertFalse(row['passed'])
+
+    def test_inventory_has_a_deadline_and_reserves_owned_teardown(self):
+        calls = []
+
+        def inventory():
+            if calls:
+                time.sleep(1)
+            calls.append('baseline')
+            return ()
+
+        with patch.object(run.CaseSession, 'resources', side_effect=inventory):
+            row = run.execute_case(unittest.FunctionTestCase(lambda: None), None, 0.1,
+                                   abort_lane=lambda: {'reaped': True})
+        self.assertEqual(row['timeout_phase'], 'inventory cleanup')
+        self.assertFalse(row['cleanup'])
+        self.assertEqual(row['owned_teardown'], {'reaped': True})
+        self.assertLess(row['elapsed_seconds'], 0.25)
+
+    def test_owned_teardown_cannot_run_past_the_wall_budget(self):
+        with patch.object(run.CaseSession, 'resources', side_effect=[(), ('leak',)]):
+            row = run.execute_case(unittest.FunctionTestCase(lambda: None), None, 0.1,
+                                   abort_lane=lambda: time.sleep(1))
+        self.assertEqual(row['timeout_phase'], 'owned lane teardown')
+        self.assertTrue(row['timed_out'])
+        self.assertFalse(row['passed'])
+        self.assertIn('deadline exceeded', row['owned_teardown_error'])
+        self.assertLess(row['elapsed_seconds'], 0.25)
+
+    def test_case_cannot_raise_its_wall_budget(self):
+        with self.assertRaisesRegex(ValueError, 'at most 300 seconds'):
+            self.execute_fixture(lambda: None, timeout=301)
+
+    def test_operation_budget_preserves_a_new_case_cleanup_deadline(self):
+        original = run._case_deadline.set(time.monotonic() + 0.5)
+        session = run.CaseSession(None)
+        try:
+            with session.operation_budget(0.3):
+                self.assertLessEqual(run.remaining_case_timeout(1), 0.3)
+                run._case_deadline.set(time.monotonic() + 5)
+            self.assertEqual(run.remaining_case_timeout(1), 1)
+        finally:
+            run._case_deadline.reset(original)
+
+    def test_canceling_host_command_signals_only_its_process_group(self):
+        session = run.CaseSession(None)
+        with (patch.object(run.subprocess, 'Popen') as spawn,
+              patch.object(run.os, 'killpg') as kill_group):
+            child = spawn.return_value.__enter__.return_value
+            child.pid = 75
+            child.communicate.side_effect = subprocess.TimeoutExpired(['owned'], 1)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                session.run_host(['owned'], timeout=1)
+            self.assertTrue(spawn.call_args.kwargs['start_new_session'])
+            kill_group.assert_called_once_with(75, signal.SIGKILL)
+            child.wait.assert_called_once()
 
     def test_interruption_records_failure_and_checks_cleanup(self):
         def interrupt():

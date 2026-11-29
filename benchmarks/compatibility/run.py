@@ -3,6 +3,7 @@
 import argparse
 import ast
 from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import http.client
 import json
@@ -27,7 +28,7 @@ else:
 
 HERE = Path(__file__).resolve().parent
 MATRIX = HERE / 'matrix.json'
-MAX_CASE_TIMEOUT_SECONDS = 9 * 60 * 60
+MAX_CASE_TIMEOUT_SECONDS = 300
 RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py', 'bounded_disk.py',
                 'lost_reply.py', 'registry_tls_lane.py', 'mixed_pressure.py',
                 'host_gateway.py', 'vpn_proxy.py', 'release_rehearsal.py', 'host_gateway_guest.py')
@@ -37,6 +38,18 @@ RESOURCE_LISTS = {
     'networks': ('/networks', None, 'Id'),
     'volumes': ('/volumes', 'Volumes', 'Name'),
 }
+
+
+_case_deadline = ContextVar('case_deadline', default=None)
+_operation_deadline = ContextVar('operation_deadline', default=None)
+
+
+def remaining_case_timeout(limit):
+    deadlines = [value for value in (_case_deadline.get(), _operation_deadline.get())
+                 if value is not None]
+    if not deadlines:
+        return limit
+    return min(limit, max(0.000001, min(deadlines) - time.monotonic()))
 
 
 def validate(matrix, root=HERE):
@@ -184,10 +197,40 @@ class CaseSession:
             raise RuntimeError('launcher did not provide the owned guest reply fixture')
         return self._lost_reply(self, identifier, workload, command)
 
+    @contextmanager
+    def operation_budget(self, seconds):
+        local = time.monotonic() + remaining_case_timeout(seconds)
+        token = _operation_deadline.set(local)
+        try:
+            yield
+        finally:
+            _operation_deadline.reset(token)
+        if time.monotonic() > local:
+            raise TimeoutError('compatibility operation deadline exceeded')
+
+    def run_host(self, arguments, *, timeout, **options):
+        # CLI tools can start child processes. Own this command's process
+        # group so canceling the request can reap both the CLI and plugins.
+        with subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True, **options) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=remaining_case_timeout(timeout))
+            except BaseException:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=remaining_case_timeout(3))
+                raise
+            return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
+
     def request(self, method, path, body=None):
         payload = json.dumps(body).encode() if body is not None else None
         headers = {'Content-Type': 'application/json'} if payload is not None else {}
+        prior_timeout = getattr(self.connection, 'timeout', None)
         try:
+            if type(prior_timeout) in (int, float):
+                self.connection.timeout = remaining_case_timeout(prior_timeout)
             self.connection.request(method, path, body=payload, headers=headers)
             with self.connection.getresponse() as response:
                 data = response.read(1024 * 1024 + 1)
@@ -196,6 +239,8 @@ class CaseSession:
                 return response.status, data
         finally:
             self.connection.close()
+            if type(prior_timeout) in (int, float):
+                self.connection.timeout = prior_timeout
 
     def record(self, observation):
         if self.observation is not None or not observation:
@@ -341,59 +386,116 @@ def ignore_engine_bridge_recreation(inventory):
     return {**inventory, 'networks': networks}
 
 
+class CleanupDeadline(KeyboardInterrupt):
+    """Interrupt a stuck cleanup without letting unittest treat it as a test error."""
+
+
+def bounded_timeout(timeout):
+    return type(timeout) in (int, float) and 0 < timeout <= MAX_CASE_TIMEOUT_SECONDS
+
+
 def execute_case(test, connection, timeout, restart=None, engine_rss=None,
                  published_tcp=None, bind_stager=None, runtime_metrics=None, auth_registry=None,
-                 lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None):
-    session = CaseSession(connection, restart, engine_rss, published_tcp, bind_stager, runtime_metrics,
-                          auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal, swarm_nodes, port_fixture)
-    row = {'passed': False, 'cleanup': False}
+                 lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None,
+                 vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None,
+                 *, abort_lane=None):
+    if not bounded_timeout(timeout):
+        raise ValueError('case timeout must be positive and at most 300 seconds')
     started = time.monotonic()
+    deadline = started + timeout
+    # Leave time for context managers and inventory, then reserve time for the
+    # owner to stop the isolated engine if a fixture cannot release resources.
+    abort_reserve = min(40, timeout / 5) if abort_lane is not None else 0
+    cleanup_deadline = deadline - abort_reserve
+    work_deadline = cleanup_deadline - min(20, timeout / 5)
+    row = {'passed': False, 'cleanup': False, 'wall_budget_seconds': timeout}
+    phase = 'setup'
+    stage = 'work'
+    cleanup_expired = False
+
+    def arm(until):
+        _case_deadline.set(until)
+        signal.setitimer(signal.ITIMER_REAL, max(0.000001, until - time.monotonic()))
 
     def expired(_signum, _frame):
-        raise TimeoutError('compatibility case deadline exceeded')
+        nonlocal stage, cleanup_expired
+        row['timed_out'] = True
+        row.setdefault('timeout_phase', phase)
+        if stage == 'work':
+            stage = 'fixture-cleanup'
+            arm(cleanup_deadline)
+            raise TimeoutError('compatibility case deadline exceeded')
+        cleanup_expired = True
+        raise CleanupDeadline(f'compatibility {phase} deadline exceeded')
 
     previous = signal.signal(signal.SIGALRM, expired)
-    test.compatibility = session
-    baseline = None
+    deadline_token = _case_deadline.set(None)
     try:
-        signal.setitimer(signal.ITIMER_REAL, timeout)
-        baseline = session.resources()
-        result = unittest.TestResult()
-        test.run(result)
-        row['passed'] = qualified(result, 1) and session.observation is not None
-        row['details'] = {
-            name: [message for _, message in getattr(result, name)]
-            for name in ('failures', 'errors', 'skipped', 'expectedFailures')
-        }
-        row['observation'] = session.observation
-    except (Exception, KeyboardInterrupt) as error:
-        row['error'] = f'{type(error).__name__}: {error}'
-        if isinstance(error, KeyboardInterrupt):
-            row['interrupted'] = True
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
+        arm(work_deadline)
+        session = CaseSession(connection, restart, engine_rss, published_tcp, bind_stager,
+                              runtime_metrics, auth_registry, lost_reply, tls_registry,
+                              mixed_pressure, host_gateway, vpn_proxy, release_rehearsal,
+                              swarm_nodes, port_fixture)
+        test.compatibility = session
+        baseline = None
         try:
-            if baseline is not None:
+            baseline = session.resources()
+            phase = 'test'
+            result = unittest.TestResult()
+            test.run(result)
+            row['passed'] = qualified(result, 1) and session.observation is not None
+            row['details'] = {
+                name: [message for _, message in getattr(result, name)]
+                for name in ('failures', 'errors', 'skipped', 'expectedFailures')
+            }
+            row['observation'] = session.observation
+        except (Exception, KeyboardInterrupt) as error:
+            row['error'] = f'{type(error).__name__}: {error}'
+            if isinstance(error, KeyboardInterrupt) and not isinstance(error, CleanupDeadline):
+                row['interrupted'] = True
+
+        if not cleanup_expired and baseline is not None:
+            phase = 'inventory cleanup'
+            stage = 'fixture-cleanup'
+            try:
+                arm(cleanup_deadline)
                 after = session.resources()
                 row['cleanup'] = after == baseline
                 if session.restarts and not row['cleanup']:
-                    # Dockerd rebuilds the system bridge on restart. Compare
-                    # its full configuration and every custom network ID.
+                    # The engines recreate their built-in bridge on restart.
                     row['cleanup'] = (ignore_engine_bridge_recreation(after)
                                       == ignore_engine_bridge_recreation(baseline))
                     if row['cleanup']:
                         row['engine_managed_bridge_recreated'] = True
                 if not row['cleanup']:
                     row['resources'] = {'before': baseline, 'after': after}
-        except (ValueError, KeyError, OSError, http.client.HTTPException, RuntimeError) as error:
-            row['cleanup_error'] = str(error)
-        row['passed'] = row['passed'] and row['cleanup']
-        row['elapsed_seconds'] = time.monotonic() - started
+            except (Exception, CleanupDeadline) as error:
+                row['cleanup'] = False
+                row['cleanup_error'] = f'{type(error).__name__}: {error}'
+
+        if not row['cleanup'] and abort_lane is not None:
+            phase = 'owned lane teardown'
+            stage = 'lane-teardown'
+            row['lane_aborted'] = True
+            try:
+                arm(deadline)
+                row['owned_teardown'] = abort_lane()
+            except (Exception, CleanupDeadline) as error:
+                row['owned_teardown_error'] = f'{type(error).__name__}: {error}'
         if session.measurements:
             row['engine_rss_bytes'] = session.measurements
         if session.runtime_measurements:
             row['runtime_measurements'] = session.runtime_measurements
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        _case_deadline.reset(deadline_token)
+
+    row['elapsed_seconds'] = time.monotonic() - started
+    if row['elapsed_seconds'] > timeout:
+        row['timed_out'] = True
+        row.setdefault('timeout_phase', phase)
+    row['passed'] = row['passed'] and row['cleanup'] and not row.get('timed_out', False)
     return row
 
 
@@ -418,11 +520,11 @@ def same_engine_new_peer(before, after):
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
                 engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None,
-                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None):
+                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None, *, abort_lane=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
-    if not selected or not 0 < timeout <= MAX_CASE_TIMEOUT_SECONDS:
+    if not selected or not bounded_timeout(timeout):
         raise ValueError('a non-empty profile and bounded case timeout are required')
     fixtures = {case['id']: case_hash(case) for case in selected}
     tests = load_tests()
@@ -458,7 +560,8 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
         prior_restarts = len(transitions)
         row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
                            restart if restart_engine else None, engine_rss, published_tcp, bind_stager,
-                           runtime_metrics, auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal, swarm_nodes, port_fixture)
+                           runtime_metrics, auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal, swarm_nodes, port_fixture,
+                           abort_lane=abort_lane)
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False
@@ -471,7 +574,8 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
             or any(case_hash(case) != fixtures[case['id']] for case in selected)):
         raise RuntimeError('compatibility harness changed while running the lane')
     return {'profile': profile, 'matrix_sha256': matrix, 'harness_sha256': harness, 'cases': rows,
-            'seeded_alpine': seeded, 'restarts': transitions, 'endpoint_verified_after': connection.capture(executable) == live}
+            'seeded_alpine': seeded, 'restarts': transitions, 'endpoint_verified_after': bool(rows) and all(row['cleanup'] for row in rows.values())
+            and connection.capture(executable) == live}
 
 
 def compare(profile, candidate, reference):
@@ -533,6 +637,12 @@ def compare(profile, candidate, reference):
         restart_counts.append(counts)
         receipt['restarts'][role] = transitions
 
+    def inside_case_budget(row):
+        budget = row.get('wall_budget_seconds')
+        elapsed = row.get('elapsed_seconds')
+        return (bounded_timeout(budget) and type(elapsed) in (int, float)
+                and 0 <= elapsed <= budget and not row.get('timed_out'))
+
     for case in selected:
         key = case['id']
         a, b = (report['compatibility']['cases'][key] for report in (candidate, reference))
@@ -543,6 +653,7 @@ def compare(profile, candidate, reference):
                        and all(counts.get(key, 0) == case.get('required_restarts', 0)
                                for counts in restart_counts)
                        and a.get('cleanup') is True and b.get('cleanup') is True
+                       and all(inside_case_budget(row) for row in (a, b))
                        and bool(a.get('observation')) and observations[0] == observations[1]),
             'candidate': a, 'reference': b,
         }

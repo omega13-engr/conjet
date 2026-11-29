@@ -7,7 +7,6 @@ import http.client
 import json
 import os
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
 import time
 import unittest
@@ -45,7 +44,7 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/response
         with alpine(self, session) as image, TemporaryDirectory(dir=connection.root) as temporary:
             scratch = Path(temporary)
             for language, version, command, additions in clients(self, scratch):
-                with self.subTest(client=language):
+                with self.subTest(client=language), session.operation_budget(45):
                     prefix = 'conjet-tc-' + language + '-' + uuid.uuid4().hex[:12]
                     endpoint = str(connection.endpoint)
                     policy = ('(version 1) (allow default) (deny network-outbound) '
@@ -62,9 +61,9 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/response
                     try:
                         connection.connect()
                         connection.close()
-                        probe = subprocess.run(
+                        probe = session.run_host(
                             ['/usr/bin/sandbox-exec', '-p', policy, *command, image, prefix, start, check],
-                            cwd=scratch, env=env, text=True, capture_output=True, timeout=80,
+                            cwd=scratch, env=env, text=True, timeout=80,
                         )
                         connection.connect()
                         connection.close()
@@ -206,10 +205,10 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/response
                 def call(operation, *arguments):
                     connection.connect()
                     connection.close()
-                    result = subprocess.run(
+                    result = session.run_host(
                         ['/usr/bin/sandbox-exec', '-p', policy, '/opt/homebrew/bin/node', cli, operation,
                          '--workspace-folder', workspace, '--docker-path', '/opt/homebrew/bin/docker',
-                         *arguments], cwd=work, env=env, capture_output=True, timeout=85,
+                         *arguments], cwd=work, env=env, timeout=85,
                     )
                     connection.connect()
                     connection.close()

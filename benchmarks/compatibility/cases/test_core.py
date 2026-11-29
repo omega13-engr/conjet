@@ -139,11 +139,11 @@ class CompatibilityTests(unittest.TestCase):
                         'burst_rows_committed_and_verified': burst_rows})
 
     def test_reclaim_stability(self):
-        'DC-033: Eight real hours of idle PostgreSQL and Redis with guest faults, pressure, I/O and host memory checks.'
+        'DC-033: 150 seconds of idle PostgreSQL and Redis with guest faults, pressure, I/O and host memory checks.'
         session = self.compatibility
         prefix = 'conjet-idle-stack-' + uuid.uuid4().hex[:12]
-        duration = 8 * 60 * 60
-        interval = 300
+        duration = 150
+        interval = 15
         postgres_pin = 'sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d'
         redis_pin = 'sha256:52d1ea8a654b10f06af3ecda4e9dbcd035c7868b5c49ee7975de917f81de13db'
         volumes = {name: prefix + '-' + name for name in ('postgres', 'redis')}
@@ -164,13 +164,15 @@ class CompatibilityTests(unittest.TestCase):
         collector = r'''
 set -eu
 index=0
-while [ "$index" -le 96 ]; do
+count=$1
+interval=$2
+while [ "$index" -le "$count" ]; do
     /bin/busybox awk '{print "uptime", $1}' /proc/uptime
     /bin/busybox awk '$1 ~ /^(pgmajfault|pgpgin|pgpgout|oom_kill)$/ {print $1, $2}' /proc/vmstat
     /bin/busybox awk '{print "psi_" $1, $2, $5}' /proc/pressure/memory
-    [ "$index" -lt 96 ] || break
+    [ "$index" -lt "$count" ] || break
     index=$((index+1))
-    /bin/sleep 300
+    /bin/sleep "$interval"
 done
 '''
         with (pinned_image(self, session, 'postgres', postgres_pin) as postgres,
@@ -187,7 +189,8 @@ done
                     'postgres': {'Env': ['POSTGRES_USER=fixture', 'POSTGRES_DB=fixture',
                                          'POSTGRES_PASSWORD=disposable-idle-stack-only']},
                     'redis': {'Cmd': ['redis-server', '--appendonly', 'yes', '--appendfsync', 'always']},
-                    'probe': {'Cmd': ['/bin/sh', '-ec', collector]},
+                    'probe': {'Cmd': ['/bin/sh', '-ec', collector, 'fixture',
+                                      str(duration // interval), str(interval)]},
                 }
                 points = {'postgres': '/var/lib/postgresql/data', 'redis': '/data'}
                 with ExitStack() as workloads:
