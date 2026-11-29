@@ -104,7 +104,7 @@ final class ManagedNativeDocker {
             "--guest-reclaimd", assets.appendingPathComponent("conjet-reclaimd").path,
             "--core-dynamic-memory", "--volume-disk", disk.path,
             "--build-snapshot-disk", "--disk-image-store"
-        ] + (qualification == .pressure ? ["--core-pressure-fixture"] : [])
+        ] + (qualification?.pressureFixture == true ? ["--core-pressure-fixture"] : [])
           + (qualification?.lostExecReply == true ? ["--lost-exec-reply-fixture"] : [])
           + (enableHostMounts ? ["--bind-filesystem"] : []), stdout: readyLog, stderrName: "native-boot.stderr.log")
         self.boot = boot
@@ -306,14 +306,21 @@ final class ManagedNativeDocker {
     private enum Qualification: Equatable {
         case coldPublicBuild
         case registry(UInt16)
-        case compatibilityRegistry(UInt16, lostExecReply: Bool)
-        case compatibilityReplyLoss
+        case compatibilityRegistry(UInt16, lostExecReply: Bool, pressure: Bool)
+        case compatibilityFixtures(lostExecReply: Bool, pressure: Bool)
         case pressure
 
         var lostExecReply: Bool {
             switch self {
-            case .compatibilityRegistry(_, let enabled): enabled
-            case .compatibilityReplyLoss: true
+            case .compatibilityRegistry(_, let enabled, _), .compatibilityFixtures(let enabled, _): enabled
+            default: false
+            }
+        }
+
+        var pressureFixture: Bool {
+            switch self {
+            case .pressure: true
+            case .compatibilityRegistry(_, _, let enabled), .compatibilityFixtures(_, let enabled): enabled
             default: false
             }
         }
@@ -321,15 +328,15 @@ final class ManagedNativeDocker {
         var coldImageStore: Bool {
             switch self {
             case .coldPublicBuild, .registry: true
-            case .compatibilityRegistry, .compatibilityReplyLoss, .pressure: false
+            case .compatibilityRegistry, .compatibilityFixtures, .pressure: false
             }
         }
 
         var registryArguments: [String] {
             switch self {
-            case .registry(let port), .compatibilityRegistry(let port, _):
+            case .registry(let port), .compatibilityRegistry(let port, _, _):
                 ["--registry", "127.0.0.1:\(port)"]
-            case .coldPublicBuild, .compatibilityReplyLoss, .pressure:
+            case .coldPublicBuild, .compatibilityFixtures, .pressure:
                 []
             }
         }
@@ -359,20 +366,22 @@ final class ManagedNativeDocker {
                 throw ConjetError.invalidArgument("Native qualification requires a private ExternalSSD profile and Docker configuration")
             }
             let fresh = lstat(state.path, &stateInfo) == -1 && errno == ENOENT
-            if mode.hasPrefix("compatibility-registry:") || mode == "compatibility-reply-loss" {
+            let compatibilityPressure = mode == "compatibility-pressure" || environment["CONJET_NATIVE_COMPAT_PRESSURE"] == "1"
+            if mode.hasPrefix("compatibility-registry:") || ["compatibility-reply-loss", "compatibility-pressure"].contains(mode) {
                 guard state.path == paths.runDirectory.appendingPathComponent("native-data").path,
                       fresh || (isPrivateScratch(state.deletingLastPathComponent()) && isPrivateScratch(state)) else {
-                    throw ConjetError.invalidArgument("Native registry qualification requires an owned private engine state")
+                    throw ConjetError.invalidArgument("Native compatibility qualification requires an owned private engine state")
                 }
-                if mode == "compatibility-reply-loss" {
-                    return .compatibilityReplyLoss
+                if ["compatibility-reply-loss", "compatibility-pressure"].contains(mode) {
+                    return .compatibilityFixtures(lostExecReply: mode == "compatibility-reply-loss", pressure: compatibilityPressure)
                 }
                 guard let value = mode.split(separator: ":", maxSplits: 1).last,
                       let port = UInt16(value), port >= 1024 else {
                     throw ConjetError.invalidArgument("Invalid private registry qualification port")
                 }
                 return .compatibilityRegistry(port,
-                    lostExecReply: environment["CONJET_NATIVE_COMPAT_LOST_EXEC_REPLY"] == "1")
+                    lostExecReply: environment["CONJET_NATIVE_COMPAT_LOST_EXEC_REPLY"] == "1",
+                    pressure: compatibilityPressure)
             }
             guard fresh else {
                 throw ConjetError.invalidArgument("Native qualification requires a fresh private ExternalSSD profile and Docker configuration")

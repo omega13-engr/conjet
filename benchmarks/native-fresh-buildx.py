@@ -24,6 +24,8 @@ from compatibility.cases.registry_auth_fixture import reserve_registry, token_re
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, production_sockets
 from compatibility.lost_reply import configure_native, native_probe
+from compatibility.mixed_pressure import configure_native as configure_pressure
+from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.run import record_lane, selection
 
@@ -110,6 +112,9 @@ def qualify(args, root, report, token_server=None):
                                           for case in selection(args.compatibility_profile)):
         configure_native(env)
         lost_reply = native_probe(Path(__file__), report)
+    if args.compatibility_profile and any(case['id'] == 'DC-034'
+                                          for case in selection(args.compatibility_profile)):
+        configure_pressure(env)
     if args.memory_mib != 2048:
         (home / 'config.toml').write_text(
             f'[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\ndisk_gib = 16\ncpus = 2\nmemory_mib = {args.memory_mib}\nbackend = "hvf-experimental"\n')
@@ -247,7 +252,8 @@ def qualify(args, root, report, token_server=None):
                 auth_registry = partial(token_registry, token_server) if token_server else None
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
                                    restart_engine=restart_engine, auth_registry=auth_registry,
-                                   lost_reply=lost_reply, tls_registry=tls_fixture(home, report))
+                                   lost_reply=lost_reply, tls_registry=tls_fixture(home, report),
+                                   mixed_pressure=mixed_pressure_fixture())
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))

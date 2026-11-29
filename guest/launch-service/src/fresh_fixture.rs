@@ -639,7 +639,7 @@ struct Ledger {
     core_watcher: bool,
     records: VecDeque<Record>,
     pressure: bool,
-    pressure_helper: Option<std::process::Child>,
+    pressure_helper: Option<crate::pressure_fixture::Canary>,
     evictions: u64,
     exec_active: bool,
     exec_terminal: Option<(Handle, String, crate::pty::Master)>,
@@ -940,34 +940,28 @@ impl Ledger {
 
     fn set_pressure(&mut self, pressure: bool) {
         self.pressure = pressure;
-        if pressure
-            && let Some(record) = self.records.back_mut()
-            && !record.phase.terminal()
-            && !record.cancelled
-            && record.slot.as_ref().is_some_and(|slot| !slot.claimed())
-        {
-            record.cancel();
-            self.evictions = self.evictions.saturating_add(1);
+        if pressure {
+            for record in self.records.iter_mut().filter(|record| {
+                !record.phase.terminal()
+                    && !record.cancelled
+                    && record.slot.as_ref().is_some_and(|slot| !slot.claimed())
+            }) {
+                record.cancel();
+                self.evictions = self.evictions.saturating_add(1);
+            }
         }
     }
 
     fn set_pressure_fixture(&mut self, pressure: bool) -> io::Result<()> {
         if let Some(helper) = self.pressure_helper.as_mut() {
-            if helper.try_wait()?.is_none() {
-                if pressure {
-                    return Ok(());
-                }
-                helper.kill()?;
-                helper.wait()?;
+            if pressure && helper.running()? {
+                return Ok(());
             }
+            helper.close()?;
             self.pressure_helper = None;
         }
         if pressure {
-            self.pressure_helper = Some(
-                Command::new("/init")
-                    .arg("--verify-core-pressure-fixture")
-                    .spawn()?,
-            );
+            self.pressure_helper = Some(crate::pressure_fixture::Canary::start()?);
         }
         Ok(())
     }
@@ -1280,16 +1274,13 @@ impl FreshFixture {
         let argv = spec.argv.iter().map(String::as_str).collect::<Vec<_>>();
         let benchmark = self.benchmark_digest.as_ref() == Some(&spec.image_digest);
         let mode = match argv.as_slice() {
-            _ if self.oci
-                && (spec.network == "none" || spec.network_alias.is_some())
-                && !prepared =>
-            {
+            _ if self.oci && (spec.network == "none" || spec.network_alias.is_some()) => {
                 "native-oci"
             }
             _ if self.oci => {
                 return Err((
                     "unsupported_option",
-                    "OCI requires a fresh constrained launch with no network or a private DNS alias",
+                    "OCI requires constrained launch networking",
                 ));
             }
             _ if spec.docker_resource_defaults => {
@@ -1335,15 +1326,23 @@ impl FreshFixture {
         }
         let scope = spec.bridge_scope();
         let bridge = scope.is_some();
-        if prepared
-            && (bridge
-                || spec.limits.memory_bytes > SLOT_MEMORY_LIMIT
-                || !matches!(mode, "once" | "memory-canary" | "benchmark" | "native"))
-        {
-            return Err((
-                "unsupported_option",
-                "preparation requires no network and at most 32 MiB",
-            ));
+        if prepared {
+            let allowed = if self.oci {
+                self.core_admission
+                    && !build
+                    && ready.request().initial_files.is_empty()
+                    && spec.oci_prepare_allowed()
+            } else {
+                !bridge
+                    && spec.limits.memory_bytes <= SLOT_MEMORY_LIMIT
+                    && matches!(mode, "once" | "memory-canary" | "benchmark" | "native")
+            };
+            if !allowed {
+                return Err((
+                    "unsupported_option",
+                    "invalid private, bounded preparation request",
+                ));
+            }
         }
         if bridge
             && !self.oci
@@ -1470,6 +1469,13 @@ impl FreshFixture {
         }
         if ledger.closing {
             return Err(("busy", "fresh fixture is draining"));
+        }
+        if prepared
+            && ledger
+                .active()
+                .any(|record| record.slot.as_ref().is_some_and(|slot| !slot.claimed()))
+        {
+            return Err(("busy", "the bounded prepared slot is already owned"));
         }
         if spec.buildkit_worker && ledger.active().any(|record| record.buildkit_worker) {
             return Err(("busy", "native BuildKit worker already owns the workspace"));
@@ -4033,6 +4039,7 @@ impl FreshFixture {
     pub(crate) fn drain(&self, deadline: Instant) -> bool {
         let mut ledger = self.ledger.lock().expect("fresh ledger");
         ledger.closing = true;
+        let pressure_cleaned = ledger.set_pressure_fixture(false).is_ok();
         loop {
             if !ledger.exec_active
                 && ledger.exec_streams == 0
@@ -4051,7 +4058,7 @@ impl FreshFixture {
                 for (_, resolver) in resolvers {
                     let _ = resolver.close();
                 }
-                let cleaned = cleaned && !leaked;
+                let cleaned = cleaned && !leaked && pressure_cleaned;
                 let mut networks = self.private_networks.lock().expect("private bridges");
                 return networks
                     .iter_mut()

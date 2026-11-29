@@ -19,6 +19,7 @@ from compatibility.cases.registry_auth_fixture import reserve_registry, token_re
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, SCRATCH, production_sockets, sha256
 from compatibility.lost_reply import reference_probe
+from compatibility.mixed_pressure import reference_fixture as mixed_pressure_fixture
 from compatibility.registry_tls_lane import reference_fixture as tls_fixture
 from compatibility.run import record_lane
 
@@ -321,7 +322,8 @@ ssh:
                                                       runtime_metrics=runtime_metrics, auth_registry=auth_registry,
                                                       lost_reply=reference_probe(guest, remote_dir, report),
                                                       tls_registry=tls_fixture(root, guest, vm, ssh, ssh_config,
-                                                          env, wait_ready, terminate, set_registry_proxy, report))
+                                                          env, wait_ready, terminate, set_registry_proxy, report),
+                                                      mixed_pressure=mixed_pressure_fixture(guest))
             if args.direct_egress_ip:
                 config = root / 'docker-config'
                 config.mkdir(mode=0o700)

@@ -228,7 +228,10 @@ pub fn run_helper(
     let prepared = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("prepared")
             if network == "none"
-                && matches!(mode, "once" | "memory-canary" | "benchmark" | "native")
+                && matches!(
+                    mode,
+                    "once" | "memory-canary" | "benchmark" | "native" | "native-oci"
+                )
                 && limits.memory_bytes <= crate::prepared::SLOT_MEMORY_LIMIT =>
         {
             true
@@ -245,7 +248,10 @@ pub fn run_helper(
         } else {
             "none"
         };
-        if network != expected_network || spec.limits != limits || prepared {
+        if network != expected_network
+            || spec.limits != limits
+            || (prepared && !spec.oci_prepare_allowed())
+        {
             return Err("invalid OCI helper limits or mode".into());
         }
         Some(spec)

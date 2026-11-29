@@ -488,7 +488,16 @@
       "test_file": "cases/test_core.py",
       "test_name": "test_mixed_pressure",
       "status": "UNTESTED",
-      "upstream_issues": []
+      "upstream_issues": [],
+      "support_files": [
+        "cases/builders.py",
+        "cases/core_metrics.py",
+        "cases/support.py",
+        "cases/test_build.py",
+        "mixed_pressure.py"
+      ],
+      "required_restarts": 1,
+      "timeout_seconds": 210
     },
     {
       "id": "DC-035",

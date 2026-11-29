@@ -1,11 +1,15 @@
 """Installed database and Core pressure compatibility fixtures."""
 import hashlib
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
 import unittest
 import uuid
 
-from support import API, container, demultiplex, exec_command, pinned_image
+from builders import buildkit
+from support import API, alpine, container, demultiplex, exec_command, pinned_image
+from test_build import scratch_shell
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -138,5 +142,124 @@ class CompatibilityTests(unittest.TestCase):
         self.fail('UNIMPLEMENTED DC-033; no runtime compatibility evidence')
 
     def test_mixed_pressure(self):
-        'DC-034: Concurrent database and build under pressure preserve checksums, limits and bounded preparation eviction.'
-        self.fail('UNIMPLEMENTED DC-034; no runtime compatibility evidence')
+        'DC-034: Overlap PostgreSQL transactions and a BuildKit RUN with real pressure, then confirm reclaim and preparation eviction.'
+        session = self.compatibility
+        # The raw native prepare uses one guest admission sequence. Reset the
+        # disposable engine after all fixture resources have been returned.
+        self.addCleanup(session.restart_engine)
+        prefix = 'conjet-mixed-pressure-' + uuid.uuid4().hex[:12]
+        pin = 'sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d'
+        limit = 128 * 1024 * 1024
+        final_rows = 3072
+        build_marker = b'owned-build-during-database-pressure\n'
+        expected_sql = hashlib.md5(''.join(
+            hashlib.md5(str(number).encode()).hexdigest() * 8
+            for number in range(1, final_rows + 1)).encode()).hexdigest().encode() + b'\n'
+
+        def api(method, path, expected, body=None):
+            code, raw = session.request(method, path, body)
+            self.assertIn(code, (expected,) if type(expected) is int else expected, raw)
+            return json.loads(raw) if raw else None
+
+        def execute(path, program):
+            code, output, errors = exec_command(self, session, path, program)
+            self.assertEqual(code, 0, output + errors)
+            self.assertEqual(errors, b'')
+            return output
+
+        def sql(path, text):
+            return execute(path, ['/usr/local/bin/psql', '-U', 'fixture', '-d', 'fixture',
+                                  '-v', 'ON_ERROR_STOP=1', '-qAt', '-c', text])
+
+        control_path = '/sys/fs/cgroup'
+        def limits(path):
+            actual = execute(path, ['/bin/cat', control_path + '/memory.max',
+                                    control_path + '/memory.swap.max'])
+            self.assertEqual(actual, f'{limit}\n0\n'.encode())
+            config = api('GET', path + '/json', 200)['HostConfig']
+            self.assertEqual((config['Memory'], config['MemorySwap']), (limit, limit))
+
+        with (TemporaryDirectory(dir=session.connection.root, prefix='mixed-pressure-') as directory,
+              alpine(self, session) as base,
+              pinned_image(self, session, 'postgres', pin) as postgres):
+            root = Path(directory)
+            context = root / 'context'
+            context.mkdir()
+            scratch_shell(self, session, base, context)
+            instructions = (
+                'FROM scratch AS busybox\n'
+                'COPY busybox /bin/busybox\nCOPY loader /lib/ld-musl-aarch64.so.1\n'
+                'SHELL ["/bin/busybox", "sh", "-c"]\n'
+                'RUN printf "owned-build-overlap-begins\\n" >&2; /bin/busybox sleep 20; '
+                'printf "owned-build-during-database-pressure\\n" > /build-proof\n'
+                'FROM scratch\nCOPY --from=busybox /build-proof /proof\n'
+            )
+            (context / 'Dockerfile').write_text(instructions)
+            volume = prefix + '-data'
+            volume_path = API + '/volumes/' + volume
+            api('POST', API + '/volumes/create', 201, {'Name': volume})
+            inspect_sql = "SELECT md5(string_agg(data, '' ORDER BY id)) FROM mixed_fixture"
+            try:
+                with buildkit(self, session, root, 'mixed-pressure') as worker:
+                    config = {'Image': postgres,
+                              'Env': ['POSTGRES_USER=fixture', 'POSTGRES_DB=fixture',
+                                      'POSTGRES_PASSWORD=local-mixed-fixture'],
+                              'HostConfig': {'NetworkMode': 'none', 'Memory': limit, 'MemorySwap': limit,
+                                  'CgroupParent': 'conjet-services.slice',
+                                  'Mounts': [{'Type': 'volume', 'Source': volume,
+                                              'Target': '/var/lib/postgresql/data'}]}}
+                    with container(self, session, prefix, config) as (db, identifier):
+                        api('POST', db + '/start', 204)
+                        deadline = time.monotonic() + 30
+                        while True:
+                            status, process, error = exec_command(
+                                self, session, db, ['/bin/cat', '/proc/1/comm'])
+                            self.assertEqual((status, error), (0, b''))
+                            if process == b'postgres\n':
+                                status, ready, error = exec_command(self, session, db, [
+                                    '/usr/local/bin/psql', '-h', '/var/run/postgresql',
+                                    '-U', 'fixture', '-d', 'fixture', '-X', '-qAt', '-c', 'SELECT 1'])
+                                if (status, ready, error) == (0, b'1\n', b''):
+                                    break
+                            if time.monotonic() >= deadline:
+                                model = api('GET', db + '/json', 200)['State']
+                                self.fail(f'PostgreSQL PID 1 did not accept SQL over its Unix socket: {model!r}')
+                            time.sleep(0.2)
+                        limits(db)
+                        self.assertEqual(sql(db, 'CREATE TABLE mixed_fixture(id int PRIMARY KEY, data text NOT NULL);'
+                                             "INSERT INTO mixed_fixture SELECT n, repeat(md5(n::text), 8) "
+                                             "FROM generate_series(1, 1024) n"), b'')
+                        log = root / 'mixed-build.log'
+                        result = root / 'output'
+                        with session.mixed_pressure_probe(self, base, prefix) as pressure:
+                            with worker.start(log, '--no-cache', '--output', f'type=local,dest={result}',
+                                              str(context)) as building:
+                                end = time.monotonic() + 45
+                                while b'owned-build-overlap-begins\n' not in log.read_bytes():
+                                    self.assertIsNone(building.poll(), 'BuildKit stopped before its run marker')
+                                    self.assertLess(time.monotonic(), end, 'BuildKit RUN did not reach overlap gate')
+                                    time.sleep(0.10)
+                                pressure.prepare_bounded_work()
+                                with pressure.activate():
+                                    self.assertIsNone(building.poll())
+                                    self.assertEqual(sql(db, 'BEGIN; INSERT INTO mixed_fixture '
+                                        "SELECT n, repeat(md5(n::text), 8) FROM generate_series(1025, 3072) n; COMMIT;"), b'')
+                                    self.assertEqual(sql(db, inspect_sql), expected_sql)
+                                    limits(db)
+                                    pressure.verify_bounded_work_disposition()
+                                    self.assertIsNone(building.poll(), 'database and pressure did not overlap active BuildKit RUN')
+                                self.assertEqual(building.wait(timeout=35), 0, log.read_bytes()[-4096:])
+                            pressure.verify_recovered()
+                        self.assertEqual((result / 'proof').read_bytes(), build_marker)
+                        self.assertEqual(sql(db, inspect_sql), expected_sql)
+                        limits(db)
+                        model = api('GET', db + '/json', 200)
+                        self.assertEqual(model['Id'], identifier)
+                        self.assertTrue(model['State']['Running'])
+            finally:
+                api('DELETE', volume_path, (204, 404))
+        session.record({'database_checksum_sha256': hashlib.sha256(expected_sql).hexdigest(),
+                        'build_output_sha256': hashlib.sha256(build_marker).hexdigest(),
+                        'database_limit_bytes': limit, 'database_swap_bytes': 0,
+                        'pressure_overlapped_build_and_committed_write': True,
+                        'database_and_build_recovered_after_pressure': True})

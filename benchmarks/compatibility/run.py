@@ -29,7 +29,7 @@ HERE = Path(__file__).resolve().parent
 MATRIX = HERE / 'matrix.json'
 MAX_CASE_TIMEOUT_SECONDS = 9 * 60 * 60
 RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py', 'bounded_disk.py',
-                'lost_reply.py', 'registry_tls_lane.py')
+                'lost_reply.py', 'registry_tls_lane.py', 'mixed_pressure.py')
 RESOURCE_LISTS = {
     'containers': ('/containers/json?all=1', None, 'Id'),
     'images': ('/images/json?all=1', None, 'Id'),
@@ -100,7 +100,7 @@ def load_tests():
 class CaseSession:
     def __init__(self, connection, restart=None, engine_rss=None, published_tcp=None,
                  bind_stager=None, runtime_metrics=None, auth_registry=None, lost_reply=None,
-                 tls_registry=None):
+                 tls_registry=None, mixed_pressure=None):
         self.connection = connection
         self._restart = restart
         self.restarts = 0
@@ -113,6 +113,7 @@ class CaseSession:
         self._auth_registry = auth_registry
         self._lost_reply = lost_reply
         self._tls_registry = tls_registry
+        self._mixed_pressure = mixed_pressure
         self.runtime_measurements = {}
 
     def restart_engine(self, maintenance=None):
@@ -135,6 +136,11 @@ class CaseSession:
         if self._tls_registry is None:
             raise RuntimeError('launcher did not provide scoped registry trust')
         return self._tls_registry(self, image)
+
+    def mixed_pressure_probe(self, test, image, owner):
+        if self._mixed_pressure is None:
+            raise RuntimeError('launcher did not provide an owned pressure probe')
+        return self._mixed_pressure(self, test, image, owner)
 
     def suppress_guest_exec_reply(self, identifier, workload, command):
         if self._lost_reply is None:
@@ -300,9 +306,9 @@ def ignore_engine_bridge_recreation(inventory):
 
 def execute_case(test, connection, timeout, restart=None, engine_rss=None,
                  published_tcp=None, bind_stager=None, runtime_metrics=None, auth_registry=None,
-                 lost_reply=None, tls_registry=None):
+                 lost_reply=None, tls_registry=None, mixed_pressure=None):
     session = CaseSession(connection, restart, engine_rss, published_tcp, bind_stager, runtime_metrics,
-                          auth_registry, lost_reply, tls_registry)
+                          auth_registry, lost_reply, tls_registry, mixed_pressure)
     row = {'passed': False, 'cleanup': False}
     started = time.monotonic()
 
@@ -375,7 +381,7 @@ def same_engine_new_peer(before, after):
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
                 engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None,
-                auth_registry=None, lost_reply=None, tls_registry=None):
+                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
@@ -415,7 +421,7 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
         prior_restarts = len(transitions)
         row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
                            restart if restart_engine else None, engine_rss, published_tcp, bind_stager,
-                           runtime_metrics, auth_registry, lost_reply, tls_registry)
+                           runtime_metrics, auth_registry, lost_reply, tls_registry, mixed_pressure)
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False

@@ -797,6 +797,24 @@ impl LaunchRequest {
 }
 
 impl LaunchSpec {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    pub(crate) fn oci_prepare_allowed(&self) -> bool {
+        self.network == "none"
+            && (1..=crate::prepared::SLOT_MEMORY_LIMIT).contains(&self.limits.memory_bytes)
+            && self.account.is_none()
+            && !self.docker_resource_defaults
+            && !self.buildkit_worker
+            && !self.service_cgroup
+            && !self.open_stdin
+            && !self.tty
+            && self.volume.is_none()
+            && self.retained_layer.is_none()
+            && self.host_binds().next().is_none()
+            && self.tmpfs.is_empty()
+            && self.device_aliases.is_empty()
+            && self.build_snapshot.is_none()
+    }
+
     pub fn host_binds(&self) -> impl Iterator<Item = &BindMount> {
         self.bind.iter().chain(self.binds.iter())
     }
