@@ -504,7 +504,8 @@ mod tests {
             assert_eq!(imported.len(), 1);
             let imported = &imported[0];
             let root = tempfile::tempdir().unwrap();
-            let blobs = root.path().join("blobs/sha256");
+            let canonical_root = root.path().canonicalize().unwrap();
+            let blobs = canonical_root.join("blobs/sha256");
             std::fs::create_dir_all(&blobs).unwrap();
             let manifest = imported.manifest.strip_prefix("sha256:").unwrap();
             let mut output = File::create(blobs.join(manifest)).unwrap();
@@ -512,7 +513,7 @@ mod tests {
                 .copy_to(&mut output)
                 .unwrap();
             assert_eq!(
-                oci_stage::read_manifest(root.path(), &imported.manifest)
+                oci_stage::read_manifest(&canonical_root, &imported.manifest)
                     .unwrap()
                     .layers
                     .len(),
