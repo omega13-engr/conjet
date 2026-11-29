@@ -11,6 +11,7 @@ import unittest
 import uuid
 
 from support import API, alpine, container, exec_command
+from test_compose import pinned_compose
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -25,8 +26,8 @@ class CompatibilityTests(unittest.TestCase):
             config = root / 'docker'
             plugins = config / 'cli-plugins'
             plugins.mkdir(parents=True)
-            for plugin in ('docker-buildx', 'docker-compose'):
-                (plugins / plugin).symlink_to(plugins_source / plugin)
+            (plugins / 'docker-buildx').symlink_to(plugins_source / 'docker-buildx')
+            (plugins / 'docker-compose').symlink_to(pinned_compose(self, connection))
             for profile in ('.zshrc', '.bashrc', '.profile'):
                 (root / profile).write_text('# private fixture profile\n')
 

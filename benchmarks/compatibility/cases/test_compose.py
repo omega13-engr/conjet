@@ -28,18 +28,31 @@ DOCKER_SHA256 = 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f3407
 COMPOSE_SHA256 = '429abdc8a6c39bb9cdf218203cae37414a38525c70dd7b0bd8c57ead5b552184'
 
 
+def pinned_compose(test, connection):
+    configured = os.environ.get('CONJET_COMPAT_COMPOSE')
+    plugin = Path(configured) if configured else COMPOSE.resolve(strict=True)
+    if configured:
+        test.assertEqual(plugin.resolve(strict=True), plugin)
+        test.assertTrue(plugin.is_relative_to(connection.root.parent),
+                        'Compose override must be inside ExternalSSD scratch')
+    test.assertTrue(plugin.is_file() and os.access(plugin, os.X_OK), plugin)
+    with plugin.open('rb') as source:
+        test.assertEqual(hashlib.file_digest(source, 'sha256').hexdigest(), COMPOSE_SHA256, plugin)
+    return plugin
+
+
 def compose_command(test, connection, root, project, options, *, foreground=False,
                     builder=None, timeout=18):
-    for client, expected in ((DOCKER, DOCKER_SHA256), (COMPOSE, COMPOSE_SHA256)):
-        with client.open('rb') as source:
-            test.assertEqual(hashlib.file_digest(source, 'sha256').hexdigest(), expected, client)
+    compose = pinned_compose(test, connection)
+    with DOCKER.open('rb') as source:
+        test.assertEqual(hashlib.file_digest(source, 'sha256').hexdigest(), DOCKER_SHA256, DOCKER)
     config = root / 'docker-config'
     plugins = config / 'cli-plugins'
     plugins.mkdir(parents=True, exist_ok=True)
     plugin = plugins / 'docker-compose'
     if not plugin.is_symlink():
-        plugin.symlink_to(COMPOSE)
-    test.assertEqual(plugin.resolve(strict=True), COMPOSE.resolve(strict=True))
+        plugin.symlink_to(compose)
+    test.assertEqual(plugin.resolve(strict=True), compose)
 
     env = {'HOME': str(root), 'PATH': '/usr/bin:/bin', 'DOCKER_CONFIG': str(config)}
     if builder is not None:
