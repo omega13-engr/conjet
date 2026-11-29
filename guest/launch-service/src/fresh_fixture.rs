@@ -2606,6 +2606,30 @@ impl FreshFixture {
         ))
     }
 
+    pub(crate) fn poll_host_gateway(&self) -> Option<(std::net::TcpStream, u8, u16)> {
+        let networks = self.private_networks.lock().expect("private bridges");
+        let scope = crate::spec::BridgeScope::BuiltIn;
+        let owner = networks[scope.subnet() as usize].as_ref()?;
+        let (stream, address, family, port) = owner.poll_host_gateway()?;
+        let ledger = self.ledger.lock().expect("fresh ledger");
+        if ledger.closing
+            || !ledger.active().any(|record| {
+                record.phase == Phase::Running
+                    && !record.cancelled
+                    && record.terminate_requested.is_none()
+                    && record.networks.iter().any(|endpoint| {
+                        endpoint.scope == scope
+                            && endpoint
+                                .address
+                                .is_some_and(|owned| owned.address == *address.ip())
+                    })
+            })
+        {
+            return None;
+        }
+        Some((stream, family, port))
+    }
+
     pub(crate) fn dial(&self, frame: &Frame, boot: &str) -> Result<std::net::TcpStream, Failure> {
         let arrival = Instant::now();
         let request: Dial = frame

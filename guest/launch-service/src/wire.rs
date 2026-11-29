@@ -92,6 +92,7 @@ pub enum Kind {
     CopyUpload = 36,
     WorkloadControl = 37,
     ExecResize = 38,
+    HostGateway = 40,
 }
 
 impl TryFrom<u8> for Kind {
@@ -138,6 +139,7 @@ impl TryFrom<u8> for Kind {
             36 => Ok(CopyUpload),
             37 => Ok(WorkloadControl),
             38 => Ok(ExecResize),
+            40 => Ok(HostGateway),
             _ => Err(WireError::BadHeader),
         }
     }

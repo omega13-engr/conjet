@@ -277,6 +277,48 @@ impl Server {
                 return Ok(());
             }
             #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if frame.kind == Kind::HostGateway
+                && scope == Scope::Host
+                && let Some(fresh) = &self.fresh
+                && fresh.is_oci()
+            {
+                let request = frame.decode::<serde_json::Value>()?;
+                if request != serde_json::json!({}) {
+                    write_error(
+                        &mut stream,
+                        frame.id,
+                        "malformed",
+                        "invalid host gateway poll",
+                    )?;
+                    continue;
+                }
+                let slot = RelaySlot::reserve(&self.relays);
+                if let Some(_slot) = slot
+                    && let Some((client, family, port)) = fresh.poll_host_gateway()
+                {
+                    Frame::write(
+                        &mut stream,
+                        Kind::HostGateway,
+                        frame.id,
+                        &serde_json::json!({"accepted":true,"family":family,"port":port}),
+                    )?;
+                    let _ = crate::relay::pump(
+                        &stream,
+                        &client,
+                        std::time::Duration::from_secs(120),
+                        || self.shutdown.requested(),
+                    );
+                    return Ok(());
+                }
+                Frame::write(
+                    &mut stream,
+                    Kind::HostGateway,
+                    frame.id,
+                    &serde_json::json!({"accepted":false}),
+                )?;
+                continue;
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
             if frame.kind == Kind::BuildRegistry
                 && scope == Scope::Host
                 && let Some(fresh) = &self.fresh

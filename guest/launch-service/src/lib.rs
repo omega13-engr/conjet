@@ -14,6 +14,10 @@ pub mod core_admission;
 pub mod exec_fixture;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod fresh_fixture;
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+mod gateway_redirect;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod gateway_socket;
 #[cfg(target_os = "linux")]
 pub mod guest;
 pub mod handshake;

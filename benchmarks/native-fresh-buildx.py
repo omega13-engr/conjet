@@ -23,6 +23,7 @@ from compatibility.bounded_disk import NativeDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, production_sockets
+from compatibility.host_gateway import native_fixture as host_gateway_fixture
 from compatibility.lost_reply import configure_native, native_probe
 from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
@@ -253,7 +254,8 @@ def qualify(args, root, report, token_server=None):
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
                                    restart_engine=restart_engine, auth_registry=auth_registry,
                                    lost_reply=lost_reply, tls_registry=tls_fixture(home, report),
-                                   mixed_pressure=mixed_pressure_fixture())
+                                   mixed_pressure=mixed_pressure_fixture(),
+                                   host_gateway=host_gateway_fixture(report))
                 report['compatibility'] = lane
                 report['passed'] = (lane['endpoint_verified_after'] and bool(lane['cases'])
                                     and all(row['passed'] for row in lane['cases'].values()))

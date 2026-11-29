@@ -104,6 +104,38 @@ fn read_copy_download(
 }
 
 impl Connection {
+    pub(super) fn poll_host_gateway(&mut self) -> anyhow::Result<Option<std::net::SocketAddr>> {
+        let response = self.exchange(
+            Kind::HostGateway,
+            Kind::HostGateway,
+            &json!({}),
+            Duration::from_millis(500),
+        )?;
+        if response == json!({"accepted":false}) {
+            return Ok(None);
+        }
+        ensure!(
+            response["accepted"] == true,
+            "invalid host gateway acknowledgement"
+        );
+        let port = response["port"]
+            .as_u64()
+            .and_then(|value| u16::try_from(value).ok())
+            .filter(|port| *port != 0)
+            .context("invalid host gateway port")?;
+        let origin = match response["family"].as_u64() {
+            Some(4) => std::net::Ipv4Addr::LOCALHOST.into(),
+            Some(6) => std::net::Ipv6Addr::LOCALHOST.into(),
+            _ => anyhow::bail!("invalid host gateway address family"),
+        };
+        Ok(Some(std::net::SocketAddr::new(origin, port)))
+    }
+
+    pub(super) fn into_host_gateway(mut self) -> Stream {
+        self.stream.deadline(None);
+        self.stream
+    }
+
     pub(super) fn poll_build_registry(&mut self) -> anyhow::Result<bool> {
         let result = self.exchange(
             Kind::BuildRegistry,

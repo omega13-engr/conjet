@@ -854,6 +854,8 @@
       "acceptance": "Reach macOS IPv4 and IPv6 loopback services using documented host gateway behavior.",
       "test_file": "cases/test_network.py",
       "test_name": "test_host_access",
+      "support_files": ["cases/support.py", "host_gateway.py", "host_gateway_guest.py"],
+      "timeout_seconds": 120,
       "status": "UNTESTED",
       "upstream_issues": []
     },

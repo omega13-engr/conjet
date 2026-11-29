@@ -12,6 +12,7 @@ mod discovery;
 mod events;
 mod exec;
 mod health;
+mod host_gateway;
 mod http;
 mod image;
 mod namespace;
@@ -444,6 +445,7 @@ fn serve_endpoint(
     let _registry = pinned_build_registry
         .then(|| build_registry::Relay::start(&owner, trace_requests || supervisor_pid.is_some()))
         .transpose()?;
+    let _host_gateway = host_gateway::Relay::start(&owner)?;
     owner.resume_restart_policies();
     println!("{ready}");
     let mut handlers: Vec<JoinHandle<()>> = Vec::with_capacity(CONNECTIONS);
@@ -1351,6 +1353,20 @@ impl Owner {
         });
         let address = addresses.next()?;
         addresses.next().is_none().then_some(address)
+    }
+
+    fn has_host_gateway_workload(&self) -> bool {
+        let ledger = self.ledger.lock().unwrap();
+        !ledger.closing
+            && ledger.active.iter().any(|item| {
+                let state = item.state();
+                state.started
+                    && !state.removed
+                    && state.terminal.is_none()
+                    && state
+                        .network_addresses
+                        .contains_key(&self.built_in_bridge.id)
+            })
     }
 
     fn has_build_registry_worker(&self) -> bool {

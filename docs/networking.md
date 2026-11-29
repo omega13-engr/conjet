@@ -54,6 +54,15 @@ a static address in either pool. Conjet reports the assigned addresses
 after the guest attaches the links and rejects addresses already held
 by a live endpoint. Internal bridges keep traffic inside the guest.
 
+## Native Docker host loopback
+
+Containers on the built-in Native Docker bridge can reach Mac TCP loopback
+services through `host.docker.internal` for `127.0.0.1` and
+`host6.docker.internal` for `::1`. Use the port exposed by the Mac service.
+The gateway names are available on the built-in bridge. A container using
+`--network none` or a private custom bridge has no path through this gateway.
+The guest uses its built-in IPv4 bridge to reach either Mac loopback family.
+
 ## Native Docker registry trust
 
 To pull from a private HTTPS registry, place `registry-trust.json` and its PEM

@@ -886,6 +886,7 @@ pub(crate) struct NetworkOwner {
     links: Arc<Mutex<SharedLinks>>,
     workloads: [Option<[u8; 16]>; 8],
     dns: DnsServer,
+    host_gateway: Option<TcpListener>,
 }
 
 impl NetworkOwner {
@@ -908,12 +909,25 @@ impl NetworkOwner {
     ) -> io::Result<Self> {
         let original = File::open("/proc/thread-self/ns/net")?;
         let setup = (|| {
-            let links = SharedLinks::create(scope, plan)?;
+            let mut links = SharedLinks::create(scope, plan)?;
             let dns = UdpSocket::bind((links.gateway(), DNS_PORT))?;
-            Ok::<_, io::Error>((links, dns))
+            let host_gateway = (scope == crate::spec::BridgeScope::BuiltIn)
+                .then(|| {
+                    for address in [
+                        crate::gateway_redirect::HOST4,
+                        crate::gateway_redirect::HOST6,
+                    ] {
+                        links
+                            .route
+                            .address_with_prefix(links.bridge, address, SHARED_PREFIX)?;
+                    }
+                    crate::gateway_socket::start()
+                })
+                .transpose()?;
+            Ok::<_, io::Error>((links, dns, host_gateway))
         })();
         enter_namespace(&original)?;
-        let (links, socket) = setup?;
+        let (links, socket, host_gateway) = setup?;
         let links = Arc::new(Mutex::new(links));
         let registry = Arc::clone(&links);
         let dns = DnsServer::start("private-bridge-dns", socket, move |socket| {
@@ -926,7 +940,28 @@ impl NetworkOwner {
             links,
             workloads: Default::default(),
             dns,
+            host_gateway,
         })
+    }
+
+    pub(crate) fn poll_host_gateway(&self) -> Option<(TcpStream, SocketAddrV4, u8, u16)> {
+        let listener = self.host_gateway.as_ref()?;
+        let (stream, peer) = listener.accept().ok()?;
+        let std::net::SocketAddr::V4(peer) = peer else {
+            return None;
+        };
+        let links = self.links.lock().expect("private bridge registry");
+        if !links
+            .ports
+            .iter()
+            .flatten()
+            .any(|port| port.address == *peer.ip())
+        {
+            return None;
+        }
+        let target = crate::gateway_socket::target(&stream).ok()?;
+        let family = if target.is_ipv4() { 4 } else { 6 };
+        Some((stream, peer, family, target.port()))
     }
 
     pub(crate) fn resolve_for(
@@ -943,6 +978,16 @@ impl NetworkOwner {
         let source = ports
             .clone()
             .find(|port| port.target_identity == requester)?;
+        if links.scope == crate::spec::BridgeScope::BuiltIn {
+            let host = match name {
+                "host.docker.internal" => Some(crate::gateway_redirect::HOST4),
+                "host6.docker.internal" => Some(crate::gateway_redirect::HOST6),
+                _ => None,
+            };
+            if let Some(host) = host {
+                return Some((source.route_priority, vec![host]));
+            }
+        }
         let addresses: Vec<_> = ports
             .filter_map(|port| {
                 port.aliases

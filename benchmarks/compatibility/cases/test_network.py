@@ -546,8 +546,52 @@ class CompatibilityTests(unittest.TestCase):
                         'bidirectional_payloads_verified': True, 'stop_closed_stream': True})
 
     def test_host_access(self):
-        'DC-057: Reach macOS IPv4 and IPv6 loopback services using documented host gateway behavior.'
-        self.fail('UNIMPLEMENTED DC-057; no runtime compatibility evidence')
+        'DC-057: Verify documented gateway names reach actual Mac IPv4 and IPv6 loopback sockets only from the connected network.'
+        session = self.compatibility
+        label = 'conjet-mac-gateway-' + uuid.uuid4().hex[:12]
+
+        with alpine(self, session) as base, session.mac_loopback_services() as gateways:
+            self.assertEqual([item.family for item in gateways], [4, 6])
+            self.assertEqual(len({item.name for item in gateways}), 2)
+            self.assertTrue(all(not item.delivered.is_set() for item in gateways))
+
+            def launch(suffix, network, extra):
+                return container(self, session, label + suffix, {
+                    'Image': base, 'Cmd': ['/bin/sleep', '50'],
+                    'HostConfig': {'NetworkMode': network, **extra},
+                })
+
+            def start(path):
+                status, data = session.request('POST', path + '/start')
+                self.assertEqual(status, 204, data)
+
+            def get(path, gateway):
+                # Let the workload reach its own network deadline before the
+                # execution plane's deadline can mask the network result.
+                return exec_command(self, session, path, [
+                    '/bin/busybox', 'timeout', '-s', 'KILL', '1',
+                    '/bin/busybox', 'wget', '-q', '-O', '-', '-T', '1',
+                    f'http://{gateway.name}:{gateway.port}{gateway.path}',
+                ])
+
+            # Try isolation first so cached request evidence cannot satisfy it.
+            with launch('-isolated', 'none', gateways[0].isolated_options) as (path, _):
+                start(path)
+                for gateway in gateways:
+                    code, stdout, _ = get(path, gateway)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(stdout, b'')
+                    self.assertFalse(gateway.delivered.is_set())
+
+            with launch('-connected', 'bridge', gateways[0].connected_options) as (path, _):
+                start(path)
+                for gateway in gateways:
+                    code, stdout, stderr = get(path, gateway)
+                    self.assertEqual((code, stdout, stderr), (0, gateway.body, b''))
+                    self.assertTrue(gateway.delivered.wait(2))
+
+        session.record({'mac_ipv4_loopback_exact_bytes': True, 'mac_ipv6_loopback_exact_bytes': True,
+                        'isolated_workload_had_no_gateway': True})
 
     def test_dual_stack(self):
         'DC-058: IPv4 and IPv6 static endpoints, IPAM and inspection agree with actual connectivity.'
