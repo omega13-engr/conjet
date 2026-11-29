@@ -11,6 +11,26 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func (a *adapter) listConfigs(w http.ResponseWriter, r *http.Request) error {
+	if r.URL.RawQuery != "" {
+		return status.Error(codes.InvalidArgument, "unsupported Swarm config filters")
+	}
+	manager, err := a.active()
+	if err != nil {
+		return err
+	}
+	result, err := manager.control.ListConfigs(r.Context(), &api.ListConfigsRequest{})
+	if err != nil {
+		return err
+	}
+	configs := make([]types.Config, 0, len(result.Configs))
+	for _, config := range result.Configs {
+		configs = append(configs, convert.ConfigFromGRPC(config))
+	}
+	writeJSON(w, http.StatusOK, configs)
+	return nil
+}
+
 func (a *adapter) dataResource(w http.ResponseWriter, r *http.Request, kind, id string) error {
 	manager, err := a.active()
 	if err != nil {

@@ -17,14 +17,16 @@ const MAX_RESPONSE: u64 = 1024 * 1024 + 8192;
 pub(super) struct Gateway {
     program: PathBuf,
     native_socket: PathBuf,
+    state: PathBuf,
     child: Mutex<Option<Companion>>,
 }
 
 impl Gateway {
-    pub(super) fn new(program: PathBuf, socket: &Path) -> Self {
+    pub(super) fn new(program: PathBuf, socket: &Path, state: PathBuf) -> Self {
         Self {
             program,
             native_socket: socket.to_owned(),
+            state,
             child: Mutex::new(None),
         }
     }
@@ -36,30 +38,36 @@ impl Gateway {
         body: &[u8],
         memory_bytes: u64,
     ) -> Result<(u16, Value), Rejected> {
+        let activate = method == "POST" && matches!(route, "/swarm/init" | "/swarm/join");
+        let stream = self
+            .connection(memory_bytes, activate)?
+            .ok_or_else(|| Rejected(503, "this engine has no active Swarm controller".into()))?;
+        exchange(stream, method, route, body)
+            .map_err(|error| Rejected(503, format!("Swarm controller response: {error:#}")))
+    }
+
+    fn connection(
+        &self,
+        memory_bytes: u64,
+        activate: bool,
+    ) -> Result<Option<UnixStream>, Rejected> {
+        let mut child = self.child.lock().unwrap();
         if STOP.load(Ordering::Acquire) {
             return Err(Rejected(503, "native Docker is stopping".into()));
         }
-        let result = {
-            let mut child = self.child.lock().unwrap();
-            if let Some(owned) = &*child {
-                owned.connect().map_err(Into::into)
-            } else if route == "/swarm/init" && method == "POST" {
-                self.start(memory_bytes).map(|(process, connection)| {
-                    *child = Some(process);
-                    connection
-                })
-            } else {
-                return Err(Rejected(
-                    503,
-                    "this engine has no active Swarm controller".into(),
-                ));
-            }
+        let connected = if let Some(owned) = &*child {
+            owned.connect().map_err(Into::into)
+        } else if activate || self.state.join("state").exists() {
+            self.start(memory_bytes).map(|(process, connection)| {
+                *child = Some(process);
+                connection
+            })
+        } else {
+            return Ok(None);
         };
-        let stream = result.map_err(|error: anyhow::Error| {
+        connected.map(Some).map_err(|error: anyhow::Error| {
             Rejected(503, format!("Swarm controller is unavailable: {error:#}"))
-        })?;
-        exchange(stream, method, route, body)
-            .map_err(|error| Rejected(503, format!("Swarm controller response: {error:#}")))
+        })
     }
 
     fn start(&self, memory_bytes: u64) -> anyhow::Result<(Companion, UnixStream)> {
@@ -70,12 +78,12 @@ impl Gateway {
         let directory = tempfile::Builder::new().prefix("sw").tempdir_in(parent)?;
         let memory = (memory_bytes / (1024 * 1024)).to_string();
         let cpus = super::super::session::NATIVE_VCPU_COUNT.to_string();
-        Companion::start(&self.program, directory, |command, scratch| {
+        Companion::start(&self.program, directory, |command, _scratch| {
             command
                 .arg("--native")
                 .arg(&self.native_socket)
                 .arg("--state")
-                .arg(scratch)
+                .arg(&self.state)
                 .arg("--cpus")
                 .arg(&cpus)
                 .arg("--memory-mib")
@@ -83,16 +91,8 @@ impl Gateway {
         })
     }
 
-    pub(super) fn info(&self) -> Result<Value, Rejected> {
-        let stream = self
-            .child
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(Companion::connect)
-            .transpose()
-            .map_err(|_| Rejected(503, "Swarm controller is unavailable".into()))?;
-        let Some(stream) = stream else {
+    pub(super) fn info(&self, memory_bytes: u64) -> Result<Value, Rejected> {
+        let Some(stream) = self.connection(memory_bytes, false)? else {
             return Ok(json!({"LocalNodeState":"inactive","ControlAvailable":false}));
         };
         let (status, body) = exchange(stream, "GET", "/conjet/swarm-info", &[])
@@ -123,7 +123,10 @@ impl Gateway {
 pub(super) fn route(method: &str, path: &str) -> bool {
     matches!(
         (method, path),
-        ("POST", "/swarm/init" | "/swarm/leave" | "/services/create") | ("GET", "/tasks")
+        (
+            "POST",
+            "/swarm/init" | "/swarm/join" | "/swarm/leave" | "/services/create"
+        ) | ("GET", "/swarm" | "/tasks" | "/nodes" | "/configs")
     ) || (matches!(method, "GET" | "POST" | "DELETE")
         && ["/services/", "/nodes/", "/secrets/", "/configs/"]
             .iter()

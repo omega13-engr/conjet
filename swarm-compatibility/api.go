@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	types "github.com/moby/moby/api/types/swarm"
 	"github.com/moby/moby/v2/daemon/cluster/convert"
@@ -20,11 +23,12 @@ import (
 )
 
 type adapter struct {
-	profile context.Context
-	engine  *engineClient
-	root    string
-	cpus    int64
-	memory  int64
+	profile    context.Context
+	engine     *engineClient
+	root       string
+	controlDir string
+	cpus       int64
+	memory     int64
 
 	mu      sync.Mutex
 	manager *localManager
@@ -33,22 +37,56 @@ type adapter struct {
 func (a *adapter) active() (*localManager, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.manager == nil {
+	if a.manager == nil || a.manager.control == nil {
 		return nil, status.Error(codes.FailedPrecondition, "this engine is not a Swarm manager")
 	}
 	return a.manager, nil
 }
 
-func (a *adapter) stop() error {
+func (a *adapter) leave(force bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.manager == nil {
+		if force {
+			// No activation record means the interrupted init never committed.
+			return os.RemoveAll(filepath.Join(a.root, "state"))
+		}
 		return nil
+	}
+	if !force && a.manager.control != nil {
+		return status.Error(codes.InvalidArgument, "a manager must leave with force")
 	}
 	if err := a.manager.stop(); err != nil {
 		return err
 	}
 	a.manager = nil
+	return nil
+}
+
+func (a *adapter) suspend() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.manager == nil {
+		return nil
+	}
+	if err := a.manager.shutdown(); err != nil {
+		return err
+	}
+	a.manager = nil
+	return nil
+}
+
+func (a *adapter) restore(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.manager != nil {
+		return status.Error(codes.FailedPrecondition, "Swarm manager already active")
+	}
+	m, err := resumeManager(a.profile, ctx, a.root, a.controlDir, a.engine, a.cpus, a.memory)
+	if err != nil {
+		return err
+	}
+	a.manager = m
 	return nil
 }
 
@@ -58,17 +96,20 @@ func (a *adapter) dispatch(w http.ResponseWriter, r *http.Request) bool {
 	var err error
 	switch {
 	case r.Method == "GET" && path == "/conjet/swarm-info":
-		a.info(w)
+		a.info(ctx, w)
 	case r.Method == "POST" && path == "/swarm/init":
 		err = a.init(w, r)
+	case r.Method == "POST" && path == "/swarm/join":
+		err = a.join(w, r)
+	case r.Method == "GET" && path == "/swarm":
+		err = a.cluster(w, r)
+	case r.Method == "GET" && path == "/nodes":
+		err = a.nodes(w, r)
 	case r.Method == "POST" && path == "/swarm/leave":
-		if force := r.URL.Query().Get("force"); force != "1" && force != "true" {
-			err = status.Error(codes.InvalidArgument, "a manager must leave with force")
-		} else {
-			err = a.stop()
-			if err == nil {
-				w.WriteHeader(http.StatusOK)
-			}
+		force := r.URL.Query().Get("force")
+		err = a.leave(force == "1" || force == "true")
+		if err == nil {
+			w.WriteHeader(http.StatusOK)
 		}
 	case r.Method == "POST" && path == "/services/create":
 		err = a.create(w, r)
@@ -81,6 +122,8 @@ func (a *adapter) dispatch(w http.ResponseWriter, r *http.Request) bool {
 		}
 	case r.Method == "GET" && path == "/tasks":
 		err = a.listTasks(w, r)
+	case r.Method == "GET" && path == "/configs":
+		err = a.listConfigs(w, r)
 	case strings.HasPrefix(path, "/secrets/") || strings.HasPrefix(path, "/configs/"):
 		kind, id, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 		err = a.dataResource(w, r, kind, id)
@@ -101,13 +144,33 @@ func (a *adapter) dispatch(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (a *adapter) info(w http.ResponseWriter) {
+func (a *adapter) info(ctx context.Context, w http.ResponseWriter) {
+	a.mu.Lock()
+	manager := a.manager
+	a.mu.Unlock()
 	state := map[string]any{"LocalNodeState": "inactive", "ControlAvailable": false}
-	if manager, err := a.active(); err == nil {
-		state = map[string]any{"LocalNodeState": "active", "ControlAvailable": true,
-			"NodeID": manager.node.NodeID(), "Nodes": 1, "Managers": 1}
+	if manager != nil {
+		state = map[string]any{"LocalNodeState": "active", "ControlAvailable": manager.control != nil,
+			"NodeID": manager.node.NodeID()}
+		if manager.control != nil {
+			names, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			defer cancel()
+			if members, err := manager.control.ListNodes(names, &api.ListNodesRequest{}); err == nil {
+				managers := 0
+				for _, node := range members.Nodes {
+					if node.Role == api.NodeRoleManager {
+						managers++
+					}
+				}
+				state["Nodes"], state["Managers"] = len(members.Nodes), managers
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, state)
+}
+
+func validLocalListen(listen, advertise string) bool {
+	return listen == advertise && (listen == "127.0.0.1:0" || validControlAddress(listen))
 }
 
 func (a *adapter) init(w http.ResponseWriter, r *http.Request) error {
@@ -115,20 +178,92 @@ func (a *adapter) init(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &request); err != nil {
 		return err
 	}
-	if request.ListenAddr != "127.0.0.1:2377" || request.AdvertiseAddr != request.ListenAddr {
-		return status.Error(codes.InvalidArgument, "diagnostic manager only accepts local loopback")
+	if !validLocalListen(request.ListenAddr, request.AdvertiseAddr) {
+		return status.Error(codes.InvalidArgument, "expected a private local Swarm address")
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.manager != nil {
-		return status.Error(codes.FailedPrecondition, "Swarm manager already active")
-	}
-	m, err := startLocalManager(a.profile, r.Context(), a.root, a.engine, a.cpus, a.memory)
+	m, err := a.start(r.Context(), request.ListenAddr, "", "")
 	if err != nil {
 		return err
 	}
-	a.manager = m
 	writeJSON(w, http.StatusOK, m.node.NodeID())
+	return nil
+}
+
+func (a *adapter) join(w http.ResponseWriter, r *http.Request) error {
+	var request struct {
+		ListenAddr, AdvertiseAddr, JoinToken string
+		RemoteAddrs                          []string
+	}
+	if err := decode(r, &request); err != nil {
+		return err
+	}
+	if len(request.RemoteAddrs) != 1 || !validLocalListen(request.ListenAddr, request.AdvertiseAddr) ||
+		!strings.HasPrefix(request.JoinToken, "SWMTKN-1-") || len(request.JoinToken) > 512 {
+		return status.Error(codes.InvalidArgument, "expected a local Swarm join configuration")
+	}
+	if remote := request.RemoteAddrs[0]; !validControlAddress(remote) || remote == request.ListenAddr {
+		return status.Error(codes.InvalidArgument, "expected a private manager loopback endpoint")
+	}
+	if _, err := a.start(r.Context(), request.ListenAddr, request.RemoteAddrs[0], request.JoinToken); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func (a *adapter) start(ctx context.Context, listen, address, token string) (*localManager, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.manager != nil {
+		return nil, status.Error(codes.FailedPrecondition, "Swarm manager already active")
+	}
+	m, err := startManager(a.profile, ctx, a.root, a.controlDir, a.engine, a.cpus, a.memory, listen, address, token)
+	if err != nil {
+		return nil, err
+	}
+	a.manager = m
+	return m, nil
+}
+
+func (a *adapter) cluster(w http.ResponseWriter, r *http.Request) error {
+	manager, err := a.active()
+	if err != nil {
+		return err
+	}
+	result, err := manager.control.ListClusters(r.Context(), &api.ListClustersRequest{})
+	if err != nil {
+		return err
+	}
+	if len(result.Clusters) != 1 {
+		return errors.New("missing active cluster")
+	}
+	remote, err := manager.node.RemoteAPIAddr()
+	if err != nil {
+		return err
+	}
+	cluster := result.Clusters[0]
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ID": cluster.ID, "NodeAddr": remote, "JoinTokens": map[string]string{
+			"Worker": cluster.RootCA.JoinTokens.Worker, "Manager": cluster.RootCA.JoinTokens.Manager,
+		},
+	})
+	return nil
+}
+
+func (a *adapter) nodes(w http.ResponseWriter, r *http.Request) error {
+	manager, err := a.active()
+	if err != nil {
+		return err
+	}
+	result, err := manager.control.ListNodes(r.Context(), &api.ListNodesRequest{})
+	if err != nil {
+		return err
+	}
+	visible := make([]types.Node, 0, len(result.Nodes))
+	for _, node := range result.Nodes {
+		visible = append(visible, convert.NodeFromGRPC(*node))
+	}
+	writeJSON(w, http.StatusOK, visible)
 	return nil
 }
 

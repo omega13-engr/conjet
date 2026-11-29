@@ -87,7 +87,12 @@ final class ManagedNativeDocker {
         try makePrivateDirectory(images)
         let buildClient = configureBuildClient()
         let swarmTool = assets.deletingLastPathComponent().appendingPathComponent("conjet-swarm-companion")
-        let swarm = manager.isExecutableFile(atPath: swarmTool.path) ? ["--swarm-companion", swarmTool.path] : []
+        var swarm: [String] = []
+        if manager.isExecutableFile(atPath: swarmTool.path) {
+            let swarmState = state.appendingPathComponent("swarm", isDirectory: true)
+            try makePrivateDirectory(swarmState)
+            swarm = ["--swarm-companion", swarmTool.path, "--swarm-state", swarmState.path]
+        }
         let binds = state.appendingPathComponent("binds", isDirectory: true)
         if enableHostMounts { try makePrivateDirectory(binds) }
         let kernel = assets.appendingPathComponent("Image")

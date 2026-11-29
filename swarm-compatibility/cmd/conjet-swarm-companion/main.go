@@ -15,7 +15,7 @@ import (
 func main() {
 	listen := flag.String("listen", "", "fresh private Unix socket")
 	native := flag.String("native", "", "profile's native engine Unix socket")
-	root := flag.String("state", "", "private temporary state parent")
+	root := flag.String("state", "", "private profile state directory")
 	cpus := flag.Int64("cpus", 4, "number of guest CPUs")
 	memory := flag.Int64("memory-mib", 4096, "dynamic guest memory capacity in MiB")
 	flag.Parse()

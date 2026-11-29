@@ -902,7 +902,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             });
             if let Some(swarm) = &owner.swarm {
                 info["Swarm"] = swarm
-                    .info()
+                    .info(owner.memory_bytes)
                     .unwrap_or_else(|_| json!({"LocalNodeState":"error","ControlAvailable":false}));
             }
             Reply::json(200, info)

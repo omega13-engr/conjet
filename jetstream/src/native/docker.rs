@@ -106,8 +106,11 @@ pub(super) struct Options {
     #[arg(long, requires = "build_client_companion")]
     build_client_seed: Option<PathBuf>,
     /// Packaged Swarm controller for this managed profile.
-    #[arg(long)]
+    #[arg(long, requires = "swarm_state")]
     swarm_companion: Option<PathBuf>,
+    /// Canonical private directory retaining this Swarm profile's node state.
+    #[arg(long, requires = "swarm_companion")]
+    swarm_state: Option<PathBuf>,
     /// Retain verified source layers for exporting the base image.
     #[arg(long, requires = "image_store")]
     boot_layout: Option<PathBuf>,
@@ -337,7 +340,16 @@ pub(super) fn serve(
         .transpose()?;
     let swarm = options
         .swarm_companion
-        .map(|program| swarm::Gateway::new(program, &options.socket));
+        .zip(options.swarm_state)
+        .map(|(program, state)| {
+            private_directory(&state, root)?;
+            ensure!(
+                state != root,
+                "Swarm state must have a dedicated private directory"
+            );
+            Ok::<_, anyhow::Error>(swarm::Gateway::new(program, &options.socket, state))
+        })
+        .transpose()?;
     serve_endpoint(
         options.socket,
         metadata,
