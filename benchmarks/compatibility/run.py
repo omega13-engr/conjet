@@ -101,11 +101,25 @@ def qualified(result, expected):
 def selection(profile):
     matrix = json.loads(MATRIX.read_text())
     validate(matrix)
-    return [case for case in matrix['cases'] if profile == 'all' or profile in (case['profile'], case['id'])]
+    cases = matrix['cases']
+    if profile == 'all':
+        return cases
+    grouped = [case for case in cases if profile == case['profile']]
+    if grouped:
+        return grouped
+    requested = profile.split(',')
+    ids = set(requested)
+    if len(ids) != len(requested) or ids - {case['id'] for case in cases}:
+        raise ValueError('expected a known profile or a comma-separated list of distinct case IDs')
+    return [case for case in cases if case['id'] in ids]
 
 
-def profile_choices():
-    return ('single-host', 'swarm', 'advanced', 'all', *(case['id'] for case in selection('all')))
+def profile_argument(profile):
+    try:
+        selection(profile)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return profile
 
 
 def load_tests():
@@ -715,7 +729,7 @@ def compare(profile, candidate, reference):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='validate inventory only; no compatibility claim')
-    parser.add_argument('--profile', choices=profile_choices(), metavar='PROFILE_OR_CASE')
+    parser.add_argument('--profile', type=profile_argument, metavar='PROFILE_OR_CASES')
     parser.add_argument('--candidate', type=Path)
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--evidence', type=Path)

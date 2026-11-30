@@ -12,7 +12,75 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 
-def exercise(project: Path, docker, report):
+def stage_source(project: Path, destination: Path, report):
+    def git(*arguments):
+        return subprocess.run(
+            ['/usr/bin/git', '-C', project, *arguments], capture_output=True, check=True, timeout=12,
+        ).stdout
+
+    owned = set(git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split(b'\0'))
+    context_roots = {
+        '.cargo', '.dockerignore', 'Cargo.lock', 'Cargo.toml', 'Dockerfile', 'Dockerfile.rust',
+        'apps', 'docker-compose.yml', 'infra', 'package.json', 'packages', 'pnpm-lock.yaml',
+        'pnpm-workspace.yaml', 'rust', 'tsconfig.base.json',
+    }
+    count = 0
+    checksum = hashlib.sha256()
+    for value in sorted(owned - {b''}):
+        relative = Path(os.fsdecode(value))
+        if relative.is_absolute() or relative.parts[0] not in context_roots or '..' in relative.parts or any(
+            part.startswith('.env') or part in {'.git', '.ssh', '.npmrc', '.netrc', 'credentials', 'secrets'}
+            for part in relative.parts
+        ) or relative.suffix in {'.key', '.pem', '.p12'}:
+            continue
+        source = project / relative
+        if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(project):
+            continue
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        with target.open('rb') as stream:
+            checksum.update(value + b'\0' + hashlib.file_digest(stream, 'sha256').digest())
+        count += 1
+    report['chum_mem_source'] = {'git_head': git('rev-parse', 'HEAD').decode().strip(),
+                                 'files': count, 'snapshot_sha256': checksum.hexdigest()}
+    for required in ('docker-compose.yml', 'Dockerfile', 'Dockerfile.rust'):
+        if not (destination / required).is_file():
+            raise RuntimeError(f'ChumMem source snapshot missing {required}')
+
+
+def build_fresh(project: Path, docker, report, service=None):
+    command = ('compose', '--env-file', '/dev/null', '--project-name', 'chum-mem',
+               '--file', project / 'docker-compose.yml')
+    updates = {'POSTGRES_PASSWORD': 'isolated-build-placeholder',
+               'DATABASE_URL': 'postgres://chum_mem:isolated-build-placeholder@postgres:5432/chum_mem'}
+    manifest = docker('fresh-compose-images', *command, 'config', '--images', updates=updates).stdout
+    images = sorted(set(manifest.splitlines()))
+    if len(images) != 4:
+        raise RuntimeError('expected four ChumMem service images before the build')
+    for index, image in enumerate(images):
+        result = docker(f'fresh-image-absent-{index}', 'image', 'inspect', image, checked=False)
+        diagnostic = result.stderr.lower()
+        if result.returncode == 0 or not any(
+            text in diagnostic for text in ('no such image', 'image is not staged')
+        ):
+            raise RuntimeError(f'fresh ChumMem store did not prove {image} absent')
+    report['chum_mem_expected_images'] = images
+    requested = (service,) if service else ('api', 'worker', 'web')
+    for name in requested:
+        docker(f'fresh-build-{name}', *command, '--progress', 'plain', 'build', name,
+               updates=updates, timeout=265)
+        result = docker(f'fresh-image-present-{name}', 'image', 'inspect', '--format', '{{.Id}}', f'chum-mem-{name}')
+        image_id = result.stdout.strip()
+        if len(image_id) != 71 or not image_id.startswith('sha256:'):
+            raise RuntimeError(f'built ChumMem {name} image did not report a content digest')
+        report.setdefault('chum_mem_built_images', {})[name] = image_id
+    if service is None:
+        docker('fresh-pull-dependencies', *command, 'pull', '--ignore-buildable',
+               updates=updates, timeout=100)
+
+
+def exercise(project: Path, docker, report, *, probe_shell=None, capture_dashboard=None):
     command = (
         "compose",
         "--env-file",
@@ -279,6 +347,11 @@ def exercise(project: Path, docker, report):
             raise AssertionError("context compilation did not return a context pack")
         observations["repository_sync_graph_and_context"] = True
         observations["dashboard_database_and_api"] = True
+        if probe_shell is not None:
+            probe_shell(command, settings)
+            observations["interactive_exec"] = True
+        if capture_dashboard is not None:
+            capture_dashboard()
         compose("services-stop", "down", "--timeout", "5")
         compose(
             "services-recreate",

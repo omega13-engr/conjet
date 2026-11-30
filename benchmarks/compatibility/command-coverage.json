@@ -34,5 +34,173 @@
     "owner": "Conjet Engine and guest PTY",
     "prerequisite": "Pinned macOS clients, Linux ARM64 engine, Alpine, and a local pseudo-terminal",
     "assertion": "Smoke-test the canonical container exec entry point against the same live service."
+  },
+  "pull": {
+    "case": "DC-090",
+    "owner": "Conjet Engine and registry",
+    "prerequisite": "Pinned Docker client, ARM64 BusyBox and a live PostgreSQL session",
+    "assertion": "Pull and run an absent image without restarting the live PostgreSQL backend."
+  },
+  "pull --platform": {
+    "case": "DC-090",
+    "owner": "Conjet Engine and registry",
+    "prerequisite": "Pinned Docker client, ARM64 BusyBox and a live PostgreSQL session",
+    "assertion": "Select and run Linux ARM64 while the database connection remains live."
+  },
+  "compose watch": {
+    "case": "DC-092",
+    "owner": "Compose client and Conjet archive handler",
+    "prerequisite": "Pinned Compose and a running owned service",
+    "assertion": "Sync and update a file through both existing and missing service directories."
+  },
+  "compose watch --no-up": {
+    "case": "DC-092",
+    "owner": "Compose client and Conjet archive handler",
+    "prerequisite": "Pinned Compose and a running owned service",
+    "assertion": "Watch the existing service and preserve its container identity."
+  },
+  "top": {
+    "case": "DC-093",
+    "owner": "Conjet Engine and guest processes",
+    "prerequisite": "Pinned clients and two running isolated services",
+    "assertion": "Read requested process columns and verify sibling isolation and process exit."
+  },
+  "compose top": {
+    "case": "DC-093",
+    "owner": "Conjet Engine and guest processes",
+    "prerequisite": "Pinned clients and two running isolated services",
+    "assertion": "Read and recheck the selected service process list."
+  },
+  "export": {
+    "case": "DC-094",
+    "owner": "Conjet Engine and guest filesystem",
+    "prerequisite": "Pinned clients, writable files and a mounted volume",
+    "assertion": "Read a tar stream, exclude mounted data, and cancel without stopping the source."
+  },
+  "compose export": {
+    "case": "DC-094",
+    "owner": "Conjet Engine and guest filesystem",
+    "prerequisite": "Pinned clients, writable files and a mounted volume",
+    "assertion": "Export the running Compose service to a readable tar file."
+  },
+  "compose export --output": {
+    "case": "DC-094",
+    "owner": "Conjet Engine and guest filesystem",
+    "prerequisite": "Pinned clients, writable files and a mounted volume",
+    "assertion": "Write the service archive to the requested output file."
+  },
+  "commit": {
+    "case": "DC-095",
+    "owner": "Conjet Engine and image store",
+    "prerequisite": "Pinned clients and a running service with writable state and a volume",
+    "assertion": "Run the resulting image and verify its root, preserved config, and source state."
+  },
+  "commit --change": {
+    "case": "DC-095",
+    "owner": "Conjet Engine and image store",
+    "prerequisite": "Pinned clients and a running service with writable state and a volume",
+    "assertion": "Commit an ENV instruction and observe it in a new container."
+  },
+  "compose commit": {
+    "case": "DC-095",
+    "owner": "Conjet Engine and image store",
+    "prerequisite": "Pinned clients and a running service with writable state and a volume",
+    "assertion": "Commit the selected service and verify the resulting image and source state."
+  },
+  "compose commit --change": {
+    "case": "DC-095",
+    "owner": "Conjet Engine and image store",
+    "prerequisite": "Pinned clients and a running service with writable state and a volume",
+    "assertion": "Set an ENV instruction and verify it in the derived image."
+  },
+  "compose commit --pause": {
+    "case": "DC-095",
+    "owner": "Conjet Engine and image store",
+    "prerequisite": "Pinned clients and a running service with writable state and a volume",
+    "assertion": "Use false for an already paused service and preserve that state."
+  },
+  "push": {
+    "case": "DC-096",
+    "owner": "Conjet Engine and OCI registry",
+    "prerequisite": "Pinned Docker client and an owned OCI registry returning opaque upload state",
+    "assertion": "Push an addressed manifest through opaque upload locations and reject unauthorized publication."
+  },
+  "compose publish": {
+    "case": "DC-098",
+    "owner": "Compose client and OCI registry",
+    "prerequisite": "Pinned Compose and a disposable TLS certificate trusted by that client",
+    "assertion": "Publish a synthetic Compose model and re-read the effective service definition."
+  },
+  "compose publish --yes": {
+    "case": "DC-098",
+    "owner": "Compose client and OCI registry",
+    "prerequisite": "Pinned Compose and a disposable TLS certificate trusted by that client",
+    "assertion": "Publish the synthetic model without prompts."
+  },
+  "compose publish --app": {
+    "case": "DC-098",
+    "owner": "Compose client and OCI registry",
+    "prerequisite": "Pinned Compose and a disposable TLS certificate trusted by that client",
+    "assertion": "Publish the model and include the service image in the OCI index."
+  },
+  "compose bridge transformations list": {
+    "case": "DC-099",
+    "owner": "Compose client and Conjet image filter",
+    "prerequisite": "Pinned Compose and two images with distinct labels",
+    "assertion": "List only images with the transformation label."
+  },
+  "compose bridge transformations list --quiet": {
+    "case": "DC-099",
+    "owner": "Compose client and Conjet image filter",
+    "prerequisite": "Pinned Compose and two images with distinct labels",
+    "assertion": "Print the exact transformation image reference and nothing for an empty list."
+  },
+  "compose bridge transformations ls": {
+    "case": "DC-099",
+    "owner": "Compose client and Conjet image filter",
+    "prerequisite": "Pinned Compose and two images with distinct labels",
+    "assertion": "Verify the list alias returns the same image."
+  },
+  "compose bridge transformations ls --quiet": {
+    "case": "DC-099",
+    "owner": "Compose client and Conjet image filter",
+    "prerequisite": "Pinned Compose and two images with distinct labels",
+    "assertion": "Print the same single exact reference through the alias."
+  },
+  "compose bridge transformations create": {
+    "case": "DC-100",
+    "owner": "Compose client and Conjet archive handler",
+    "prerequisite": "Pinned Compose and the official transformer tag and digests",
+    "assertion": "Extract the Dockerfile and templates without starting the transformer container."
+  },
+  "compose bridge transformations create --from": {
+    "case": "DC-100",
+    "owner": "Compose client and Conjet archive handler",
+    "prerequisite": "Pinned Compose and the official transformer tag and digests",
+    "assertion": "Use the selected transformer from the recorded mutable tag."
+  },
+  "compose bridge convert": {
+    "case": "DC-101",
+    "owner": "Compose client, Conjet Engine and host bind filesystem",
+    "prerequisite": "Pinned Compose, official transformer and owned mounted workspace",
+    "assertion": "Convert a Compose model during both idle and active engine states."
+  },
+  "compose bridge convert --transformation": {
+    "case": "DC-101",
+    "owner": "Compose client, Conjet Engine and host bind filesystem",
+    "prerequisite": "Pinned Compose, official transformer and owned mounted workspace",
+    "assertion": "Select the official Kubernetes transformer and verify output relationships."
+  },
+  "compose bridge convert --output": {
+    "case": "DC-101",
+    "owner": "Compose client, Conjet Engine and host bind filesystem",
+    "prerequisite": "Pinned Compose, official transformer and owned mounted workspace",
+    "assertion": "Read generated Kubernetes manifests from the selected output directory."
+  },
+  "compose bridge convert --yes": {
+    "case": "DC-101",
+    "owner": "Compose client, Conjet Engine and host bind filesystem",
+    "prerequisite": "Pinned Compose, official transformer and owned mounted workspace",
+    "assertion": "Convert without prompts while preserving a running sibling."
   }
 }

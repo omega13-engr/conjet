@@ -1,0 +1,132 @@
+{
+  "sources": {
+    "oci-distribution.md": {
+      "url": "https://raw.githubusercontent.com/opencontainers/distribution-spec/a139cc423184af6078077b9b7ee336eddbd03f8f/spec.md",
+      "version": "1.1.1",
+      "revision": "a139cc423184af6078077b9b7ee336eddbd03f8f",
+      "owner": "registry",
+      "format": "registry",
+      "sha256": "360b29820869bfaac5f73ebfa30669c9172c069ef619f8c6689acc3bcef6f719"
+    },
+    "api_services_control_control.proto": {
+      "url": "https://raw.githubusercontent.com/moby/buildkit/412cc86ad3c4252b82e929f9b1b1ad167376ded8/api/services/control/control.proto",
+      "version": "0.35.1",
+      "revision": "412cc86ad3c4252b82e929f9b1b1ad167376ded8",
+      "owner": "BuildKit",
+      "format": "control",
+      "sha256": "0a187c5e92c24690d913b797953ddc8d901755ba52739e3ff776b10d0fd94614"
+    },
+    "session_auth_auth.proto": {
+      "url": "https://raw.githubusercontent.com/moby/buildkit/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/auth/auth.proto",
+      "version": "0.35.1",
+      "revision": "412cc86ad3c4252b82e929f9b1b1ad167376ded8",
+      "owner": "BuildKit",
+      "format": "session",
+      "sha256": "bb484658f71296efa1bdbe4977055c949e9d49ddfd5fff6b9d240d068e9e269d"
+    },
+    "session_exporter_exporter.proto": {
+      "url": "https://raw.githubusercontent.com/moby/buildkit/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/exporter/exporter.proto",
+      "version": "0.35.1",
+      "revision": "412cc86ad3c4252b82e929f9b1b1ad167376ded8",
+      "owner": "BuildKit",
+      "format": "session",
+      "sha256": "56248c5c04b338bead08aa28206916af295a6d28a1003e6049cf11ac685540e4"
+    },
+    "session_filesync_filesync.proto": {
+      "url": "https://raw.githubusercontent.com/moby/buildkit/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/filesync/filesync.proto",
+      "version": "0.35.1",
+      "revision": "412cc86ad3c4252b82e929f9b1b1ad167376ded8",
+      "owner": "BuildKit",
+      "format": "session",
+      "sha256": "5bbdd3a8158c350cd2a75cc5925a020c0f5259542cf9c2cbe6c5c38a14c3fa3d"
+    },
+    "session_secrets_secrets.proto": {
+      "url": "https://raw.githubusercontent.com/moby/buildkit/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/secrets/secrets.proto",
+      "version": "0.35.1",
+      "revision": "412cc86ad3c4252b82e929f9b1b1ad167376ded8",
+      "owner": "BuildKit",
+      "format": "session",
+      "sha256": "0bec7c813157312d551ae881a36ddb08faf13eb042286c9fcc90c63148688150"
+    },
+    "session_session.go": {
+      "url": "https://raw.githubusercontent.com/moby/buildkit/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/session.go",
+      "version": "0.35.1",
+      "revision": "412cc86ad3c4252b82e929f9b1b1ad167376ded8",
+      "owner": "BuildKit",
+      "format": "transport",
+      "sha256": "27e14f71d58ceb8db72a9842d2fabf8e93d89a85c02ca487b0bcf8088ec7f8ef"
+    },
+    "session_sshforward_ssh.proto": {
+      "url": "https://raw.githubusercontent.com/moby/buildkit/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/sshforward/ssh.proto",
+      "version": "0.35.1",
+      "revision": "412cc86ad3c4252b82e929f9b1b1ad167376ded8",
+      "owner": "BuildKit",
+      "format": "session",
+      "sha256": "0277eb53c08696e785fcbe9ccc687fd32f28f906059518872aedcce2e4181aad"
+    },
+    "session_upload_upload.proto": {
+      "url": "https://raw.githubusercontent.com/moby/buildkit/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/upload/upload.proto",
+      "version": "0.35.1",
+      "revision": "412cc86ad3c4252b82e929f9b1b1ad167376ded8",
+      "owner": "BuildKit",
+      "format": "session",
+      "sha256": "e0aaf9ca20ec2bf0b96545609a6efb83e35feca2f4c87d67fa40cacb0bd6dbee"
+    }
+  },
+  "planned_cases": {
+    "end-2 GET": [
+      {
+        "id": "DC-096",
+        "assertion": "Fetch the addressed registry blobs and run the pulled image."
+      }
+    ],
+    "end-3 GET": [
+      {
+        "id": "DC-096",
+        "assertion": "Retrieve the published image by its manifest digest."
+      }
+    ],
+    "end-4a POST": [
+      {
+        "id": "DC-096",
+        "assertion": "Begin uploads with a non-UUID handle and opaque query state."
+      }
+    ],
+    "end-5 PATCH": [
+      {
+        "id": "DC-097",
+        "assertion": "Interrupt the blob transfer after the registry receives bytes."
+      }
+    ],
+    "end-6 PUT": [
+      {
+        "id": "DC-096",
+        "assertion": "Finalize uploads with each registry-provided handle and query state."
+      }
+    ],
+    "end-7 PUT": [
+      {
+        "id": "DC-096",
+        "assertion": "Publish an addressed manifest and reject an unauthorized publication."
+      }
+    ],
+    "/moby.buildkit.secrets.v1.Secrets/GetSecret": [
+      {
+        "id": "DC-062",
+        "assertion": "Verify the required secret source reaches the build and stays out of exported data."
+      }
+    ],
+    "/moby.sshforward.v1.SSH/ForwardAgent": [
+      {
+        "id": "DC-062",
+        "assertion": "Verify the disposable SSH agent identity inside the build."
+      }
+    ],
+    "/moby.filesync.v1.FileSend/DiffCopy": [
+      {
+        "id": "DC-064",
+        "assertion": "Verify local exporter bytes after the Buildx build."
+      }
+    ]
+  }
+}

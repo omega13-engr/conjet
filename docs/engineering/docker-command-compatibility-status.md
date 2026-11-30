@@ -10,10 +10,10 @@ production state and fixture cleanup.
 
 | Surface | Status |
 | --- | --- |
-| CLI commands and flags | Frozen help verified for 493 paths. The mapping receipt lists 2,056 unmapped rows, 208 blocked rows, and six exec mappings. DC-089 verifies those six mappings. |
+| CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 34 mapped rows, 2,028 unmapped rows and 208 blocked rows. The mapping receipt does not attest runtime results. |
 | Engine API 1.44 and 1.57 | Pinned specifications verified. Operation and field mappings are incomplete. |
 | Compose schema | Compose 5.8.1 pins compose-go 2.17.0. Field mappings are incomplete. |
-| BuildKit session and OCI registry | Untested as full inventories. |
+| BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Nine entries have mapped fixtures. The other 28 are open. |
 | Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
 
 ## Audited gaps
@@ -36,11 +36,12 @@ production state and fixture cleanup.
 
 | Contract | Status |
 | --- | --- |
-| All 88 baseline cases | Untested on the new package. |
+| All 88 baseline cases | In progress on the signed Bridge-convert package. Baseline matches obtained on earlier package revisions are identified in their receipts. |
 | Expanded CLI, API, Compose and Buildx cases | Untested as a complete paired suite. |
-| ChumMem from an empty store | Untested on the new package. The historical audit used preloaded images during service startup. |
+| ChumMem from an empty store | Timed out in the first API build, after verifying that all four service images were absent. The cold worker and web builds, startup, interactive exec, and persistence checks are open. The historical audit used preloaded images during service startup. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Partial. DC-034 matched for mixed PostgreSQL and BuildKit pressure, eviction, recovery and data integrity. The idle and sustained-memory cases remain open. |
+| Optimized app and DMG structure | Staged locally with ad-hoc signatures and verified. The read-only mounted app passed strict signature verification and the test image was detached. |
 
 Local receipts for this work are under
 `/Volumes/ExternalSSD/dev_workspace/tmp/conjet-command-compat-receipts`.
@@ -123,3 +124,13 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   `dc101-comparison-02.json` passed after the scoped bind lease exposed
   host-owned inputs to the matching workload UID and supported nested output
   directories. The candidate and reference took 13.52 and 9.78 seconds.
+
+- `command-inventory-03.json` and `protocol-inventory-01.json` list the
+  frozen operation mappings and uncovered rows.
+- `chum-mem-cold-01.json` records the source snapshot, four absent images,
+  the API build at its 220-second command limit, and verified runtime cleanup.
+  The worker, web, and integration checks were never reached.
+- `stage-dmg-01.log` records the HFS+ image checksum and the failure to
+  mount at an explicit ExternalSSD mountpoint. `dmg-attachment-02.log`
+  records successful verification at the macOS-managed read-only mount
+  and confirms that no device for the image remained attached.

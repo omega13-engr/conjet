@@ -14,6 +14,13 @@ class InventoryTests(unittest.TestCase):
     def test_every_contract_maps_to_a_test(self):
         RUNNER['validate'](MATRIX)
 
+    def test_shard_selects_only_requested_cases_in_matrix_order(self):
+        selected = RUNNER['selection']('DC-034,DC-032')
+        self.assertEqual([row['id'] for row in selected], ['DC-032', 'DC-034'])
+        for invalid in ('DC-032,DC-032', 'DC-032,DC-999', 'all,DC-032', 'DC-032,'):
+            with self.subTest(profile=invalid), self.assertRaisesRegex(ValueError, 'distinct case IDs'):
+                RUNNER['selection'](invalid)
+
     def test_missing_method_rejected(self):
         matrix = copy.deepcopy(MATRIX)
         matrix['cases'][0]['test_name'] = 'test_missing'

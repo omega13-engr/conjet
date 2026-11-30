@@ -32,6 +32,10 @@ and records its normalized observation with `self.compatibility.record()`.
 Fixture code owns resource removal. The runner checks that container, image,
 network and volume inventories return to their starting state. Cases exercising
 other resources must verify those explicitly before recording observations.
+Both launchers and the comparison accept a comma-separated list of distinct
+case IDs such as `DC-032,DC-033,DC-034`. Every selected case keeps its own
+deadline, fixture hash and cleanup result. Use the same selection in all
+three commands.
 
 The launchers also accept `--direct-egress-ip` in place of a profile. Give both
 lanes the same current public IPv4 address for `example.com`. The diagnostic
@@ -52,6 +56,18 @@ python3 -B benchmarks/compatibility/command_inventory.py --check-coverage "$cove
 The mapping check reports incomplete coverage while a discovered command or
 option is unmapped or blocked. Mapped rows still require matching runtime
 receipts before they qualify.
+
+The protocol inventory uses the [BuildKit 0.35.1 session
+declarations](https://github.com/moby/buildkit/tree/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session)
+and the [OCI Distribution 1.1.1 endpoint
+table](https://github.com/opencontainers/distribution-spec/blob/a139cc423184af6078077b9b7ee336eddbd03f8f/spec.md#endpoints).
+Download the inputs named in `protocol-sources.json` to ExternalSSD using the
+recorded filenames and URLs. A checksum mismatch or an unmapped operation
+leaves the inventory incomplete.
+
+```sh
+python3 -B benchmarks/compatibility/protocol_inventory.py --inputs "$protocol_inputs" --evidence "$protocol_receipt"
+```
 
 The pinned Engine and Compose schema sources are in `schema-sources.json`.
 Download those files to a private scratch directory and pass that directory to
@@ -133,27 +149,28 @@ that the workspace edit survives a new image and container.
 
 ### ChumMem running services
 
-Use the actual ChumMem checkout and an archive containing its three application images
-(`chum-mem-api:latest`, `chum-mem-worker:latest`, `chum-mem-web:latest`) and
-`pgvector/pgvector:pg18`. Use an app built with the native runtime changes. Ports
-63000, 63001 and 65432 must be free. The fixture requires the PostgreSQL `psql`
-client on PATH and a new evidence path under ExternalSSD.
+Use the actual ChumMem checkout and an optimized app with the native runtime
+changes. Ports 63000, 63001 and 65432 must be free. The fixture requires the
+PostgreSQL `psql` client on PATH and a new evidence path under ExternalSSD.
 
 ```sh
 python3 -B benchmarks/native-fresh-buildx.py \
-  --chum-mem-project "$chum_mem_checkout" --service-images "$image_archive" \
+  --chum-mem-project "$chum_mem_checkout" \
   --app "$app" --docker "$docker" --buildx "$buildx" --compose "$compose" \
-  --memory-mib 8192 --evidence "$receipt"
+  --memory-mib 4096 --evidence "$receipt"
 ```
 
-The launcher creates a private Conjet home, loads the supplied images and runs the
-project's Compose file with fresh volumes and disposable database credentials. It
-sets `CONJET_READ_ONLY_BIND_DIRECTORY` in the isolated daemon environment to
-the canonical project `infra/migrations` directory. This authorizes that exact
-directory for a read-only bind when host mounts are enabled. The native bind
-service currently enumerates regular files at the root of that share.
+The launcher snapshots the required build context, excludes local credential
+files, verifies that all four service images are absent, builds the three
+application images, and pulls the database image. The Compose stack uses
+fresh volumes, disposable credentials and a read-only bind of the staged
+migrations. An explicit `--service-images` archive runs the preloaded-image
+variant. The two runs provide different startup evidence. A single
+`--chum-mem-build-service api|worker|web` exercises that cold build within the
+same case limit and records its image digest.
 
 The fixture exercises dashboard and API HTTP, PostgreSQL over its published port,
 a session write, background processing, MCP retrieval and a Compose teardown and
-recreation with retained volume data. It removes the test stack, volumes and
-runtime after collecting observations.
+recreation with retained volume data. The cold case also exercises interactive
+exec and takes a dashboard screenshot. The fixture removes the test stack,
+volumes and runtime after collecting observations.

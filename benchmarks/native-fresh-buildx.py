@@ -32,7 +32,7 @@ from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.release_rehearsal import rehearse, verify_native_witness
-from compatibility.run import preparation_deadline, profile_choices, record_lane, remaining_case_timeout, selection
+from compatibility.run import preparation_deadline, profile_argument, record_lane, remaining_case_timeout, selection
 from compatibility.vpn_proxy import native_fixture as vpn_proxy_fixture
 
 HERE = Path(__file__).resolve().parent
@@ -101,6 +101,11 @@ def qualify(args, root, report, token_server=None):
     config = root / 'docker'
     plugins = config / 'cli-plugins'
     tmp = root / 'tmp'
+    chum_mem_project = args.chum_mem_project
+    if chum_mem_project and not args.service_images:
+        from compatibility.chum_mem import stage_source
+        stage_source(chum_mem_project, root / 'chum-mem-source', report)
+        chum_mem_project = root / 'chum-mem-source'
     for path in (home, plugins, tmp):
         path.mkdir(parents=True, mode=0o700)
     for key in ('buildx', 'compose'):
@@ -111,8 +116,8 @@ def qualify(args, root, report, token_server=None):
     env = {'HOME': str(home), 'CONJET_HOME': str(home), 'DOCKER_CONFIG': str(config),
            'DOCKER_HOST': host, 'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
            'CONJET_DISABLE_MENU_BAR_APP': '1', 'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
-    if args.chum_mem_project:
-        env['CONJET_READ_ONLY_BIND_DIRECTORY'] = str((args.chum_mem_project / 'infra/migrations').resolve(strict=True))
+    if chum_mem_project:
+        env['CONJET_READ_ONLY_BIND_DIRECTORY'] = str((chum_mem_project / 'infra/migrations').resolve(strict=True))
     if token_server is not None:
         env['CONJET_NATIVE_QUALIFICATION'] = f'compatibility-registry:{token_server.server_port}'
     lost_reply = None
@@ -246,10 +251,49 @@ def qualify(args, root, report, token_server=None):
             raise RuntimeError('Docker API reports a different guest memory ceiling')
         docker('buildx-version', 'buildx', 'version')
         docker('compose-version', 'compose', 'version')
-        if args.chum_mem_project:
-            from compatibility.chum_mem import exercise
-            docker('load-services', 'load', '-i', args.service_images)
-            exercise(args.chum_mem_project, docker, report)
+        if chum_mem_project:
+            from compatibility.chum_mem import build_fresh, exercise
+            from compatibility.terminal import terminal
+
+            def probe_shell(command, settings):
+                script = (
+                    'printf "ready:%s\\n" "$(stty size)"; '
+                    'IFS= read -r line; printf "input:%s\\n" "$line"; exit 37'
+                )
+                argv = [args.docker, '--config', config, '--context', 'cjb', *command,
+                        'exec', 'api', '/bin/sh', '-c', script]
+                with terminal(argv, {**env, **settings}, root) as tty:
+                    tty.read_until(b'ready:24 80\r\n')
+                    os.write(tty.fd, b'chum-mem-pty\n')
+                    tty.read_until(b'input:chum-mem-pty\r\n')
+                    status = tty.process.wait(timeout=remaining_case_timeout(5))
+                    if status != 37:
+                        raise AssertionError(f'ChumMem interactive exec exited {status}, expected 37')
+
+            def capture_dashboard():
+                screenshots = args.evidence.with_suffix('.screenshots')
+                screenshots.mkdir(mode=0o700)
+                screenshot = screenshots / 'chum-mem-dashboard.png'
+                call('chum-dashboard-screenshot', [
+                    '/opt/homebrew/bin/obscura', '--allow-private-network',
+                    '--storage-dir', root / 'obscura', 'fetch',
+                    '--screenshot', screenshot, '--output', root / 'dashboard.html',
+                    'http://127.0.0.1:63000',
+                ], timeout=12)
+                if not screenshot.is_file() or screenshot.stat().st_size <= 8:
+                    raise RuntimeError('ChumMem dashboard screenshot was not produced')
+                report['chum_mem_dashboard_screenshot'] = str(screenshot)
+
+            if args.service_images:
+                docker('load-services', 'load', '-i', args.service_images)
+            else:
+                build_fresh(chum_mem_project, docker, report, args.chum_mem_build_service)
+            if args.chum_mem_build_service:
+                report['passed'] = True
+                return
+            exercise(chum_mem_project, docker, report,
+                     probe_shell=probe_shell if not args.service_images else None,
+                     capture_dashboard=capture_dashboard if not args.service_images else None)
             report['passed'] = True
             return
         if args.identity_only or args.compatibility_profile:
@@ -674,12 +718,14 @@ def main():
     mode.add_argument('--build-network', action='store_true')
     mode.add_argument('--cache-exec', action='store_true')
     mode.add_argument('--build-cache', action='store_true')
-    mode.add_argument('--compatibility-profile', choices=profile_choices(), metavar='PROFILE_OR_CASE')
+    mode.add_argument('--compatibility-profile', type=profile_argument, metavar='PROFILE_OR_CASES')
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument('--service-images', type=lambda path: Path(path).resolve(strict=True),
                         help='Docker archive of the four application images for --chum-mem-project')
+    parser.add_argument('--chum-mem-build-service', choices=('api', 'worker', 'web'),
+                        help='exercise one independently cold service build without booting the stack')
     mode.add_argument('--runtime-only', action='store_true')
     mode.add_argument('--relay-only', action='store_true')
     mode.add_argument('--postgres-only', action='store_true')
@@ -688,8 +734,10 @@ def main():
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args()
-    if bool(args.service_images) != bool(args.chum_mem_project):
-        parser.error('--chum-mem-project and --service-images must be supplied together')
+    if args.service_images and not args.chum_mem_project:
+        parser.error('--service-images requires --chum-mem-project')
+    if args.chum_mem_build_service and (not args.chum_mem_project or args.service_images):
+        parser.error('--chum-mem-build-service requires a source-only --chum-mem-project run')
     if args.upgrade_baseline and not args.compatibility_profile:
         parser.error('--upgrade-baseline requires a compatibility profile containing DC-079')
     args.evidence = args.evidence.resolve()
@@ -712,9 +760,10 @@ def main():
             report['case_setup_seconds'] = {'DC-079': time.monotonic() - started}
         with_registry = profile and any(case['id'] in {'DC-036', 'DC-091', 'DC-096', 'DC-097'} for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
-        with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
-              registry_context as token_server):
-            with (preparation_deadline(300, cleanup_reserve=35) if args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project else nullcontext()):
+        bounded_lane = args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project
+        with (preparation_deadline(300, cleanup_reserve=35) if bounded_lane else nullcontext()):
+            with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
+                  registry_context as token_server):
                 qualify(args, Path(root), report, token_server)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)
