@@ -57,6 +57,18 @@ The mapping check reports incomplete coverage while a discovered command or
 option is unmapped or blocked. Mapped rows still require matching runtime
 receipts before they qualify.
 
+Supply the optimized app and paired comparisons to add runtime status to
+mapped rows. The coverage check re-verifies both launcher receipts, the
+current fixture and harness hashes, and the app, engine, guest and kernel
+checksums. With multiple comparisons, supply them in observation order.
+When a mapped fixture fails, its rows retain a failing qualification gate.
+The receipt identifies the assertion that ran and where the fixture stopped.
+
+```sh
+python3 -B benchmarks/compatibility/command_inventory.py --check-coverage "$coverage_receipt" \
+  --app "$app" --comparison "$older_comparison" --comparison "$latest_comparison"
+```
+
 The protocol inventory uses the [BuildKit 0.35.1 session
 declarations](https://github.com/moby/buildkit/tree/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session)
 and the [OCI Distribution 1.1.1 endpoint

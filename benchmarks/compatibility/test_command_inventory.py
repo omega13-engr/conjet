@@ -39,3 +39,13 @@ Options:
     def test_mapping_an_absent_option_fails(self):
         with self.assertRaisesRegex(ValueError, 'outside the frozen help'):
             coverage({}, {'exec --unknown': {}}, {'DC-089'})
+
+    def test_runtime_results_apply_only_to_mapped_contracts(self):
+        rows = coverage({
+            'exec': {'status': 'available', 'advertised_children': [], 'options': {'--tty': {}}},
+        }, {'exec': {'case': 'DC-089', 'owner': 'engine', 'prerequisite': 'PTY',
+                     'assertion': 'verify foreground status'}}, {'DC-089'},
+            {'DC-089': {'status': 'passed', 'latest_receipt': 'verified.json'}})
+        self.assertEqual(rows['exec']['status'], 'passed')
+        self.assertEqual(rows['exec']['latest_receipt'], 'verified.json')
+        self.assertEqual(rows['exec --tty']['status'], 'unmapped')

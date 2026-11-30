@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from identity import SCRATCH, sha256
-from run import selection
+from run import compare, selection
 
 HERE = Path(__file__).resolve().parent
 REFERENCE = 'https://docs.docker.com/reference/cli/docker/'
@@ -148,7 +148,8 @@ def collect(root, html):
     }
 
 
-def coverage(commands, mapping, case_ids):
+def coverage(commands, mapping, case_ids, runtime=None):
+    runtime = runtime or {}
     contracts = {}
     for command, node in commands.items():
         name = command or 'docker'
@@ -167,10 +168,43 @@ def coverage(commands, mapping, case_ids):
                     or row['case'] not in case_ids or not all(
                         isinstance(value, str) and value.strip() for value in row.values())):
                 raise ValueError(f'invalid behavioral mapping for {key}')
-            rows[key] = {**row, 'status': 'untested', 'latest_receipt': None}
+            result = runtime.get(row['case'], {'status': 'untested', 'latest_receipt': None})
+            rows[key] = {**row, **result}
         else:
             rows[key] = {'status': 'unmapped' if available else 'blocked', 'latest_receipt': None}
     return rows
+
+
+def runtime_results(app, receipts):
+    core = app / 'Contents/Resources/ConjetTools/ConjetCoreVMM'
+    artifacts = {
+        'app': sha256(app / 'Contents/MacOS/Conjet'),
+        'engine': sha256(core / 'Conjet Core'),
+        'guest': sha256(core / 'conjet-launchd-linux-arm64'),
+        'kernel': sha256(core / 'NativeCore/Image'),
+    }
+    results = {}
+    for file in receipts:
+        if file != file.resolve() or not file.is_relative_to(SCRATCH):
+            raise ValueError('use canonical ExternalSSD comparison paths')
+        receipt = json.loads(file.read_text())
+        lanes = {}
+        for name in ('candidate', 'reference'):
+            source = receipt['receipts'][name]
+            path = Path(source['path'])
+            if path != path.resolve() or not path.is_relative_to(SCRATCH):
+                raise ValueError('use canonical ExternalSSD launcher receipt paths')
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != source['sha256']:
+                raise ValueError(f'launcher receipt hash changed: {path}')
+            lanes[name] = json.loads(raw)
+        verified = compare(receipt['profile'], **lanes)
+        if verified['artifacts']['candidate'] != artifacts:
+            raise ValueError(f'comparison belongs to a different optimized app: {file}')
+        for case, row in verified['cases'].items():
+            results[case] = {'status': 'passed' if row['passed'] else 'failed',
+                             'latest_receipt': str(file)}
+    return artifacts, results
 
 
 def main():
@@ -181,21 +215,40 @@ def main():
     mode.add_argument('--check', action='store_true', help='compare with the checked-in snapshot')
     mode.add_argument('--check-coverage', type=Path, metavar='RECEIPT',
                       help='report mappings and fail while any discovered contract is unmapped or blocked')
+    parser.add_argument('--app', type=Path, help='optimized app to match against the comparison receipts')
+    parser.add_argument('--comparison', type=Path, action='append', default=[],
+                        help='include a verified comparison receipt, in observation order')
     args = parser.parse_args()
+    if (args.app or args.comparison) and not args.check_coverage:
+        parser.error('runtime receipts require --check-coverage')
+    if (args.comparison and args.app is None) or (
+        args.app and (args.app.resolve() != args.app or not args.app.is_relative_to(SCRATCH))
+    ):
+        parser.error('runtime receipts require a canonical ExternalSSD app path')
     if args.check_coverage:
         evidence = args.check_coverage
         if evidence.resolve() != evidence or not evidence.is_relative_to(SCRATCH):
             parser.error('write mapping evidence under ExternalSSD scratch')
         commands = json.loads((HERE / 'command-inventory.json').read_text())
         mapping = json.loads((HERE / 'command-coverage.json').read_text())
-        rows = coverage(commands['commands'], mapping, {case['id'] for case in selection('all')})
+        artifacts, runtime = None, {}
+        if args.app:
+            try:
+                artifacts, runtime = runtime_results(args.app, args.comparison)
+            except (ValueError, OSError, KeyError) as error:
+                parser.error(str(error))
+        rows = coverage(commands['commands'], mapping, {case['id'] for case in selection('all')}, runtime)
         counts = {status: sum(row['status'] == status for row in rows.values())
-                  for status in ('unmapped', 'blocked', 'untested')}
+                  for status in ('unmapped', 'blocked', 'untested', 'failed', 'passed')}
         with evidence.open('x') as stream:
-            json.dump({'inventory': commands['clients'], 'counts': counts, 'rows': rows}, stream, indent=2)
+            json.dump({'inventory': commands['clients'], 'candidate_artifacts': artifacts,
+                       'counts': counts, 'rows': rows}, stream, indent=2)
             stream.write('\n')
         print(json.dumps(counts))
-        return int(bool(counts['unmapped'] or counts['blocked']))
+        incomplete = counts['unmapped'] or counts['blocked']
+        if args.app:
+            incomplete = incomplete or counts['untested'] or counts['failed']
+        return int(bool(incomplete))
     if args.reference_html is None:
         parser.error('--reference-html is required when collecting help')
     with TemporaryDirectory(dir=SCRATCH, prefix='cli-inventory-') as scratch:
