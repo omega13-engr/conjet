@@ -21,7 +21,7 @@ from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_c
 API_CASES = {'DC-001', 'DC-002', 'DC-003', 'DC-129', 'DC-130', 'DC-131', 'DC-132', 'DC-133', 'DC-134', 'DC-135', 'DC-136', 'DC-137', 'DC-138', 'DC-139', 'DC-141', 'DC-142'}
 IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108',
                'DC-109', 'DC-110', 'DC-112', 'DC-116', 'DC-117', 'DC-118', 'DC-119', 'DC-120', 'DC-121', 'DC-122'}
-NATIVE_IMAGE_CASES = IMAGE_CASES | {'DC-068', 'FIX-005', 'FIX-002', 'FIX-006'}
+NATIVE_IMAGE_CASES = IMAGE_CASES | {'DC-068', 'FIX-005', 'FIX-002', 'FIX-006', 'FIX-008'}
 RESTART_CASE = 'DC-109'
 TLS_BASIC_CASE = 'DC-113'
 TLS_BASIC_CASES = {TLS_BASIC_CASE, 'DC-123', 'DC-124', 'DC-125', 'DC-126', 'DC-140'}
@@ -90,14 +90,16 @@ def run_case(args, launch, production_snapshot):
 
 def qualify(args, launch, production_snapshot):
     started = time.monotonic()
-    cleanup_seconds = 4
-    work_end = started + CASE_WALL_SECONDS - cleanup_seconds
     profile = args.compatibility_profile
+    # User-approved finite-batch exception; all other cases keep 15 seconds.
+    wall_budget = 60 if profile == 'FIX-008' else CASE_WALL_SECONDS
+    cleanup_seconds = 4
+    work_end = started + wall_budget - cleanup_seconds
     report = {'passed': False, 'engine': 'Conjet', 'profile': profile,
-              'started': False, 'wall_budget_seconds': CASE_WALL_SECONDS}
+              'started': False, 'wall_budget_seconds': wall_budget}
     work_phase = 'production snapshot'
     try:
-        with preparation_deadline(CASE_WALL_SECONDS, cleanup_seconds, started=started) as enter_cleanup:
+        with preparation_deadline(wall_budget, cleanup_seconds, started=started) as enter_cleanup:
             before = production_snapshot()
             root = None
             try:
@@ -125,6 +127,8 @@ def qualify(args, launch, production_snapshot):
                         report['native_artifacts'] = {'NativeCore/Image': sha256(core.parent / 'NativeCore/Image')}
                         report['sha256'] = {path.name: sha256(path) for path in
                                             (core, core.with_name('conjet-launchd-linux-arm64'))}
+                        if profile == 'FIX-008':
+                            report['sha256']['conjet-buildkit-bridge'] = sha256(core.with_name('conjet-buildkit-bridge'))
                         forbidden = production_sockets(args.docker)
                         env = {'HOME': str(home), 'CONJET_HOME': str(home), 'DOCKER_CONFIG': str(config),
                                'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
@@ -205,7 +209,7 @@ def qualify(args, launch, production_snapshot):
         report['timeout_phase' if report['timed_out'] else 'failure_phase'] = work_phase
     elapsed = time.monotonic() - started
     report['elapsed_seconds'] = elapsed
-    report['timed_out'] = report.get('timed_out', False) or elapsed > CASE_WALL_SECONDS
+    report['timed_out'] = report.get('timed_out', False) or elapsed > wall_budget
     shutdown = report.get('shutdown', {})
     report['runtime_cleanup'] = all(report.get(key) is True for key in
                                     ('children_reaped', 'isolated_processes_gone', 'scratch_removed'))
@@ -219,7 +223,7 @@ def qualify(args, launch, production_snapshot):
         if row.get('timed_out'):
             report['timed_out'] = True
             report.setdefault('timeout_phase', row.get('timeout_phase', 'API fixture'))
-        row.update(elapsed_seconds=elapsed, wall_budget_seconds=CASE_WALL_SECONDS,
+        row.update(elapsed_seconds=elapsed, wall_budget_seconds=wall_budget,
                    timed_out=report['timed_out'])
         row['passed'] &= (report['runtime_cleanup'] and report.get('production_unchanged') is True
                           and not report['timed_out'] and 'error' not in report)

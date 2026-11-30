@@ -68,7 +68,9 @@ use super::{client, session};
 pub(super) const COMPARISON_SCRATCH: &str = "/Volumes/ExternalSSD/dev_workspace/tmp";
 const BACKEND: &str = "jetstream-native-oci";
 const PLATFORM: &str = "Conjet Native OCI";
-const CONNECTIONS: usize = 32;
+// Match the built-in gateway's 17 control/session pairs, plus eight API
+// requests for worker exec, status and cleanup. Both layers remain bounded.
+const CONNECTIONS: usize = 2 * 17 + 8;
 const CONTAINERS: usize = 8;
 const KILL: u8 = 9;
 const TERM: u8 = 15;

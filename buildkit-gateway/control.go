@@ -64,7 +64,7 @@ func (b *controlBridge) server() *grpc.Server {
 		grpc.ForceServerCodec(wireCodec{}),
 		grpc.MaxRecvMsgSize(grpcLimit),
 		grpc.MaxSendMsgSize(grpcLimit),
-		grpc.MaxConcurrentStreams(16),
+		grpc.MaxConcurrentStreams(maxControlStreams),
 		grpc.UnknownServiceHandler(b.dispatch),
 	)
 }
@@ -178,6 +178,16 @@ func (b *controlBridge) solve(ctx context.Context, request *control.SolveRequest
 	}
 	peer := control.NewControlClient(b.peer)
 	if !capture {
+		if exporters := forward.GetExporters(); len(exporters) == 1 && exporters[0].GetType() == "local" {
+			session, err := b.waitForSession(ctx, forward.GetSession())
+			if err != nil {
+				return nil, err
+			}
+			if err := session.beginLocalExport(); err != nil {
+				return nil, err
+			}
+			defer session.endLocalExport()
+		}
 		return peer.Solve(forwardMetadata(ctx), forward)
 	}
 	session, err := b.waitForSession(ctx, forward.GetSession())

@@ -2124,6 +2124,23 @@
       "timeout_seconds": 15,
       "status": "UNTESTED",
       "upstream_issues": []
+    },
+    {
+      "id": "FIX-008",
+      "group": "build",
+      "name": "seventeen-compose-targets",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "One built-in Bake batch of 17 independent Compose targets exports distinct correct payloads without connection draining, with setup and cleanup inside the user-approved 60 seconds.",
+      "test_file": "cases/test_build_seventeen.py",
+      "test_name": "test_seventeen_compose_targets",
+      "support_files": [
+        "cases/builders.py",
+        "cases/support.py"
+      ],
+      "timeout_seconds": 60,
+      "status": "UNTESTED",
+      "upstream_issues": []
     }
   ]
 }
