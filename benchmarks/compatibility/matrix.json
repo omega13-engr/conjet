@@ -2107,6 +2107,23 @@
       "timeout_seconds": 15,
       "status": "UNTESTED",
       "upstream_issues": []
+    },
+    {
+      "id": "FIX-006",
+      "group": "storage",
+      "name": "atomic-file-watch",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Old inode receives replacement invalidation; explicitly reattached file watch sees the subsequent host write and current content.",
+      "test_file": "cases/test_file_watch.py",
+      "test_name": "test_atomic_file_watch",
+      "support_files": [
+        "cases/support.py",
+        "fixtures/file_watch.rs"
+      ],
+      "timeout_seconds": 15,
+      "status": "UNTESTED",
+      "upstream_issues": []
     }
   ]
 }
