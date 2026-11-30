@@ -1,4 +1,16 @@
 {
+  "rename": {
+    "case": "DC-103",
+    "owner": "Conjet Engine",
+    "prerequisite": "Pinned Docker CLI and an isolated container without network attachments",
+    "assertion": "Rename a running container, keep its process identity, release the old name and reject an occupied destination."
+  },
+  "container rename": {
+    "case": "DC-103",
+    "owner": "Conjet Engine",
+    "prerequisite": "Pinned Docker CLI and an isolated container without network attachments",
+    "assertion": "Rename a stopped container through the grouped command and keep its state and identity."
+  },
   "exec": {
     "case": "DC-089",
     "owner": "Conjet Engine and guest PTY",

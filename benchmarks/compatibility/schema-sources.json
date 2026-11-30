@@ -51,7 +51,7 @@
     "/paths/~1containers~1{id}~1wait/post/parameters/0": ["DC-010"],
     "/paths/~1containers~1{id}~1wait/post/parameters/1": ["DC-010"],
     "/paths/~1containers~1{id}~1wait/post/responses/200": ["DC-010", "DC-012", "DC-013"],
-    "/paths/~1containers~1{id}~1rename/post": ["DC-012"],
+    "/paths/~1containers~1{id}~1rename/post": ["DC-103"],
     "/paths/~1containers~1{id}~1pause/post": ["DC-011"],
     "/paths/~1containers~1{id}~1unpause/post": ["DC-011"],
     "/paths/~1containers~1{id}~1attach/post": ["DC-015", "DC-017"],

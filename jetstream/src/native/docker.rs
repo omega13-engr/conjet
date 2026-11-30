@@ -3767,9 +3767,21 @@ impl Owner {
         let _control = item.control.lock().unwrap();
         let mut ledger = self.ledger.lock().unwrap();
         let mut state = item.state();
-        if state.removed || state.started || state.replacement_name.as_deref() != Some(name) {
+        if state.removed {
+            return Err(Rejected(404, "container was not found".into()));
+        }
+        if item.container.buildkit_worker {
+            return Err(Rejected::bad("the verified BuildKit worker owns its name"));
+        }
+        if let Some(replacement) = state.replacement_name.as_deref() {
+            if state.started || replacement != name {
+                return Err(Rejected::bad(
+                    "rename requires the owned Compose replacement name",
+                ));
+            }
+        } else if !state.networks.is_empty() {
             return Err(Rejected::bad(
-                "rename requires an unstarted owned Compose replacement",
+                "rename of an attached container requires updating its network aliases",
             ));
         }
         if ledger.closing

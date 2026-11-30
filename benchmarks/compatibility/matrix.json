@@ -176,6 +176,20 @@
       "upstream_issues": []
     },
     {
+      "id": "DC-103",
+      "group": "lifecycle",
+      "name": "container-rename",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Both Docker rename entry points preserve running process identity and stopped container state. Old names are released and occupied destinations are rejected without changing either container.",
+      "test_file": "cases/test_rename.py",
+      "test_name": "test_container_rename",
+      "support_files": ["cases/support.py", "cases/test_exec_cli.py"],
+      "timeout_seconds": 110,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-013",
       "group": "lifecycle",
       "name": "lost-guest-reply",
