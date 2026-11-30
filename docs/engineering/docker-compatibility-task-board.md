@@ -29,7 +29,7 @@ DC-133 matched on the legacy index-list app.
 DC-134 matched on the image index identity app.
 DC-135 passed on Conjet. The paired result failed because Docker Engine
 could load the nested index but could not save it.
-`compatibility-receipt-reconciliation-27.json` records the source
+`compatibility-receipt-reconciliation-28.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -64,7 +64,7 @@ packages and case budgets.
 | Legacy OCI index listing | DC-133 matched both engines on API 1.44 | Two targets sharing one staged child remain separate and retain their tags, dangling state and shared size through filters. |
 | Container counts and time-filter ambiguity | DC-134 matched both engines | Container counts track the selected manifest. API 1.44 rejects ambiguous time-filter IDs and resolves full IDs. |
 | Nested OCI image archive | DC-135 passed on Conjet. Docker Engine returned HTTP 500 on save. | Keep the failed comparison and the native round-trip receipt. Nested registry pull has separate acceptance. |
-| Invalid image-load platform response | DC-130 regression exposed a broken pipe during upload | Verify the client receives HTTP 400 after a bounded rejection of the request body. |
+| Invalid image-load platform response | DC-130 passed on the repaired Conjet app | The malformed platform upload received HTTP 400. Focused checks confirmed bounded body handling and early rejection for large and `100-continue` requests. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -333,7 +333,20 @@ packages and case budgets.
 - **Evidence** DC-135 passed on Conjet in 4.655 seconds. Docker Engine passed the metadata assertions and failed on save in 12.674 seconds. DC-129 passed in 3.825 seconds. Four focused Rust checks and bundle signature validation passed.
 - **Receipts** `cold-compare-dc-135-nested-index-41.json` and `nested-index-unit-final-41.json`.
 - **Review** Checked root and child digest binding, cache accounting, old flat proofs, cleanup and exact archive bytes.
-- **Next action** Resolve the invalid platform request response failure found by DC-130. Qualify registry traversal separately.
+- **Next action** Qualify registry traversal separately.
+
+### Invalid image-load platform response
+
+- **Title** Deliver HTTP 400 for a malformed platform query during a small fixed-length upload.
+- **Description** Keep the socket open long enough for the client's pending upload to finish.
+- **Dependencies** The API 1.57 image-load handler and the existing HTTP read deadline.
+- **Acceptance criteria** DC-130 completes and observes HTTP 400. Large and `100-continue` requests receive early rejection.
+- **Failure** Conjet closed the socket before the fixture finished writing its request body.
+- **Implementation** Discard at most 256 KiB of declared upload bytes within the request deadline before returning the query error.
+- **Evidence** DC-130 passed in 3.915 seconds, with verified cleanup. Three focused Rust checks and strict bundle signature validation passed.
+- **Receipts** `cold-native-dc-130-image-load-rejection-42.json` and `image-load-rejection-unit-final-42.json`.
+- **Review** Checked request length, malformed framing, the deadline, and preservation of the invalid-query response.
+- **Next action** Qualify container restart and recovery after creation by a shortened OCI index ID.
 
 ### Prioritized operation inventory
 

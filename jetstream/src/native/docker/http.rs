@@ -15,6 +15,7 @@ use super::{Item, Owner, Rejected, BACKEND, PLATFORM};
 
 const MAX_HEADERS: usize = 16384;
 const MAX_BODY: usize = 16384;
+const MAX_REJECTED_UPLOAD_BODY: usize = 256 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(38);
@@ -307,6 +308,37 @@ mod framing_tests {
             b"POST /volumes/create HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\n{}\r\n0\r\n\r\n",
         );
         assert!(matches!(parse(&mut reader, None), Err(Rejected(400, _))));
+    }
+
+    #[test]
+    fn invalid_image_load_platform_consumes_a_small_sent_body() {
+        let (mut reader, _client) = request(b"POST /v1.57/images/load?platform=%5B%5D HTTP/1.1\r\nContent-Length: 4\r\n\r\nbodyGET /_ping HTTP/1.1\r\n\r\n");
+        assert!(
+            matches!(parse(&mut reader, None), Err(Rejected(400, message))
+            if message.contains("OCI image platform object"))
+        );
+        assert_eq!(parse(&mut reader, None).unwrap().unwrap().path, "/_ping");
+    }
+
+    #[test]
+    fn invalid_image_load_platform_rejects_before_waiting_for_large_or_expected_body() {
+        for headers in [
+            format!("Content-Length: {}", MAX_REJECTED_UPLOAD_BODY + 1),
+            "Content-Length: 4\r\nExpect: 100-continue".into(),
+            "Transfer-Encoding: chunked".into(),
+        ] {
+            let bytes =
+                format!("POST /v1.57/images/load?platform=%7Bbad HTTP/1.1\r\n{headers}\r\n\r\n");
+            let (mut reader, _client) = request(bytes.as_bytes());
+            let Rejected(status, message) = parse(&mut reader, None)
+                .err()
+                .expect("invalid image load must be rejected");
+            assert_eq!(
+                (status, message.as_str()),
+                (400, "invalid JSON OCI image platform"),
+                "{headers}"
+            );
+        }
     }
 
     #[test]
@@ -711,12 +743,25 @@ fn parse(
                     continue;
                 }
             }
-            if !value.trim_start().starts_with('{') {
-                return Err(Rejected::bad("expected a JSON OCI image platform object"));
+            let platform = if value.trim_start().starts_with('{') {
+                serde_json::from_str(&value)
+                    .map_err(|_| Rejected::bad("invalid JSON OCI image platform"))
+            } else {
+                Err(Rejected::bad("expected a JSON OCI image platform object"))
+            };
+            match platform {
+                Ok(platform) => image_platforms.push(platform),
+                Err(error) => {
+                    // A client that has started a small upload must be able to
+                    // finish writing before we close with the query error.
+                    if load && !expect && !chunked {
+                        if let Some(count) = size.filter(|size| *size <= MAX_REJECTED_UPLOAD_BODY) {
+                            copy_body(reader, &mut io::sink(), count, deadline)?;
+                        }
+                    }
+                    return Err(error);
+                }
             }
-            let platform = serde_json::from_str(&value)
-                .map_err(|_| Rejected::bad("invalid JSON OCI image platform"))?;
-            image_platforms.push(platform);
         } else if duplicated {
             create_options.entry(key).or_default().push(value);
         } else if query.insert(key, value).is_some() {

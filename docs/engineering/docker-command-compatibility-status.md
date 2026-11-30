@@ -55,7 +55,7 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-27.json` indexes the source
+`compatibility-receipt-reconciliation-28.json` indexes the source
 receipts and budgets for all 134 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
@@ -477,17 +477,31 @@ Both lanes verified cleanup. The comparison stays failed, and the count
 of paired 15-second cases stays at 36.
 
 The same app passed the flat archive case DC-129 in 3.825 seconds.
-DC-130 reached the invalid platform-load request and hit a broken pipe
-while still writing the upload, in 4.008 seconds with cleanup. That
-failure is tracked separately from its earlier verified pair. Four
-focused Rust checks covered digest and size verification, flat proof
-recovery, nested proof recovery and existing archive validation.
+DC-130 exposed an image-load response race on the same app. Four focused
+Rust checks covered digest and size verification, flat proof recovery,
+nested proof recovery and existing archive validation.
 
 The executable SHA256 is
 `8a1e8f68e3a86c4a4a94ad5e1831c5a82cc8e76c58cfad53fb4e76df023f6938`.
 See `cold-compare-dc-135-nested-index-41.json` and
 `nested-index-unit-final-41.json`. Nested registry pulls and staging
 more than one manifest per index remain open.
+
+## Rejected image load uploads
+
+DC-130 hit a broken pipe while writing a fixed-length upload with an
+invalid platform query. The parser had returned before reading the
+body. The fix discards an already-sent fixed-length body up to 256 KiB
+within the existing request deadline and then returns HTTP 400.
+Requests with `Expect: 100-continue`, larger bodies or unknown lengths
+still receive the early rejection. [Go HTTP server body handling](https://go.dev/src/net/http/server.go)
+
+The rerun completed in 3.915 seconds on the signed Conjet app with the
+same fixture and verified cleanup. Three focused Rust checks passed.
+The previous reference receipt remains valid for its original artifact
+and harness, and the count of paired 15-second cases remains 36.
+See `cold-native-dc-130-image-load-rejection-42.json` and
+`image-load-rejection-unit-final-42.json`.
 
 ## Health-check startup and history
 
