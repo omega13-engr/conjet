@@ -199,3 +199,72 @@ VM scratch roots are gone. The task/status boards were updated in place without
 staging their pre-existing unrelated edits. Final saved goal status remains
 `blocked` for the unfinished finite batch; FIX-006 is now closed. FIX-003 live
 account verification and FIX-004/007 peer/VPN prerequisites remain pending.
+
+
+## PSCI / HVF Clippy blocker follow-up
+
+The historical Clippy failures above are now resolved in the worktree. PSCI
+function IDs use `#[repr(u32)]`; `Vm::map_memory` now exposes its unsafe backing
+memory contract on both platform implementations, with explicit unsafe calls at
+all seven mapping sites. No lint allowances or VM behavior changes were added.
+
+`cargo clippy --workspace --all-targets` passed (existing warnings remain).
+`cargo fmt --all --check` and `git diff --check` passed. All seven `device_models`
+tests passed in 0.541 seconds including runner cleanup, under the 15-second cap;
+no descendants remained. Evidence is in the existing FIX-001–009 receipt directory:
+`psci-clippy-fixed.log`, `psci-test-build.jsonl`, `psci-device-model-tests.log`, and
+`psci-device-model-tests.json`. These are source/compile checks, not a new entitled
+HVF runtime qualification. No production runtime, package or installation changed.
+There is no meaningful UI screenshot surface for this Rust type/FFI correction.
+
+
+## FIX-007 live VPN reproduction
+
+The user authorized portal.codechum.com. OpenVPN routing is active through utun6;
+macOS system resolution and a direct query to VPN DNS 172.16.200.254 return
+10.11.11.104. The direct public resolver control timed out (inconclusive).
+A new opt-in `test_vpn_dns.py` fixture accepts the authorized hostname and expected
+address via environment variables, checks the host result, and tests private,
+public and negative answers inside an isolated bridge container. Its cold lane
+retains the 15-second setup-to-cleanup cap and seeds the existing offline Alpine.
+
+`fix007-vpn-native-01.json` records the reproduced failure: container DNS
+127.0.0.11 returned NXDOMAIN for the private hostname. The public and negative
+container assertions were not reached. Total elapsed time was 5.190 seconds;
+cleanup, child reaping, scratch removal and unchanged production all passed.
+Host evidence: `fix007-portal-host-dns.json`. The full native receipt captures
+package hashes; this is not a new build or release qualification. No resolver
+configuration was modified. FIX-007 remains open with a confirmed defect.
+
+
+## FIX-007 resolution while OpenVPN is connected
+
+Root cause: the workload resolver answered every local-name miss with NXDOMAIN;
+it never consulted the host DNS path. Routed workloads now forward only misses
+through the supervisor's virtual DNS socket to the existing conjet-network
+helper. That helper uses the macOS system resolver (CGO), so the VPN-selected
+resolver is respected without a public-DNS fallback or a hardcoded VPN address.
+The supervisor uses reserved virtual address 172.31.64.253; no external route is
+added to a container. Local aliases remain authoritative, and internal-only
+network attachments cannot forward external queries. Lookup permission is checked
+against current network membership, rather than captured at container creation.
+
+Forwarding is bounded by 500 ms socket timeouts, uses a new connected socket for
+each request, validates the transaction and question, and converts transport or
+invalid-reply failures to SERVFAIL rather than fabricated NXDOMAIN. Eight focused
+DNS tests passed in 0.517 seconds including cleanup; Linux ARM64 release compilation,
+guest-library Clippy (existing warnings retained), rustfmt and diff checks passed.
+
+`fix007-vpn-native-03.json` passes the private hostname (10.11.11.104), public npm
+registry resolution and negative NXDOMAIN checks in 4.279 seconds including setup
+and cleanup. Children were reaped, scratch removed, and production fingerprints
+matched. `fix007-vpn-native-02.json` retains an intermediate test bookkeeping error
+after private DNS succeeded; the fixture now records its observation once during
+cleanup. The original failing receipt remains preserved. No assertions were weakened.
+
+Scope: live OpenVPN IPv4 DNS resolution through a default bridge, with the rebuilt
+guest in a disposable staged app. No new installed/signed release, BuildKit RUN,
+VPN reconnect transition, supplemental-domain routing, TCP DNS, or IPv6 DNS
+qualification is claimed. Upstream helper AAAA handling and broader DNS transport
+coverage remain outside this focused fix. No UI surface changed; machine-readable
+runtime receipts are the relevant evidence. Disposable staging was removed.

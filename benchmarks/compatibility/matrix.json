@@ -2141,6 +2141,22 @@
       "timeout_seconds": 60,
       "status": "UNTESTED",
       "upstream_issues": []
+    },
+    {
+      "id": "FIX-007",
+      "group": "network",
+      "name": "vpn-dns",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "An explicitly authorized VPN hostname resolves to the expected address on host and container; public DNS resolves and an invalid name returns NXDOMAIN, with setup and cleanup within 15 seconds.",
+      "test_file": "cases/test_vpn_dns.py",
+      "test_name": "test_vpn_dns",
+      "support_files": [
+        "cases/support.py"
+      ],
+      "timeout_seconds": 15,
+      "status": "UNTESTED",
+      "upstream_issues": []
     }
   ]
 }

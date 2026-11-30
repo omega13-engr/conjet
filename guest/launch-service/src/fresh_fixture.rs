@@ -2351,14 +2351,18 @@ impl FreshFixture {
                             let resolver = crate::bridge_fixture::DnsServer::workload(
                                 &target,
                                 move |owner, name| {
-                                    directory
-                                        .lock()
-                                        .expect("private bridges")
+                                    let directory = directory.lock().expect("private bridges");
+                                    let addresses = directory
                                         .iter()
                                         .flatten()
                                         .filter_map(|entry| entry.resolve_for(owner, name))
                                         .min_by_key(|(priority, _)| *priority)
-                                        .map_or_else(Vec::new, |(_, addresses)| addresses)
+                                        .map_or_else(Vec::new, |(_, addresses)| addresses);
+                                    let external = directory
+                                        .iter()
+                                        .flatten()
+                                        .any(|entry| entry.permits_external_dns(owner));
+                                    (addresses, external)
                                 },
                             )?;
                             resolvers.insert(id, resolver);

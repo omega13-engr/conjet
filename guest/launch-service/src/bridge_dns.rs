@@ -143,6 +143,40 @@ pub(super) fn answer(
     Some(response)
 }
 
+/// Preserve local answers; forward only misses from externally routed networks.
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+pub(super) fn forward_missing(
+    query: &[u8],
+    mut local: Vec<u8>,
+    permitted: bool,
+    forward: impl FnOnce(&[u8]) -> std::io::Result<Vec<u8>>,
+) -> Vec<u8> {
+    if !permitted || local[3] & 15 != 3 {
+        return local;
+    }
+    // The local parser already validated the uncompressed question. Match it
+    // exactly as well as the transaction ID before accepting an upstream reply.
+    let mut end = HEADER;
+    while query[end] != 0 {
+        end += usize::from(query[end]) + 1;
+    }
+    end += 5;
+    if let Ok(reply) = forward(query)
+        && reply.len() >= end
+        && reply.len() <= MAX_MESSAGE
+        && reply[..2] == query[..2]
+        && reply[2] & 0x80 != 0
+        && reply[4..6] == [0, 1]
+        && reply[HEADER..end] == query[HEADER..end]
+    {
+        return reply;
+    }
+    // Transport failure is not evidence that the requested name is absent.
+    local[2] &= !0x04; // Not authoritative.
+    local[3] = 0x82; // Recursion available, SERVFAIL.
+    local
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +184,45 @@ mod tests {
     const QUERY: &[u8] =
         b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03App\x04Test\0\0\x01\0\x01";
     const IP: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
+
+    #[test]
+    fn external_miss_uses_upstream_but_local_and_internal_names_do_not() {
+        let miss = answer(QUERY, |_| vec![]).unwrap();
+        let upstream = answer(QUERY, |_| vec![IP]).unwrap();
+        assert_eq!(
+            forward_missing(QUERY, miss.clone(), true, |_| Ok(upstream.clone())),
+            upstream
+        );
+        assert_eq!(
+            forward_missing(QUERY, miss.clone(), false, |_| panic!(
+                "internal DNS leaked"
+            )),
+            miss
+        );
+        assert_eq!(
+            forward_missing(QUERY, upstream.clone(), true, |_| panic!(
+                "local DNS leaked"
+            )),
+            upstream
+        );
+    }
+
+    #[test]
+    fn upstream_failure_is_servfail_and_negative_answer_is_preserved() {
+        let miss = answer(QUERY, |_| vec![]).unwrap();
+        let failed = forward_missing(QUERY, miss.clone(), true, |_| {
+            Err(std::io::ErrorKind::TimedOut.into())
+        });
+        assert_eq!(failed[3] & 15, 2);
+        assert_eq!(failed[2] & 4, 0);
+        assert_eq!(
+            forward_missing(QUERY, miss.clone(), true, |_| Ok(miss.clone())),
+            miss
+        );
+        let mut wrong = miss.clone();
+        wrong[0] ^= 1;
+        assert_eq!(forward_missing(QUERY, miss, true, |_| Ok(wrong))[3] & 15, 2);
+    }
 
     #[test]
     fn authoritative_case_insensitive_a_answer() {

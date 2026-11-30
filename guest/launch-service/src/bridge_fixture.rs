@@ -886,6 +886,20 @@ impl Drop for SharedLinks {
     }
 }
 
+fn host_dns_socket() -> io::Result<UdpSocket> {
+    static CONFIGURED: Mutex<bool> = Mutex::new(false);
+    let mut configured = CONFIGURED.lock().expect("host DNS uplink");
+    let address = Ipv4Addr::new(172, 31, 64, 253);
+    if !*configured {
+        let index = interface_index(c"eth0")?;
+        let mut route = Route::open()?;
+        route.configure_link(index, true, &[])?;
+        route.address_with_prefix(index, address, 24)?;
+        *configured = true;
+    }
+    UdpSocket::bind((address, 0))
+}
+
 pub(crate) struct DnsServer {
     stop: UnixStream,
     worker: JoinHandle<io::Result<()>>,
@@ -933,7 +947,7 @@ impl DnsServer {
 
     pub(crate) fn workload(
         target: &File,
-        lookup: impl Fn((u64, u64), &str) -> Vec<Ipv4Addr> + Send + 'static,
+        lookup: impl Fn((u64, u64), &str) -> (Vec<Ipv4Addr>, bool) + Send + 'static,
     ) -> io::Result<Self> {
         let identity = target.metadata()?;
         let identity = (identity.dev(), identity.ino());
@@ -943,12 +957,32 @@ impl DnsServer {
         Self::start("workload-bridge-dns", socket?, move |socket| {
             let mut packet = [0; bridge_dns::MAX_MESSAGE + 1];
             let (count, source) = socket.recv_from(&mut packet)?;
-            if source.ip().is_loopback()
-                && let Some(reply) =
-                    bridge_dns::answer(&packet[..count], |name| lookup(identity, name))
-                && socket.send_to(&reply, source)? != reply.len()
-            {
-                return Err(io::ErrorKind::WriteZero.into());
+            if !source.ip().is_loopback() {
+                return Ok(());
+            }
+            let mut external = false;
+            let reply = bridge_dns::answer(&packet[..count], |name| {
+                let (addresses, permitted) = lookup(identity, name);
+                external = permitted;
+                addresses
+            });
+            if let Some(local) = reply {
+                let reply =
+                    bridge_dns::forward_missing(&packet[..count], local, external, |query| {
+                        // A fresh connected socket prevents stale replies from a
+                        // timed-out request being consumed by a later transaction.
+                        let socket = host_dns_socket()?;
+                        socket.connect((BUILD_DNS, DNS_PORT))?;
+                        socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+                        socket.set_write_timeout(Some(Duration::from_millis(500)))?;
+                        socket.send(query)?;
+                        let mut response = [0; bridge_dns::MAX_MESSAGE + 1];
+                        let count = socket.recv(&mut response)?;
+                        Ok(response[..count].to_vec())
+                    });
+                if socket.send_to(&reply, source)? != reply.len() {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
             }
             Ok(())
         })
@@ -1044,6 +1078,22 @@ impl NetworkOwner {
         let target = crate::gateway_socket::target(&stream).ok()?;
         let family = if target.is_ipv4() { 4 } else { 6 };
         Some((stream, peer, family, target.port()))
+    }
+
+    pub(crate) fn permits_external_dns(&self, requester: (u64, u64)) -> bool {
+        let links = self.links.lock().expect("private bridge registry");
+        let routed = matches!(
+            links.scope,
+            crate::spec::BridgeScope::BuiltIn
+                | crate::spec::BridgeScope::CustomRouted
+                | crate::spec::BridgeScope::Additional { routed: true, .. }
+        );
+        routed
+            && links
+                .ports
+                .iter()
+                .flatten()
+                .any(|port| port.target_identity == requester)
     }
 
     pub(crate) fn resolve_for(
