@@ -385,8 +385,16 @@ def stop_child(process, timeout):
 def audit_native_boot(directory, guest, helpers=(), markers=()):
     """Read the boot archive manifest without recording its private payloads."""
     root = 'etc/conjet/oci-root'
+    devices = {
+        'dev/console': (0o020600, 5, 1),
+        'dev/null': (0o020666, 1, 3),
+        'dev/zero': (0o020666, 1, 5),
+        'dev/full': (0o020666, 1, 7),
+        'dev/random': (0o020666, 1, 8),
+        'dev/urandom': (0o020666, 1, 9),
+    }
     allowed_top_level = {
-        'dev', 'dev/console', 'dev/null', 'dev/zero', 'proc', 'sys', 'run', 'run/conjet',
+        'dev', *devices, 'proc', 'sys', 'run', 'run/conjet',
         'etc', 'etc/conjet', 'init', 'etc/conjet/launch.key',
         'etc/conjet/native-oci-image', 'etc/conjet/native-oci-hardlinks.json',
         root,
@@ -421,6 +429,11 @@ def audit_native_boot(directory, guest, helpers=(), markers=()):
                     or not (name in allowed_top_level or name.startswith(root + '/'))):
                 raise RuntimeError(f'unexpected native boot entry {name!r}')
             entries.add(name)
+            if name in devices:
+                identity = tuple(int(header[first:last], 16)
+                                 for first, last in ((14, 22), (78, 86), (86, 94)))
+                if identity != devices[name] or size != 0:
+                    raise RuntimeError(f'unexpected native boot device {name!r}')
             if name in expected_executables:
                 source = expected_executables[name]
                 if size != source.stat().st_size or size > 4 * 1024 * 1024:

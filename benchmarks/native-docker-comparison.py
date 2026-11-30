@@ -187,9 +187,9 @@ def measure(engine, endpoint, peer, docker, env, output, samples, vm_pid=None, *
         raise RuntimeError(f'matched comparison has failed rows: {output}')
 
 
-def measure_kiri(endpoint, peer, config, output, samples):
+def measure_kiri(endpoint, peer, config, output, samples, *, executable):
     args = SimpleNamespace(engine='kiri', socket=endpoint, config=config, peer_pid=peer, docker=DOCKER)
-    docker, env, executable = TOOLS['verify_endpoint'](args)
+    docker, env, executable = TOOLS['verify_endpoint'](args, kiri_executable=executable)
     if TOOLS['file_hash'](executable) != MANIFEST['participants']['kiri']['executable_sha256']:
         raise RuntimeError('Kiri executable differs from the frozen official version')
     env['TMPDIR'] = str(config.parent / 'tmp')

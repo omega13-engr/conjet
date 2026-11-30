@@ -175,7 +175,7 @@ def main():
             if args.matched_output:
                 bench = runpy.run_path(str(REPO / 'benchmarks/native-docker-comparison.py'))
                 bench['measure_kiri'](endpoint, proc.pid, Path(env['DOCKER_CONFIG']),
-                                      args.matched_output, args.matched_samples)
+                                      args.matched_output, args.matched_samples, executable=executable)
             if args.benchmark_output:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                     client.settimeout(3)
