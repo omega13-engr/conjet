@@ -58,16 +58,10 @@ impl Filters {
                 "label" => result.labels = values,
                 "driver" if scope == Scope::Volumes => result.volume_drivers = values,
                 "dangling" if scope == Scope::Volumes => {
-                    let yes = values
-                        .iter()
-                        .any(|value| matches!(value.as_str(), "1" | "true"));
-                    let no = values
-                        .iter()
-                        .any(|value| matches!(value.as_str(), "0" | "false"));
-                    if yes == no {
-                        return Err(Rejected::bad("invalid Docker volume dangling filter"));
-                    }
-                    result.dangling = Some(yes);
+                    result.dangling =
+                        Some(boolean_filter(&values).ok_or_else(|| {
+                            Rejected::bad("invalid Docker volume dangling filter")
+                        })?);
                 }
                 "id" if scope == Scope::Networks => result.ids = values,
                 "status" if scope == Scope::Containers => {
@@ -131,6 +125,16 @@ impl Filters {
                 .any(|filter| filter.trim_start_matches('/') == name))
             && labels_match(&self.labels, labels)
     }
+}
+
+pub(super) fn boolean_filter(values: &[String]) -> Option<bool> {
+    let yes = values
+        .iter()
+        .any(|value| matches!(value.as_str(), "1" | "true"));
+    let no = values
+        .iter()
+        .any(|value| matches!(value.as_str(), "0" | "false"));
+    (yes != no).then_some(yes)
 }
 
 pub(super) fn parse_filters(
@@ -203,14 +207,50 @@ pub(super) fn image_reference_match(pattern: &str, reference: &str) -> bool {
 
 pub(super) fn labels_match(filters: &[String], labels: &Value) -> bool {
     filters.iter().all(|filter| {
-        let (key, expected) = filter
-            .split_once('=')
-            .map_or((filter.as_str(), None), |(key, value)| (key, Some(value)));
-        labels
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|value| expected.map_or(true, |expected| value == expected))
+        let (key, expected) = label_filter(filter);
+        label_matches(labels, key, expected)
     })
+}
+
+fn label_filter(filter: &str) -> (&str, Option<&str>) {
+    filter
+        .split_once('=')
+        .map_or((filter, None), |(key, value)| (key, Some(value)))
+}
+
+fn label_matches(labels: &Value, key: &str, expected: Option<&str>) -> bool {
+    labels
+        .get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|value| expected.map_or(true, |expected| value == expected))
+}
+
+pub(super) fn image_labels_match(required: &[String], excluded: &[String], labels: &Value) -> bool {
+    required
+        .iter()
+        .map(|filter| (filter, false))
+        .chain(excluded.iter().map(|filter| (filter, true)))
+        .all(|(filter, negate)| {
+            let (key, value) = label_filter(filter);
+            match key.strip_suffix('!') {
+                Some(key) => label_matches(labels, key, value) == negate,
+                None => label_matches(labels, key, value) != negate,
+            }
+        })
+}
+
+pub(super) fn image_is_dangling(image: &Value) -> bool {
+    image["RepoTags"].as_array().is_none_or(Vec::is_empty)
+        && image["RepoDigests"].as_array().is_none_or(|digests| {
+            // These internal references locate retained local content. A
+            // real repository digest still names the image without a tag.
+            digests.iter().all(|digest| {
+                digest
+                    .as_str()
+                    .and_then(|digest| digest.split_once('@'))
+                    .is_some_and(|(repo, _)| repo == super::archive::LOCAL)
+            })
+        })
 }
 
 #[cfg(test)]
@@ -288,5 +328,29 @@ mod tests {
         assert!(defaults.matches_container_status("paused", false));
         assert!(!defaults.matches_container_status("exited", false));
         assert!(defaults.matches_container_status("exited", true));
+    }
+
+    #[test]
+    fn image_discovery_combines_negated_labels_and_preserves_named_digests() {
+        let labels = serde_json::json!({"role":"current", "owner":"fixture"});
+        let required = vec!["owner=fixture".into(), "role!=old".into()];
+        assert!(image_labels_match(&required, &["role=old".into()], &labels));
+        assert!(!image_labels_match(&required, &["role".into()], &labels));
+        assert!(image_labels_match(
+            &required,
+            &["role!=current".into()],
+            &labels
+        ));
+        assert_eq!(boolean_filter(&["true".into(), "1".into()]), Some(true));
+        assert_eq!(boolean_filter(&["true".into(), "false".into()]), None);
+        assert!(image_is_dangling(&serde_json::json!({
+            "RepoTags": [], "RepoDigests": ["conjet.local/archive@sha256:fixture"],
+        })));
+        assert!(!image_is_dangling(&serde_json::json!({
+            "RepoTags": ["fixture:latest"], "RepoDigests": ["conjet.local/archive@sha256:fixture"],
+        })));
+        assert!(!image_is_dangling(&serde_json::json!({
+            "RepoTags": [], "RepoDigests": ["docker.io/library/alpine@sha256:fixture"],
+        })));
     }
 }

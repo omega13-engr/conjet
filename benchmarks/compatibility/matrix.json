@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-119",
+      "group": "images",
+      "name": "image-list-labels-and-dangling-filter",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "After moving a tag to a different image, emit top-level image labels on unfiltered and reference-filtered summaries. Distinguish the dangling local image from the tagged replacement using true and false filters combined with a scope label. Support negated image label matching.",
+      "test_file": "cases/test_image_list.py",
+      "test_name": "test_image_labels_and_dangling_filter",
+      "support_files": ["cases/support.py", "cases/image_archives.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-118",
       "group": "lifecycle",
       "name": "health-check-timeout-and-cleanup",

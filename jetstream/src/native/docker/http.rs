@@ -1227,12 +1227,21 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             if filters.is_empty() {
                 return Ok(Action::Reply(Reply::json(200, owner.list_images()?)));
             }
-            if filters
-                .keys()
-                .any(|filter| !matches!(filter.as_str(), "label" | "reference"))
-            {
+            if filters.keys().any(|filter| {
+                !matches!(
+                    filter.as_str(),
+                    "label" | "label!" | "dangling" | "reference"
+                )
+            }) {
                 return Err(Rejected::bad("unsupported Docker image list filter"));
             }
+            let dangling = filters
+                .get("dangling")
+                .map(|values| {
+                    super::discovery::boolean_filter(values)
+                        .ok_or_else(|| Rejected::bad("invalid Docker image dangling filter"))
+                })
+                .transpose()?;
             let reference = filters
                 .get("reference")
                 .filter(|names| filters.len() == 1 && names.len() == 1)
@@ -1240,14 +1249,19 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 .filter(|name| !name.contains(['*', '?', '[', ']', '\\']));
             let Some(reference) = reference else {
                 let inventory = owner.list_images()?;
-                let labels = filters.get("label");
+                let required = filters.get("label").map_or(&[][..], Vec::as_slice);
+                let excluded = filters.get("label!").map_or(&[][..], Vec::as_slice);
                 let references = filters.get("reference");
                 let mut matched = Vec::new();
                 for image in inventory.as_array().expect("image inventory") {
-                    let config_labels = &image["Config"]["Labels"];
-                    if labels.is_some_and(|filters| {
-                        !super::discovery::labels_match(filters, config_labels)
-                    }) {
+                    if dangling
+                        .is_some_and(|value| value != super::discovery::image_is_dangling(image))
+                        || !super::discovery::image_labels_match(
+                            required,
+                            excluded,
+                            &image["Labels"],
+                        )
+                    {
                         continue;
                     }
                     let mut filtered = image.clone();
@@ -1268,13 +1282,13 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                             continue;
                         }
                     }
-                    filtered["Labels"] = config_labels.clone();
                     matched.push(filtered);
                 }
                 return Ok(Action::Reply(Reply::json(200, json!(matched))));
             };
             let images = match owner.inspect_image(reference) {
                 Ok(mut image) => {
+                    Owner::add_summary_labels(&mut image);
                     let tag = super::image::Tags::key(reference);
                     image["RepoTags"]
                         .as_array_mut()

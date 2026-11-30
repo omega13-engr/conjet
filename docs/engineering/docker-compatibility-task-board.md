@@ -5,17 +5,17 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 30 expanded cases. Historical
+The matrix tracks 88 baseline and 31 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Twenty distinct cases
+The older package receipts match 110 cases. Twenty-one distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
 `4fbf1db`. DC-114 matched on the separate-issuer app, DC-115
 matched on the identity-refresh app, DC-116 matched on the
 health-check app, DC-117 matched on the health-event app, and DC-118
-matched on the health-timeout app.
-`compatibility-receipt-reconciliation-11.json` records the source
+matched on the health-timeout app. DC-119 matched on the image-list app.
+`compatibility-receipt-reconciliation-12.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -33,6 +33,7 @@ packages and case budgets.
 | Identity-token refresh | DC-115 matched both engines | The Engine returned the offline token, the helper stored it, and a scoped refresh enabled digest pull. Invalid tokens and pulls after logout were rejected. |
 | Docker Hub account and device login | Open | Map the separate account and device flows before live authentication. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
+| Image summary labels and dangling selection | DC-119 matched both engines on API 1.44 | After retagging the replacement, both engines returned summary labels, selected the dangling or tagged image, and honored label negation. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -108,12 +109,25 @@ packages and case budgets.
 - **Review** Checked timeout output, guest capability fallback, and preservation of the ordinary exec reply.
 - **Next Action** Qualify time spent starting a probe separately from time spent executing it.
 
+### Image summary labels and dangling selection
+
+- **Title** Image metadata and filters after tag replacement
+- **Description** Return top-level labels on image summaries and filter by tag ownership and negated labels.
+- **Is blocked by task** Image time filters and API 1.57 qualification remain open.
+- **Acceptance Criteria** An unfiltered or exact-reference listing includes image labels. Moving a tag leaves the retained local image discoverable as dangling, and label negation selects the matching replacement.
+- **Problem and Evidence** The previous app omitted labels from two list paths and rejected dangling and negated-label filters.
+- **Approach** Share summary label projection and distinguish local archive references from named repository digests.
+- **Evidence** DC-119 matched in 4.787 seconds on Conjet and 13.075 on Docker. Both focused discovery tests passed.
+- **Source** DC-119 and `cold-compare-dc-119-image-list-26.json`.
+- **Review** Checked tag selection and filter semantics against pinned Moby and preserved volume filter assertions.
+- **Next Action** Qualify image time filters and the explicit API 1.57 list route.
+
 ### Prioritized operation inventory
 
 | Family | Existing assertions and open work |
 | --- | --- |
 | Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
-| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. Map additional advertised flags before adding equivalent fixtures. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 covers image summary labels, dangling selection and label negation. Image time filters and additional API versions remain open. |
 | DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
 | Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
 | Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |

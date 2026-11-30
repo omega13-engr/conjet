@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 30 expanded
+through DC-110. The current matrix has 88 baseline and 31 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -24,6 +24,7 @@ refresh bundle for identity-token issuance, storage and scoped exchange.
 DC-116 matched on the health-check bundle for startup grace and probe history.
 DC-117 matched on the health-event bundle for ordered status transitions.
 DC-118 matched on the health-timeout bundle for retained diagnostics and process cleanup.
+DC-119 matched image summary labels and dangling selection after a tag replacement.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -37,11 +38,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-11.json` indexes the source
-receipts and budgets for all 118 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-12.json` indexes the source
+receipts and budgets for all 119 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 20 distinct matrix cases have a recorded
+Across package revisions, 21 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -53,9 +54,32 @@ Across package revisions, 20 distinct matrix cases have a recorded
 | Changed rename events | DC-103 matched renamed entity IDs, previous names, filtered historical replay, and rejection of a reversed time window. |
 | Changed explicit bridge aliases | DC-112 matched through two live renames. Two declared aliases remained reachable, including one equal to the original container name. Only the generated name followed the second rename. The address and process start time stayed stable. |
 | Changed health checks | DC-116 matched API 1.44 timing, grace, retries, recovery and history. DC-117 matched ordered, deduplicated status events. DC-118 matched the timeout diagnostic, verified that the probe PID was reaped, and observed recovery in the same container. |
+| Changed image listing | DC-119 matched summary labels, exact reference selection, both dangling filter values and negated labels after a test-owned tag replacement. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
-| Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,532 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
+| Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,530 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
+
+## Image summary labels and dangling selection
+
+DC-119 loaded two labeled local images sharing filesystem layers and
+moved an existing tag to the replacement image. The older Conjet app
+omitted top-level labels from unfiltered and exact-reference listings.
+It also rejected the dangling and negated-label filters. The repaired
+app returned both summaries with their labels and aliases and matched
+Docker's selection of the dangling and tagged images. A named registry
+digest keeps an image discoverable with `dangling=false`.
+
+The full comparison took 4.787 seconds on Conjet and 13.075 seconds on
+Docker, including setup and cleanup. Two focused tests verified image
+predicates and the shared volume filter. The optimized app passed strict
+signing verification. Its SHA256 is
+`a127a6cf6d9061b28db1e8aa8abe02ae9d7eb5653af5eb2e1baef0c3426c3b46`.
+See `cold-native-dc-119-baseline-26.json`,
+`cold-compare-dc-119-image-list-26.json` and `image-list-unit-26.json`.
+`image-list-api-v144-coverage-26.json` records the case on five API
+rows, with full credit for summary labels and tags. Clippy still reports
+the existing PSCI and HVF FFI errors in `image-list-clippy-26.log`.
+[Docker 29.10.1 image listing](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_list.go)
 
 ## Health-check startup and history
 

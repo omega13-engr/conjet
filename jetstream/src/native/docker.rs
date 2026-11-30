@@ -2407,7 +2407,18 @@ impl Owner {
                 }
             }
         }
+        for image in &mut images {
+            Self::add_summary_labels(image);
+        }
         Ok(json!(images))
+    }
+
+    fn add_summary_labels(image: &mut Value) {
+        let labels = image["Config"]["Labels"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        image["Labels"] = Value::Object(labels);
     }
 
     fn tag_image(&self, source: &str, repository: &str, tag: &str) -> Result<(), Rejected> {
