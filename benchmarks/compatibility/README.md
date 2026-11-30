@@ -37,6 +37,20 @@ case IDs such as `DC-032,DC-033,DC-034`. Every selected case keeps its own
 deadline, fixture hash and cleanup result. Use the same selection in all
 three commands.
 
+Build a package ledger from comparisons in execution order. Each included
+receipt is checked against the current fixture code and the exact app
+artifacts. Replays retain earlier attempts. The ledger keeps every baseline
+and expanded case visible and fails the gate while any case remains open.
+
+```sh
+python3 -B benchmarks/compatibility/qualification_ledger.py --app "$app" \
+  --comparison "$first_comparison" --comparison "$replay_comparison" \
+  --evidence "$ledger"
+```
+
+Document an external prerequisite with `--blocked CASE=REASON`. A blocked
+annotation preserves recorded attempts and cannot override a verified pass.
+
 The launchers also accept `--direct-egress-ip` in place of a profile. Give both
 lanes the same current public IPv4 address for `example.com`. The diagnostic
 runs the same pinned Alpine image on `bridge` and `none`. It records DNS

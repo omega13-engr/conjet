@@ -175,32 +175,43 @@ def coverage(commands, mapping, case_ids, runtime=None):
     return rows
 
 
-def runtime_results(app, receipts):
+def package_artifacts(app):
     core = app / 'Contents/Resources/ConjetTools/ConjetCoreVMM'
-    artifacts = {
+    return {
         'app': sha256(app / 'Contents/MacOS/Conjet'),
         'engine': sha256(core / 'Conjet Core'),
         'guest': sha256(core / 'conjet-launchd-linux-arm64'),
         'kernel': sha256(core / 'NativeCore/Image'),
     }
+
+
+def verify_comparison(file, artifacts):
+    if file != file.resolve() or not file.is_relative_to(SCRATCH):
+        raise ValueError('use canonical ExternalSSD comparison paths')
+    receipt = json.loads(file.read_text())
+    if 'error' in receipt:
+        raise ValueError(f"comparison failed before verification: {receipt['error']}")
+    lanes = {}
+    for name in ('candidate', 'reference'):
+        source = receipt['receipts'][name]
+        path = Path(source['path'])
+        if path != path.resolve() or not path.is_relative_to(SCRATCH):
+            raise ValueError('use canonical ExternalSSD launcher receipt paths')
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != source['sha256']:
+            raise ValueError(f'launcher receipt hash changed: {path}')
+        lanes[name] = json.loads(raw)
+    verified = compare(receipt['profile'], **lanes)
+    if verified['artifacts']['candidate'] != artifacts:
+        raise ValueError(f'comparison belongs to a different optimized app: {file}')
+    return verified
+
+
+def runtime_results(app, receipts):
+    artifacts = package_artifacts(app)
     results = {}
     for file in receipts:
-        if file != file.resolve() or not file.is_relative_to(SCRATCH):
-            raise ValueError('use canonical ExternalSSD comparison paths')
-        receipt = json.loads(file.read_text())
-        lanes = {}
-        for name in ('candidate', 'reference'):
-            source = receipt['receipts'][name]
-            path = Path(source['path'])
-            if path != path.resolve() or not path.is_relative_to(SCRATCH):
-                raise ValueError('use canonical ExternalSSD launcher receipt paths')
-            raw = path.read_bytes()
-            if hashlib.sha256(raw).hexdigest() != source['sha256']:
-                raise ValueError(f'launcher receipt hash changed: {path}')
-            lanes[name] = json.loads(raw)
-        verified = compare(receipt['profile'], **lanes)
-        if verified['artifacts']['candidate'] != artifacts:
-            raise ValueError(f'comparison belongs to a different optimized app: {file}')
+        verified = verify_comparison(file, artifacts)
         for case, row in verified['cases'].items():
             results[case] = {'status': 'passed' if row['passed'] else 'failed',
                              'latest_receipt': str(file)}
