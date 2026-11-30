@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 51 expanded cases. Historical
+The matrix tracks 88 baseline and 52 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Forty distinct cases
+The older package receipts match 110 cases. Forty-one distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -33,7 +33,8 @@ DC-136 matched after one restart on the container metadata app.
 DC-137 matched forced tag and unowned index removal.
 DC-138 matched force deletion and restart recovery for a stopped container.
 DC-139 matched the conflict and preservation checks for a running container.
-`compatibility-receipt-reconciliation-32.json` records the source
+DC-140 matched forced deletion by authenticated repository digest.
+`compatibility-receipt-reconciliation-33.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -73,6 +74,7 @@ packages and case budgets.
 | Forced tag and unowned index removal | DC-137 matched both engines | A named alias preserves other owners. Forced ID removal deletes all aliases of the unused index and retains shared content for its sibling. |
 | Forced index removal while a container is stopped | DC-138 matched both engines | The image disappeared from lookup and list. The existing container kept its identity and ran after the engine restarted. |
 | Forced index removal while a container is running | DC-139 matched both engines | HTTP 409 identifies the running container conflict. The tag and index stay visible, and the same container still accepts exec. |
+| Forced removal by qualified registry digest | DC-140 matched both engines | Same-repository tags at the selected target are removed. Other repositories and different targets stay available. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -406,7 +408,20 @@ packages and case budgets.
 - **Evidence** DC-139 matched in 4.931 seconds on Conjet and 12.164 on Docker. DC-138 passed in 5.363 seconds with one restart. Both cases verified cleanup.
 - **Receipts** `cold-compare-dc-139-running-image-46.json` and `cold-native-dc-138-running-image-regression-46.json`.
 - **Review** Checked the lifecycle lock order and the separation between hard conflict and stopped-image retention.
-- **Next action** Verify deletion by qualified registry digest and ancestor pruning.
+- **Next action** Verify ancestor pruning after deletion.
+
+### Forced deletion by qualified registry digest
+
+- **Title** Honor repository and target scope for forced digest deletion.
+- **Description** Remove the qualified name and tags at that target in the same repository. Keep other owners and report the target when the image itself is removed.
+- **Dependencies** Authenticated digest records, canonical tag keys and exact target ownership.
+- **Acceptance criteria** Delete the requested digest and its same-target repository tags, preserve both controls, and delete the target when the final reference is removed.
+- **Failure** Conjet removed the digest reference alone and left same-target tags in that repository.
+- **Implementation** Match the repository and immutable target, reuse image ID removal for the final unused reference, and retain the index identity when another tag is rebased.
+- **Evidence** DC-140 matched in 6.075 seconds on Conjet and 12.437 on Docker. DC-124 passed in 6.194 seconds. Both focused Rust checks and strict bundle signature verification passed.
+- **Receipts** `cold-compare-dc-140-force-qualified-digest-47.json` and `force-qualified-digest-unit-47.json`.
+- **Review** Checked the repository boundary, immutable target scope, alias rebasing, and publication before removal of in-memory registry records.
+- **Next action** Verify ancestor pruning and `noprune`.
 
 ### Prioritized operation inventory
 

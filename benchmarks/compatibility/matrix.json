@@ -10,6 +10,21 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-140",
+      "group": "images",
+      "name": "force-delete-qualified-registry-digest-by-repository",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "Force-delete an authenticated HTTPS repository digest and remove every tag in that repository for the same immutable target. Preserve other repositories and tags at a different target. When the digest is the final reference to the target, remove the image and report its target digest.",
+      "test_file": "cases/test_force_registry_digest.py",
+      "test_name": "test_force_delete_qualified_digest_scopes_aliases",
+      "required_restarts": 1,
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/test_registry_login.py", "cases/test_exec_cli.py", "cases/registry_auth_fixture.py", "cases/registry_push_fixture.py", "cases/registry_tls_certs.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-139",
       "group": "images",
       "name": "force-delete-running-container-image-conflict",

@@ -3640,6 +3640,10 @@ impl Owner {
         let image = Self::staged_image(&store, &ledger, registry_name)
             .map_err(|error| Rejected::bad(error.to_string()))?
             .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
+        if force && (recorded || owned.is_some()) {
+            drop(store);
+            return self.force_remove_registry_digest(&mut ledger, registry_name, image.target());
+        }
         let uses_manifest = |name| {
             store
                 .uses_manifest(name, &image.manifest)
@@ -3708,6 +3712,65 @@ impl Owner {
         }
         ledger.transient_build_archives.remove(&target);
         Ok(json!([{"Untagged":reference},{"Deleted":config}]))
+    }
+
+    fn force_remove_registry_digest(
+        &self,
+        ledger: &mut Ledger,
+        reference: &str,
+        target: &str,
+    ) -> Result<Value, Rejected> {
+        let (repository, _) = reference.rsplit_once('@').expect("qualified image digest");
+        let repository = image::Tags::familiar(repository);
+        let aliases: Vec<_> = ledger
+            .tags
+            .names_for_digest(target)
+            .filter(|alias| {
+                alias
+                    .rsplit_once(':')
+                    .is_some_and(|(repo, _)| repo == repository)
+            })
+            .map(str::to_owned)
+            .collect();
+        let has_other_name = ledger.tags.names_for_digest(target).count() > aliases.len()
+            || ledger
+                .tags
+                .digest_references()
+                .chain(ledger.registry_images.keys().map(String::as_str))
+                .any(|name| {
+                    name != reference
+                        && name
+                            .rsplit_once('@')
+                            .is_some_and(|(_, digest)| digest == target)
+                });
+        let container_owned = Self::container_uses_image_target(ledger, target);
+        let boot = self
+            .image
+            .reference
+            .rsplit_once('@')
+            .is_some_and(|(_, digest)| digest == target);
+        if !has_other_name && !container_owned && !boot {
+            let id = image::id_prefix(target).expect("validated image digest");
+            return self.remove_image_by_id(ledger, id, true);
+        }
+
+        let mut tags = ledger.tags.clone();
+        let mut removed = vec![json!({"Untagged": reference})];
+        for alias in aliases {
+            tags.remove(&alias);
+            removed.push(json!({"Untagged": alias}));
+        }
+        tags.remove_digest(reference);
+        if container_owned && !has_other_name && !boot {
+            tags.record_untagged(&format!("{}@{target}", archive::LOCAL));
+            removed.truncate(1);
+        }
+        if let Err(error) = self.publish_tags(ledger, tags) {
+            ledger.poisoned = true;
+            return Err(error);
+        }
+        ledger.registry_images.remove(reference);
+        Ok(json!(removed))
     }
 
     fn container_uses_image_target(ledger: &Ledger, target: &str) -> bool {

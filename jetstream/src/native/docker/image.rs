@@ -424,11 +424,12 @@ impl Tags {
     }
 
     pub(super) fn remove_digest(&mut self, name: &str) {
-        if let Some(record) = self.digests.remove(name) {
+        if self.digests.remove(name).is_some() {
+            let (_, target) = name.rsplit_once('@').expect("qualified image digest");
             for tag in self.names.values_mut().filter(|tag| tag.target == name) {
-                // The tag still owns the staged manifest. Preserve the tag and
+                // The tag still owns the image target. Preserve the tag and
                 // its timestamp when the registry name stops owning it.
-                tag.target = format!("{}@{}", super::archive::LOCAL, record.manifest);
+                tag.target = format!("{}@{target}", super::archive::LOCAL);
             }
         }
     }
@@ -538,6 +539,27 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_registry_digest_preserves_the_index_target_of_other_tags() {
+        let index = format!("sha256:{}", "a".repeat(64));
+        let leaf = format!("sha256:{}", "b".repeat(64));
+        let registry = format!("registry.example/team/image@{index}");
+        let mut tags = Tags::default();
+        assert!(tags.record_digest(&registry, &leaf).unwrap());
+        tags.insert("keeper", "local", registry.clone()).unwrap();
+        let recorded_by = tags.recorded_by("keeper:local");
+
+        tags.remove_digest(&registry);
+
+        assert!(tags.digest_record(&registry).is_none());
+        assert_eq!(
+            tags.resolve("keeper:local"),
+            format!("{}@{index}", super::super::archive::LOCAL)
+        );
+        assert_eq!(tags.recorded_by("keeper:local"), recorded_by);
+        assert!(tags.manages_digest_names(&leaf));
+    }
 
     #[test]
     fn retired_index_keeps_its_leaf_identity_and_can_be_published_again() {
