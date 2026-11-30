@@ -1304,6 +1304,11 @@ impl Store {
         self.reference(reference).map(|_| ())
     }
 
+    pub(super) fn canonical_reference(&self, reference: &str) -> anyhow::Result<String> {
+        let name = self.reference(reference)?;
+        Ok(name.canonical(name.manifest))
+    }
+
     fn receive(
         &self,
         name: &Reference,

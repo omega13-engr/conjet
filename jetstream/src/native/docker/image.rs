@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -26,6 +26,8 @@ pub(super) struct Tags {
     dangling: BTreeMap<String, ImageTimestamp>,
     #[serde(default)]
     digests: BTreeMap<String, DigestRecord>,
+    #[serde(default)]
+    managed_manifests: BTreeSet<String>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -56,30 +58,37 @@ impl Tags {
             result => result?,
         };
         let bytes = super::super::oci_stage::read_bounded(root, &path, MAX_TAG_SNAPSHOT)?;
-        let (entries, dangling, digests) = match serde_json::from_slice(&bytes)? {
-            SavedTags::Current(tags) => (tags.names, tags.dangling, tags.digests),
-            SavedTags::Legacy(names) => {
-                // The legacy snapshot records when the names were already
-                // present. Their individual creation times are unavailable.
-                let recorded_by = from_system_time(metadata.modified()?);
-                (
-                    names
-                        .into_iter()
-                        .map(|(name, target)| {
-                            (
-                                name,
-                                Tag {
-                                    target,
-                                    recorded_by,
-                                },
-                            )
-                        })
-                        .collect(),
-                    BTreeMap::new(),
-                    BTreeMap::new(),
-                )
-            }
-        };
+        let (entries, dangling, digests, mut managed_manifests) =
+            match serde_json::from_slice(&bytes)? {
+                SavedTags::Current(tags) => (
+                    tags.names,
+                    tags.dangling,
+                    tags.digests,
+                    tags.managed_manifests,
+                ),
+                SavedTags::Legacy(names) => {
+                    // The legacy snapshot records when the names were already
+                    // present. Their individual creation times are unavailable.
+                    let recorded_by = from_system_time(metadata.modified()?);
+                    (
+                        names
+                            .into_iter()
+                            .map(|(name, target)| {
+                                (
+                                    name,
+                                    Tag {
+                                        target,
+                                        recorded_by,
+                                    },
+                                )
+                            })
+                            .collect(),
+                        BTreeMap::new(),
+                        BTreeMap::new(),
+                        BTreeSet::new(),
+                    )
+                }
+            };
         let mut tags = Self::default();
         for (name, record) in entries {
             let (repository, tag) = name.rsplit_once(':').context("invalid saved image tag")?;
@@ -131,8 +140,17 @@ impl Tags {
                     && record.created.1 < 1_000_000_000,
                 "invalid saved registry digest record"
             );
+            managed_manifests.insert(record.manifest.clone());
         }
+        ensure!(
+            managed_manifests.len() <= super::registry::MAX_IMAGES
+                && managed_manifests
+                    .iter()
+                    .all(|digest| super::request::digest(digest)),
+            "invalid registry-managed manifest set"
+        );
         tags.digests = digests;
+        tags.managed_manifests = managed_manifests;
         Ok(tags)
     }
 
@@ -293,6 +311,7 @@ impl Tags {
                 verified_pull,
             },
         );
+        self.managed_manifests.insert(manifest.to_owned());
         Ok(true)
     }
 
@@ -310,7 +329,17 @@ impl Tags {
     }
 
     pub(super) fn remove_digest(&mut self, name: &str) {
-        self.digests.remove(name);
+        if let Some(record) = self.digests.remove(name) {
+            for tag in self.names.values_mut().filter(|tag| tag.target == name) {
+                // The tag still owns the staged manifest. Preserve the tag and
+                // its timestamp when the registry name stops owning it.
+                tag.target = format!("{}@{}", super::archive::LOCAL, record.manifest);
+            }
+        }
+    }
+
+    pub(super) fn manages_digest_names(&self, manifest: &str) -> bool {
+        self.managed_manifests.contains(manifest)
     }
 
     pub(super) fn remove_manifest_digests(&mut self, manifest: &str) {
@@ -321,15 +350,18 @@ impl Tags {
         self.dangling.get(manifest).copied()
     }
 
-    pub(super) fn retain_stored_dangling(&mut self, root: &Path) {
-        self.dangling.retain(|digest, _| {
+    pub(super) fn retain_stored_manifests(&mut self, root: &Path) {
+        let present = |digest: &str| {
             digest
                 .strip_prefix("sha256:")
                 .is_some_and(|suffix| root.join("images").join(suffix).is_dir())
-        });
+        };
+        self.dangling.retain(|digest, _| present(digest));
+        self.digests.retain(|_, record| present(&record.manifest));
+        self.managed_manifests.retain(|digest| present(digest));
     }
 
-    fn local_digest(target: &str) -> Option<&str> {
+    pub(super) fn local_digest(target: &str) -> Option<&str> {
         let (repository, digest) = target.rsplit_once('@')?;
         (repository == super::archive::LOCAL).then_some(digest)
     }
@@ -365,6 +397,28 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_digest_keeps_managed_content_and_rebases_retained_tags() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let manifest = format!("sha256:{}", "a".repeat(64));
+        let registry = format!("127.0.0.1:30123/fixture/image@{manifest}");
+        let mut tags = Tags::default();
+        tags.record_digest(&registry, &manifest, true).unwrap();
+        tags.insert("keeper", "local", registry.clone()).unwrap();
+        let tag_time = tags.recorded_by("keeper:local");
+        tags.remove_digest(&registry);
+        tags.save(&root).unwrap();
+        let saved = Tags::load(&root).unwrap();
+        assert!(saved.manages_digest_names(&manifest));
+        assert!(saved.digest_record(&registry).is_none());
+        assert_eq!(
+            saved.resolve("keeper:local"),
+            format!("conjet.local/archive@{manifest}")
+        );
+        assert_eq!(saved.recorded_by("keeper:local"), tag_time);
+    }
 
     #[test]
     fn digest_alias_clock_and_verified_origin_survive_store_reopen() {

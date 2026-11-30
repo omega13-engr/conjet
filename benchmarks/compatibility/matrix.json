@@ -10,6 +10,21 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-124",
+      "group": "images",
+      "name": "registry-digest-restart-and-shared-alias-removal",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.57",
+      "acceptance": "Persist an authenticated registry digest, its creation cutoff, provenance, and a distinct local tag through a verified post-pull restart. Removing the named digest must make that repository reference unavailable while retaining the other tag and its image content.",
+      "test_file": "cases/test_registry_image_alias.py",
+      "test_name": "test_restart_and_remove_digest_without_losing_another_tag",
+      "required_restarts": 2,
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/test_registry_login.py", "cases/test_exec_cli.py", "cases/registry_auth_fixture.py", "cases/registry_tls_certs.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-123",
       "group": "images",
       "name": "registry-digest-record-time-and-pull-provenance",

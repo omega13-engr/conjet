@@ -1496,7 +1496,7 @@ impl Owner {
 
     fn publish_tags(&self, ledger: &mut Ledger, mut tags: image::Tags) -> Result<(), Rejected> {
         if let Some(root) = &self.archive_root {
-            tags.retain_stored_dangling(root);
+            tags.retain_stored_manifests(root);
             tags.save(root).map_err(|error| {
                 Rejected::internal(format!("cannot persist image tags: {error:#}"))
             })?;
@@ -1621,7 +1621,7 @@ impl Owner {
             )?);
         }
         let mut store = self.image_store(ledger)?;
-        let image = Self::staged_image(&store, &ledger.tags, reference)
+        let image = Self::staged_image(&store, ledger, reference)
             .map_err(|error| Rejected::bad(error.to_string()))?
             .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
         let spec = process(&image.metadata)?;
@@ -2368,7 +2368,7 @@ impl Owner {
             } else {
                 reference
             };
-            if let Ok(Some(image)) = Self::staged_image(&store, &ledger.tags, reference) {
+            if let Ok(Some(image)) = Self::staged_image(&store, &ledger, reference) {
                 return Self::stored_image_info(&ledger, &store, &image, None);
             }
         }
@@ -2381,13 +2381,33 @@ impl Owner {
 
     fn staged_image(
         store: &registry::Store,
-        tags: &image::Tags,
+        ledger: &Ledger,
         reference: &str,
     ) -> anyhow::Result<Option<registry::Image>> {
-        match tags.digest_record(reference) {
-            Some(record) => store.get_manifest(reference, &record.manifest),
-            None => store.get(reference),
+        if let Some(record) = ledger.tags.digest_record(reference) {
+            return store.get_manifest(reference, &record.manifest);
         }
+        let canonical = store.canonical_reference(reference).ok();
+        if let Some((reference, record)) = canonical
+            .as_deref()
+            .and_then(|name| ledger.tags.digest_record(name).map(|record| (name, record)))
+        {
+            return store.get_manifest(reference, &record.manifest);
+        }
+        let image = store.get(reference)?;
+        Ok(image.filter(|image| {
+            // Managed content can outlive a registry name. Older stores still
+            // resolve their legacy cached names until a digest is recorded.
+            !ledger.tags.manages_digest_names(&image.manifest)
+                || image::Tags::local_digest(reference).is_some()
+                || [Some(reference), canonical.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| {
+                        ledger.registry_images.contains_key(name)
+                            || ledger.tags.names_for(name).next().is_some()
+                    })
+        }))
     }
 
     fn stored_image_info(
@@ -2443,15 +2463,30 @@ impl Owner {
                     options.shared_size.then_some(&mut content),
                 )?;
                 let digests: Vec<_> = ledger.tags.digest_records(&image.manifest).collect();
-                if !digests.is_empty() {
+                if ledger.tags.manages_digest_names(&image.manifest) {
+                    let archived = format!("{}@{}", archive::LOCAL, image.manifest);
                     let mut tags = BTreeSet::new();
+                    tags.extend(ledger.tags.names_for(&archived));
                     tags.extend(ledger.tags.names_for(&image.metadata.reference));
                     for (reference, _) in &digests {
                         tags.extend(ledger.tags.names_for(reference));
                     }
                     info["RepoTags"] = json!(tags);
-                    info["RepoDigests"] =
-                        json!(digests.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+                    if !digests.is_empty() {
+                        info["RepoDigests"] =
+                            json!(digests.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+                    } else if !ledger
+                        .registry_images
+                        .contains_key(&image.metadata.reference)
+                        && !self.boot_reference(&image.metadata.reference)
+                        && ledger
+                            .tags
+                            .names_for(&image.metadata.reference)
+                            .next()
+                            .is_none()
+                    {
+                        info["RepoDigests"] = json!([archived]);
+                    }
                     if options.identity {
                         let origins: BTreeSet<_> = digests
                             .iter()
@@ -2474,11 +2509,10 @@ impl Owner {
                     })
                     .map(|_| {
                         store.image_record_time(&image).map(|published| {
-                            let is_local = image
-                                .metadata
-                                .reference
-                                .split_once('@')
-                                .is_some_and(|(repo, _)| repo == archive::LOCAL);
+                            let is_local = info["RepoDigests"][0]
+                                .as_str()
+                                .and_then(image::Tags::local_digest)
+                                .is_some();
                             let dangling = is_local
                                 .then(|| ledger.tags.dangling_since(&image.manifest))
                                 .flatten();
@@ -2611,7 +2645,7 @@ impl Owner {
             return Ok(Self::image_timestamp(&image["Created"]));
         }
         if let Some(store) = store.filter(|_| reference.contains('@')) {
-            if let Ok(Some(image)) = store.get(reference) {
+            if let Ok(Some(image)) = Self::staged_image(store, ledger, reference) {
                 let config = store.image_config(&image).map_err(|error| {
                     Rejected::internal(format!("read image creation time: {error}"))
                 })?;
@@ -2662,7 +2696,7 @@ impl Owner {
             let store = self
                 .image_store(&ledger)
                 .map_err(|_| Rejected(404, "image is not staged".into()))?;
-            Self::staged_image(&store, &ledger.tags, reference)
+            Self::staged_image(&store, &ledger, reference)
                 .map_err(|_| Rejected(404, "image is not staged".into()))?
                 .ok_or_else(|| Rejected(404, "image is not staged".into()))?
                 .metadata
@@ -2971,11 +3005,16 @@ impl Owner {
     fn archived_image<'a>(
         &'a self,
         store: &registry::Store,
+        ledger: &Ledger,
         reference: &'a str,
     ) -> Result<&'a str, Rejected> {
         if self.boot_reference(reference) {
             Ok(&self.image.reference)
-        } else if store.get(reference).ok().flatten().is_some() {
+        } else if Self::staged_image(store, ledger, reference)
+            .ok()
+            .flatten()
+            .is_some()
+        {
             Ok(reference)
         } else {
             Err(Rejected(404, "image is not staged".into()))
@@ -2985,7 +3024,7 @@ impl Owner {
     fn image_history(&self, name: &str) -> Result<Value, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let store = self.image_store(&ledger)?;
-        let canonical = self.archived_image(&store, ledger.tags.resolve(name))?;
+        let canonical = self.archived_image(&store, &ledger, ledger.tags.resolve(name))?;
         let manifest = canonical
             .rsplit_once('@')
             .expect("immutable image reference")
@@ -3005,7 +3044,7 @@ impl Owner {
         let mut targets = BTreeMap::<&str, BTreeSet<String>>::new();
         for name in names {
             let reference = ledger.tags.resolve(name);
-            let canonical = self.archived_image(&store, reference)?;
+            let canonical = self.archived_image(&store, &ledger, reference)?;
             let manifest = canonical
                 .rsplit_once('@')
                 .expect("immutable image reference")
@@ -3167,8 +3206,14 @@ impl Owner {
             return Err(Rejected(404, "image is not staged".into()));
         }
         let mut store = self.image_store(&ledger)?;
-        let recorded = ledger.tags.digest_record(reference).is_some();
-        let image = Self::staged_image(&store, &ledger.tags, owned.as_deref().unwrap_or(reference))
+        let requested = owned.as_deref().unwrap_or(reference);
+        let canonical = store.canonical_reference(requested).ok();
+        let registry_name = canonical
+            .as_deref()
+            .filter(|name| ledger.tags.digest_record(name).is_some())
+            .unwrap_or(requested);
+        let recorded = ledger.tags.digest_record(registry_name).is_some();
+        let image = Self::staged_image(&store, &ledger, registry_name)
             .map_err(|error| Rejected::bad(error.to_string()))?
             .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
         let uses_manifest = |name| {
@@ -3189,18 +3234,18 @@ impl Owner {
         protected |= ledger
             .tags
             .digest_records(&image.manifest)
-            .any(|(name, _)| name != reference);
+            .any(|(name, _)| name != registry_name);
         for alias in ledger.registry_images.keys() {
-            if Some(alias.as_str()) != owned.as_deref() && uses_manifest(alias)? {
+            if alias != registry_name && uses_manifest(alias)? {
                 protected = true;
                 break;
             }
         }
         if protected {
             if recorded {
-                tags.remove_digest(reference);
+                tags.remove_digest(registry_name);
                 self.publish_tags(&mut ledger, tags)?;
-                ledger.registry_images.remove(reference);
+                ledger.registry_images.remove(registry_name);
                 return Ok(json!([{"Untagged":reference}]));
             }
             let alias = owned.ok_or_else(|| Rejected(409, "image has another owner".into()))?;
@@ -3224,11 +3269,11 @@ impl Owner {
         } else {
             self.with_guest(|peer| store.remove(peer, image))?;
         }
-        if let Some(owned) = owned {
-            ledger.registry_images.remove(&owned);
+        if let Some(owned) = owned.as_ref() {
+            ledger.registry_images.remove(owned);
         }
         if recorded {
-            tags.remove_digest(reference);
+            tags.remove_digest(registry_name);
             if let Err(error) = self.publish_tags(&mut ledger, tags) {
                 ledger.poisoned = true;
                 return Err(error);
