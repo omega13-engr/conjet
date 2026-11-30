@@ -20,10 +20,10 @@ from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
 from .native_cold import (
     API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASES, TLS_ISSUER_CASES,
-    TLS_REFRESH_CASE, session_members,
+    TLS_INDEX_CASE, TLS_REFRESH_CASE, session_members,
 )
 from .offline_alpine import archive_for, load_archive
-from .registry_tls_lane import activated, auth_endpoints
+from .registry_tls_lane import activated, auth_endpoints, index_endpoints
 from .run import CaseSession, CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
 from .workloads import ensure_alpine
 
@@ -380,15 +380,16 @@ def engine_connection(engine, endpoint, owned, forbidden, proof, work_end):
 
 
 def reference_auth_fixture(owned, ssh_config, work_end, report, log_path, *, basic=False,
-                           separate_issuer=False, identity_refresh=False, certificates=None):
+                           separate_issuer=False, identity_refresh=False, certificates=None, index=False):
     @contextmanager
     def provision(session, image, *, auth=False):
         if (not auth or session.connection.root != owned.root
                 or session.connection.server_version['platform'] != 'Docker Engine - Community'):
             raise RuntimeError('registry auth requires the verified private reference')
-        with auth_endpoints(owned.root, image, basic=basic, separate_issuer=separate_issuer,
-                            identity_refresh=identity_refresh, certificates=certificates) as (
-                (registry, _), trusted, _, _):
+        services = (index_endpoints(owned.root, image, certificates=certificates) if index else
+                    auth_endpoints(owned.root, image, basic=basic, separate_issuer=separate_issuer,
+                                   identity_refresh=identity_refresh, certificates=certificates))
+        with services as ((registry, _), trusted, _, _):
             authorities = ((registry.authority, registry.token_authority) if separate_issuer
                            else (registry.authority,))
             forwards = []
@@ -442,7 +443,7 @@ cat >/dev/null
                                          == len(authorities)), work_end)
                 report['auth_trust_verified'] = True
                 with activated(session, changes, lambda: None,
-                               restart_after_cleanup=not (basic or separate_issuer)):
+                               restart_after_cleanup=not (basic or separate_issuer or index)):
                     yield registry
         report['auth_tls_fixture'] = {
             'authorities': len(authorities), 'reference_ca_files_removed': True,
@@ -665,7 +666,8 @@ def qualify(args, production_snapshot):
                                                               basic=args.profile in TLS_BASIC_CASES,
                                                               separate_issuer=args.profile in TLS_ISSUER_CASES,
                                                               identity_refresh=args.profile == TLS_REFRESH_CASE,
-                                                              certificates=certificates)
+                                                              certificates=certificates,
+                                                              index=args.profile == TLS_INDEX_CASE)
                                         if registry_only else None)
                         lane = record_lane(args.profile, client, SSH, report['identity'],
                                            seed_alpine=alpine and offline_archive is None,

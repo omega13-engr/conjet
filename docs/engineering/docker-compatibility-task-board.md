@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 38 expanded cases. Historical
+The matrix tracks 88 baseline and 39 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Twenty-eight distinct cases
+The older package receipts match 110 cases. Twenty-nine distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -19,7 +19,8 @@ and DC-120 matched on the image-time app. DC-121 matched on the image
 record-time app, DC-122 matched on the API 1.57 image-list app, and
 DC-123 matched on the registry-record app. DC-124 matched on the
 registry-alias app. DC-125 and DC-126 matched on the pull-provenance app.
-`compatibility-receipt-reconciliation-18.json` records the source
+DC-127 matched on the registry-index app.
+`compatibility-receipt-reconciliation-19.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -45,6 +46,7 @@ packages and case budgets.
 | HTTPS digest restart and shared-content removal | DC-124 matched both engines | Both engines retained the digest clock, pull origin and local tag after restart. Removing the digest returned 404 on later lookup while the other tag remained exportable. |
 | Pull provenance after alias deletion | DC-125 matched both engines | The registry name stayed absent after restart and the local tag kept its verified repository. |
 | HTTPS tagged-pull discovery and provenance | DC-126 matched both engines | The tag appeared in explicit API 1.57 listings with opt-in pull identity. Repeating the pull preserved the original cutoff. |
+| OCI index summaries and shared package size | DC-127 matched both engines | Both engines retained the index and child as separate summaries, distinguished platform availability, and reported shared size for the selected content. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -202,21 +204,34 @@ packages and case budgets.
 
 - **Title** Persist verified source repositories for staged image content
 - **Description** Preserve pull identity through name removal, restart and repeat pulls.
-- **Is blocked by task** Build and signature identity and multi-platform index projections need separate fixtures.
+- **Is blocked by task** Build and signature identity and nested index projections need separate fixtures.
 - **Acceptance Criteria** A retained local tag still exposes its origin after the digest name is deleted and the engine restarts. A verified HTTPS tag is discoverable and keeps its cutoff on repull.
 - **Problem and Evidence** The previous app erased origin metadata with the digest alias and omitted HTTPS tags from summary listings.
 - **Approach** Keep pull metadata by manifest, use staged manifests to group tags, and validate tag names before publishing a new clock.
 - **Evidence** DC-125 matched in 7.070 and 13.794 seconds. DC-126 matched in 5.461 and 13.232 seconds. DC-123 and DC-124 passed on the same Conjet app.
 - **Source** `cold-compare-dc-125-provenance-32.json` and `cold-compare-dc-126-provenance-32.json`.
 - **Review** Checked snapshot migration, content removal, alias-independent retention and the unchanged tag clock.
-- **Next Action** Qualify multi-platform index projections and remaining image identity fields.
+- **Next Action** Qualify remaining image identity fields and nested index projections.
+
+### OCI index summaries and shared package size
+
+- **Title** Preserve index and child targets over shared staged content
+- **Description** Show the OCI index descriptor and both platform descriptors in the API 1.57 list.
+- **Is blocked by task** Nested indexes, attestations and platform-specific actions need separate validation.
+- **Acceptance Criteria** An ARM64-pulled index lists its available ARM64 child and unavailable AMD64 child. A direct child pull produces a distinct row with shared size.
+- **Problem and Evidence** An index appeared under the staged config ID. The initial projection fix still omitted the shared unpacked package from `SharedSize`.
+- **Approach** Verify the saved index binding, group aliases by target digest, and count shared CAS blobs and packages over the selected summaries.
+- **Evidence** DC-127 matched in 5.725 seconds on Conjet and 13.145 on Docker. The proof-validation tests and DC-122 regression passed.
+- **Source** `cold-compare-dc-127-registry-index-shared-33.json` and `registry-index-unit-33.json`.
+- **Review** Checked original descriptors, unavailable child size, alias independence, shared size and the persisted index proof.
+- **Next Action** Qualify nested indexes, attestations and platform-specific image actions.
 
 ### Prioritized operation inventory
 
 | Family | Existing assertions and open work |
 | --- | --- |
 | Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
-| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS digest and tag discovery, pull provenance, restarts and alias removal. Build and signature provenance and multi-platform indexes are open. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS discovery, provenance, restarts and alias removal. DC-127 covers index and child summaries and shared sizes. Build and signature provenance, nested indexes and platform-specific actions are open. |
 | DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
 | Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
 | Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |

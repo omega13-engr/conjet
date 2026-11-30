@@ -2451,12 +2451,19 @@ impl Owner {
             ..Default::default()
         }];
         if let Some(store) = store.as_deref() {
-            let mut tags_by_manifest = BTreeMap::<_, Vec<_>>::new();
+            let mut tags_by_manifest = BTreeMap::<_, BTreeMap<_, image_summary::Names<'_>>>::new();
             for (tag, target) in ledger.tags.entries() {
                 let manifest = store.manifest_for_reference(target).map_err(|error| {
                     Rejected::internal(format!("resolve image tag content: {error}"))
                 })?;
-                tags_by_manifest.entry(manifest).or_default().push(tag);
+                let (_, digest) = target.rsplit_once('@').expect("validated image target");
+                tags_by_manifest
+                    .entry(manifest)
+                    .or_default()
+                    .entry(digest)
+                    .or_default()
+                    .tags
+                    .push(tag);
             }
             for image in store
                 .list(&ledger.registry_images)
@@ -2469,10 +2476,19 @@ impl Owner {
                     &image,
                     options.shared_size.then_some(&mut content),
                 )?;
-                info["RepoTags"] = json!(tags_by_manifest
-                    .get(image.manifest.as_str())
-                    .map_or(&[][..], Vec::as_slice));
+                let mut targets = tags_by_manifest
+                    .remove(image.manifest.as_str())
+                    .unwrap_or_default();
+                let tags: BTreeSet<_> = targets
+                    .values()
+                    .flat_map(|target| target.tags.iter().copied())
+                    .collect();
+                info["RepoTags"] = json!(tags);
                 let digests: Vec<_> = ledger.tags.digest_records(&image.manifest).collect();
+                for (name, _) in &digests {
+                    let (_, target) = name.rsplit_once('@').expect("validated registry digest");
+                    targets.entry(target).or_default().digests.push(*name);
+                }
                 if ledger.tags.manages_digest_names(&image.manifest) {
                     let archived = format!("{}@{}", archive::LOCAL, image.manifest);
                     if !digests.is_empty() {
@@ -2529,7 +2545,33 @@ impl Owner {
                     recorded,
                     content,
                 };
-                if image.metadata.reference == self.image.reference {
+                if options.modern && targets.keys().any(|target| *target != image.manifest) {
+                    for (target, names) in targets {
+                        let mut target_entry = entry.clone();
+                        target_entry.info["RepoTags"] = json!(names.tags);
+                        target_entry.info["RepoDigests"] = json!(names.digests);
+                        if target != image.manifest {
+                            Self::add_index_summary(
+                                &ledger,
+                                store,
+                                &image.manifest,
+                                target,
+                                &mut target_entry,
+                                options,
+                            )
+                            .map_err(|error| {
+                                Rejected::internal(format!("read image index summary: {error}"))
+                            })?;
+                        }
+                        if target == image.manifest
+                            && image.metadata.reference == self.image.reference
+                        {
+                            images[0] = target_entry;
+                        } else {
+                            images.push(target_entry);
+                        }
+                    }
+                } else if image.metadata.reference == self.image.reference {
                     images[0] = entry;
                 } else {
                     images.push(entry);
@@ -2592,16 +2634,8 @@ impl Owner {
                 }
             }
             Self::finish_image_summary(image);
-            if options.modern {
-                let mut containers: Vec<_> = ledger
-                    .active
-                    .iter()
-                    .filter(|item| {
-                        item.container.spec["image_digest"] == image["Id"] && !item.state().removed
-                    })
-                    .map(|item| item.container.id.as_str())
-                    .collect();
-                containers.sort_unstable();
+            if options.modern && image["Descriptor"].is_null() {
+                let containers = Self::image_containers(&ledger, &image["Id"]);
                 image["Containers"] = json!(containers.len());
                 if options.manifests && image["Manifests"][0].is_object() {
                     image["Manifests"][0]["ImageData"]["Containers"] = if containers.is_empty() {
@@ -2614,6 +2648,95 @@ impl Owner {
             summaries.push(entry);
         }
         Ok(summaries)
+    }
+
+    fn image_containers<'a>(ledger: &'a Ledger, config: &Value) -> Vec<&'a str> {
+        let mut containers: Vec<_> = ledger
+            .active
+            .iter()
+            .filter(|item| item.container.spec["image_digest"] == *config && !item.state().removed)
+            .map(|item| item.container.id.as_str())
+            .collect();
+        containers.sort_unstable();
+        containers
+    }
+
+    fn add_index_summary(
+        ledger: &Ledger,
+        store: &registry::Store,
+        selected: &str,
+        target: &str,
+        entry: &mut image_summary::Entry,
+        options: image_summary::Options,
+    ) -> anyhow::Result<()> {
+        let (descriptor, children) = store.index_descriptors(target, selected)?;
+        let mut total = 0;
+        let mut containers = BTreeSet::new();
+        let mut manifests = Vec::new();
+        let mut seen = BTreeSet::new();
+        for child in children {
+            let digest = child["digest"]
+                .as_str()
+                .expect("validated child descriptor");
+            if !seen.insert(digest.to_owned()) {
+                continue;
+            }
+            let mut summary = if digest == selected {
+                let mut summary = entry.info["Manifests"][0].clone();
+                let ids = Self::image_containers(ledger, &entry.info["Id"]);
+                summary["ImageData"]["Containers"] = if ids.is_empty() {
+                    Value::Null
+                } else {
+                    json!(ids)
+                };
+                containers.extend(ids);
+                summary
+            } else if let Some(image) =
+                store.get_manifest(&format!("{}@{digest}", archive::LOCAL), digest)?
+            {
+                let mut info = Value::Object(Default::default());
+                store.add_image_metadata(
+                    &image,
+                    &mut info,
+                    options.shared_size.then_some(&mut entry.content),
+                )?;
+                let mut summary = info["Manifests"][0].clone();
+                let ids = Self::image_containers(ledger, &json!(image.metadata.config_digest));
+                summary["ImageData"]["Containers"] = if ids.is_empty() {
+                    Value::Null
+                } else {
+                    json!(ids)
+                };
+                containers.extend(ids);
+                if options.identity {
+                    let origins: Vec<_> = ledger
+                        .tags
+                        .pull_origins(digest)
+                        .map(|repository| json!({"Repository":repository}))
+                        .collect();
+                    if !origins.is_empty() {
+                        summary["ImageData"]["Identity"] = json!({"Pull":origins});
+                    }
+                }
+                summary
+            } else {
+                json!({"ID":digest, "Available":false, "Kind":"image", "Size":{"Content":0, "Total":0},
+                       "ImageData":{"Platform":{"os":"", "architecture":""}, "Containers":null, "Size":{"Unpacked":0}}})
+            };
+            if child["platform"].is_object() {
+                summary["ImageData"]["Platform"] = child["platform"].clone();
+            }
+            summary["Descriptor"] = child;
+            total += summary["Size"]["Total"]
+                .as_u64()
+                .expect("manifest summary size");
+            manifests.push(summary);
+        }
+        entry.info["Descriptor"] = descriptor;
+        entry.info["Size"] = json!(total);
+        entry.info["Containers"] = json!(containers.len());
+        entry.info["Manifests"] = json!(manifests);
+        Ok(())
     }
 
     fn image_timestamp(value: &Value) -> Option<archive::ImageTimestamp> {
@@ -2646,8 +2769,9 @@ impl Owner {
         let prefix = reference.strip_prefix("sha256:").unwrap_or(reference);
         if !prefix.is_empty() {
             let mut matches = images.iter().map(|entry| &entry.info).filter(|image| {
-                image["Id"]
+                image["Descriptor"]["digest"]
                     .as_str()
+                    .or_else(|| image["Id"].as_str())
                     .and_then(|id| id.strip_prefix("sha256:"))
                     .is_some_and(|id| id.starts_with(prefix))
             });

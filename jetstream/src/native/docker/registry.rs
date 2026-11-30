@@ -530,7 +530,21 @@ impl Store {
             return Ok(None);
         }
         let receipt = self.receipt(manifest)?;
-        let metadata = request::Image::new(reference.to_owned(), receipt.clone())?;
+        let (repository, target) = reference
+            .rsplit_once('@')
+            .context("image reference must be pinned")?;
+        let mut metadata = if target == manifest {
+            request::Image::new(reference.to_owned(), receipt.clone())?
+        } else {
+            ensure!(
+                self.resolve_manifest(target)? == manifest,
+                "image index differs from staged manifest"
+            );
+            request::Image::new(format!("{repository}@{manifest}"), receipt.clone())?
+        };
+        if target != manifest {
+            metadata.reference = reference.to_owned();
+        }
         Ok(Some(Image {
             metadata,
             receipt,
@@ -538,6 +552,41 @@ impl Store {
             fresh_manifest: false,
             fresh_index: None,
         }))
+    }
+
+    pub(super) fn index_descriptors(
+        &self,
+        target: &str,
+        manifest: &str,
+    ) -> anyhow::Result<(Value, Vec<Value>)> {
+        let proof = self.root.join("indexes").join(suffix(target)?);
+        let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
+        let selected = public_registry::verified_manifest(&bytes, target)?;
+        ensure!(
+            selected.index_digest.as_deref() == Some(target) && selected.digest == manifest,
+            "image index proof differs from staged manifest"
+        );
+        let document: Value = serde_json::from_slice(&bytes)?;
+        let descriptor =
+            json!({"mediaType":document["mediaType"], "digest":target, "size":bytes.len()});
+        let mut manifests = Vec::new();
+        for child in document["manifests"]
+            .as_array()
+            .context("image index lacks descriptors")?
+        {
+            if matches!(
+                child["mediaType"].as_str(),
+                Some(IMAGE_MANIFEST | DOCKER_MANIFEST)
+            ) {
+                ensure!(
+                    child["digest"].as_str().is_some_and(request::digest)
+                        && child["size"].as_u64().is_some_and(|size| size > 0),
+                    "invalid manifest descriptor in image index"
+                );
+                manifests.push(child.clone());
+            }
+        }
+        Ok((descriptor, manifests))
     }
 
     pub(super) fn list(
@@ -615,6 +664,9 @@ impl Store {
         let unpacked = oci_stage::open_bounded(&self.root, &package, encoding.byte_limit())?
             .metadata()?
             .len();
+        if let Some(sizes) = content_sizes {
+            sizes.insert(format!("package:{}", image.manifest), unpacked);
+        }
         let total = content + unpacked;
         let platform = serde_json::json!({"os":"linux","architecture":"arm64"});
         info["Size"] = Value::from(total);
@@ -1944,6 +1996,13 @@ mod tests {
         let check = |store: &Store| {
             let image = store.get(&reference).unwrap().unwrap();
             assert_eq!(image.manifest, child);
+            let recorded = store.get_manifest(&reference, &child).unwrap().unwrap();
+            assert_eq!(recorded.metadata.reference, reference);
+            let (descriptor, summaries) = store.index_descriptors(&pinned, &child).unwrap();
+            assert_eq!(descriptor["digest"], pinned);
+            assert_eq!(descriptor["size"], index.len());
+            assert_eq!(summaries[0]["digest"], child);
+            assert!(store.index_descriptors(&pinned, &config).is_err());
             assert!(store.uses_manifest(&reference, &child).unwrap());
             assert!(store
                 .uses_manifest(&format!("127.0.0.1:9000/fixture@{child}"), &child)
@@ -1960,6 +2019,8 @@ mod tests {
         check(&store);
         fs::write(&proof, [index.as_slice(), b" "].concat()).unwrap();
         assert!(store.uses_manifest(&reference, &child).is_err());
+        assert!(store.get_manifest(&reference, &child).is_err());
+        assert!(store.index_descriptors(&pinned, &child).is_err());
         assert!(store
             .get(&reference)
             .err()

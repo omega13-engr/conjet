@@ -48,6 +48,19 @@ def auth_endpoints(root, image, *, redirect_tokens=None, basic=False, separate_i
         yield (registry, None), trusted, unrelated, None
 
 
+@contextmanager
+def index_endpoints(root, image, *, certificates=None):
+    if certificates is None:
+        certificates = registry_tls_certs.chains(root)
+    with (certificates as (context, trusted, unrelated),
+          registry_auth_fixture.reserve_registry() as listener,
+          registry_push_fixture.push_registry(listener, tls_context=context) as registry):
+        manifests, blobs = image
+        registry.manifests.update(manifests)
+        registry.blobs.update(blobs)
+        yield (registry, None), trusted, unrelated, None
+
+
 def verify_token_redirect(session, registry, redirect_tokens):
     begin = len(registry.measurements)
     password = registry.valid_password
@@ -87,7 +100,8 @@ def write_private(path, contents):
         file.write(contents)
 
 
-def native_fixture(home, report, *, basic=False, separate_issuer=False, identity_refresh=False):
+def native_fixture(home, report, *, basic=False, separate_issuer=False, identity_refresh=False,
+                   index=False):
     @contextmanager
     def provision(session, image, *, publish=False, auth=False):
         region = session.connection.root
@@ -99,11 +113,16 @@ def native_fixture(home, report, *, basic=False, separate_issuer=False, identity
             raise RuntimeError('registry trust requires the identified native endpoint')
         managed = []
         direct = publish or auth
-        redirects = Event() if auth and not (basic or separate_issuer) else None
-        services = (auth_endpoints(region, image, redirect_tokens=redirects, basic=basic,
-                                   separate_issuer=separate_issuer,
-                                   identity_refresh=identity_refresh) if auth else (
-            publish_endpoints(region) if publish else endpoints(region, image)))
+        redirects = Event() if auth and not (basic or separate_issuer or index) else None
+        if index:
+            services = index_endpoints(region, image)
+        elif auth:
+            services = auth_endpoints(region, image, redirect_tokens=redirects, basic=basic,
+                                      separate_issuer=separate_issuer, identity_refresh=identity_refresh)
+        elif publish:
+            services = publish_endpoints(region)
+        else:
+            services = endpoints(region, image)
         with services as (witness, trusted, unrelated, proxy):
             registry, _ = witness
             with ExitStack() as changes:
@@ -126,7 +145,7 @@ def native_fixture(home, report, *, basic=False, separate_issuer=False, identity
                 managed.append(policy)
                 changes.callback(policy.unlink)
                 with activated(session, changes, lambda: None,
-                               restart_after_cleanup=not (basic or separate_issuer)):
+                               restart_after_cleanup=not (basic or separate_issuer or index)):
                     if redirects is not None:
                         verify_token_redirect(session, registry, redirects)
                     yield registry if auth else (registry, trusted, unrelated) if publish else witness

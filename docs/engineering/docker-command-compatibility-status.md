@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 38 expanded
+through DC-110. The current matrix has 88 baseline and 39 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -32,6 +32,7 @@ DC-123 matched named digest clocks and positive pull identity for a scoped HTTPS
 DC-124 matched post-pull restart and digest removal while a separate local tag retained the image.
 DC-125 matched retained pull provenance after digest deletion and restart.
 DC-126 matched HTTPS tagged-pull listing, provenance and repeat-pull time selection.
+DC-127 matched index and child summaries, platform availability, and shared size.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -45,11 +46,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-18.json` indexes the source
-receipts and budgets for all 126 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-19.json` indexes the source
+receipts and budgets for all 127 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 28 distinct matrix cases have a recorded
+Across package revisions, 29 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -61,7 +62,7 @@ Across package revisions, 28 distinct matrix cases have a recorded
 | Changed rename events | DC-103 matched renamed entity IDs, previous names, filtered historical replay, and rejection of a reversed time window. |
 | Changed explicit bridge aliases | DC-112 matched through two live renames. Two declared aliases remained reachable, including one equal to the original container name. Only the generated name followed the second rename. The address and process start time stayed stable. |
 | Changed health checks | DC-116 matched API 1.44 timing, grace, retries, recovery and history. DC-117 matched ordered, deduplicated status events. DC-118 matched the timeout diagnostic, verified that the probe PID was reaped, and observed recovery in the same container. |
-| Changed image listing | DC-119 through DC-122 cover labels, dangling selection, time filters and API 1.57 local summaries. DC-123 through DC-126 cover HTTPS digest and tag listings, pull provenance, restart and shared-content alias removal. |
+| Changed image listing | DC-119 through DC-122 cover labels, dangling selection, time filters and API 1.57 local summaries. DC-123 through DC-126 cover HTTPS names, provenance and restart. DC-127 covers separate index and child summaries, partial platform availability, and sharing. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
 | Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,529 API 1.44, 1,798 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
@@ -152,12 +153,12 @@ DC-122 reproduced HTTP 400 on the previous package. The repaired
 endpoint returns newest-first summaries with OCI descriptors and
 container counts. The `manifests` option includes the available local
 ARM64 manifest, its sizes, and the IDs of running and stopped
-containers using it. `shared-size` counts content-addressed bytes
-shared among the selected images. Native unpacked packages occupy
-separate files. `identity` requires `manifests`, and local imports
+containers using it. `shared-size` counts blobs and staged packages
+shared among the selected targets. `identity` requires `manifests`, and local imports
 without provenance omit identity metadata. DC-123 and DC-126 qualify
-positive pull identity for verified HTTPS digest and tag pulls. Build
-and signature identity and multi-platform index projections remain open.
+positive pull identity for verified HTTPS digest and tag pulls. DC-127
+qualifies index summaries with one available and one unavailable child.
+Build and signature identity and nested index projections remain open.
 [Docker 1.57 image list](https://docs.docker.com/reference/api/engine/version/v1.57/)
 [Moby option handling](https://github.com/moby/moby/blob/54cd494/daemon/server/router/image/image_routes.go)
 
@@ -254,6 +255,35 @@ and `cold-compare-dc-126-provenance-32.json`. The API 1.57 inventory
 records eight partial rows in `registry-provenance-api-v157-32.json`.
 Clippy reports the existing PSCI and HVF FFI errors in
 `registry-provenance-clippy-32.log`.
+
+## OCI index summaries and shared packages
+
+The prior package reported an indexed image under its staged config ID
+and could reject removal because the index name and child receipt had
+different digests. Conjet now verifies the index-to-child binding while
+loading the staged receipt. On API 1.57 it keeps the index descriptor
+separate from a directly pulled child descriptor. The manifest view
+reports a staged ARM64 child as available and an unpulled AMD64 child
+as unavailable. Shared size includes the unpacked package when both
+selected targets point to that same package.
+[Moby manifest traversal](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_manifest.go)
+[Moby image listing and shared size](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_list.go)
+
+The expanded DC-127 fixture matched in 5.725 seconds on Conjet and
+13.145 on Docker with verified cleanup. DC-122 passed in 4.642 seconds
+on the same Conjet app. The initial projection build passed DC-126.
+Three focused Rust tests verified valid and altered index proofs and
+pull rollback. The final app passed strict signing verification. Its
+executable SHA256 is
+`28ec1103ee137969d28b290945bb07cd9b7cb9dd7e9ea8c8a34bf905920de683`.
+The headless API wire receipt is
+`cold-compare-dc-127-registry-index-shared-33.json`. The schema receipt
+`registry-index-api-v157-33.json` records 15 partial API 1.57 rows.
+Clippy reports the existing PSCI and HVF FFI errors in
+`registry-index-shared-clippy-33.log`.
+
+Nested indexes, attestations and platform-specific actions need dedicated
+verification.
 
 ## Health-check startup and history
 

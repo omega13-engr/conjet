@@ -12,11 +12,17 @@ pub(super) struct Options {
     pub(super) shared_size: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Entry {
     pub(super) info: Value,
     pub(super) recorded: Option<ImageTimestamp>,
     pub(super) content: BTreeMap<String, u64>,
+}
+
+#[derive(Default)]
+pub(super) struct Names<'a> {
+    pub(super) tags: Vec<&'a str>,
+    pub(super) digests: Vec<&'a str>,
 }
 
 pub(super) fn render(mut images: Vec<Entry>, options: Options) -> Vec<Value> {
@@ -36,7 +42,7 @@ pub(super) fn render(mut images: Vec<Entry>, options: Options) -> Vec<Value> {
         .map(|entry| {
             let mut image = entry.info;
             if options.shared_size {
-                // The CAS is shared across images. Each unpacked package has its own file.
+                // Count both shared CAS blobs and packages reached by several targets.
                 let shared = entry
                     .content
                     .into_iter()
@@ -54,7 +60,12 @@ pub(super) fn render(mut images: Vec<Entry>, options: Options) -> Vec<Value> {
 }
 
 fn project(image: &Value, manifests: bool) -> Value {
-    let descriptor = &image["Manifests"][0]["Descriptor"];
+    let index = &image["Descriptor"];
+    let descriptor = if index.is_object() {
+        index
+    } else {
+        &image["Manifests"][0]["Descriptor"]
+    };
     let repo_digests = match (
         image["RepoTags"]
             .as_array()
@@ -79,7 +90,7 @@ fn project(image: &Value, manifests: bool) -> Value {
             .collect(),
     };
     let mut summary = json!({
-        "Id": image["Id"], "ParentId": "", "Created": image["Created"],
+        "Id": index.get("digest").unwrap_or(&image["Id"]), "ParentId": "", "Created": image["Created"],
         "RepoTags": image["RepoTags"], "RepoDigests": repo_digests,
         "Size": image["Size"].as_u64().unwrap_or(0),
         "SharedSize": image["SharedSize"].as_i64().unwrap_or(-1),
