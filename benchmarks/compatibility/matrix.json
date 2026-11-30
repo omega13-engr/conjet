@@ -230,6 +230,20 @@
       ]
     },
     {
+      "id": "DC-093",
+      "group": "lifecycle",
+      "name": "container-top",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "List selected columns through official Docker top, enumerate a Compose service's live processes, remove the exited process and exclude sibling processes.",
+      "test_file": "cases/test_container_top.py",
+      "test_name": "test_process_listing",
+      "support_files": ["cases/test_compose.py", "cases/support.py"],
+      "timeout_seconds": 90,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-016",
       "group": "interactive",
       "name": "tty-resize",

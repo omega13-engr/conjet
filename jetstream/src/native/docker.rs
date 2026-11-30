@@ -22,6 +22,7 @@ mod network;
 mod network_ipam;
 mod overlay;
 mod port;
+mod process_list;
 mod public_registry;
 mod registry;
 mod registry_auth;

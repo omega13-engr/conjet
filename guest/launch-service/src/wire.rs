@@ -22,6 +22,20 @@ pub struct ExecConsole {
 }
 
 #[derive(Deserialize, Serialize)]
+pub struct TopProcess {
+    pub pid: u32,
+    pub ppid: u32,
+    pub uid: u32,
+    pub command: String,
+    pub arguments: String,
+    pub state: String,
+    pub cpu: u64,
+    pub started: u64,
+    pub cpu_seconds: u64,
+    pub terminal: String,
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct CgroupUsage {
     pub cpu_ns: u64,
     pub system_ns: u64,
@@ -101,6 +115,7 @@ pub enum Kind {
     ExecResize = 38,
     DialDatagram = 39,
     HostGateway = 40,
+    ProcessList = 41,
 }
 
 impl TryFrom<u8> for Kind {
@@ -149,6 +164,7 @@ impl TryFrom<u8> for Kind {
             38 => Ok(ExecResize),
             39 => Ok(DialDatagram),
             40 => Ok(HostGateway),
+            41 => Ok(ProcessList),
             _ => Err(WireError::BadHeader),
         }
     }

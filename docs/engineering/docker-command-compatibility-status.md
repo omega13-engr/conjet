@@ -23,7 +23,7 @@ production state and fixture cleanup.
 | 01 | Interactive Docker and Compose exec | Reference matched for the bounded DC-089 fixture. Docker and Compose passed input, initial dimensions, resize, Ctrl-C, exit status, and disconnect. Compose also passed non-TTY stdin EOF and split output. DC-016 wire TTY and split output passed. Sessions longer than the existing 30-second stream budget remain unqualified. |
 | 02 | Pull a previously absent image while PostgreSQL remains active | Reference matched. DC-090 held the same PostgreSQL backend and ran the newly pulled image. DC-091 canceled at a held registry response, verified no tag and retried while a sibling service ran. |
 | 03 | Compose watch sync to a missing destination | Reference matched. DC-092 synced and edited files in absent and existing destinations, preserved mode and ownership, and kept ordinary copying to a missing parent rejected. |
-| 04 | Docker and Compose container top | Untested in the paired lane. The historical audit reported an unsupported container operation. |
+| 04 | Docker and Compose container top | Reference matched for Docker top with named columns and default Compose top. DC-093 distinguished each sibling and removed the exited process from the listing. |
 | 05 | Write and cancel a container filesystem export | Untested in the paired lane. The historical audit reported an unsupported container operation. |
 | 06 | Commit a running container and run the new image | Untested in the paired lane. The historical audit reported an unsupported Engine API operation. |
 | 07 | Registry push with opaque upload IDs | Untested in the paired lane. The historical audit reported an upload ID rejection. |
@@ -70,3 +70,8 @@ A fixture, help response, or historical receipt alone does not qualify a row.
 - `dc092-comparison-01.json` passed against the optimized app. Both clients
   synchronized both edits with mode 0640 and ownership 1234:2345. The tar
   member parents stayed scoped to the existing destination.
+
+- `dc093-comparison-02.json` passed on the optimized app and reference.
+  Docker top reported the requested PID, PPID, command and argument
+  columns. Compose top reported the two live markers, excluded the
+  sibling and stopped reporting the terminated process.

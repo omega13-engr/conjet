@@ -131,6 +131,14 @@ struct Exec {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProcessList {
+    handle: Handle,
+    budget_ms: u64,
+    after: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ExecResize {
     handle: Handle,
     budget_ms: u64,
@@ -3658,6 +3666,34 @@ impl FreshFixture {
                         ))
                     }
                 }
+            }
+            Kind::ProcessList if self.oci => {
+                let request: ProcessList = parse(frame)?;
+                let expires = deadline(request.budget_ms)?;
+                check(&guard, &request.handle)?;
+                let (spec, _) = guard.archive_target(&request.handle)?;
+                let spec = spec.clone();
+                drop(guard);
+                let (processes, next) = crate::process_list::page(
+                    &request.handle.workload_id,
+                    &spec,
+                    request.after,
+                    expires,
+                )
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::NotFound => ("not_running", "native workload has exited"),
+                    io::ErrorKind::TimedOut => {
+                        ("deadline_exceeded", "native process list deadline exceeded")
+                    }
+                    _ => (
+                        "process_list_failed",
+                        "could not list owned workload processes",
+                    ),
+                })?;
+                Ok((
+                    Kind::ProcessList,
+                    json!({"processes":processes,"next":next}),
+                ))
             }
             Kind::ExecResize if self.oci => {
                 let request: ExecResize = parse(frame)?;

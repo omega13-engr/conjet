@@ -1332,6 +1332,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
         ));
     }
     let allowed_query: &[&str] = match (method, action) {
+        ("GET", "top") => &["ps_args"],
         ("HEAD" | "GET", "archive") => &["path"],
         ("PUT", "archive") => &["path", "noOverwriteDirNonDir", "copyUIDGID"],
         ("POST", "attach") | ("GET", "attach/ws") => {
@@ -1557,6 +1558,14 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             drop(state);
             return Ok(Action::Logs(item, enabled, generation, follow, tail));
         }
+        ("GET", "top") => Reply::json(
+            200,
+            super::process_list::top(
+                owner,
+                &item,
+                query.get("ps_args").map_or("", String::as_str),
+            )?,
+        ),
         ("GET", "json") => {
             let state = item.state();
             if state.removed {
