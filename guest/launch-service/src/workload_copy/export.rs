@@ -2,7 +2,7 @@ use super::open_beneath;
 use crate::spec::{GID_BASE, ID_MAP_WIDTH, UID_BASE};
 use crate::wire::{EXEC_STREAM_CHUNK, write_exec_stream};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{CStr, CString, OsString};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -15,7 +15,12 @@ const MAX_MEMBERS: usize = 65_536;
 const MAX_DEPTH: usize = 64;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-pub(crate) fn stream(root: &File, output: &mut impl Write, deadline: Instant) -> io::Result<()> {
+pub(crate) fn stream(
+    root: &File,
+    output: &mut impl Write,
+    deadline: Instant,
+    delta: bool,
+) -> io::Result<()> {
     let mut export = Export {
         root,
         archive: tar::Builder::new(Chunks {
@@ -26,6 +31,7 @@ pub(crate) fn stream(root: &File, output: &mut impl Write, deadline: Instant) ->
         links: BTreeMap::new(),
         members: 0,
         deadline,
+        delta,
     };
     export.directory(root, Path::new(""), 0)?;
     export.archive.finish()
@@ -65,12 +71,16 @@ struct Export<'a, W: Write> {
     links: BTreeMap<(u64, u64), PathBuf>,
     members: usize,
     deadline: Instant,
+    delta: bool,
 }
 
 impl<W: Write> Export<'_, W> {
     fn directory(&mut self, directory: &File, parent: &Path, depth: usize) -> io::Result<()> {
         if depth > MAX_DEPTH {
             return Err(io::Error::other("native export exceeds its depth limit"));
+        }
+        if self.delta && overlay_xattr(directory, c"user.overlay.opaque")? == Some(b'y') {
+            self.whiteout(&parent.join(".wh..wh..opq"))?;
         }
         let local = format!("/proc/self/fd/{}", directory.as_raw_fd());
         for entry in fs::read_dir(local)? {
@@ -94,7 +104,16 @@ impl<W: Write> Export<'_, W> {
             };
             let metadata = metadata_handle.metadata()?;
             let mut header = header(&metadata);
-            if metadata.is_dir() {
+            let whiteout = self.delta
+                && (metadata.mode() & libc::S_IFMT == libc::S_IFCHR && metadata.rdev() == 0
+                    || metadata.is_file()
+                        && metadata.len() == 0
+                        && overlay_xattr(&metadata_handle, c"user.overlay.whiteout")?.is_some());
+            if whiteout {
+                let mut name = OsString::from(".wh.");
+                name.push(path.file_name().expect("directory entry"));
+                self.whiteout(&parent.join(name))?;
+            } else if metadata.is_dir() {
                 header.set_entry_type(tar::EntryType::Directory);
                 self.archive.append_data(&mut header, &path, io::empty())?;
                 self.directory(&metadata_handle, &path, depth + 1)?;
@@ -107,6 +126,17 @@ impl<W: Write> Export<'_, W> {
             }
         }
         Ok(())
+    }
+
+    fn whiteout(&mut self, path: &Path) -> io::Result<()> {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mtime(0);
+        header.set_size(0);
+        self.archive.append_data(&mut header, path, io::empty())
     }
 
     fn regular(
@@ -190,4 +220,26 @@ fn readlink(link: &File) -> io::Result<OsString> {
     }
     contents.truncate(size as usize);
     Ok(OsString::from_vec(contents))
+}
+
+fn overlay_xattr(file: &File, name: &CStr) -> io::Result<Option<u8>> {
+    let path = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    let mut value = [0_u8; 8];
+    let size = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+        )
+    };
+    if size >= 0 {
+        return Ok(Some(value[0]));
+    }
+    let error = io::Error::last_os_error();
+    if matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) {
+        Ok(None)
+    } else {
+        Err(error)
+    }
 }

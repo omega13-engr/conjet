@@ -193,6 +193,8 @@ struct WorkloadCopy {
 struct ContainerExport {
     handle: Handle,
     budget_ms: u64,
+    #[serde(default)]
+    commit: bool,
 }
 
 #[derive(Deserialize)]
@@ -3061,13 +3063,24 @@ impl FreshFixture {
             if ledger.archive_downloads >= 4 {
                 return Err(("busy", "native archive streams are occupied"));
             }
-            let (_, pidfd) = ledger.archive_target(&request.handle)?;
-            let root = crate::exec_fixture::target_root(pidfd)
-                .map_err(|_| ("not_running", "cannot retain container export root"))?;
+            let (spec, pidfd) = ledger.archive_target(&request.handle)?;
+            let root = if request.commit {
+                if spec.build_snapshot.is_some() || spec.buildkit_worker {
+                    return Err(("invalid_spec", "cannot commit an internal build workload"));
+                }
+                let layer = spec.retained_layer.as_deref().ok_or((
+                    "invalid_spec",
+                    "container does not own a retained writable layer",
+                ))?;
+                crate::workload_layers::snapshot(layer, &spec.image_digest)
+            } else {
+                crate::exec_fixture::target_root(pidfd)
+            }
+            .map_err(|_| ("not_running", "cannot retain container archive root"))?;
             ledger.archive_downloads += 1;
-            Ok((root, deadline))
+            Ok((root, deadline, request.commit))
         };
-        let (root, deadline) = match open() {
+        let (root, deadline, commit) = match open() {
             Ok(opened) => opened,
             Err((code, detail)) => return write_error(stream, frame.id, code, detail),
         };
@@ -3079,7 +3092,7 @@ impl FreshFixture {
                 frame.id,
                 &json!({"accepted":true}),
             )?;
-            match crate::workload_copy::export::stream(&root, stream, deadline) {
+            match crate::workload_copy::export::stream(&root, stream, deadline, commit) {
                 Ok(()) => crate::wire::write_exec_stream(stream, 4, &[0])?,
                 Err(error)
                     if matches!(

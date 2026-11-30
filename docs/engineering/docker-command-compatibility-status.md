@@ -25,7 +25,7 @@ production state and fixture cleanup.
 | 03 | Compose watch sync to a missing destination | Reference matched. DC-092 synced and edited files in absent and existing destinations, preserved mode and ownership, and kept ordinary copying to a missing parent rejected. |
 | 04 | Docker and Compose container top | Reference matched for Docker top with named columns and default Compose top. DC-093 distinguished each sibling and removed the exited process from the listing. |
 | 05 | Write and cancel a container filesystem export | Reference matched for a running container. DC-094 read Docker and Compose tar streams, verified changed bytes, mode and symlink, excluded the mounted data, and canceled midstream without stopping the service. |
-| 06 | Commit a running container and run the new image | Untested in the paired lane. The historical audit reported an unsupported Engine API operation. |
+| 06 | Commit a running container and run the new image | Reference matched. DC-095 retained the parent layers, applied a writable diff with a file deletion, preserved configuration and excluded volume data. Both commit clients preserved the source lifecycle and pre-paused state. |
 | 07 | Registry push with opaque upload IDs | Untested in the paired lane. The historical audit reported an upload ID rejection. |
 | 08 | Compose publish over trusted HTTPS | Untested in the paired lane. The historical HTTP-only fixture was inconclusive. |
 | 09 | Bridge transformation listing | Untested in the paired lane. The historical audit reported an image-filter rejection. |
@@ -79,3 +79,8 @@ A fixture, help response, or historical receipt alone does not qualify a row.
 - `dc094-comparison-01.json` passed for Docker export and Compose export,
   including a client canceled after reading half the archive. Export
   from stopped containers and full large-root compatibility are open.
+
+- `dc095-comparison-02.json` passed for both official commit clients. The
+  first candidate attempt passed the workload assertions but retained
+  untagged layers. The fixture now removes its exact immutable image records
+  and the launcher verifies the starting resource inventory was restored.

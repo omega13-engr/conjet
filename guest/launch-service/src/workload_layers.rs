@@ -36,6 +36,30 @@ fn path(id: &str) -> io::Result<PathBuf> {
     Ok(Path::new(ROOT).join(id))
 }
 
+pub(crate) fn snapshot(id: &str, digest: &str) -> io::Result<File> {
+    let base = path(id)?;
+    let owner = fs::symlink_metadata(&base)?;
+    if !owner.is_dir() || owner.uid() != 0 || owner.mode() & 0o777 != 0o711 {
+        return Err(io::Error::other("invalid commit workload layer root"));
+    }
+    let marker = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(base.join("image"))?;
+    if marker.metadata()?.uid() != 0 || !marker.metadata()?.is_file() {
+        return Err(io::Error::other("invalid commit workload layer marker"));
+    }
+    let mut saved = String::new();
+    marker.take(129).read_to_string(&mut saved)?;
+    if saved != digest {
+        return Err(io::Error::other("commit workload layer image changed"));
+    }
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(base.join("upper"))
+}
+
 fn lock(directory: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)

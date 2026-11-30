@@ -596,6 +596,7 @@ fn parse(
         let key = decode(key)?;
         let value = decode(&value.replace('+', " "))?;
         let duplicated = create == Some("/networks/create")
+            || (create == Some("/commit") && key == "changes")
             || (create == Some("/containers/create")
                 && !matches!(key.as_str(), "name" | "platform"));
         if save && matches!(key.as_str(), "names" | "names[]") {
@@ -1228,6 +1229,45 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             }
             let filters = super::discovery::parse_filters(query.get("filters"))?;
             Reply::json(200, owner.prune_images(filters)?)
+        }
+        ("POST", "/commit") => {
+            if query.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "container" | "repo" | "tag" | "pause" | "author" | "comment"
+                )
+            }) {
+                return Err(Rejected::bad("unsupported native container commit option"));
+            }
+            let name = query
+                .get("container")
+                .ok_or_else(|| Rejected::bad("commit requires a container"))?;
+            let item = owner.lookup(name)?;
+            let config = if request.body.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice::<Value>(&request.body)
+                    .map_err(|_| Rejected::bad("invalid commit container configuration"))?
+            };
+            if !config.is_null() && !config.is_object() {
+                return Err(Rejected::bad("invalid commit container configuration"));
+            }
+            let options = super::commit::Options {
+                repository: query
+                    .get("repo")
+                    .map(String::as_str)
+                    .filter(|repo| !repo.is_empty()),
+                tag: query.get("tag").map_or("latest", String::as_str),
+                pause: query.get("pause").is_none() || parse_boolean(query.get("pause"))?,
+                author: query.get("author").map_or("", String::as_str),
+                message: query.get("comment").map_or("", String::as_str),
+                changes: request
+                    .create_options
+                    .get("changes")
+                    .map_or(&[], Vec::as_slice),
+                config,
+            };
+            Reply::json(201, owner.commit_container(&item, options)?)
         }
         ("POST", "/images/create") => {
             if query
@@ -2061,7 +2101,7 @@ pub(super) fn serve(
                 let source = super::workload_copy::archive_handle(&item).and_then(|handle| {
                     owner
                         .scoped_peer()?
-                        .container_export(&handle)
+                        .container_archive(&handle, false)
                         .map_err(Rejected::guest)
                 });
                 let mut source = match source {

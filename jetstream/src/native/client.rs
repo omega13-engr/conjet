@@ -249,12 +249,16 @@ impl Connection {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
-    pub(super) fn container_export(mut self, handle: &Value) -> anyhow::Result<Stream> {
+    pub(super) fn container_archive(
+        mut self,
+        handle: &Value,
+        commit: bool,
+    ) -> anyhow::Result<Stream> {
         let deadline = Instant::now() + Duration::from_secs(32);
         let result = self.exchange(
             Kind::ContainerExport,
             Kind::ContainerExport,
-            &json!({"handle":handle,"budget_ms":30000}),
+            &json!({"handle":handle,"budget_ms":30000,"commit":commit}),
             Duration::from_secs(2),
         )?;
         ensure!(

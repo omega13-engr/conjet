@@ -8,6 +8,7 @@ mod build_proxy;
 mod build_registry;
 mod buildkit;
 mod buildkit_hijack;
+mod commit;
 mod container_store;
 mod discovery;
 mod events;

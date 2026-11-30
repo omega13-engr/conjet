@@ -258,6 +258,20 @@
       "upstream_issues": []
     },
     {
+      "id": "DC-095",
+      "group": "images",
+      "name": "commit-running-container",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Docker and Compose commit preserve source image layers, writable updates and removals, configuration, mounted-volume exclusion, pause state and source service recovery.",
+      "test_file": "cases/test_container_commit.py",
+      "test_name": "test_commit_writable_layer",
+      "support_files": ["cases/test_compose.py", "cases/support.py", "cases/image_archives.py"],
+      "timeout_seconds": 120,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-016",
       "group": "interactive",
       "name": "tty-resize",

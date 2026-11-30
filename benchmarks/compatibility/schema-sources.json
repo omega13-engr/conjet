@@ -24,6 +24,7 @@
     "/paths/~1_ping/head": ["DC-001"],
     "/paths/~1_ping/head/responses/200": ["DC-001"],
     "/paths/~1version/get": ["DC-001"],
+    "/paths/~1commit/post": ["DC-095"],
     "/paths/~1containers~1create/post": ["DC-006", "DC-007", "DC-012"],
     "/paths/~1containers~1{id}~1json/get": ["DC-006", "DC-007"],
     "/paths/~1containers~1{id}~1top/get": ["DC-093"],
