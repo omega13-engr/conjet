@@ -127,13 +127,33 @@ def inventory(document, mappings, case_ids, exclusions=None):
 
 def coverage(document, rows):
     uses = operation_uses(document)
+
+    def describe_parameters(base, item):
+        for index, parameter in enumerate(item.get('parameters', ())):
+            row = rows[f'{base}/parameters/{index}']
+            for key in ('name', 'in', 'required', '$ref'):
+                if key in parameter:
+                    row[key] = parameter[key]
+            schema = parameter.get('schema', parameter)
+            if isinstance(schema, dict):
+                row['schema'] = {key: schema[key] for key in ('type', 'format', 'default', '$ref')
+                                 if key in schema}
+
     for path, item in document.get('paths', {}).items():
+        path_pointer = pointer('/paths', path)
+        describe_parameters(path_pointer, item)
         for method in item.keys() & METHODS:
             operation = item[method]
-            row = rows[pointer(pointer('/paths', path), method)]
+            operation_pointer = pointer(path_pointer, method)
+            row = rows[operation_pointer]
             row.update(method=method.upper(), path=path)
             if operation_id := operation.get('operationId'):
                 row['operation_id'] = operation_id
+            describe_parameters(operation_pointer, operation)
+            if isinstance(body := operation.get('requestBody'), dict):
+                rows[operation_pointer + '/requestBody'].update(
+                    required=body.get('required', False), content_types=sorted(body.get('content', {})),
+                )
             responses = operation.get('responses', {})
             if responses:
                 row['response_content_types'] = {

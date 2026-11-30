@@ -84,5 +84,25 @@ class SchemaInventoryTests(unittest.TestCase):
                          [prefix + '/delete', prefix + '/get'])
 
 
+    def test_operation_retains_parameter_contracts_and_request_media_types(self):
+        document = {'paths': {'/probe/{id}': {
+            'parameters': [{'name': 'id', 'in': 'path', 'required': True, 'type': 'string'}],
+            'put': {
+                'parameters': [{'name': 'force', 'in': 'query', 'schema': {'type': 'boolean', 'default': False}}],
+                'requestBody': {'required': True, 'content': {'application/json': {}}},
+            },
+        }}}
+        rows = inventory(document, {}, set())
+        coverage(document, rows)
+        prefix = '/paths/~1probe~1{id}'
+        shared = rows[prefix + '/parameters/0']
+        self.assertEqual((shared['name'], shared['in'], shared['required'], shared['schema']['type']),
+                         ('id', 'path', True, 'string'))
+        query = rows[prefix + '/put/parameters/0']
+        self.assertEqual((query['name'], query['in'], query['schema']['default']), ('force', 'query', False))
+        body = rows[prefix + '/put/requestBody']
+        self.assertEqual((body['required'], body['content_types']), (True, ['application/json']))
+
+
 if __name__ == '__main__':
     unittest.main()
