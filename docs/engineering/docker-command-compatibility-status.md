@@ -13,7 +13,7 @@ production state and fixture cleanup.
 | CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 112 mapped rows, 1,950 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
 | Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,564 of 1,774 rows unmapped. API 1.57 has 1,847 of 2,003 rows unmapped. |
 | Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 355 of 402 rows unmapped. |
-| BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Nine entries have mapped fixtures. The other 28 are open. |
+| BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Six OCI method and path contracts have matched package receipts. Three BuildKit session declarations have mapped fixtures and still need versioned operation traces. The other 28 declarations are unmapped. |
 | Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
 
 `command-inventory-09.json` maps the observed Buildx named contexts,
@@ -289,6 +289,14 @@ unmapped and 208 optional rows blocked. `schema-runtime-coverage.json`
 credits 203 Engine API 1.44 rows and records three DC-055 failures for
 that version. It credits 46 Compose schema rows. There is no qualifying
 Conjet runtime receipt for Engine API 1.57.
+
+`protocol-runtime-coverage.json` verifies six OCI method and endpoint
+mappings on the same package, including the published registry's
+`GET /v2/` response. DC-097 remains an interruption and retry pass.
+Its transport fixture can disconnect during either PATCH or PUT, so
+its receipt leaves the exact PATCH operation open. The three mapped
+BuildKit declarations need operation traces and version evidence
+from both lanes. The protocol coverage gate remains open.
 
 ## Remaining qualification
 

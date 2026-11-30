@@ -74,6 +74,12 @@
     }
   },
   "planned_cases": {
+    "end-1 GET": [
+      {
+        "id": "DC-038",
+        "assertion": "Wait for a successful GET of /v2/ through the disposable registry's published port."
+      }
+    ],
     "end-2 GET": [
       {
         "id": "DC-096",
@@ -90,12 +96,6 @@
       {
         "id": "DC-096",
         "assertion": "Begin uploads with a non-UUID handle and opaque query state."
-      }
-    ],
-    "end-5 PATCH": [
-      {
-        "id": "DC-097",
-        "assertion": "Interrupt the blob transfer after the registry receives bytes."
       }
     ],
     "end-6 PUT": [

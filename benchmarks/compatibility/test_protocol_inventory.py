@@ -2,7 +2,7 @@
 
 import unittest
 
-from protocol_inventory import registry_operations, session_methods, session_transport
+from protocol_inventory import registry_operations, runtime_coverage, session_methods, session_transport
 
 
 class ProtocolInventoryTests(unittest.TestCase):
@@ -37,3 +37,28 @@ class ProtocolInventoryTests(unittest.TestCase):
             'X-Docker-Expose-Session-Fixture': {'kind': 'metadata'},
             'h2c': {'kind': 'http_upgrade'},
         })
+
+    def test_protocol_runtime_keeps_only_supported_evidence(self):
+        def planned(owner, *cases):
+            return {'owner': owner, 'planned_cases': [{'id': case} for case in cases]}
+
+        rows = {
+            'tested': planned('registry', 'DC-038'),
+            'incomplete': planned('registry', 'DC-038', 'DC-097'),
+            'rejected': planned('registry', 'DC-038', 'DC-096'),
+            'unknown': planned('registry', 'DC-097'),
+            'unmapped': planned('registry'),
+            'rpc': planned('BuildKit', 'DC-062'),
+        }
+        results = {
+            'DC-038': {'status': 'passed', 'latest_receipt': 'matched.json'},
+            'DC-096': {'status': 'failed', 'latest_receipt': 'failed.json'},
+            'DC-062': {'status': 'passed', 'latest_receipt': 'build.json'},
+        }
+        self.assertEqual(runtime_coverage(rows, results), {
+            'passed': 1, 'failed': 1, 'partial': 1, 'untested': 2, 'unmapped': 1,
+        })
+        self.assertEqual(rows['tested']['case_results']['DC-038'], results['DC-038'])
+        self.assertEqual(rows['incomplete']['case_results']['DC-097']['status'], 'untested')
+        self.assertEqual(rows['rpc']['status'], 'untested')
+        self.assertIn('operation trace', rows['rpc']['runtime_requirement'])

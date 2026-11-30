@@ -101,6 +101,12 @@ leaves the inventory incomplete.
 python3 -B benchmarks/compatibility/protocol_inventory.py --inputs "$protocol_inputs" --evidence "$protocol_receipt"
 ```
 
+For protocol runtime coverage, pass the exact optimized `--app` and the
+`--comparison` receipts in chronological order. The report distinguishes a
+mapped OCI operation from one with verified matching evidence. BuildKit
+session declarations remain untested until both engines identify the
+version and record the protocol operation itself.
+
 The pinned Engine and Compose schema sources are in `schema-sources.json`.
 Download those files to a private scratch directory and pass that directory to
 `schema_inventory.py --inputs` with a new `--evidence` path. The inventory uses

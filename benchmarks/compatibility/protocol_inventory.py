@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 
+from command_inventory import runtime_results
 from identity import SCRATCH, sha256
 from run import HERE, selection
 
@@ -98,18 +99,58 @@ def read_inventory(inputs, manifest, case_ids):
     return rows
 
 
+def runtime_coverage(rows, results):
+    counts = dict.fromkeys(('passed', 'failed', 'partial', 'untested', 'unmapped'), 0)
+    for row in rows.values():
+        planned = row['planned_cases']
+        if not planned:
+            status = 'unmapped'
+        elif row['owner'] == 'BuildKit':
+            # Build outputs alone do not identify the session RPC, metadata,
+            # or BuildKit version used by both engine lanes.
+            status = 'untested'
+            row['runtime_requirement'] = 'matching BuildKit version and operation trace from both engines'
+        else:
+            observed = {
+                case['id']: results.get(case['id'], {'status': 'untested', 'latest_receipt': None})
+                for case in planned
+            }
+            row['case_results'] = observed
+            statuses = {result['status'] for result in observed.values()}
+            if 'failed' in statuses:
+                status = 'failed'
+            elif statuses == {'passed'}:
+                status = 'passed'
+            elif 'passed' in statuses:
+                status = 'partial'
+            else:
+                status = 'untested'
+        row['status'] = status
+        counts[status] += 1
+    return counts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inputs', required=True, type=Path)
     parser.add_argument('--evidence', required=True, type=Path)
+    parser.add_argument('--app', type=Path, help='exact optimized package for runtime verification')
+    parser.add_argument('--comparison', type=Path, action='append', default=[],
+                        help='paired receipt in chronological order')
     args = parser.parse_args()
-    if any(path != path.resolve() or not path.is_relative_to(SCRATCH)
-           for path in (args.inputs, args.evidence)):
+    if bool(args.app) != bool(args.comparison):
+        parser.error('runtime coverage requires an app and its comparison receipts')
+    paths = [args.inputs, args.evidence, *args.comparison]
+    if args.app:
+        paths.append(args.app)
+    if any(path != path.resolve() or not path.is_relative_to(SCRATCH) for path in paths):
         parser.error('use canonical ExternalSSD paths')
     manifest_path = HERE / 'protocol-sources.json'
     manifest = json.loads(manifest_path.read_text())
     case_ids = {case['id'] for case in selection('all')}
     receipt = {'manifest_sha256': sha256(manifest_path), 'complete': False}
+    if args.app:
+        receipt['runtime_complete'] = False
     os.umask(0o077)
     with args.evidence.open('x') as out:
         try:
@@ -117,11 +158,16 @@ def main():
             receipt.update(sources=manifest['sources'], operations=rows,
                            unmapped=sum(not row['planned_cases'] for row in rows.values()))
             receipt['complete'] = bool(rows) and receipt['unmapped'] == 0
+            if args.app:
+                artifacts, results = runtime_results(args.app, args.comparison)
+                counts = runtime_coverage(rows, results)
+                receipt.update(candidate_artifacts=artifacts, runtime_counts=counts,
+                               runtime_complete=bool(rows) and counts['passed'] == len(rows))
         except (KeyError, OSError, ValueError) as error:
             receipt['error'] = str(error)
         json.dump(receipt, out, indent=2, sort_keys=True)
         out.write('\n')
-    return 0 if receipt['complete'] else 1
+    return 0 if receipt.get('runtime_complete', receipt['complete']) else 1
 
 
 if __name__ == '__main__':
