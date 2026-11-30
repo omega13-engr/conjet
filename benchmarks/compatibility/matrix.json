@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-139",
+      "group": "images",
+      "name": "force-delete-running-container-image-conflict",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "Force deletion by image index ID returns HTTP 409 identifying the running container conflict. Keep the container running and preserve the image and tag, then allow deletion after removing the container.",
+      "test_file": "cases/test_running_image_removal.py",
+      "test_name": "test_force_delete_cannot_remove_running_image",
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/guest_probe.py", "fixtures/dc139-image-owner.S", "cases/test_retained_image_removal.py", "cases/test_index_archive_load.py", "cases/test_registry_index_summary.py", "cases/test_registry_login.py", "cases/test_exec_cli.py", "cases/registry_auth_fixture.py", "cases/registry_push_fixture.py", "cases/registry_tls_certs.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-138",
       "group": "images",
       "name": "force-delete-index-held-by-stopped-container",

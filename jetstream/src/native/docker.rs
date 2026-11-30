@@ -3737,19 +3737,35 @@ impl Owner {
         if target == boot_target {
             return Err(Rejected(409, "image is referenced by the boot".into()));
         }
-        let retained = Self::container_uses_image_target(ledger, &target);
-        if retained
-            && (!force
-                || ledger.active.iter().any(|item| {
-                    if item.container.image.target() != target {
-                        return false;
-                    }
-                    let state = item.state();
-                    state.error.is_some()
-                        || matches!(state.status(), "running" | "paused" | "restarting")
-                }))
+        let mut retained = false;
+        for item in ledger
+            .active
+            .iter()
+            .filter(|item| item.container.image.target() == target)
         {
-            return Err(Rejected(409, "image is referenced by a container".into()));
+            let state = item.state();
+            if matches!(state.status(), "running" | "paused" | "restarting") {
+                return Err(Rejected(
+                    409,
+                    format!(
+                        "image is being used by running container {}",
+                        item.container.id
+                    ),
+                ));
+            }
+            if state.error.is_some() {
+                return Err(Rejected(
+                    409,
+                    "image is referenced by a container with unresolved cleanup".into(),
+                ));
+            }
+            retained = true;
+        }
+        if retained && !force {
+            return Err(Rejected(
+                409,
+                "image is referenced by a stopped container".into(),
+            ));
         }
         let aliases: Vec<_> = ledger
             .tags

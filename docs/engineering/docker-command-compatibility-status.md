@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 50 expanded
+through DC-110. The current matrix has 88 baseline and 51 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -48,6 +48,8 @@ DC-137 matched forced tag and unowned index removal, including shared
 manifest retention and alias removal for a container-owned image.
 DC-138 matched forced deletion of an image held by a stopped container
 and verified that the container could still run after restart.
+DC-139 matched the hard conflict for force-deleting a running
+container's image, including successful exec after the refusal.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -61,11 +63,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-31.json` indexes the source
-receipts and budgets for all 138 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-32.json` indexes the source
+receipts and budgets for all 139 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 39 distinct matrix cases have a recorded
+Across package revisions, 40 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -574,8 +576,24 @@ passed. The executable SHA256 is
 
 See `cold-compare-dc-138-retained-image-45.json`,
 `retained-image-unit-45.json` and `schema-inventory-25.json`.
-The forced removal conflict for an actively running container still
-needs a dedicated observed case.
+
+## Forced deletion conflict for a running container
+
+Conjet now identifies the running container in the HTTP 409 response
+before changing its image references. DC-139 confirmed that the tag
+and index stayed available and that exec still worked in the running
+container. Deletion succeeded after the container was removed.
+
+DC-139 matched in 4.931 seconds on Conjet and 12.164 on Docker Engine
+29.10.1 with verified cleanup. The initial Docker fixture timed out
+during live-container removal. The final probe exits cooperatively
+after the liveness assertion. DC-138 passed in 5.363 seconds on the
+same app and verified stopped-container recovery after one restart.
+The app passed strict signature verification. Its executable SHA256 is
+`20375927d9a2d60b52237299eea85e20ea145b52a9a78b89fef612ada1b697cb`.
+See `cold-compare-dc-139-running-image-46.json`,
+`cold-native-dc-138-running-image-regression-46.json` and
+`schema-inventory-26.json`.
 
 ## Health-check startup and history
 

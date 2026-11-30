@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 50 expanded cases. Historical
+The matrix tracks 88 baseline and 51 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Thirty-nine distinct cases
+The older package receipts match 110 cases. Forty distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -32,7 +32,8 @@ could load the nested index but could not save it.
 DC-136 matched after one restart on the container metadata app.
 DC-137 matched forced tag and unowned index removal.
 DC-138 matched force deletion and restart recovery for a stopped container.
-`compatibility-receipt-reconciliation-31.json` records the source
+DC-139 matched the conflict and preservation checks for a running container.
+`compatibility-receipt-reconciliation-32.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -71,6 +72,7 @@ packages and case budgets.
 | Container recovery by short index ID | DC-136 matched both engines | The container kept its image ID, original request and creation time after a restart with a colliding index. Deletion of the pinned index returned 409. |
 | Forced tag and unowned index removal | DC-137 matched both engines | A named alias preserves other owners. Forced ID removal deletes all aliases of the unused index and retains shared content for its sibling. |
 | Forced index removal while a container is stopped | DC-138 matched both engines | The image disappeared from lookup and list. The existing container kept its identity and ran after the engine restarted. |
+| Forced index removal while a container is running | DC-139 matched both engines | HTTP 409 identifies the running container conflict. The tag and index stay visible, and the same container still accepts exec. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -391,7 +393,20 @@ packages and case budgets.
 - **Evidence** DC-138 passed in 5.436 seconds on Conjet and 13.916 on Docker. DC-137 passed in 3.995 seconds. Two focused Rust checks and strict bundle signature verification passed.
 - **Receipts** `cold-compare-dc-138-retained-image-45.json` and `retained-image-unit-45.json`.
 - **Review** Checked visibility by ID and qualified reference, startup recovery, shared manifest ownership and collection after container removal.
-- **Next action** Qualify the running-container conflict, qualified digest removal and ancestor pruning.
+- **Next action** Verify qualified digest removal and ancestor pruning.
+
+### Forced index removal conflict for running containers
+
+- **Title** Identify the running container that blocks forced image deletion.
+- **Description** Preserve its image references and permit continued execution.
+- **Dependencies** Exact index ID ownership and live container state.
+- **Acceptance criteria** Return HTTP 409 with the running-container reason, preserve the tag and index, execute inside the existing container after rejection, and delete the image after container removal.
+- **Failure** The baseline returned HTTP 409 without identifying the running state. The first reference fixture timed out during container removal.
+- **Implementation** Check the lifecycle of each owner before modifying references. The revised probe exits after the successful exec.
+- **Evidence** DC-139 matched in 4.931 seconds on Conjet and 12.164 on Docker. DC-138 passed in 5.363 seconds with one restart. Both cases verified cleanup.
+- **Receipts** `cold-compare-dc-139-running-image-46.json` and `cold-native-dc-138-running-image-regression-46.json`.
+- **Review** Checked the lifecycle lock order and the separation between hard conflict and stopped-image retention.
+- **Next action** Verify deletion by qualified registry digest and ancestor pruning.
 
 ### Prioritized operation inventory
 
