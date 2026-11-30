@@ -38,7 +38,7 @@ so a changed hash can reflect an edit to a sibling case.
 | --- | --- |
 | Confirmed implementation gaps | An ordinary bridge-attached container rename is rejected by the native route. The HTTPS credential flow limits token exchange to the registry origin. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
 | Changed volume behavior | DC-043, DC-044 and DC-108 through DC-110 have bounded matches. Recheck only the operation touched by a subsequent volume change. |
-| Changed HTTPS auth behavior | DC-111 passed on packaged Conjet in 8.638 seconds with a shared deterministic OCI image. The reference validated and removed scoped trust, then missed the cutoff during its second restart. Verify packaged redirect rejection and transport cleanup in a dedicated focused case. |
+| Changed HTTPS auth behavior | DC-111 passed on packaged Conjet in 8.002 seconds, including rejection of an offered same-origin HTTPS token redirect before contacting its target. The reference validated and removed scoped trust, then missed the cutoff during its second restart. |
 | Changed attached non-TTY exec | DC-016 matched framing and exit status from the current app. DC-089 historically checked Docker and Compose clients and EOF. Current-artifact EOF, disconnect, concurrent attachment and cleanup need focused evidence. The DC-105 35-second PTY case retains its historical result. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
 | Untested or unmapped contracts | Combined HTTPS Basic login and helper pull, external token authority and refresh, bridge rename DNS behavior, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,562 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
@@ -104,6 +104,13 @@ and verified CA removal. It timed out during the second restart and
 stopped both dockerd and containerd during cleanup in 14.287 seconds
 overall. Receipts are `cold-native-dc-111-service-09.json` and
 `cold-reference-dc-111-service-09.json`.
+
+`cold-native-dc-111-redirect-10.json` adds the negative case on the
+same packaged Conjet binary. The registry offered an HTTP 307 HTTPS
+redirect during the authenticated token exchange. The Engine rejected
+it, the destination saw no request, and the response leaked no
+fixture credentials. The remaining DC-111 checks and both restarts
+passed in the same 8.002-second case with verified cleanup.
 
 ## Initial bounded cold paired qualification
 

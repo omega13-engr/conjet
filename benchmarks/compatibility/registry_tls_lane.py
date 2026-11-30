@@ -1,14 +1,17 @@
 """Scope private registry TLS and CONNECT to one disposable compatibility case."""
 
+from base64 import b64encode
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
+from threading import Event
 import time
 
 from .cases import registry_auth_fixture, registry_push_fixture, registry_tls_certs, registry_tls_fixture, registry_tls_proxy
+from .workloads import API
 
 
 @contextmanager
@@ -29,12 +32,30 @@ def publish_endpoints(root):
 
 
 @contextmanager
-def auth_endpoints(root, image):
+def auth_endpoints(root, image, *, redirect_tokens=None):
     config, layers = image
     with (registry_tls_certs.chains(root) as (context, trusted, unrelated),
           registry_auth_fixture.reserve_registry() as listener,
-          registry_auth_fixture.token_registry(listener, config, layers, tls_context=context) as registry):
+          registry_auth_fixture.token_registry(listener, config, layers, tls_context=context,
+                                               redirect_tokens=redirect_tokens) as registry):
         yield (registry, None), trusted, unrelated, None
+
+
+def verify_token_redirect(session, registry, redirect_tokens):
+    begin = len(registry.measurements)
+    password = registry.valid_password
+    redirect_tokens.set()
+    try:
+        status, response = session.request('POST', API + '/auth', {
+            'username': registry.username, 'password': password, 'serveraddress': registry.authority,
+        })
+    finally:
+        redirect_tokens.clear()
+    events = registry.measurements[begin:]
+    encoded = b64encode(f'{registry.username}:{password}'.encode())
+    if (status < 400 or 'token_redirect_offered' not in events or 'token_redirect_followed' in events
+            or encoded in response or any(secret.encode() in response for secret in registry.forbidden)):
+        raise RuntimeError('native registry auth failed to reject an offered token redirect safely')
 
 
 @contextmanager
@@ -71,7 +92,8 @@ def native_fixture(home, report):
             raise RuntimeError('registry trust requires the identified native endpoint')
         managed = []
         direct = publish or auth
-        services = auth_endpoints(region, image) if auth else (
+        redirects = Event() if auth else None
+        services = auth_endpoints(region, image, redirect_tokens=redirects) if auth else (
             publish_endpoints(region) if publish else endpoints(region, image))
         with services as (witness, trusted, unrelated, proxy):
             registry, _ = witness
@@ -92,12 +114,16 @@ def native_fixture(home, report):
                 managed.append(policy)
                 changes.callback(policy.unlink)
                 with activated(session, changes, lambda: None):
+                    if redirects is not None:
+                        verify_token_redirect(session, registry, redirects)
                     yield registry if auth else (registry, trusted, unrelated) if publish else witness
         if any(path.exists() for path in managed):
             raise RuntimeError('private registry trust files survived the fixture')
         report['auth_tls_fixture' if auth else 'publish_tls_fixture' if publish else 'tls_fixture'] = {
             'authorities': len(authorities), 'profile_configuration_removed': True,
                                  'host_servers_reaped': True}
+        if auth:
+            report['auth_tls_fixture']['token_redirect_rejected'] = True
     return provision
 
 

@@ -49,7 +49,8 @@ def reserve_registry():
 
 
 @contextmanager
-def token_registry(server, config, layers, *, advertised_port=None, manifest_gate=None, tls_context=None):
+def token_registry(server, config, layers, *, advertised_port=None, manifest_gate=None,
+                   tls_context=None, redirect_tokens=None):
     repository = 'fixture/token'
     assert len(config) < 65536 and 0 < len(layers) <= 4
     assert all(0 < len(layer) < 16 * 1024 * 1024 for layer in layers)
@@ -118,6 +119,10 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
             self.route()
 
         def do_POST(self):
+            if self.path == '/redirected-token':
+                measurements.append('token_redirect_followed')
+                self.reply(409)
+                return
             if self.path != '/token' or self.headers.get_content_type() != 'application/x-www-form-urlencoded':
                 self.reply(405)
                 return
@@ -148,6 +153,10 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
                 return 'Basic ' + base64.b64encode((username + ':' + password).encode()).decode()
 
             if hmac.compare_digest(auth, basic(good)):
+                if redirect_tokens is not None and redirect_tokens.is_set():
+                    measurements.append('token_redirect_offered')
+                    self.reply(307, fields=(('Location', f'{scheme}://{authority}/redirected-token'),))
+                    return
                 token, lifetime = accepted, 300
                 measurements.append('issued_live')
             elif hmac.compare_digest(auth, basic(expired)):
@@ -168,6 +177,10 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
                 self.reply(400)
                 return
             auth = self.headers.get('Authorization', '')
+            if parsed.path == '/redirected-token':
+                measurements.append('token_redirect_followed')
+                self.reply(409)
+                return
             if parsed.path == '/token':
                 self.issue_token(parse_qs(parsed.query, max_num_fields=12), auth)
                 return

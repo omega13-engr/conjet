@@ -23,7 +23,7 @@ source packages and the exact budgets for each case.
 | DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
 | Docker and Compose long non-TTY exec | DC-016 matched both engines for PTY sizing and non-TTY streams and exit codes | Preserve the declared idle duration and verify client stdin EOF and disconnect through their separate contracts. |
 | Private-registry HTTPS Basic | Missing fixture | Use the existing HTTPS Basic handling in a paired login, helper and private-pull fixture. |
-| Private-registry same-origin HTTPS Bearer | DC-111 passed on packaged Conjet with both restarts. The Docker restart case timed out after removing its scoped CA. | Verify packaged token-redirect rejection with a focused owned HTTPS test. Retain the Docker timeout. |
+| Private-registry same-origin HTTPS Bearer | Packaged Conjet passed DC-111 with both restarts and rejected the offered token redirect before contacting its target. The Docker restart case timed out after removing its scoped CA. | Retain the Docker timeout and the candidate redirect receipt. |
 | HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
