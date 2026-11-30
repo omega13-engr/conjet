@@ -812,7 +812,7 @@ pub(super) fn validate_initial_launch(
     Ok(())
 }
 
-fn archive_handle(item: &Item) -> Result<Value, Rejected> {
+pub(super) fn archive_handle(item: &Item) -> Result<Value, Rejected> {
     let state = item.wait_for(
         |state| {
             !state.started

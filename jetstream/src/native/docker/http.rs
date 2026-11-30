@@ -742,6 +742,7 @@ enum Action {
     Pull(String),
     Archive(File),
     WorkloadArchive(String, Option<File>),
+    ContainerExport(Arc<Item>),
     Wait(Arc<Item>, String, u64),
     Attach {
         item: Arc<Item>,
@@ -1558,6 +1559,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             drop(state);
             return Ok(Action::Logs(item, enabled, generation, follow, tail));
         }
+        ("GET", "export") => return Ok(Action::ContainerExport(item)),
         ("GET", "top") => Reply::json(
             200,
             super::process_list::top(
@@ -2053,6 +2055,51 @@ pub(super) fn serve(
                     ),
                 )?;
                 io::copy(&mut spool, &mut stream)?;
+                break;
+            }
+            Ok(Action::ContainerExport(item)) => {
+                let source = super::workload_copy::archive_handle(&item).and_then(|handle| {
+                    owner
+                        .scoped_peer()?
+                        .container_export(&handle)
+                        .map_err(Rejected::guest)
+                });
+                let mut source = match source {
+                    Ok(source) => source,
+                    Err(Rejected(status, message)) => {
+                        Reply::json(status, json!({"message":message})).send(
+                            &mut stream,
+                            false,
+                            close,
+                        )?;
+                        if close {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                header(
+                    &mut stream,
+                    200,
+                    "Connection: close\r\nTransfer-Encoding: chunked\r\nContent-Type: application/x-tar\r\n",
+                )?;
+                use conjet_launch_service::wire::{read_exec_stream, EXEC_STREAM_CHUNK};
+                let mut buffer = [0; EXEC_STREAM_CHUNK];
+                loop {
+                    let (kind, count) = read_exec_stream(&mut source, &mut buffer)?;
+                    match kind {
+                        1 => send_log_chunk(&mut stream, true, 1, &buffer[..count])?,
+                        4 if buffer[0] == 0 => {
+                            stream.write_all(b"0\r\n\r\n")?;
+                            break;
+                        }
+                        _ => {
+                            return Err(io::Error::other(
+                                "native container export did not complete",
+                            ))
+                        }
+                    }
+                }
                 break;
             }
             Ok(Action::WorkloadArchive(stat, mut spool)) => {

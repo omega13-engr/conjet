@@ -249,6 +249,22 @@ impl Connection {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
+    pub(super) fn container_export(mut self, handle: &Value) -> anyhow::Result<Stream> {
+        let deadline = Instant::now() + Duration::from_secs(32);
+        let result = self.exchange(
+            Kind::ContainerExport,
+            Kind::ContainerExport,
+            &json!({"handle":handle,"budget_ms":30000}),
+            Duration::from_secs(2),
+        )?;
+        ensure!(
+            result["accepted"] == true,
+            "invalid container export acknowledgement"
+        );
+        self.stream.deadline(Some(deadline));
+        Ok(self.stream)
+    }
+
     pub(super) fn copy_download(
         &mut self,
         request: &Value,

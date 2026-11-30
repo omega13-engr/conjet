@@ -24,7 +24,7 @@ production state and fixture cleanup.
 | 02 | Pull a previously absent image while PostgreSQL remains active | Reference matched. DC-090 held the same PostgreSQL backend and ran the newly pulled image. DC-091 canceled at a held registry response, verified no tag and retried while a sibling service ran. |
 | 03 | Compose watch sync to a missing destination | Reference matched. DC-092 synced and edited files in absent and existing destinations, preserved mode and ownership, and kept ordinary copying to a missing parent rejected. |
 | 04 | Docker and Compose container top | Reference matched for Docker top with named columns and default Compose top. DC-093 distinguished each sibling and removed the exited process from the listing. |
-| 05 | Write and cancel a container filesystem export | Untested in the paired lane. The historical audit reported an unsupported container operation. |
+| 05 | Write and cancel a container filesystem export | Reference matched for a running container. DC-094 read Docker and Compose tar streams, verified changed bytes, mode and symlink, excluded the mounted data, and canceled midstream without stopping the service. |
 | 06 | Commit a running container and run the new image | Untested in the paired lane. The historical audit reported an unsupported Engine API operation. |
 | 07 | Registry push with opaque upload IDs | Untested in the paired lane. The historical audit reported an upload ID rejection. |
 | 08 | Compose publish over trusted HTTPS | Untested in the paired lane. The historical HTTP-only fixture was inconclusive. |
@@ -75,3 +75,7 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   Docker top reported the requested PID, PPID, command and argument
   columns. Compose top reported the two live markers, excluded the
   sibling and stopped reporting the terminated process.
+
+- `dc094-comparison-01.json` passed for Docker export and Compose export,
+  including a client canceled after reading half the archive. Export
+  from stopped containers and full large-root compatibility are open.

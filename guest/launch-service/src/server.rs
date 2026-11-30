@@ -367,6 +367,14 @@ impl Server {
             if let Some(fresh) = &self.fresh
                 && scope == Scope::Host
                 && fresh.is_oci()
+                && frame.kind == Kind::ContainerExport
+            {
+                return fresh.serve_container_export(&frame, &boot_id, &mut stream);
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if let Some(fresh) = &self.fresh
+                && scope == Scope::Host
+                && fresh.is_oci()
                 && frame.kind == Kind::CopyDownload
             {
                 return fresh.serve_copy_download(&frame, &boot_id, &mut stream);

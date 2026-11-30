@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::image_store::ConnectionId;
 use crate::wire::COPY_LIMIT;
 
+pub(crate) mod export;
 mod tree;
 
 const CHUNK: usize = 8192;

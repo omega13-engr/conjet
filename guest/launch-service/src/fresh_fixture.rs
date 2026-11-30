@@ -190,6 +190,13 @@ struct WorkloadCopy {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ContainerExport {
+    handle: Handle,
+    budget_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CopyDownload {
     handle: Handle,
     budget_ms: u64,
@@ -3031,6 +3038,71 @@ impl FreshFixture {
             )
             .expect("fresh ledger")
             .0
+    }
+
+    pub(crate) fn serve_container_export(
+        &self,
+        frame: &Frame,
+        boot: &str,
+        stream: &mut Stream,
+    ) -> Result<(), WireError> {
+        let open = || -> Result<_, Failure> {
+            let request: ContainerExport = frame
+                .decode()
+                .map_err(|_| ("malformed", "invalid container export payload"))?;
+            if request.handle.boot_id != boot {
+                return Err(("stale_generation", "unexpected container export boot ID"));
+            }
+            if !(1..=30_000).contains(&request.budget_ms) {
+                return Err(("malformed", "invalid container export budget"));
+            }
+            let deadline = Instant::now() + Duration::from_millis(request.budget_ms);
+            let mut ledger = self.ledger.lock().expect("fresh ledger");
+            if ledger.archive_downloads >= 4 {
+                return Err(("busy", "native archive streams are occupied"));
+            }
+            let (_, pidfd) = ledger.archive_target(&request.handle)?;
+            let root = crate::exec_fixture::target_root(pidfd)
+                .map_err(|_| ("not_running", "cannot retain container export root"))?;
+            ledger.archive_downloads += 1;
+            Ok((root, deadline))
+        };
+        let (root, deadline) = match open() {
+            Ok(opened) => opened,
+            Err((code, detail)) => return write_error(stream, frame.id, code, detail),
+        };
+        stream.deadline(Some(deadline));
+        let result = (|| {
+            Frame::write(
+                &mut *stream,
+                Kind::ContainerExport,
+                frame.id,
+                &json!({"accepted":true}),
+            )?;
+            match crate::workload_copy::export::stream(&root, stream, deadline) {
+                Ok(()) => crate::wire::write_exec_stream(stream, 4, &[0])?,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::UnexpectedEof
+                    ) => {}
+                Err(error) => {
+                    eprintln!("native container export failed: {error}");
+                    crate::wire::write_exec_stream(
+                        stream,
+                        3,
+                        b"native container export did not complete",
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        self.ledger.lock().expect("fresh ledger").archive_downloads -= 1;
+        self.changed.notify_all();
+        result
     }
 
     pub(crate) fn serve_copy_download(

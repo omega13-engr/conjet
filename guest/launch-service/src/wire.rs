@@ -116,6 +116,7 @@ pub enum Kind {
     DialDatagram = 39,
     HostGateway = 40,
     ProcessList = 41,
+    ContainerExport = 42,
 }
 
 impl TryFrom<u8> for Kind {
@@ -165,6 +166,7 @@ impl TryFrom<u8> for Kind {
             39 => Ok(DialDatagram),
             40 => Ok(HostGateway),
             41 => Ok(ProcessList),
+            42 => Ok(ContainerExport),
             _ => Err(WireError::BadHeader),
         }
     }

@@ -27,6 +27,7 @@
     "/paths/~1containers~1create/post": ["DC-006", "DC-007", "DC-012"],
     "/paths/~1containers~1{id}~1json/get": ["DC-006", "DC-007"],
     "/paths/~1containers~1{id}~1top/get": ["DC-093"],
+    "/paths/~1containers~1{id}~1export/get": ["DC-094"],
     "/paths/~1containers~1{id}~1start/post": ["DC-007", "DC-009"],
     "/paths/~1containers~1{id}~1stop/post": ["DC-009", "DC-010"],
     "/paths/~1containers~1{id}~1restart/post": ["DC-009", "DC-010"],
