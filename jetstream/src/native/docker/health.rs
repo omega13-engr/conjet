@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use conjet_launch_service::spec::LaunchSpec;
@@ -160,11 +161,18 @@ impl State {
         self.schedule.as_ref().map(|schedule| schedule.next)
     }
 
-    fn record(&mut self, began: Instant, ended: Instant, config: &Config, result: ProbeResult) {
+    fn record(
+        &mut self,
+        began: Instant,
+        ended: Instant,
+        config: &Config,
+        result: ProbeResult,
+    ) -> Option<&'static str> {
         let schedule = self
             .schedule
             .as_mut()
             .expect("running health check schedule");
+        let previous = self.status;
         if result.exit_code == 0 {
             self.failures = 0;
             self.status = "healthy";
@@ -179,6 +187,11 @@ impl State {
             self.log.pop_front();
         }
         self.log.push_back(result);
+        match self.status {
+            "healthy" if previous != "healthy" => Some("health_status: healthy"),
+            "unhealthy" if previous != "unhealthy" => Some("health_status: unhealthy"),
+            _ => None,
+        }
     }
 
     pub(super) fn inspect(&self) -> Value {
@@ -233,11 +246,16 @@ pub(super) fn probe(owner: &Owner, item: &Item, generation: u64, handle: &Value)
         Err(error) => (-1, probe_output(error.bytes(), false)),
     };
     let end = events::daemon_time().unwrap_or_else(|_| start.clone());
+    let mut ledger = owner.ledger.lock().unwrap();
     let mut state = item.state();
-    if state.generation == generation && !state.paused && !state.removed && state.terminal.is_none()
+    if state.generation == generation
+        && !state.paused
+        && !state.removed
+        && state.terminal.is_none()
+        && item.container.cancel.load(Ordering::Acquire) == 0
     {
         if let Some(health) = &mut state.health {
-            health.record(
+            let action = health.record(
                 began,
                 ended,
                 config,
@@ -248,6 +266,9 @@ pub(super) fn probe(owner: &Owner, item: &Item, generation: u64, handle: &Value)
                     output,
                 },
             );
+            if let Some(action) = action {
+                owner.event(&mut ledger, action, item, None);
+            }
             item.changed.notify_all();
         }
     }
@@ -312,21 +333,21 @@ mod tests {
                     exit_code: code,
                     output: String::new(),
                 },
-            );
+            )
         };
-        record(&mut state, 100, 1);
+        assert_eq!(record(&mut state, 100, 1), None);
         assert_eq!(state.inspect()["Status"], "starting");
         assert_eq!(state.inspect()["FailingStreak"], 0);
         assert_eq!(state.next_probe(), Some(now + Duration::from_millis(200)));
-        record(&mut state, 300, 1);
+        assert_eq!(record(&mut state, 300, 1), None);
         assert_eq!(state.inspect()["FailingStreak"], 1);
         assert_eq!(state.next_probe(), Some(now + Duration::from_millis(550)));
-        record(&mut state, 550, 1);
+        assert_eq!(record(&mut state, 550, 1), Some("health_status: unhealthy"));
         assert_eq!(state.inspect()["Status"], "unhealthy");
-        record(&mut state, 800, 0);
+        assert_eq!(record(&mut state, 800, 0), Some("health_status: healthy"));
         assert_eq!(state.inspect()["Status"], "healthy");
-        record(&mut state, 1050, 0);
-        record(&mut state, 1300, 0);
+        assert_eq!(record(&mut state, 1050, 0), None);
+        assert_eq!(record(&mut state, 1300, 0), None);
         let observed = state.inspect();
         assert_eq!(observed["Log"].as_array().unwrap().len(), HISTORY);
         assert_eq!(observed["Log"][0]["ExitCode"], 1);
@@ -335,7 +356,7 @@ mod tests {
 
         let mut state = State::starting();
         state.activate(now, &config);
-        record(&mut state, 100, 0);
+        assert_eq!(record(&mut state, 100, 0), Some("health_status: healthy"));
         assert_eq!(state.next_probe(), Some(now + Duration::from_millis(350)));
     }
 

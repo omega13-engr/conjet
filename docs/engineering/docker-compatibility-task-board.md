@@ -5,15 +5,16 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 28 expanded cases. Historical
+The matrix tracks 88 baseline and 29 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Eighteen distinct cases
+The older package receipts match 110 cases. Nineteen distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
 `4fbf1db`. DC-114 matched on the separate-issuer app, DC-115
-matched on the identity-refresh app, and DC-116 matched on the
-health-check app. `compatibility-receipt-reconciliation-09.json` records the source
+matched on the identity-refresh app, DC-116 matched on the
+health-check app, and DC-117 matched on the health-event app.
+`compatibility-receipt-reconciliation-10.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -33,6 +34,7 @@ packages and case budgets.
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
+| Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
 | Container rename API | DC-103 matched for name validation, live implicit bridge DNS, rename event identity, and bounded event history. DC-112 matched for live rename with explicit bridge aliases. | Cover overlay endpoint rename and retain aliases in older records that lack provenance. |
 | Remaining CLI, Engine, Compose, Buildx and protocol rows | Open | Triage each frozen row by confirmed defect, missing fixture, missing mapping or prerequisite. Retain an operation identifier and evidence for each disposition. |
 | Final optimized package, ChumMem, ARTEX and Core memory | Open | Reconcile the full baseline and expanded denominator on one exact bundle. Retain the long-duration, external and project blockers with their receipts. |
@@ -86,10 +88,10 @@ packages and case budgets.
 - **Acceptance Criteria** Both engines apply startup grace and then regular retry accounting, recover after a success, and retain five timestamped inspect results.
 - **Problem and Evidence** The prior app rejected `StartInterval` with HTTP 400. Its health monitor also emitted an empty probe history.
 - **Approach** Schedule checks from guest readiness and update the failure streak according to the probe start time. Retain bounded output and exit status in the health state.
-- **Evidence** DC-116 matched in 5.880 seconds on Conjet and 13.350 on Docker. Three focused unit tests passed. The full DC-068 Compose fixture passed on the same Conjet app in 9.883 seconds.
-- **Source** `test_health_check.py`, DC-116 and `cold-compare-dc-116-health-23.json`.
+- **Evidence** DC-116 matched in 5.880 seconds on Conjet and 13.350 on Docker. Three focused unit tests passed. The full DC-068 Compose fixture passed on the same Conjet app in 9.883 seconds. DC-117 matched in 5.154 and 13.774 seconds and the same Conjet app passed the DC-116 regression.
+- **Source** `test_health_check.py`, `test_health_events.py`, DC-116 and DC-117.
 - **Review** Checked the pinned Moby startup timer, retry threshold and health log shape.
-- **Next Action** Map the remaining health events and API versions. Retain the historical DC-068 reference comparison until the full reference fixture fits the current deadline.
+- **Next Action** Qualify health-check timeout behavior and additional API versions. Retain the historical DC-068 reference comparison until the full reference fixture fits the current deadline.
 
 ### Prioritized operation inventory
 

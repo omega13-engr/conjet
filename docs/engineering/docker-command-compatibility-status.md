@@ -15,13 +15,14 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 28 expanded
+through DC-110. The current matrix has 88 baseline and 29 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
 DC-114 matched for a separate HTTPS token service. DC-115 matched on the
 refresh bundle for identity-token issuance, storage and scoped exchange.
 DC-116 matched on the health-check bundle for startup grace and probe history.
+DC-117 matched on the health-event bundle for ordered status transitions.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -35,11 +36,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-09.json` indexes the source
-receipts and budgets for all 116 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-10.json` indexes the source
+receipts and budgets for all 117 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 18 distinct matrix cases have a recorded
+Across package revisions, 19 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -50,7 +51,7 @@ Across package revisions, 18 distinct matrix cases have a recorded
 | Changed attached non-TTY exec | The expanded DC-016 exposed exit 125 on disconnect. The repaired app matched the Docker reference for concurrent attachment, stdin EOF, intact framing, post-disconnect output and terminal status. DC-089 retains historical client evidence and DC-105 retains its historical 35-second PTY result. |
 | Changed rename events | DC-103 matched renamed entity IDs, previous names, filtered historical replay, and rejection of a reversed time window. |
 | Changed explicit bridge aliases | DC-112 matched through two live renames. Two declared aliases remained reachable, including one equal to the original container name. Only the generated name followed the second rename. The address and process start time stayed stable. |
-| Changed health checks | DC-116 matched API 1.44 startup and steady-state probe intervals, ignored failures within startup grace, retry accounting and recovery, and the five most recent probe results. |
+| Changed health checks | DC-116 matched API 1.44 startup and steady-state probe intervals, grace, retries, recovery and history. DC-117 matched ordered events for status changes and confirmed repeated probes left the event stream free of duplicates. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
 | Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,533 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
@@ -86,6 +87,20 @@ The comparison and schema receipts use the runner from `b2a5041`.
 Clippy still reports the 13 existing PSCI and HVF FFI errors. See
 `health-check-clippy-23.log`.
 [Docker health monitoring source](https://github.com/moby/moby/blob/54cd494/daemon/health.go)
+
+DC-117 reproduced missing health events on app `600be2b4…` despite
+three observed inspect transitions. The repair publishes each status
+change in the container event log with the current container actor.
+Repeated probes in the same state emit no event. The case matched in
+5.154 seconds on Conjet and 13.774 on Docker, including cleanup.
+The optimized app SHA256 is
+`f694cd7bdde7277b11c2b7d088701f60e83fd677d9b1ee07fdcb959efb15246a`.
+It passed strict signing verification and the DC-116 Conjet regression
+in 5.266 seconds. See `cold-compare-dc-117-health-events-24.json`,
+`cold-native-dc-116-health-events-regression-24.json`, and
+`health-events-api-v144-coverage-24.json`. The audit retains both
+initial fixture rejections for their RFC 3339 event query. The qualified
+fixture uses Unix seconds with a fractional part.
 
 ## HTTPS registry qualification
 

@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-117",
+      "group": "lifecycle",
+      "name": "health-status-events",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "Replay a health event for each change from starting to unhealthy, from unhealthy to healthy, and back to unhealthy. Successful or failed probes that leave the status unchanged emit no duplicate health event. Preserve actor identity and chronological order.",
+      "test_file": "cases/test_health_events.py",
+      "test_name": "test_health_status_events",
+      "support_files": ["cases/support.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-116",
       "group": "lifecycle",
       "name": "health-check-startup-grace",
