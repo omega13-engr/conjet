@@ -878,6 +878,11 @@ fn wait_for_native(
                 }
                 awaiting_address = false;
             }
+            lifecycle.pid = state["pid"]
+                .as_i64()
+                .and_then(|pid| i32::try_from(pid).ok())
+                .filter(|pid| *pid > 1)
+                .unwrap_or_default();
             lifecycle.exec_startup = ExecStartup::Ready;
             item.changed.notify_all();
             observed_running = true;
@@ -1131,6 +1136,7 @@ struct Lifecycle {
     previous: VecDeque<(u64, Arc<Terminal>)>,
     live: [Vec<u8>; 2],
     native_handle: Option<Value>,
+    pid: i32,
     exec_startup: ExecStartup,
     networks: Vec<network::Attachment>,
     network_addresses: BTreeMap<String, conjet_launch_service::bridge_ipam::AssignedAddresses>,
@@ -4003,6 +4009,7 @@ impl Owner {
         state.paused = false;
         state.live = Default::default();
         state.native_handle = None;
+        state.pid = 0;
         state.exec_startup = ExecStartup::Unobserved;
         state.network_addresses.clear();
         state.health = item
@@ -4116,6 +4123,7 @@ impl Owner {
         let mut ledger = self.ledger.lock().unwrap();
         let mut state = item.state();
         state.native_handle = None;
+        state.pid = 0;
         state.network_addresses.clear();
         state.paused = false;
         if let Some(published) = item.published.lock().unwrap().as_ref() {

@@ -1,4 +1,34 @@
 {
+  "container inspect": {
+    "case": "DC-104",
+    "owner": "Conjet Engine, guest supervisor and Docker CLI",
+    "prerequisite": "Pinned Docker CLI and an isolated Linux ARM64 container",
+    "assertion": "Inspect the running container before and after restart and verify the current PID."
+  },
+  "container inspect --format": {
+    "case": "DC-104",
+    "owner": "Conjet Engine, guest supervisor and Docker CLI",
+    "prerequisite": "Pinned Docker CLI and an isolated Linux ARM64 container",
+    "assertion": "Render the inspected PID via a Go template and match container top."
+  },
+  "inspect": {
+    "case": "DC-104",
+    "owner": "Conjet Engine, guest supervisor and Docker CLI",
+    "prerequisite": "Pinned Docker CLI and an isolated Linux ARM64 container",
+    "assertion": "Inspect the owned container through the top-level command and match its current PID."
+  },
+  "inspect --format": {
+    "case": "DC-104",
+    "owner": "Conjet Engine, guest supervisor and Docker CLI",
+    "prerequisite": "Pinned Docker CLI and an isolated Linux ARM64 container",
+    "assertion": "Render the top-level inspect PID via a Go template and match container top."
+  },
+  "inspect --type": {
+    "case": "DC-104",
+    "owner": "Conjet Engine, guest supervisor and Docker CLI",
+    "prerequisite": "Pinned Docker CLI and an isolated Linux ARM64 container",
+    "assertion": "Select the container object explicitly and verify the reported PID."
+  },
   "rename": {
     "case": "DC-103",
     "owner": "Conjet Engine",

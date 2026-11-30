@@ -128,20 +128,23 @@ pub(crate) fn pinned_target(
         })
     };
     live()?;
-    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd()))?;
-    let pid = info
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("Pid:")
-                .and_then(|value| value.trim().parse::<i32>().ok())
-        })
-        .filter(|pid| *pid > 1)
-        .ok_or_else(|| io::Error::other("target pidfd has no live PID"))?;
+    let pid = target_pid(pidfd)?;
     let file = open(pid)?;
     // A numeric PID can't be reused while its original process is live.
     // Recheck the pinned process before using the directory just opened.
     live()?;
     Ok(file)
+}
+
+pub(crate) fn target_pid(pidfd: &OwnedFd) -> io::Result<i32> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd()))?;
+    info.lines()
+        .find_map(|line| {
+            line.strip_prefix("Pid:")
+                .and_then(|value| value.trim().parse::<i32>().ok())
+        })
+        .filter(|pid| *pid > 1)
+        .ok_or_else(|| io::Error::other("target pidfd has no live PID"))
 }
 
 pub(crate) fn target_root(pidfd: &OwnedFd) -> io::Result<File> {

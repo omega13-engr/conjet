@@ -1649,7 +1649,19 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             )?,
         ),
         ("GET", "json") => {
-            let state = item.state();
+            let mut state = item.state();
+            if state.status() == "running" && state.exec_startup != super::ExecStartup::Ready {
+                state.exec_startup = super::ExecStartup::Awaiting;
+                state = item
+                    .changed
+                    .wait_timeout_while(state, Duration::from_secs(2), |state| {
+                        !state.removed
+                            && state.status() == "running"
+                            && state.exec_startup != super::ExecStartup::Ready
+                    })
+                    .unwrap()
+                    .0;
+            }
             if state.removed {
                 return Err(Rejected(404, "container was removed".into()));
             }
@@ -1674,7 +1686,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             let specs = container.spec["argv"].as_array().expect("validated args");
             let mut lifecycle = json!({
                 "Status":status,"Running":matches!(status, "running" | "restarting" | "paused"),
-                "Paused":state.paused,"Restarting":state.restarting,"ExitCode":code,
+                "Paused":state.paused,"Restarting":state.restarting,"Pid":state.pid,"ExitCode":code,
                 "StartedAt":state.started_at.as_deref().unwrap_or("0001-01-01T00:00:00Z"),
                 "FinishedAt":state.finished_at.as_deref().unwrap_or("0001-01-01T00:00:00Z"),
                 "OOMKilled":state.terminal.as_ref().is_some_and(|terminal|

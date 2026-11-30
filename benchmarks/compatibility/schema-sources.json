@@ -28,7 +28,7 @@
     "/paths/~1info/get/responses/200": ["DC-013", "DC-086", "DC-088"],
     "/paths/~1commit/post": ["DC-095"],
     "/paths/~1containers~1create/post": ["DC-006", "DC-007", "DC-012"],
-    "/paths/~1containers~1{id}~1json/get": ["DC-006", "DC-007"],
+    "/paths/~1containers~1{id}~1json/get": ["DC-006", "DC-007", "DC-104"],
     "/paths/~1containers~1{id}~1top/get": ["DC-093"],
     "/paths/~1containers~1{id}~1export/get": ["DC-094"],
     "/paths/~1containers~1{id}~1start/post": ["DC-007", "DC-009"],
@@ -117,6 +117,7 @@
     "/paths/~1images~1{name}~1push/post/parameters/1": ["DC-096"]
   },
   "engine_fields": {
+    "/ContainerState/properties/Pid": ["DC-104"],
     "/EndpointIPAMConfig/properties/IPv4Address": ["DC-058"],
     "/EndpointIPAMConfig/properties/IPv6Address": ["DC-058"],
     "/EndpointSettings/properties/Aliases": ["DC-005", "DC-051", "DC-053"],

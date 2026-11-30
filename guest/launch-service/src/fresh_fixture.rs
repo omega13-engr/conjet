@@ -520,6 +520,7 @@ struct Record {
     body: [u8; 32],
     image_digest: String,
     exec_context: Option<(LaunchSpec, OwnedFd)>,
+    pid: Option<i32>,
     phase: Phase,
     revision: u64,
     exec: &'static str,
@@ -606,6 +607,11 @@ impl Record {
                 _ => "pending",
             }
         });
+        if self.phase == Phase::Running
+            && let Some(pid) = self.pid
+        {
+            state["pid"] = json!(pid);
+        }
         if let Some(trace) = &self.trace
             && (!trace.core || self.phase.terminal())
         {
@@ -1708,6 +1714,7 @@ impl FreshFixture {
             body,
             image_digest: spec.image_digest.clone(),
             exec_context: None,
+            pid: None,
             phase: Phase::Accepted,
             revision: 1,
             exec: "pending",
@@ -2346,12 +2353,17 @@ impl FreshFixture {
                         if oci_process.is_some() {
                             peer.set_read_timeout(None)?;
                         }
+                        let context = oci_process.as_ref().zip(descriptors.pop()).and_then(
+                            |(oci, target)| {
+                                let spec = serde_json::from_str(&oci.spec).ok()?;
+                                let pid = crate::exec_fixture::target_pid(&target).ok();
+                                Some((spec, target, pid))
+                            },
+                        );
                         self.update(&workload, |record| {
-                            if let (Some(oci), Some(target)) =
-                                (oci_process.as_ref(), descriptors.pop())
-                                && let Ok(spec) = serde_json::from_str(&oci.spec)
-                            {
+                            if let Some((spec, target, pid)) = context {
                                 record.exec_context = Some((spec, target));
+                                record.pid = pid;
                             }
                             record.exec = "confirmed";
                             record.mark("exec_confirmed");
