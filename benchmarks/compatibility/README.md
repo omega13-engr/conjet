@@ -7,9 +7,15 @@ See the [plan](../../docs/engineering/docker-compatibility-matrix-plan.md) and
 Python fixtures. An executable mapping alone does not qualify a contract.
 `run.py --check` validates the mapping without accessing an engine.
 
-Run the lanes serially. The reference launcher takes the pinned aarch64 Debian
-12 cloud disk and Docker 29.10.1 Linux aarch64 archive. The candidate launcher
-takes the signed app and explicit Docker, Buildx and Compose executables.
+Run reference and candidate batches separately. The reference launcher takes
+the pinned aarch64 Debian 12 cloud disk and Docker 29.10.1 Linux aarch64 archive.
+The candidate launcher takes the signed app and explicit Docker, Buildx and
+Compose executables. Two functional reference shards can use distinct private
+Lima homes in parallel. Use `compatibility-parallel-candidate.py --lane
+NAME=CASE_IDS --lane NAME=CASE_IDS` for two independent candidate shards.
+It synchronizes the full production checks before either VM starts and
+after both private runtimes verify cleanup. Memory pressure, published-port
+replays, multi-node Swarm, upgrade, and capacity cases use solo sessions.
 Use new receipt paths under ExternalSSD. Each launcher and the comparison
 accept an individual case ID in the profile argument, such as `DC-089`,
 for a focused runtime check.

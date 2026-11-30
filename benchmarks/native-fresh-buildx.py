@@ -129,7 +129,8 @@ def load_chum_mem_services(receipts, docker, report):
     report['chum_mem_build_receipts'] = {str(path): digest(path) for path in receipts}
 
 
-def qualify(args, root, report, token_server=None, work_deadline=None, enter_cleanup=None):
+def qualify(args, root, report, token_server=None, work_deadline=None, enter_cleanup=None,
+            *, production_snapshot=production):
     app = root / 'Conjet.app'
     shutil.copytree(args.app, app, symlinks=True)
     tools = app / 'Contents/Resources/ConjetTools'
@@ -272,7 +273,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
             raise RuntimeError('private Docker socket does not belong to the staged Core')
         return pid
 
-    before = production()
+    before = production_snapshot()
     proc = None
     try:
         with (root / 'daemon.log').open('w') as log:
@@ -789,7 +790,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                         raise RuntimeError('Core did not verify a clean guest shutdown')
                 report['runtime_cleanup'] = not any(
                     key in report for key in ('forced_cleanup', 'graceful_stop_error'))
-                report['production_unchanged'] = production() == before
+                report['production_unchanged'] = production_snapshot() == before
                 if not report['runtime_cleanup'] or not report['production_unchanged']:
                     raise RuntimeError('cleanup or production verification failed')
             finally:
@@ -799,7 +800,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                                           if file.is_file()}
 
 
-def main():
+def main(argv=None, *, production_snapshot=production):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', required=True, type=lambda path: Path(path).resolve(strict=True))
@@ -834,7 +835,7 @@ def main():
     mode.add_argument('--expect-private-build-unavailable', action='store_true')
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.service_images and not args.chum_mem_project:
         parser.error('--service-images requires --chum-mem-project')
     if args.chum_mem_build_service:
@@ -878,7 +879,8 @@ def main():
         with deadline as enter_cleanup:
             with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
                   registry_context as token_server):
-                qualify(args, Path(root), report, token_server, work_deadline, enter_cleanup)
+                qualify(args, Path(root), report, token_server, work_deadline, enter_cleanup,
+                        production_snapshot=production_snapshot)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)
         report['passed'] = False
