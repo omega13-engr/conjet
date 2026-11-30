@@ -43,6 +43,14 @@ pub(super) struct Tags {
     retired: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     parents: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    removed_platforms: BTreeMap<String, RemovedPlatform>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct RemovedPlatform {
+    pub(super) media_type: String,
+    pub(super) size: usize,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -74,43 +82,38 @@ impl Tags {
             result => result?,
         };
         let bytes = super::super::oci_stage::read_bounded(root, &path, MAX_TAG_SNAPSHOT)?;
-        let (entries, dangling, digests, mut managed_manifests, pull_origins, retired, parents) =
-            match serde_json::from_slice(&bytes)? {
-                SavedTags::Current(tags) => (
-                    tags.names,
-                    tags.dangling,
-                    tags.digests,
-                    tags.managed_manifests,
-                    tags.pull_origins,
-                    tags.retired,
-                    tags.parents,
-                ),
-                SavedTags::Legacy(names) => {
-                    // The legacy snapshot records when the names were already
-                    // present. Their individual creation times are unavailable.
-                    let recorded_by = from_system_time(metadata.modified()?);
-                    (
-                        names
-                            .into_iter()
-                            .map(|(name, target)| {
-                                (
-                                    name,
-                                    Tag {
-                                        target,
-                                        recorded_by,
-                                    },
-                                )
-                            })
-                            .collect(),
-                        BTreeMap::new(),
-                        BTreeMap::new(),
-                        BTreeSet::new(),
-                        BTreeMap::new(),
-                        BTreeMap::new(),
-                        BTreeMap::new(),
-                    )
+        let Self {
+            names: entries,
+            dangling,
+            digests,
+            mut managed_manifests,
+            pull_origins,
+            retired,
+            parents,
+            removed_platforms,
+        } = match serde_json::from_slice(&bytes)? {
+            SavedTags::Current(tags) => tags,
+            SavedTags::Legacy(names) => {
+                // The legacy snapshot records when the names were already
+                // present. Their individual creation times are unavailable.
+                let recorded_by = from_system_time(metadata.modified()?);
+                Self {
+                    names: names
+                        .into_iter()
+                        .map(|(name, target)| {
+                            (
+                                name,
+                                Tag {
+                                    target,
+                                    recorded_by,
+                                },
+                            )
+                        })
+                        .collect(),
+                    ..Self::default()
                 }
-            };
+            }
+        };
         let mut tags = Self::default();
         for (name, record) in entries {
             let (repository, tag) = name.rsplit_once(':').context("invalid saved image tag")?;
@@ -214,6 +217,20 @@ impl Tags {
             "invalid saved image parents"
         );
         tags.parents = parents;
+        ensure!(
+            removed_platforms.len() <= super::registry::MAX_IMAGES + super::registry::MAX_INDEXES
+                && removed_platforms.iter().all(|(target, platform)| {
+                    super::request::digest(target)
+                        && (1..=super::super::oci_stage::METADATA_LIMIT).contains(&platform.size)
+                        && matches!(
+                            platform.media_type.as_str(),
+                            super::public_registry::IMAGE_MANIFEST
+                                | super::public_registry::DOCKER_MANIFEST
+                        )
+                }),
+            "invalid removed image platforms"
+        );
+        tags.removed_platforms = removed_platforms;
         Ok(tags)
     }
 
@@ -483,6 +500,40 @@ impl Tags {
         self.parents.get(target).map(String::as_str)
     }
 
+    pub(super) fn removed_platform(&self, manifest: &str) -> Option<&RemovedPlatform> {
+        self.removed_platforms.get(manifest)
+    }
+
+    pub(super) fn has_removed_platforms(&self) -> bool {
+        !self.removed_platforms.is_empty()
+    }
+
+    pub(super) fn removed_platforms(&self) -> impl Iterator<Item = &str> {
+        self.removed_platforms.keys().map(String::as_str)
+    }
+
+    pub(super) fn mark_platform_removed(
+        &mut self,
+        manifest: &str,
+        platform: RemovedPlatform,
+    ) -> Result<(), Rejected> {
+        if self.removed_platforms.len()
+            >= super::registry::MAX_IMAGES + super::registry::MAX_INDEXES
+            && !self.removed_platforms.contains_key(manifest)
+        {
+            return Err(Rejected(
+                409,
+                "removed image platform metadata exceeds capacity".into(),
+            ));
+        }
+        self.removed_platforms.insert(manifest.to_owned(), platform);
+        Ok(())
+    }
+
+    pub(super) fn restore_platform(&mut self, manifest: &str) -> bool {
+        self.removed_platforms.remove(manifest).is_some()
+    }
+
     pub(super) fn retire(&mut self, target: &str, manifest: &str) {
         self.dangling.remove(target);
         self.retired.insert(target.to_owned(), manifest.to_owned());
@@ -512,18 +563,46 @@ impl Tags {
                 .strip_prefix("sha256:")
                 .is_some_and(|suffix| root.join("images").join(suffix).is_dir())
         };
+        let present_or_removed =
+            |digest: &str| present(digest) || self.removed_platforms.contains_key(digest);
         self.dangling.retain(|digest, _| {
-            present(digest)
+            present_or_removed(digest)
                 || super::registry::index_child(root, digest)
                     .ok()
                     .flatten()
-                    .is_some_and(|selected| present(&selected))
+                    .is_some_and(|selected| present_or_removed(&selected))
         });
-        self.digests.retain(|_, record| present(&record.manifest));
-        self.managed_manifests.retain(|digest| present(digest));
-        self.pull_origins.retain(|digest, _| present(digest));
+        self.digests
+            .retain(|_, record| present_or_removed(&record.manifest));
+        self.managed_manifests
+            .retain(|digest| present_or_removed(digest));
+        self.pull_origins
+            .retain(|digest, _| present_or_removed(digest));
         self.retired.retain(|_, manifest| present(manifest));
         self.parents.retain(|child, _| present(child));
+        if self.removed_platforms.is_empty() {
+            return;
+        }
+        let mut owned = BTreeSet::new();
+        for target in self
+            .names
+            .values()
+            .filter_map(|tag| tag.target.rsplit_once('@').map(|(_, target)| target))
+            .chain(self.dangling.keys().map(String::as_str))
+        {
+            owned.insert(target.to_owned());
+            if let Ok(Some(selected)) = super::registry::index_child(root, target) {
+                owned.insert(selected);
+            }
+        }
+        self.removed_platforms.retain(|digest, _| {
+            present(digest)
+                || owned.contains(digest)
+                || self
+                    .digests
+                    .values()
+                    .any(|record| &record.manifest == digest)
+        });
     }
 
     pub(super) fn local_digest(target: &str) -> Option<&str> {
@@ -562,6 +641,35 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_platform_survives_reopen_until_its_target_is_deleted() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let manifest = format!("sha256:{}", "a".repeat(64));
+        let reference = format!("{}@{manifest}", super::super::archive::LOCAL);
+        let mut tags = Tags::default();
+        tags.insert("fixture", "local", reference).unwrap();
+        tags.mark_platform_removed(
+            &manifest,
+            RemovedPlatform {
+                media_type: super::super::public_registry::IMAGE_MANIFEST.to_owned(),
+                size: 128,
+            },
+        )
+        .unwrap();
+        tags.retain_stored_manifests(&root);
+        tags.save(&root).unwrap();
+
+        let mut tags = Tags::load(&root).unwrap();
+        assert_eq!(tags.removed_platform(&manifest).unwrap().size, 128);
+        tags.remove("fixture:local").unwrap();
+        tags.retain_stored_manifests(&root);
+        assert!(tags.removed_platform(&manifest).is_some());
+        tags.remove_untagged(&manifest);
+        tags.retain_stored_manifests(&root);
+        assert!(!tags.has_removed_platforms());
+    }
 
     #[test]
     fn committed_parent_survives_reopen_and_is_pruned_with_the_child_record() {

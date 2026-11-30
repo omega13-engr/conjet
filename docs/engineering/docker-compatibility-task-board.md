@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 53 expanded cases. Historical
+The matrix tracks 88 baseline and 54 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Forty-two distinct cases
+The older package receipts match 110 cases. Forty-three distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -35,7 +35,8 @@ DC-138 matched force deletion and restart recovery for a stopped container.
 DC-139 matched the conflict and preservation checks for a running container.
 DC-140 matched forced deletion by authenticated repository digest.
 DC-141 matched deletion of untagged image ancestors and `noprune`.
-`compatibility-receipt-reconciliation-34.json` records the source
+DC-142 matched platform deletion and recovery of the variant by archive reload.
+`compatibility-receipt-reconciliation-35.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -77,6 +78,7 @@ packages and case budgets.
 | Forced index removal while a container is running | DC-139 matched both engines | HTTP 409 identifies the running container conflict. The tag and index stay visible, and the same container still accepts exec. |
 | Forced removal by qualified registry digest | DC-140 matched both engines | Same-repository tags at the selected target are removed. Other repositories and different targets stay available. |
 | Commit ancestry and deletion | DC-141 matched both engines | Default deletion prunes the untagged parent. `noprune` preserves it, and the tagged base stays available. |
+| Platform-qualified image deletion | DC-142 matched both engines | Both index names persist across restart, the removed manifest is unavailable, and archive reload restores it. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -438,12 +440,25 @@ packages and case budgets.
 - **Review** Checked exact image target selection, bounded ancestry, tag and container ownership, and metadata reload.
 - **Next action** Verify image removal with explicit platform selectors.
 
+### Platform-qualified image deletion
+
+- **Title** Delete a staged platform while preserving OCI image indexes.
+- **Description** Apply API 1.57 `platforms` selection to a shared ARM64 manifest.
+- **Dependencies** Verified OCI index proofs, durable tag metadata, and content reclamation.
+- **Acceptance criteria** Require force, reject malformed and absent selections, keep both index aliases after deletion and restart, and restore platform availability on archive load.
+- **Failure** The previous app rejected the versioned request before it could evaluate the platform.
+- **Implementation** Persist withdrawal by manifest digest, retain index metadata and pinned container data, and clear the withdrawal on load or pull.
+- **Evidence** DC-142 matched in 5.521 seconds on Conjet and 12.103 on Docker. DC-130 passed in 3.618 seconds and DC-132 passed in 4.051 seconds on the same app. Two metadata tests and strict bundle signature verification passed.
+- **Receipts** `cold-compare-dc-142-platform-delete-49.json`, `platform-delete-unit-49.json` and `schema-inventory-29.json`.
+- **Review** Checked shared content ownership, restart recovery, preservation of legacy tag snapshots, and separation of API 1.44 and API 1.57 evidence.
+- **Next action** Qualify container retention after platform withdrawal and selection across multiple staged platforms.
+
 ### Prioritized operation inventory
 
 | Family | Existing assertions and open work |
 | --- | --- |
 | Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
-| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS discovery, provenance, restarts and alias removal. DC-127 covers index and child summaries and shared sizes. DC-128 covers indexed history and exports. DC-129 covers compressed OCI load and named index round-trip. DC-130 covers explicit API 1.57 platform options for history, save and load with one staged platform. DC-131 covers untagged indexes and inspect, history, tag and save by ID. DC-132 covers container creation and non-forced shared index removal by ID. DC-133 covers legacy OCI index listing and filters. DC-134 covers manifest-based counts and ambiguous time-filter IDs. DC-135 covers the native nested OCI archive round trip. Build and signature provenance, nested registry indexes, selection across staged platforms and forced image removal are open. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS discovery, provenance, restarts and alias removal. DC-127 covers index and child summaries and shared sizes. DC-128 covers indexed history and exports. DC-129 covers compressed OCI load and named index round-trip. DC-130 covers explicit API 1.57 platform options for history, save and load with one staged platform. DC-131 covers untagged indexes and inspect, history, tag and save by ID. DC-132 covers container creation and non-forced shared index removal by ID. DC-133 covers legacy OCI index listing and filters. DC-134 covers manifest-based counts and ambiguous time-filter IDs. DC-135 covers the native nested OCI archive round trip. DC-137 through DC-142 cover forced tag, target, digest and platform removal and ancestry pruning. Build and signature provenance, nested registry indexes, selection across multiple staged platforms and container retention after platform withdrawal remain open. |
 | DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
 | Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
 | Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |

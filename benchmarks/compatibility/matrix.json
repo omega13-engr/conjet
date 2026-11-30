@@ -10,6 +10,21 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-142",
+      "group": "images",
+      "name": "force-delete-image-platform-with-shared-indexes",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.57",
+      "acceptance": "Validate DELETE platforms selectors and require force. Remove a staged ARM64 manifest shared by two indexes. Preserve both index names and expose the loss of platform content across restart, then restore the variant on archive load.",
+      "test_file": "cases/test_image_platform_delete.py",
+      "test_name": "test_force_delete_platform_keeps_index_metadata",
+      "required_restarts": 1,
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/test_image_id_lifecycle.py", "cases/test_image_platforms.py", "cases/test_index_archive_load.py", "cases/test_registry_index_summary.py", "cases/test_registry_login.py", "cases/test_exec_cli.py", "cases/registry_auth_fixture.py", "cases/registry_push_fixture.py", "cases/registry_tls_certs.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-141",
       "group": "images",
       "name": "image-delete-prunes-untagged-commit-ancestors",

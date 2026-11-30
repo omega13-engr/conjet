@@ -470,6 +470,7 @@ impl Store {
     }
 
     fn recover(&self) -> anyhow::Result<()> {
+        let tags = super::image::Tags::load(&self.root)?;
         for entry in self.root.join("indexes").read_dir()? {
             let entry = entry?;
             ensure!(entry.file_type()?.is_file(), "invalid index proof type");
@@ -483,7 +484,7 @@ impl Store {
             suffix(&digest)?;
             let child =
                 index_child(&self.root, &digest)?.context("missing recovered index proof")?;
-            if !self.path(&child)?.try_exists()? {
+            if !self.path(&child)?.try_exists()? && tags.removed_platform(&child).is_none() {
                 fs::remove_file(entry.path())?;
             }
         }

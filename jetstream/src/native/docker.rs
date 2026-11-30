@@ -1506,6 +1506,10 @@ impl Owner {
             for target in targets {
                 owner.collect_retired_image(&mut ledger, &target);
             }
+            let removed: Vec<_> = ledger.tags.removed_platforms().map(str::to_owned).collect();
+            for manifest in removed {
+                owner.collect_removed_platform(&mut ledger, &manifest);
+            }
         }
         Ok(owner)
     }
@@ -1693,6 +1697,7 @@ impl Owner {
             Self::staged_image(&store, ledger, reference)
                 .map_err(|error| Rejected::bad(error.to_string()))?
         }
+        .filter(|image| restoring || ledger.tags.removed_platform(&image.manifest).is_none())
         .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
         let spec = process(&image.metadata)?;
         let mut container_image = ContainerImage::new(&image.metadata, Some(&image.manifest));
@@ -2461,6 +2466,17 @@ impl Owner {
                     return Ok(info);
                 }
                 Err(Rejected(404, _)) if boot => {}
+                Err(Rejected(404, message)) if message == "image is not staged" => {
+                    if let Some((target, _)) =
+                        Self::removed_image_target(&ledger, &store, reference)?
+                    {
+                        return Ok(json!({
+                            "Id":target, "RepoTags":ledger.tags.names_for_digest(&target).collect::<Vec<_>>(),
+                            "RepoDigests":Self::image_digest_names(&ledger, &target).collect::<BTreeSet<_>>(),
+                            "Architecture":"", "Os":"", "Size":0
+                        }));
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -2481,7 +2497,70 @@ impl Owner {
         } else {
             Self::staged_image(store, ledger, reference).ok().flatten()
         };
-        found.ok_or_else(|| Rejected(404, "image is not staged".into()))
+        found
+            .filter(|image| ledger.tags.removed_platform(&image.manifest).is_none())
+            .ok_or_else(|| Rejected(404, "image is not staged".into()))
+    }
+
+    fn image_digest_names<'a>(
+        ledger: &'a Ledger,
+        target: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        ledger
+            .tags
+            .digest_references()
+            .chain(ledger.registry_images.keys().map(String::as_str))
+            .filter(move |name| {
+                name.rsplit_once('@')
+                    .is_some_and(|(_, digest)| digest == target)
+            })
+    }
+
+    fn removed_image_target(
+        ledger: &Ledger,
+        store: &registry::Store,
+        reference: &str,
+    ) -> Result<Option<(String, String)>, Rejected> {
+        if !ledger.tags.has_removed_platforms() {
+            return Ok(None);
+        }
+        let prefix = image::id_prefix(reference);
+        let mut found: Option<(String, String)> = None;
+        let references = Self::named_image_references(ledger)
+            .map(str::to_owned)
+            .chain(
+                ledger
+                    .tags
+                    .dangling_targets()
+                    .map(|target| format!("{}@{target}", archive::LOCAL)),
+            );
+        for name in references {
+            let (_, target) = name.rsplit_once('@').expect("immutable image reference");
+            let matches = prefix.map_or_else(
+                || name == reference,
+                |prefix| {
+                    target
+                        .strip_prefix("sha256:")
+                        .is_some_and(|id| id.starts_with(prefix))
+                },
+            );
+            if !matches {
+                continue;
+            }
+            let manifest = store.manifest_for_reference(&name).map_err(|error| {
+                Rejected::internal(format!("resolve removed image platform: {error:#}"))
+            })?;
+            if ledger.tags.removed_platform(&manifest).is_some() {
+                if found
+                    .as_ref()
+                    .is_some_and(|(previous, _)| previous != target)
+                {
+                    return Err(Rejected(404, "ambiguous image ID".into()));
+                }
+                found = Some((target.to_owned(), manifest.into_owned()));
+            }
+        }
+        Ok(found)
     }
 
     fn named_image_references(ledger: &Ledger) -> impl Iterator<Item = &str> {
@@ -2519,7 +2598,9 @@ impl Owner {
                 continue;
             }
             let manifest = store.manifest_for_reference(&reference).map_err(failed)?;
-            if !available.contains(manifest.as_ref()) {
+            if !available.contains(manifest.as_ref())
+                && ledger.tags.removed_platform(&manifest).is_none()
+            {
                 continue;
             }
             if target != manifest {
@@ -2669,13 +2750,17 @@ impl Owner {
                     .push(tag);
             }
             for target in ledger.tags.dangling_targets() {
-                if let Some(manifest) =
-                    registry::index_child(store.root(), target).map_err(|error| {
-                        Rejected::internal(format!("read untagged image index: {error:#}"))
-                    })?
-                {
+                let indexed = registry::index_child(store.root(), target).map_err(|error| {
+                    Rejected::internal(format!("read untagged image index: {error:#}"))
+                })?;
+                if let Some(manifest) = indexed.map(std::borrow::Cow::Owned).or_else(|| {
+                    ledger
+                        .tags
+                        .removed_platform(target)
+                        .map(|_| std::borrow::Cow::Borrowed(target))
+                }) {
                     tags_by_manifest
-                        .entry(std::borrow::Cow::Owned(manifest))
+                        .entry(manifest)
                         .or_default()
                         .entry(target)
                         .or_default();
@@ -2685,6 +2770,9 @@ impl Owner {
                 .list(&ledger.registry_images)
                 .map_err(|error| Rejected::internal(error.to_string()))?
             {
+                if ledger.tags.removed_platform(&image.manifest).is_some() {
+                    continue;
+                }
                 let mut content = BTreeMap::new();
                 let mut info = Self::stored_image_info(
                     &ledger,
@@ -2804,6 +2892,42 @@ impl Owner {
                     images.push(entry);
                 }
             }
+            for manifest in ledger.tags.removed_platforms() {
+                let mut targets = tags_by_manifest.remove(manifest).unwrap_or_default();
+                for (name, _) in ledger.tags.digest_records(manifest) {
+                    let (_, target) = name.rsplit_once('@').expect("validated registry digest");
+                    targets.entry(target).or_default().digests.push(name);
+                }
+                for (target, names) in targets {
+                    let mut entry = image_summary::Entry {
+                        info: json!({
+                            "Id":target, "RepoTags":names.tags, "RepoDigests":names.digests,
+                            "Size":0, "Containers":0, "Manifests":[]
+                        }),
+                        recorded: ledger.tags.dangling_since(target),
+                        ..Default::default()
+                    };
+                    if target == manifest {
+                        let removed = ledger
+                            .tags
+                            .removed_platform(manifest)
+                            .expect("removed platform");
+                        let mut summary = Self::unavailable_manifest(manifest);
+                        summary["Descriptor"] = json!({
+                            "digest":manifest, "mediaType":removed.media_type, "size":removed.size
+                        });
+                        entry.info["Manifests"] = json!([summary]);
+                    } else {
+                        Self::add_index_summary(
+                            &ledger, store, manifest, target, &mut entry, options,
+                        )
+                        .map_err(|error| {
+                            Rejected::internal(format!("read image index summary: {error:#}"))
+                        })?;
+                    }
+                    images.push(entry);
+                }
+            }
         }
         let anchor_times = |names: &[String]| -> Result<Vec<_>, Rejected> {
             names
@@ -2895,6 +3019,11 @@ impl Owner {
         containers
     }
 
+    fn unavailable_manifest(digest: &str) -> Value {
+        json!({"ID":digest, "Available":false, "Kind":"image", "Size":{"Content":0, "Total":0},
+               "ImageData":{"Platform":{"os":"", "architecture":""}, "Containers":null, "Size":{"Unpacked":0}}})
+    }
+
     fn add_index_summary(
         ledger: &Ledger,
         store: &registry::Store,
@@ -2915,7 +3044,9 @@ impl Owner {
             if !seen.insert(digest.to_owned()) {
                 continue;
             }
-            let mut summary = if digest == selected {
+            let mut summary = if ledger.tags.removed_platform(digest).is_some() {
+                Self::unavailable_manifest(digest)
+            } else if digest == selected {
                 let mut summary = entry.info["Manifests"][0].clone();
                 let ids = Self::image_containers(ledger, digest);
                 summary["ImageData"]["Containers"] = if ids.is_empty() {
@@ -2954,8 +3085,7 @@ impl Owner {
                 }
                 summary
             } else {
-                json!({"ID":digest, "Available":false, "Kind":"image", "Size":{"Content":0, "Total":0},
-                       "ImageData":{"Platform":{"os":"", "architecture":""}, "Containers":null, "Size":{"Unpacked":0}}})
+                Self::unavailable_manifest(digest)
             };
             if child["platform"].is_object() {
                 summary["ImageData"]["Platform"] = child["platform"].clone();
@@ -3067,6 +3197,7 @@ impl Owner {
         let image = store
             .get(ledger.tags.resolve(&reference))
             .map_err(|_| missing())?
+            .filter(|image| ledger.tags.removed_platform(&image.manifest).is_none())
             .ok_or_else(missing)?;
         let mut tags = ledger.tags.clone();
         let published = format!("{}@{}", tagged.name, image.manifest);
@@ -3231,7 +3362,8 @@ impl Owner {
         };
         let origin_changed =
             verified_pull && tags.record_pull_origin(&image.manifest, &image.metadata.reference);
-        if record_changed || origin_changed {
+        let restored = tags.restore_platform(&image.manifest);
+        if record_changed || origin_changed || restored {
             if let Err(error) = self.publish_tags(&mut ledger, tags) {
                 ledger.poisoned = true;
                 return Err(error);
@@ -3266,6 +3398,7 @@ impl Owner {
         let mut response = Vec::new();
         let mut tagged = BTreeSet::new();
         for archive in &archives {
+            tags.restore_platform(&archive.manifest);
             let reference = archive.reference();
             for name in &archive.tags {
                 let (repo, tag) = name
@@ -3576,6 +3709,103 @@ impl Owner {
         }))
     }
 
+    fn remove_image_platforms(
+        &self,
+        name: &str,
+        platforms: &[archive::Platform],
+    ) -> Result<Value, Rejected> {
+        let mut ledger = self.ledger.lock().unwrap();
+        if ledger.poisoned || ledger.closing {
+            return Err(Rejected(409, "native OCI state is unresolved".into()));
+        }
+        let mut store = self.image_store(&ledger)?;
+        let reference = ledger.tags.resolve(name);
+        let (target, selected, unnamed) = match Self::operation_image(&store, &ledger, reference) {
+            Ok(image) => {
+                let target = image.target().to_owned();
+                let unnamed = ledger.tags.names_for_digest(&target).next().is_none()
+                    && Self::image_digest_names(&ledger, &target).next().is_none();
+                (target, image.manifest, unnamed)
+            }
+            Err(Rejected(404, message)) if message == "image is not staged" => {
+                let (target, selected) = Self::removed_image_target(&ledger, &store, reference)?
+                    .ok_or_else(|| Rejected(404, format!("No such image: {name}")))?;
+                (target, selected, false)
+            }
+            Err(error) => return Err(error),
+        };
+        let failed = |error| Rejected::internal(format!("resolve image platform: {error:#}"));
+        let candidates = if target == selected {
+            vec![selected]
+        } else {
+            store
+                .index_descriptors(&target, &selected)
+                .map_err(failed)?
+                .1
+                .iter()
+                .filter_map(|descriptor| descriptor["digest"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let boot = store
+            .manifest_for_reference(&self.image.reference)
+            .map_err(failed)?;
+        let mut deleted = Vec::new();
+        for platform in platforms {
+            let selection = std::slice::from_ref(platform);
+            let mut matched = None;
+            for manifest in &candidates {
+                if ledger.tags.removed_platform(manifest).is_some() {
+                    continue;
+                }
+                let reference = format!("{}@{manifest}", archive::LOCAL);
+                let Some(image) = store.get_manifest(&reference, manifest).map_err(failed)? else {
+                    continue;
+                };
+                if archive::matches_platform(store.root(), manifest, selection).map_err(failed)? {
+                    matched = Some(image);
+                    break;
+                }
+            }
+            let image = matched.ok_or_else(|| Rejected(404, format!(
+                "image with reference {name} was found but does not provide the specified platform ({})",
+                archive::platform_list(selection)
+            )))?;
+            let manifest = image.manifest.clone();
+            if manifest == boot {
+                return Err(Rejected(409, "image is referenced by the boot".into()));
+            }
+            let data =
+                super::oci_stage::blob(store.root(), &manifest, super::oci_stage::METADATA_LIMIT)
+                    .map_err(failed)?;
+            let media_type = super::oci_stage::parse_manifest(&data)
+                .map_err(failed)?
+                .media_type
+                .unwrap_or_else(|| public_registry::DOCKER_MANIFEST.to_owned());
+            let mut tags = ledger.tags.clone();
+            if unnamed {
+                tags.record_untagged(&format!("{}@{target}", archive::LOCAL));
+            }
+            tags.mark_platform_removed(
+                &manifest,
+                image::RemovedPlatform {
+                    media_type,
+                    size: data.len(),
+                },
+            )?;
+            // Persist logical withdrawal before releasing cached content. A
+            // restart can finish reclamation or restore a pinned container.
+            if let Err(error) = self.publish_tags(&mut ledger, tags) {
+                ledger.poisoned = true;
+                return Err(error);
+            }
+            if !Self::container_uses_manifest(&ledger, &manifest) {
+                self.remove_image_leaf(&mut ledger, &mut store, image)?;
+            }
+            deleted.push(json!({"Deleted":manifest}));
+        }
+        Ok(json!(deleted))
+    }
+
     fn remove_image(&self, reference: &str, force: bool, prune: bool) -> Result<Value, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
         if ledger.poisoned || ledger.closing {
@@ -3650,6 +3880,27 @@ impl Owner {
             .filter(|name| ledger.tags.digest_record(name).is_some())
             .unwrap_or(requested);
         let recorded = ledger.tags.digest_record(registry_name).is_some();
+        if let Some((target, _)) = Self::removed_image_target(&ledger, &store, registry_name)? {
+            let registry_name = registry_name.to_owned();
+            drop(store);
+            if force && (recorded || owned.is_some()) {
+                return self.force_remove_registry_digest(
+                    &mut ledger,
+                    &registry_name,
+                    &target,
+                    prune,
+                );
+            }
+            if recorded || owned.is_some() {
+                tags.remove_digest(&registry_name);
+                tags.record_untagged(&format!("{}@{target}", archive::LOCAL));
+                self.publish_tags(&mut ledger, tags)?;
+                ledger.registry_images.remove(&registry_name);
+                return Ok(json!([{"Untagged":reference}]));
+            }
+            let id = image::id_prefix(&target).expect("validated image digest");
+            return self.remove_image_by_id(&mut ledger, id, force, prune);
+        }
         let image = Self::staged_image(&store, &ledger, registry_name)
             .map_err(|error| Rejected::bad(error.to_string()))?
             .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
@@ -3805,6 +4056,13 @@ impl Owner {
             .any(|item| item.container.image.target() == target)
     }
 
+    fn container_uses_manifest(ledger: &Ledger, manifest: &str) -> bool {
+        ledger
+            .active
+            .iter()
+            .any(|item| item.container.image.manifest == manifest)
+    }
+
     fn remove_image_by_id(
         &self,
         ledger: &mut Ledger,
@@ -3853,10 +4111,13 @@ impl Owner {
         dangling_only: bool,
     ) -> Result<(Vec<Value>, Option<String>), Rejected> {
         let mut store = self.image_store(ledger)?;
-        let image = Self::image_by_id(&store, ledger, prefix)?
-            .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
-        let target = image.target().to_owned();
-        let indexed = target != image.manifest;
+        let image = Self::image_by_id(&store, ledger, prefix)?;
+        let (target, manifest) = match &image {
+            Some(image) => (image.target().to_owned(), image.manifest.clone()),
+            None => Self::removed_image_target(ledger, &store, prefix)?
+                .ok_or_else(|| Rejected(404, "image is not staged".into()))?,
+        };
+        let indexed = target != manifest;
         let boot_target = self
             .image
             .reference
@@ -3901,14 +4162,7 @@ impl Owner {
             .names_for_digest(&target)
             .map(str::to_owned)
             .collect();
-        let registry_names: BTreeSet<_> = ledger
-            .tags
-            .digest_references()
-            .chain(ledger.registry_images.keys().map(String::as_str))
-            .filter(|name| {
-                name.rsplit_once('@')
-                    .is_some_and(|(_, digest)| digest == target)
-            })
+        let registry_names: BTreeSet<_> = Self::image_digest_names(ledger, &target)
             .map(str::to_owned)
             .collect();
         if dangling_only
@@ -3928,10 +4182,11 @@ impl Owner {
             ));
         }
 
-        let manifest = image.manifest.clone();
         let parent = ledger.tags.parent(&target).map(str::to_owned);
-        if !retained && !self.image_leaf_is_shared(ledger, &store, &target, &manifest)? {
-            self.remove_image_leaf(ledger, &mut store, image)?;
+        if let Some(image) = image {
+            if !retained && !self.image_leaf_is_shared(ledger, &store, &target, &manifest)? {
+                self.remove_image_leaf(ledger, &mut store, image)?;
+            }
         }
 
         let mut tags = ledger.tags.clone();
@@ -4045,6 +4300,29 @@ impl Owner {
         })();
         if let Err(error) = logged {
             eprintln!("retired image cleanup for {target}: {}", error.1);
+        }
+    }
+
+    fn collect_removed_platform(&self, ledger: &mut Ledger, manifest: &str) {
+        if ledger.tags.removed_platform(manifest).is_none()
+            || Self::container_uses_manifest(ledger, manifest)
+        {
+            return;
+        }
+        let result = (|| {
+            let mut store = self.image_store(ledger)?;
+            let reference = format!("{}@{manifest}", archive::LOCAL);
+            let image = store
+                .get_manifest(&reference, manifest)
+                .map_err(|error| Rejected::internal(format!("{error:#}")))?;
+            if let Some(image) = image {
+                self.remove_image_leaf(ledger, &mut store, image)?;
+                self.publish_tags(ledger, ledger.tags.clone())?;
+            }
+            Ok::<_, Rejected>(())
+        })();
+        if let Err(error) = result {
+            eprintln!("removed platform cleanup for {manifest}: {}", error.1);
         }
     }
 
@@ -5425,6 +5703,7 @@ impl Owner {
         drop(state);
         if removed {
             self.collect_retired_image(&mut ledger, item.container.image.target());
+            self.collect_removed_platform(&mut ledger, &item.container.image.manifest);
         }
         restarting
     }
@@ -5605,6 +5884,7 @@ impl Owner {
                 self.retire(&mut ledger, item, &mut state);
                 drop(state);
                 self.collect_retired_image(&mut ledger, item.container.image.target());
+                self.collect_removed_platform(&mut ledger, &item.container.image.manifest);
                 return Ok(());
             }
             if !force {

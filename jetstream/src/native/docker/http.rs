@@ -509,6 +509,9 @@ fn route_start(method: &str, path: &str) -> Result<usize> {
 fn image_platform_route(method: &str, path: &str) -> bool {
     match (method, path) {
         ("POST", "/images/load") | ("GET", "/images/get") => true,
+        ("DELETE", path) => path
+            .strip_prefix("/images/")
+            .is_some_and(|name| !name.is_empty()),
         ("GET", path) => path.strip_prefix("/images/").is_some_and(|name| {
             ["/get", "/history"].iter().any(|suffix| {
                 name.strip_suffix(suffix)
@@ -715,6 +718,11 @@ fn parse(
     let mut image_names = Vec::new();
     let mut image_platforms = Vec::new();
     let collect_platforms = path.starts_with("/v1.57/") && image_platform_route(method, route);
+    let platform_parameter = if method == "DELETE" {
+        "platforms"
+    } else {
+        "platform"
+    };
     let history = route.ends_with("/history");
     let mut history_platform_seen = false;
     let save = method == "GET" && route == "/images/get";
@@ -733,7 +741,7 @@ fn parse(
                 return Err(Rejected::bad("invalid Docker image save names"));
             }
             image_names.push(value);
-        } else if collect_platforms && key == "platform" {
+        } else if collect_platforms && key == platform_parameter {
             if history {
                 if history_platform_seen {
                     continue;
@@ -1581,14 +1589,18 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             {
                 return Err(Rejected::bad("unsupported image removal option"));
             }
-            Reply::json(
-                200,
-                owner.remove_image(
-                    &decode(&path["/images/".len()..])?,
-                    parse_boolean(query.get("force"))?,
-                    !parse_boolean(query.get("noprune"))?,
-                )?,
-            )
+            let name = decode(&path["/images/".len()..])?;
+            let force = parse_boolean(query.get("force"))?;
+            let prune = !parse_boolean(query.get("noprune"))?;
+            let result = if request.image_platforms.is_empty() {
+                owner.remove_image(&name, force, prune)?
+            } else {
+                if !force {
+                    return Err(Rejected::bad("platform removal requires force"));
+                }
+                owner.remove_image_platforms(&name, &request.image_platforms)?
+            };
+            Reply::json(200, result)
         }
         (_, _) if path.starts_with("/exec/") => {
             let (id, operation) = path["/exec/".len()..]

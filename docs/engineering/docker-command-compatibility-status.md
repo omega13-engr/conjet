@@ -7,7 +7,7 @@ The isolated worktree starts at `dea320c`. The target clients are Docker
 29.10.1, Compose 5.8.1, and Buildx 0.39.1. The reference lane uses rootful
 Linux ARM64 Docker Engine 29.10.1 with API 1.57. The native endpoint
 negotiates API 1.44 and admits explicit 1.57 requests on the mapped
-volume, image-list, image-history, image-save and image-load routes. The broader Engine, CLI, Compose, Buildx, and OCI scope
+volume, image-list, image-history, image-save, image-load and image-delete routes. The broader Engine, CLI, Compose, Buildx, and OCI scope
 remains tracked in the frozen inventories. Historical results retain their original
 versions and case IDs. The runners require isolated sockets and verify
 production state and fixture cleanup.
@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 53 expanded
+through DC-110. The current matrix has 88 baseline and 54 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -54,6 +54,8 @@ DC-140 matched forced deletion of an authenticated repository digest
 and the tags in that repository for the exact image target.
 DC-141 matched pruning of untagged commit ancestors and the
 `noprune` override.
+DC-142 matched forced platform deletion, retained index names and
+unavailable manifests across restart, and archive reload recovery.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -67,16 +69,16 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-34.json` indexes the source
-receipts and budgets for all 141 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-35.json` indexes the source
+receipts and budgets for all 142 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 42 distinct matrix cases have a recorded
+Across package revisions, 43 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
 | --- | --- |
-| Confirmed implementation gaps | Overlay endpoint rename remains unsupported. Legacy retained configurations without alias provenance preserve their recorded aliases. Docker Hub account login remains unsupported by the scoped registry path. Explicit API 1.57 routes cover selected volume operations, image list, history, save and load. Positive managed-plugin lifecycle remains unsupported. |
+| Confirmed implementation gaps | Overlay endpoint rename remains unsupported. Legacy retained configurations without alias provenance preserve their recorded aliases. Docker Hub account login remains unsupported by the scoped registry path. Explicit API 1.57 routes cover selected volume operations, image list, history, save, load and deletion. Positive managed-plugin lifecycle remains unsupported. |
 | Changed volume behavior | DC-043, DC-044 and DC-108 through DC-110 have bounded matches. Recheck only the operation touched by a subsequent volume change. |
 | HTTPS registry authentication | DC-113 matched for Basic login and helper-backed digest pull. DC-111 matched for same-origin Bearer login and helper pull with scoped trust and two restarts on each engine. DC-114 matched for a distinct token service with explicit per-registry authorization. DC-115 matched for helper-stored identity tokens and pull-scope refresh. The latest bundle passed the Conjet DC-111 redirect regression. |
 | Changed attached non-TTY exec | The expanded DC-016 exposed exit 125 on disconnect. The repaired app matched the Docker reference for concurrent attachment, stdin EOF, intact framing, post-disconnect output and terminal status. DC-089 retains historical client evidence and DC-105 retains its historical 35-second PTY result. |
@@ -85,7 +87,7 @@ Across package revisions, 42 distinct matrix cases have a recorded
 | Changed health checks | DC-116 matched API 1.44 timing, grace, retries, recovery and history. DC-117 matched ordered, deduplicated status events. DC-118 matched the timeout diagnostic, verified that the probe PID was reaped, and observed recovery in the same container. |
 | Changed image listing | DC-119 through DC-122 cover labels, dangling selection, time filters and API 1.57 local summaries. DC-123 through DC-126 cover HTTPS names, provenance and restart. DC-127 covers separate index and child summaries, partial platform availability, and sharing. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
-| Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,497 API 1.44, 1,782 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
+| Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,489 API 1.44, 1,775 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
 
 ## Image summary labels and dangling selection
@@ -635,6 +637,28 @@ passed. The executable SHA256 is
 `97c5a27f69f60db817db7ff47e5870799ba5b0977be0d4e7d7c606ba9676a6d2`.
 See `cold-compare-dc-141-ancestor-prune-48.json`,
 `ancestor-prune-unit-48.json` and `schema-inventory-28.json`.
+
+## Platform-qualified image deletion
+
+API 1.57 image deletion accepts repeated JSON `platforms` parameters and
+requires `force` to withdraw a staged manifest. Conjet persists the change
+before reclaiming image content. Two indexes that share the manifest keep
+their tags and show the platform as unavailable, including after restart.
+Reloading the archive restores the manifest and both listings.
+[Pinned Docker Engine image deletion](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_delete.go)
+
+DC-142 matched in 5.521 seconds on Conjet and 12.103 on Docker Engine
+29.10.1. Both lanes verified one restart and cleanup. DC-130 passed in
+3.618 seconds and DC-132 passed in 4.051 seconds on the same Conjet app.
+Two tag metadata tests and strict
+bundle signature verification passed. The executable SHA256 is
+`db471d851106eb1bba13b4ae05068450c23695d7a61c168c3551db84463a8365`.
+See `cold-compare-dc-142-platform-delete-49.json`,
+`platform-delete-unit-49.json` and `schema-inventory-29.json`.
+
+The paired case has one staged Linux ARM64 manifest and one advertised
+unstaged platform. Deletion with several staged platforms and retention
+for a container that pins the withdrawn platform need separate runtime evidence.
 
 ## Health-check startup and history
 
