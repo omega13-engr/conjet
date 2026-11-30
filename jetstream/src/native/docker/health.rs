@@ -1,14 +1,20 @@
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use conjet_launch_service::spec::LaunchSpec;
 use serde_json::{json, Value};
 
-use super::{exec, request, Item, Owner, Rejected};
+use super::{events, exec, request, Item, Owner, Rejected};
+
+const HISTORY: usize = 5;
+const OUTPUT_LIMIT: usize = 4096;
 
 pub(super) struct Config {
     pub argv: Vec<String>,
     pub budget_ms: u64,
     interval: Duration,
+    start_period: Duration,
+    start_interval: Duration,
     retries: u64,
 }
 
@@ -22,7 +28,14 @@ impl Config {
         }
         request::options(
             fields,
-            &["Test", "Interval", "Timeout", "Retries"],
+            &[
+                "Test",
+                "Interval",
+                "Timeout",
+                "Retries",
+                "StartPeriod",
+                "StartInterval",
+            ],
             "healthcheck ",
         )?;
         let test = raw["Test"]
@@ -66,7 +79,7 @@ impl Config {
             }
             raw[key]
                 .as_u64()
-                .filter(|value| (100_000_000..=max).contains(value))
+                .filter(|value| (1_000_000..=max).contains(value))
                 .map(Duration::from_nanos)
                 .ok_or_else(|| {
                     Rejected::bad(format!(
@@ -74,8 +87,10 @@ impl Config {
                     ))
                 })
         };
-        let interval = duration("Interval", 30_000_000_000, 30_000_000_000)?;
+        let interval = duration("Interval", 30_000_000_000, i64::MAX as u64)?;
         let timeout = duration("Timeout", 30_000_000_000, 30_000_000_000)?;
+        let start_period = duration("StartPeriod", 0, i64::MAX as u64)?;
+        let start_interval = duration("StartInterval", 5_000_000_000, i64::MAX as u64)?;
         let retries = match &raw["Retries"] {
             Value::Null => 3,
             value if value == &json!(0) => 3,
@@ -88,76 +103,151 @@ impl Config {
             argv: spec.argv,
             budget_ms: timeout.as_millis() as u64,
             interval,
+            start_period,
+            start_interval,
             retries,
         }))
     }
+
+    fn delay(&self, elapsed: Duration, starting: bool) -> Duration {
+        if starting && elapsed < self.start_period {
+            self.start_interval.min(self.start_period - elapsed)
+        } else {
+            self.interval
+        }
+    }
+}
+
+struct Schedule {
+    started: Instant,
+    next: Instant,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ProbeResult {
+    start: String,
+    end: String,
+    exit_code: i64,
+    output: String,
 }
 
 pub(super) struct State {
-    next: Instant,
+    schedule: Option<Schedule>,
     failures: u64,
     status: &'static str,
+    log: VecDeque<ProbeResult>,
 }
 
 impl State {
-    pub(super) fn starting(now: Instant) -> Self {
+    pub(super) fn starting() -> Self {
         Self {
-            next: now,
+            schedule: None,
             failures: 0,
             status: "starting",
+            log: VecDeque::with_capacity(HISTORY),
         }
     }
 
-    pub(super) fn due(&self, now: Instant) -> bool {
-        now >= self.next
+    pub(super) fn activate(&mut self, now: Instant, config: &Config) {
+        self.schedule = Some(Schedule {
+            started: now,
+            next: now + config.delay(Duration::ZERO, true),
+        });
     }
 
-    pub(super) fn record(&mut self, now: Instant, config: &Config, healthy: bool) {
-        self.next = now + config.interval;
-        if healthy {
+    pub(super) fn next_probe(&self) -> Option<Instant> {
+        self.schedule.as_ref().map(|schedule| schedule.next)
+    }
+
+    fn record(&mut self, began: Instant, ended: Instant, config: &Config, result: ProbeResult) {
+        let schedule = self
+            .schedule
+            .as_mut()
+            .expect("running health check schedule");
+        if result.exit_code == 0 {
             self.failures = 0;
             self.status = "healthy";
-        } else {
+        } else if self.status != "starting" || began - schedule.started >= config.start_period {
             self.failures = self.failures.saturating_add(1);
             if self.failures >= config.retries {
                 self.status = "unhealthy";
             }
         }
+        schedule.next = ended + config.delay(ended - schedule.started, self.status == "starting");
+        if self.log.len() == HISTORY {
+            self.log.pop_front();
+        }
+        self.log.push_back(result);
     }
 
     pub(super) fn inspect(&self) -> Value {
-        json!({"Status":self.status,"FailingStreak":self.failures,"Log":[]})
+        json!({"Status":self.status,"FailingStreak":self.failures,"Log":self.log})
     }
+}
+
+fn probe_output(bytes: impl Iterator<Item = u8>, dropped: bool) -> String {
+    let bytes: Vec<_> = bytes.take(OUTPUT_LIMIT + 1).collect();
+    let mut output = String::from_utf8_lossy(&bytes[..bytes.len().min(OUTPUT_LIMIT)]).into_owned();
+    if dropped || bytes.len() > OUTPUT_LIMIT {
+        output.push_str("...");
+    }
+    output
 }
 
 pub(super) fn probe(owner: &Owner, item: &Item, generation: u64, handle: &Value) {
     let Some(config) = item.container.healthcheck.as_ref() else {
         return;
     };
+    let began = Instant::now();
     {
         let state = item.state();
         if state.generation != generation
+            || state.paused
             || !state
                 .health
                 .as_ref()
-                .is_some_and(|health| health.due(Instant::now()))
+                .and_then(State::next_probe)
+                .is_some_and(|next| began >= next)
         {
             return;
         }
     }
-    let healthy = exec::execute(
+    let Ok(start) = events::daemon_time() else {
+        return;
+    };
+    let execution = exec::execute(
         owner,
         handle.clone(),
         (&config.argv, None),
-        [false, false],
+        [true, true],
         None,
         config.budget_ms,
-    )
-    .is_ok_and(|(code, result)| code == 0 && result.error.is_none());
+    );
+    let ended = Instant::now();
+    let (exit_code, output) = match execution {
+        Ok((code, result)) => (
+            code,
+            probe_output(result.output.into_iter().flatten(), result.error.is_some()),
+        ),
+        Err(error) => (-1, probe_output(error.bytes(), false)),
+    };
+    let end = events::daemon_time().unwrap_or_else(|_| start.clone());
     let mut state = item.state();
-    if state.generation == generation {
+    if state.generation == generation && !state.paused && !state.removed && state.terminal.is_none()
+    {
         if let Some(health) = &mut state.health {
-            health.record(Instant::now(), config, healthy);
+            health.record(
+                began,
+                ended,
+                config,
+                ProbeResult {
+                    start,
+                    end,
+                    exit_code,
+                    output,
+                },
+            );
             item.changed.notify_all();
         }
     }
@@ -201,18 +291,62 @@ mod tests {
         let config = Config {
             argv: vec!["/bin/true".into()],
             budget_ms: 1,
-            interval: Duration::from_millis(100),
+            interval: Duration::from_millis(250),
+            start_period: Duration::from_millis(300),
+            start_interval: Duration::from_millis(100),
             retries: 2,
         };
-        let mut state = State::starting(now);
-        assert!(state.due(now));
-        state.record(now, &config, false);
+        let mut state = State::starting();
+        assert_eq!(state.next_probe(), None);
+        state.activate(now, &config);
+        assert_eq!(state.next_probe(), Some(now + config.start_interval));
+        let record = |state: &mut State, millis: u64, code: i64| {
+            let at = now + Duration::from_millis(millis);
+            state.record(
+                at,
+                at,
+                &config,
+                ProbeResult {
+                    start: String::new(),
+                    end: String::new(),
+                    exit_code: code,
+                    output: String::new(),
+                },
+            );
+        };
+        record(&mut state, 100, 1);
         assert_eq!(state.inspect()["Status"], "starting");
-        assert!(!state.due(now));
-        state.record(now, &config, false);
+        assert_eq!(state.inspect()["FailingStreak"], 0);
+        assert_eq!(state.next_probe(), Some(now + Duration::from_millis(200)));
+        record(&mut state, 300, 1);
+        assert_eq!(state.inspect()["FailingStreak"], 1);
+        assert_eq!(state.next_probe(), Some(now + Duration::from_millis(550)));
+        record(&mut state, 550, 1);
         assert_eq!(state.inspect()["Status"], "unhealthy");
-        state.record(now, &config, true);
+        record(&mut state, 800, 0);
         assert_eq!(state.inspect()["Status"], "healthy");
-        assert_eq!(State::starting(now).inspect()["FailingStreak"], 0);
+        record(&mut state, 1050, 0);
+        record(&mut state, 1300, 0);
+        let observed = state.inspect();
+        assert_eq!(observed["Log"].as_array().unwrap().len(), HISTORY);
+        assert_eq!(observed["Log"][0]["ExitCode"], 1);
+        assert_eq!(observed["FailingStreak"], 0);
+        assert_eq!(State::starting().inspect()["Log"], json!([]));
+
+        let mut state = State::starting();
+        state.activate(now, &config);
+        record(&mut state, 100, 0);
+        assert_eq!(state.next_probe(), Some(now + Duration::from_millis(350)));
+    }
+
+    #[test]
+    fn health_output_is_bounded_and_reports_truncation() {
+        let output = probe_output(std::iter::repeat(b'x'), false);
+        assert_eq!(output.len(), OUTPUT_LIMIT + 3);
+        assert!(output.ends_with("..."));
+        assert_eq!(
+            probe_output(b"from-guest".iter().copied(), false),
+            "from-guest"
+        );
     }
 }

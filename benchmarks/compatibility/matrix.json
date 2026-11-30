@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-116",
+      "group": "lifecycle",
+      "name": "health-check-startup-grace",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "Use the configured startup probe interval and disregard failures inside startup grace. Apply the regular interval and retry threshold afterward, recover after a successful probe, and inspect the five most recent results with exit codes, output and ordered timestamps.",
+      "test_file": "cases/test_health_check.py",
+      "test_name": "test_startup_grace_and_probe_history",
+      "support_files": ["cases/support.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-115",
       "group": "images",
       "name": "private-registry-https-identity-refresh",

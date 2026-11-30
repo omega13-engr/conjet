@@ -802,12 +802,23 @@ fn wait_for_native(
             )
         } else {
             waits += 1;
-            let (stdout, stderr, awaiting_exec) = {
+            let (stdout, stderr, awaiting_exec, wait_ms) = {
                 let status = item.state();
+                let wait_ms = status
+                    .health
+                    .as_ref()
+                    .filter(|_| requested == 0 && !status.paused && state["phase"] == "running")
+                    .and_then(health::State::next_probe)
+                    .map_or(100, |next| {
+                        next.saturating_duration_since(Instant::now())
+                            .as_millis()
+                            .clamp(1, 100) as u64
+                    });
                 (
                     status.live[0].len(),
                     status.live[1].len(),
                     status.exec_startup == ExecStartup::Awaiting,
+                    wait_ms,
                 )
             };
             // Probe intermediary states only for longer-running workloads so
@@ -825,7 +836,7 @@ fn wait_for_native(
             };
             peer.exchange(
                 Kind::Wait, Kind::State,
-                &json!({"handle":handle,"after_revision":after_revision,"budget_ms":100,"terminal_output":true,
+                &json!({"handle":handle,"after_revision":after_revision,"budget_ms":wait_ms,"terminal_output":true,
                         "live_output":{"stdout":stdout,"stderr":stderr}}),
                 Duration::from_secs(2),
             )
@@ -889,6 +900,11 @@ fn wait_for_native(
                 .filter(|pid| *pid > 1)
                 .unwrap_or_default();
             lifecycle.exec_startup = ExecStartup::Ready;
+            if let (Some(health), Some(config)) =
+                (&mut lifecycle.health, &item.container.healthcheck)
+            {
+                health.activate(Instant::now(), config);
+            }
             item.changed.notify_all();
             observed_running = true;
         }
@@ -4174,7 +4190,7 @@ impl Owner {
             .container
             .healthcheck
             .as_ref()
-            .map(|_| health::State::starting(Instant::now()));
+            .map(|_| health::State::starting());
         state.started = true;
         if emit_restart {
             self.event(ledger, "restart", item, None);

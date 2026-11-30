@@ -5,15 +5,15 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 27 expanded cases. Historical
+The matrix tracks 88 baseline and 28 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Seventeen distinct cases
+The older package receipts match 110 cases. Eighteen distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
-`4fbf1db`. DC-114 matched on the separate-issuer app and DC-115
-matched on the identity-refresh app.
-`compatibility-receipt-reconciliation-07.json` records the source
+`4fbf1db`. DC-114 matched on the separate-issuer app, DC-115
+matched on the identity-refresh app, and DC-116 matched on the
+health-check app. `compatibility-receipt-reconciliation-08.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -32,6 +32,7 @@ packages and case budgets.
 | Docker Hub account and device login | Open | Map the separate account and device flows before live authentication. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
+| Health-check startup and history | DC-116 matched both engines on API 1.44 | The initial failures preserved the startup state and zero streak. Regular retries marked the container unhealthy, and a successful probe restored health with the expected inspect history. |
 | Container rename API | DC-103 matched for name validation, live implicit bridge DNS, rename event identity, and bounded event history. DC-112 matched for live rename with explicit bridge aliases. | Cover overlay endpoint rename and retain aliases in older records that lack provenance. |
 | Remaining CLI, Engine, Compose, Buildx and protocol rows | Open | Triage each frozen row by confirmed defect, missing fixture, missing mapping or prerequisite. Retain an operation identifier and evidence for each disposition. |
 | Final optimized package, ChumMem, ARTEX and Core memory | Open | Reconcile the full baseline and expanded denominator on one exact bundle. Retain the long-duration, external and project blockers with their receipts. |
@@ -76,6 +77,19 @@ packages and case budgets.
 - **Source** `9eec3d3`, DC-004, DC-016, DC-089 and DC-105.
 - **Review** Checked stdout and stderr framing, half-close, error propagation and cancellation.
 - **Next Action** Preserve the separate long-duration contract and the historical official-client receipts.
+
+### Health-check startup and history
+
+- **Title** Health-check timing and inspect history
+- **Description** Use the startup interval and grace period, then report probe outcomes and regular retries.
+- **Is blocked by task** Explicit API 1.57 qualification remains open.
+- **Acceptance Criteria** Both engines apply startup grace and then regular retry accounting, recover after a success, and retain five timestamped inspect results.
+- **Problem and Evidence** The prior app rejected `StartInterval` with HTTP 400. Its health monitor also emitted an empty probe history.
+- **Approach** Schedule checks from guest readiness and update the failure streak according to the probe start time. Retain bounded output and exit status in the health state.
+- **Evidence** DC-116 matched in 5.880 seconds on Conjet and 13.350 on Docker. Three focused unit tests passed.
+- **Source** `test_health_check.py`, DC-116 and `cold-compare-dc-116-health-23.json`.
+- **Review** Checked the pinned Moby startup timer, retry threshold and health log shape.
+- **Next Action** Verify Compose readiness against this scheduler and map remaining health events and API versions.
 
 ### Prioritized operation inventory
 

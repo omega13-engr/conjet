@@ -19,7 +19,8 @@ from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_c
 
 # Review fixture operations and teardown before adding cases to this lane.
 API_CASES = {'DC-001', 'DC-002', 'DC-003'}
-IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108', 'DC-109', 'DC-110', 'DC-112'}
+IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108',
+               'DC-109', 'DC-110', 'DC-112', 'DC-116'}
 RESTART_CASE = 'DC-109'
 TLS_BASIC_CASE = 'DC-113'
 TLS_REFRESH_CASE = 'DC-115'
