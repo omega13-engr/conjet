@@ -38,7 +38,7 @@ production state and fixture cleanup.
 | --- | --- |
 | All 88 baseline cases | Bridge-convert package sweep recorded 79 matches, four failed cases and five partial cases. Retesting the affected contracts on the BuildKit-fixed package is underway. |
 | Expanded CLI, API, Compose and Buildx cases | The Bridge-convert sweep recorded ten matches, two registry harness failures, and the blocked trusted HTTPS case across the 13 expanded fixtures. The full operation inventories are still incomplete. |
-| ChumMem from an empty store | Partial. The web image built from an empty store on the BuildKit-fixed package. The first full attempt timed out building the API. The standalone API and worker builds, stack startup, interactive exec, and persistence remain open. |
+| ChumMem from an empty store | Partial. The web image built from an empty store on the BuildKit-fixed package. The full attempt stopped at the API build. Independent API and worker builds also timed out during Rust compilation on the newest package. Stack startup, interactive exec, and persistence remain open. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
 | Optimized app and DMG structure | Staged locally with ad-hoc signatures and verified. The read-only mounted app passed strict signature verification and the test image was detached. |
@@ -172,6 +172,11 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   same package.
 - `chum-mem-cold-web-01.json` records the standalone cold web build at
   130.80 seconds including cleanup, and records its built image digest.
+- `chum-mem-cold-api-02.json` and `chum-mem-cold-worker-02.json` record
+  independent timeouts during release Rust compilation. Their total times
+  were 271.12 and 271.20 seconds including cleanup. Both verified the
+  four service images were absent, cleaned up the runtime, and preserved
+  production state.
 - `final-swarm-01-comparison.json` records four matching Swarm cases.
   In DC-084, the candidate passed and the reference timed out on a
   recovery membership read while one manager was still reported down.
