@@ -54,6 +54,11 @@ pub(super) struct Result {
     pub(super) error: Option<String>,
 }
 
+pub(super) enum Budget {
+    Command(u64),
+    Healthcheck(u64),
+}
+
 fn console_size(value: &Value) -> std::result::Result<Option<[u16; 2]>, Rejected> {
     if value.is_null() || value == &json!([0, 0]) {
         return Ok(None);
@@ -337,7 +342,7 @@ impl Entry {
             (&self.invocation.argv, Some(&self.invocation.overrides)),
             enabled,
             console.as_ref(),
-            BUDGET_MS,
+            Budget::Command(BUDGET_MS),
         );
         let (status, reply) = match result {
             Ok(result) => result,
@@ -464,8 +469,12 @@ pub(super) fn execute(
     process: (&[String], Option<&ExecOverrides>),
     enabled: [bool; 2],
     console: Option<&ExecConsole>,
-    budget_ms: u64,
+    budget: Budget,
 ) -> std::result::Result<(i64, Result), String> {
+    let (budget_ms, is_healthcheck) = match budget {
+        Budget::Command(millis) => (millis, false),
+        Budget::Healthcheck(millis) => (millis, true),
+    };
     let deadline = Instant::now() + Duration::from_millis(budget_ms);
     let mut control = loop {
         match owner.exec_peer.try_lock() {
@@ -493,8 +502,12 @@ pub(super) fn execute(
         *control = Some(candidate);
     }
     let connected = control.as_mut().expect("exec peer");
+    let retain_timeout_output = is_healthcheck && connected.health_timeout_output;
     let (argv, overrides) = process;
     let mut request = json!({"handle":handle,"budget_ms":budget_ms,"argv":argv});
+    if retain_timeout_output {
+        request["retain_timeout_output"] = json!(true);
+    }
     if let Some(overrides) = overrides.filter(|settings| !settings.is_empty()) {
         request["overrides"] = json!(overrides);
     }
@@ -528,7 +541,7 @@ pub(super) fn execute(
             }
         }
     };
-    let result = decode_output(connected, reply, enabled);
+    let result = decode_output(connected, reply, enabled, retain_timeout_output);
     if result.is_err() {
         *control = None;
     }
@@ -539,10 +552,11 @@ fn decode_output(
     peer: &mut client::Connection,
     reply: Value,
     enabled: [bool; 2],
+    retain_timeout_output: bool,
 ) -> std::result::Result<(i64, Result), String> {
     let code = reply["exit_code"]
         .as_i64()
-        .filter(|code| (0..=255).contains(code))
+        .filter(|code| (0..=255).contains(code) || (retain_timeout_output && *code == -1))
         .ok_or("invalid native exec exit status")?;
     let mut output: [Vec<u8>; 2] = Default::default();
     let mut overflow = false;

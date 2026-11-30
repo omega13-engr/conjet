@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-118",
+      "group": "lifecycle",
+      "name": "health-check-timeout-and-cleanup",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "Report a timed-out health probe with exit code -1, the configured duration and retained probe output. Verify the timed-out process was reaped and the same running container becomes healthy on the next successful probe.",
+      "test_file": "cases/test_health_timeout.py",
+      "test_name": "test_timeout_retains_probe_output_and_terminates_process",
+      "support_files": ["cases/support.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-117",
       "group": "lifecycle",
       "name": "health-status-events",

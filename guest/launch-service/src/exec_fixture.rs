@@ -23,7 +23,7 @@ const TARGET_PIDFD: libc::c_int = 3;
 const TARGET_ROOT: libc::c_int = 4;
 const RESULT_PIPE: libc::c_int = 5;
 pub(crate) struct ExecResult {
-    pub(crate) code: i32,
+    pub(crate) code: Option<i32>,
     pub(crate) streams: [Capture; 2],
 }
 
@@ -231,8 +231,13 @@ pub(crate) fn execute(
     let error = stderr
         .join()
         .map_err(|_| io::Error::other("exec error reader panicked"))??;
+    let code = match status.and_then(|status| result_code(status, result_reader, Some(deadline))) {
+        Ok(code) => Some(code),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => None,
+        Err(error) => return Err(error),
+    };
     Ok(ExecResult {
-        code: result_code(status?, result_reader, Some(deadline))?,
+        code,
         streams: [output, error],
     })
 }

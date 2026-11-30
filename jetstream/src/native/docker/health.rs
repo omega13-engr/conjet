@@ -12,7 +12,7 @@ const OUTPUT_LIMIT: usize = 4096;
 
 pub(super) struct Config {
     pub argv: Vec<String>,
-    pub budget_ms: u64,
+    timeout: Duration,
     interval: Duration,
     start_period: Duration,
     start_interval: Duration,
@@ -102,7 +102,7 @@ impl Config {
         };
         Ok(Some(Self {
             argv: spec.argv,
-            budget_ms: timeout.as_millis() as u64,
+            timeout,
             interval,
             start_period,
             start_interval,
@@ -235,14 +235,19 @@ pub(super) fn probe(owner: &Owner, item: &Item, generation: u64, handle: &Value)
         (&config.argv, None),
         [true, true],
         None,
-        config.budget_ms,
+        exec::Budget::Healthcheck(config.timeout.as_nanos().div_ceil(1_000_000) as u64),
     );
     let ended = Instant::now();
     let (exit_code, output) = match execution {
-        Ok((code, result)) => (
-            code,
-            probe_output(result.output.into_iter().flatten(), result.error.is_some()),
-        ),
+        Ok((code, result)) => {
+            let output = probe_output(result.output.into_iter().flatten(), result.error.is_some());
+            let output = if code == -1 {
+                timeout_diagnostic(config.timeout, output)
+            } else {
+                output
+            };
+            (code, output)
+        }
         Err(error) => (-1, probe_output(error.bytes(), false)),
     };
     let end = events::daemon_time().unwrap_or_else(|_| start.clone());
@@ -274,6 +279,15 @@ pub(super) fn probe(owner: &Owner, item: &Item, generation: u64, handle: &Value)
     }
 }
 
+fn timeout_diagnostic(timeout: Duration, output: String) -> String {
+    let message = format!("Health check exceeded timeout ({timeout:?})");
+    if output.is_empty() {
+        message
+    } else {
+        format!("{message}: {output}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,7 +307,7 @@ mod tests {
             config.argv,
             ["/bin/sh", "-c", "pg_isready -U artex -d artex"]
         );
-        assert_eq!(config.budget_ms, 3000);
+        assert_eq!(config.timeout, Duration::from_secs(3));
         assert_eq!(config.retries, 20);
         assert!(Config::parse(&json!({"Test":["NONE"]}), &process)
             .unwrap()
@@ -311,7 +325,7 @@ mod tests {
         let now = Instant::now();
         let config = Config {
             argv: vec!["/bin/true".into()],
-            budget_ms: 1,
+            timeout: Duration::from_millis(1),
             interval: Duration::from_millis(250),
             start_period: Duration::from_millis(300),
             start_interval: Duration::from_millis(100),
@@ -368,6 +382,18 @@ mod tests {
         assert_eq!(
             probe_output(b"from-guest".iter().copied(), false),
             "from-guest"
+        );
+    }
+
+    #[test]
+    fn health_timeout_reports_the_configured_duration_and_retained_output() {
+        assert_eq!(
+            timeout_diagnostic(Duration::from_millis(200), "probe-started\n".to_owned()),
+            "Health check exceeded timeout (200ms): probe-started\n"
+        );
+        assert_eq!(
+            timeout_diagnostic(Duration::from_micros(1_250), String::new()),
+            "Health check exceeded timeout (1.25ms)"
         );
     }
 }

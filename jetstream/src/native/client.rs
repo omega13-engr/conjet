@@ -16,7 +16,7 @@ use conjet_launch_service::spec::{
 };
 use conjet_launch_service::wire::{
     ExecConsole, Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT,
-    COPY_UPLOAD_CAPABILITY,
+    COPY_UPLOAD_CAPABILITY, HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -78,6 +78,7 @@ pub(super) struct Connection {
     pub(super) pending_watch: bool,
     pub(super) copy_download: bool,
     pub(super) copy_upload: bool,
+    pub(super) health_timeout_output: bool,
     stream: Stream,
 }
 
@@ -228,6 +229,10 @@ impl Connection {
                 .capabilities
                 .iter()
                 .any(|value| value == COPY_UPLOAD_CAPABILITY),
+            health_timeout_output: hello
+                .capabilities
+                .iter()
+                .any(|value| value == HEALTH_TIMEOUT_OUTPUT_CAPABILITY),
             stream,
         })
     }

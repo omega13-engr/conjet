@@ -69,6 +69,7 @@ impl Server {
                     crate::core_admission::PENDING_WATCH_CAPABILITY,
                     crate::wire::COPY_DOWNLOAD_CAPABILITY,
                     crate::wire::COPY_UPLOAD_CAPABILITY,
+                    crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
                 ];
             }
             if fresh.is_oci() {
@@ -80,6 +81,7 @@ impl Server {
                     "memory",
                     crate::wire::COPY_DOWNLOAD_CAPABILITY,
                     crate::wire::COPY_UPLOAD_CAPABILITY,
+                    crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
                 ];
             }
             if fresh.is_native() {

@@ -116,6 +116,8 @@ struct Output {
 struct Exec {
     handle: Handle,
     budget_ms: u64,
+    #[serde(default)]
+    retain_timeout_output: bool,
     argv: Vec<String>,
     #[serde(default)]
     overrides: crate::spec::ExecOverrides,
@@ -855,9 +857,13 @@ impl Ledger {
         &mut self,
         result: crate::exec_fixture::ExecResult,
         connection: ConnectionId,
+        retain_timeout_output: bool,
     ) -> Reply {
+        if result.code.is_none() && !retain_timeout_output {
+            return Err(("deadline_exceeded", "native exec exceeded its deadline"));
+        }
         let [stdout, stderr] = &result.streams;
-        let exit = result.code;
+        let exit = result.code.unwrap_or(-1);
         if stdout.bytes.len() + stderr.bytes.len() <= OUTPUT_CHUNK_LIMIT {
             return Ok((
                 Kind::Exec,
@@ -3850,7 +3856,9 @@ impl FreshFixture {
                 guard.exec_active = false;
                 self.changed.notify_all();
                 match result {
-                    Ok(result) => guard.complete_exec(result, connection),
+                    Ok(result) => {
+                        guard.complete_exec(result, connection, request.retain_timeout_output)
+                    }
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => {
                         Err(("deadline_exceeded", "native exec exceeded its deadline"))
                     }

@@ -68,6 +68,7 @@ pub const IMAGE_STORAGE_FULL: &str = "image_storage_full";
 pub const COPY_LIMIT: u64 = 16 * 1024 * 1024;
 pub const COPY_DOWNLOAD_CAPABILITY: &str = "native_copy_download_v1";
 pub const COPY_UPLOAD_CAPABILITY: &str = "native_copy_upload_v1";
+pub const HEALTH_TIMEOUT_OUTPUT_CAPABILITY: &str = "native_health_timeout_output_v1";
 const HEADER_SIZE: usize = 28;
 const MAGIC: [u8; 4] = *b"CJLS";
 
