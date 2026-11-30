@@ -222,7 +222,7 @@ impl Upload {
         peer: &mut client::Connection,
         handle: &Value,
         path: &str,
-        copy_uid_gid: bool,
+        owned_base: Option<&str>,
     ) -> anyhow::Result<()> {
         let mut archive = json!({
             "path":path,"name":self.name,"size":self.size,"mode":self.mode,"digest":self.digest,
@@ -230,8 +230,9 @@ impl Upload {
         if self.tree {
             archive["tree"] = json!(true);
         }
-        if copy_uid_gid {
+        if let Some(base) = owned_base {
             archive["copy_uid_gid"] = json!(true);
+            archive["owned_base"] = json!(base);
         }
         if peer.copy_upload && self.size > CHUNK as u64 {
             let request = json!({"handle":handle,"budget_ms":30000,"archive":archive});
@@ -631,14 +632,20 @@ impl Owner {
         } else {
             Upload::parse(file)
                 .or_else(|_| Upload::tree(file))
-                .map(|upload| vec![(path, upload)])
+                .map(|upload| vec![(path.clone(), upload)])
         }
         .map_err(|error| Rejected::bad(format!("invalid workload archive: {error}")))?;
         let handle = archive_handle(item)?;
         let mut peer = self.scoped_peer()?;
         for (directory, upload) in uploads {
             upload
-                .send(file, &mut peer, &handle, &directory, copy_uid_gid)
+                .send(
+                    file,
+                    &mut peer,
+                    &handle,
+                    &directory,
+                    copy_uid_gid.then_some(path.as_str()),
+                )
                 .map_err(|error| match error.downcast_ref::<WireError>() {
                     Some(WireError::PeerError(code)) if code == "not_found" => {
                         Rejected(404, "native archive destination was not found".into())

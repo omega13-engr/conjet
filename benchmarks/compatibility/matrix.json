@@ -1127,6 +1127,20 @@
       "upstream_issues": []
     },
     {
+      "id": "DC-092",
+      "group": "compose",
+      "name": "watch-missing-destination",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Sync and update files through official Compose Watch into both absent and existing destinations. Match file bytes, mode and ownership. Keep containers running and reject a copy to a nonexistent parent.",
+      "test_file": "cases/test_watch_destination.py",
+      "test_name": "test_missing_destination",
+      "support_files": ["cases/test_compose.py", "cases/support.py"],
+      "timeout_seconds": 120,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-073",
       "group": "compose",
       "name": "build-pull-policy",

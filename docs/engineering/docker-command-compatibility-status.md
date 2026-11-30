@@ -22,7 +22,7 @@ production state and fixture cleanup.
 | --- | --- | --- |
 | 01 | Interactive Docker and Compose exec | Reference matched for the bounded DC-089 fixture. Docker and Compose passed input, initial dimensions, resize, Ctrl-C, exit status, and disconnect. Compose also passed non-TTY stdin EOF and split output. DC-016 wire TTY and split output passed. Sessions longer than the existing 30-second stream budget remain unqualified. |
 | 02 | Pull a previously absent image while PostgreSQL remains active | Reference matched. DC-090 held the same PostgreSQL backend and ran the newly pulled image. DC-091 canceled at a held registry response, verified no tag and retried while a sibling service ran. |
-| 03 | Compose watch sync to a missing destination | Untested in the paired lane. The historical audit reported failure when the destination was absent. |
+| 03 | Compose watch sync to a missing destination | Reference matched. DC-092 synced and edited files in absent and existing destinations, preserved mode and ownership, and kept ordinary copying to a missing parent rejected. |
 | 04 | Docker and Compose container top | Untested in the paired lane. The historical audit reported an unsupported container operation. |
 | 05 | Write and cancel a container filesystem export | Untested in the paired lane. The historical audit reported an unsupported container operation. |
 | 06 | Commit a running container and run the new image | Untested in the paired lane. The historical audit reported an unsupported Engine API operation. |
@@ -64,3 +64,9 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   and the previously absent image ran.
 - `dc091-comparison-01.json` passed on the same app. Both engines left the
   tag absent after cancellation and ran the image after retry.
+
+- `dc092-candidate-baseline.json` reproduced Compose Watch failing when the
+  archive contained a file in a missing subdirectory.
+- `dc092-comparison-01.json` passed against the optimized app. Both clients
+  synchronized both edits with mode 0640 and ownership 1234:2345. The tar
+  member parents stayed scoped to the existing destination.
