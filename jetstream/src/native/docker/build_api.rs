@@ -40,7 +40,19 @@ pub(super) struct Gateway {
     worker: Mutex<Option<Worker>>,
 }
 
-pub(super) const PRIVATE_WORKER_PREFIX: &str = "buildx_buildkit_conjet-cache-";
+const PRIVATE_WORKER_PREFIX: &str = "buildx_buildkit_conjet-cache-";
+
+pub(super) fn private_worker_name(name: &str) -> bool {
+    name.strip_prefix(PRIVATE_WORKER_PREFIX)
+        .and_then(|suffix| suffix.strip_suffix('0'))
+        .is_some_and(|nonce| {
+            nonce.len() == 16 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+}
+
+pub(super) fn private_cache_name(name: &str) -> bool {
+    name.strip_suffix("_state").is_some_and(private_worker_name)
+}
 
 struct Worker {
     identity: Option<String>,
@@ -605,6 +617,24 @@ fn disconnected(client: &UnixStream) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_buildkit_reserves_only_generated_worker_and_cache_names() {
+        let worker = "buildx_buildkit_conjet-cache-0123456789abcdef0";
+        let cache = format!("{worker}_state");
+        assert!(private_worker_name(worker));
+        assert!(private_cache_name(&cache));
+        assert!(!private_worker_name(&cache));
+        assert!(!private_cache_name(worker));
+        for user in [
+            "buildx_buildkit_conjet-cache-123456abcdef0",
+            "buildx_buildkit_conjet-cache-my-builder0",
+            "buildx_buildkit_conjet-cache-0123456789abcdef1",
+        ] {
+            assert!(!private_worker_name(user));
+            assert!(!private_cache_name(&format!("{user}_state")));
+        }
+    }
 
     #[test]
     fn only_accepts_local_archive_builds_with_isolated_network() {

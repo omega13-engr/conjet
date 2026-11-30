@@ -2925,7 +2925,7 @@ impl Owner {
     }
 
     fn create(&self, name: Option<&str>, config: Value) -> Result<Arc<Item>, Rejected> {
-        if name.is_some_and(|name| name.starts_with(build_api::PRIVATE_WORKER_PREFIX)) {
+        if name.is_some_and(build_api::private_worker_name) {
             return Err(Rejected::bad("reserved default BuildKit worker name"));
         }
         self.create_item(name, config, None)
@@ -3332,7 +3332,7 @@ impl Owner {
         buildkit_worker: bool,
     ) -> Result<conjet_launch_service::spec::VolumeMount, Rejected> {
         let name = mount.name.unwrap_or(id);
-        if !buildkit_worker && name.starts_with(build_api::PRIVATE_WORKER_PREFIX) {
+        if !buildkit_worker && build_api::private_cache_name(name) {
             return Err(Rejected::bad("the default BuildKit cache is private"));
         }
         let info = match volume::ask(self, "inspect", Some(name)) {
@@ -3742,6 +3742,9 @@ impl Owner {
     }
 
     fn rename(&self, item: &Arc<Item>, name: &str) -> Result<(), Rejected> {
+        if build_api::private_worker_name(name) {
+            return Err(Rejected::bad("reserved default BuildKit worker name"));
+        }
         let _control = item.control.lock().unwrap();
         let mut ledger = self.ledger.lock().unwrap();
         let mut state = item.state();

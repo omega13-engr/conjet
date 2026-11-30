@@ -352,7 +352,9 @@ pub(super) fn list(owner: &Owner, filters: &super::discovery::Filters) -> Result
         })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
-        .filter(|(name, info)| filters.matches(name, &info["labels"]))
+        .filter(|(name, info)| {
+            !super::build_api::private_cache_name(name) && filters.matches(name, &info["labels"])
+        })
         .map(|(name, info)| describe(name, info))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({"Volumes":volumes,"Warnings":null}))
@@ -371,7 +373,7 @@ pub(super) fn create(owner: &Owner, body: &Value) -> Result<Value, Rejected> {
         .as_str()
         .filter(|name| valid_name(name))
         .ok_or_else(|| Rejected::bad("native volume creation requires a name"))?;
-    if name.starts_with(super::build_api::PRIVATE_WORKER_PREFIX) {
+    if super::build_api::private_cache_name(name) {
         return Err(Rejected::bad("reserved default BuildKit cache name"));
     }
     let labels: VolumeLabels = if body["Labels"].is_null() {
