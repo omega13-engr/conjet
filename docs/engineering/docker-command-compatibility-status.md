@@ -40,7 +40,7 @@ production state and fixture cleanup.
 | Expanded CLI, API, Compose and Buildx cases | Untested as a complete paired suite. |
 | ChumMem from an empty store | Timed out in the first API build, after verifying that all four service images were absent. The cold worker and web builds, startup, interactive exec, and persistence checks are open. The historical audit used preloaded images during service startup. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
-| Core dynamic-memory growth, reclaim and data integrity | Partial. DC-034 matched for mixed PostgreSQL and BuildKit pressure, eviction, recovery and data integrity. The idle and sustained-memory cases remain open. |
+| Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
 | Optimized app and DMG structure | Staged locally with ad-hoc signatures and verified. The read-only mounted app passed strict signature verification and the test image was detached. |
 
 Local receipts for this work are under
@@ -117,6 +117,15 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   The PostgreSQL and BuildKit output checksums matched. Conjet recorded
   guest pressure, a single prepared-snapshot eviction, and removal of the
   prepared slot after recovery. The candidate fixture took 80.23 seconds.
+
+- `final-core-01-comparison.json` records all three cases on the Bridge-convert
+  optimized package. DC-033 and DC-034 matched. DC-032 recorded a populated
+  PostgreSQL cgroup for 90 idle seconds and zero service shrinks at its
+  2,048 MiB configured capacity. The reference passed.
+- `final-core-032-4096-01-comparison.json` passed with the same assertions.
+  The candidate target fell from 4,096 to 2,816 MiB across five live-service
+  shrinks, rose to 4,096 MiB for the burst, and matched both data checksums.
+  Candidate and reference times were 131.34 and 115.45 seconds.
 
 - `dc101-candidate-baseline.json` reproduced a permission error reading
   Bridge's host-owned input directory from the transformer. The reference
