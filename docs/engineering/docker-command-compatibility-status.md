@@ -366,6 +366,23 @@ the device without mounting its filesystem. That attempt was canceled
 and the device was ejected. `dc108-dmg-validation.json` retains the
 artifact's checksum and leaves the mounted-content gate pending.
 
+## Anonymous volume creation and persistence
+
+DC-109 matched Docker Engine 29.10.1 on the optimized anonymous-volume
+bundle. API 1.57 accepted an omitted name, API 1.44 accepted an empty
+name, and a container created its own anonymous mount. Each new volume
+received a distinct name and Docker's anonymous label. A named control
+kept its custom label and stayed outside the anonymous filter. After
+each engine restarted, the labels remained visible and the previously
+written bytes were readable from a new container. [Pinned Moby volume service](https://raw.githubusercontent.com/moby/moby/docker-v29.10.1/daemon/volume/service/service.go)
+
+`dc109-comparison.json` records both restart transitions and fixture
+cleanup. `dc109-volume-neighbors-comparison.json` matches in-use volume
+protection, copy-up, and the explicit API 1.57 named-volume lifecycle
+on the same bundle. The package ledger records two baseline and two
+expanded matches. Pruning and classification of historical volumes
+without the anonymous label remain open.
+
 ## Remaining qualification
 
 | Work item | Evidence or dependency |

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use conjet_launch_service::handshake::{hex, random};
 use conjet_launch_service::spec::{valid_volume_target, VolumeMount};
 use conjet_launch_service::volume_disk::{encode_labels, valid_name, VolumeLabels};
 use conjet_launch_service::wire::{Kind, WireError};
@@ -7,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{client, request, Ledger, Owner, Rejected};
+
+const ANONYMOUS_LABEL: &str = "com.docker.volume.anonymous";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -369,25 +372,42 @@ pub(super) fn create(owner: &Owner, body: &Value) -> Result<Value, Rejected> {
             "only the native local volume driver is supported",
         ));
     }
-    let name = body["Name"]
-        .as_str()
-        .filter(|name| valid_name(name))
-        .ok_or_else(|| Rejected::bad("native volume creation requires a name"))?;
-    if super::build_api::private_cache_name(name) {
+    let anonymous = body["Name"].is_null() || body["Name"] == "";
+    let name = if anonymous {
+        hex(&random::<32>().map_err(|_| Rejected::internal("cannot allocate a volume name"))?)
+    } else {
+        body["Name"]
+            .as_str()
+            .filter(|name| valid_name(name))
+            .ok_or_else(|| Rejected::bad("invalid native volume name"))?
+            .to_owned()
+    };
+    if super::build_api::private_cache_name(&name) {
         return Err(Rejected::bad("reserved default BuildKit cache name"));
     }
-    let labels: VolumeLabels = if body["Labels"].is_null() {
+    let mut labels: VolumeLabels = if body["Labels"].is_null() {
         VolumeLabels::new()
     } else {
         serde_json::from_value(body["Labels"].clone())
             .map_err(|_| Rejected::bad("invalid native volume labels"))?
     };
-    encode_labels(&labels).map_err(|error| Rejected::bad(error.to_string()))?;
-    let info = exchange(
+    if anonymous {
+        labels.insert(ANONYMOUS_LABEL.into(), String::new());
+    }
+    describe(&name, &create_with_labels(owner, &name, &labels)?)
+}
+
+pub(super) fn create_anonymous_mount(owner: &Owner, name: &str) -> Result<Value, Rejected> {
+    let labels = VolumeLabels::from([(ANONYMOUS_LABEL.into(), String::new())]);
+    create_with_labels(owner, name, &labels)
+}
+
+fn create_with_labels(owner: &Owner, name: &str, labels: &VolumeLabels) -> Result<Value, Rejected> {
+    encode_labels(labels).map_err(|error| Rejected::bad(error.to_string()))?;
+    exchange(
         owner,
         json!({"action":"create","name":name,"labels":labels}),
-    )?;
-    describe(name, &info)
+    )
 }
 
 pub(super) fn mount_metadata(volume: &VolumeMount) -> Value {

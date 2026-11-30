@@ -12,7 +12,7 @@ import run
 
 class DifferentialTests(unittest.TestCase):
     def setUp(self):
-        self.case = run.selection('all')[0]
+        self.case, = run.selection('DC-001')
         self.enterContext(patch.object(run, 'selection', return_value=[self.case]))
         engine = 'a' * 64
         kernel = 'b' * 64

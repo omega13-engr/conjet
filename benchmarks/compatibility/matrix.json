@@ -10,6 +10,22 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-109",
+      "group": "storage",
+      "name": "anonymous-volume-metadata",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.57",
+      "acceptance": "Create distinct anonymous volumes with the API or an anonymous mount. Retain their classification, labels and data across an engine restart, and distinguish named volumes in filtered inventory.",
+      "test_file": "cases/test_anonymous_volumes.py",
+      "test_name": "test_anonymous_volumes",
+      "required_restarts": 1,
+      "timeout_seconds": 170,
+      "support_files": ["cases/support.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-108",
       "group": "storage",
       "name": "local-volume-api-1-57",

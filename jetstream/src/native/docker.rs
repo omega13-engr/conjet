@@ -3399,6 +3399,9 @@ impl Owner {
             return Err(Rejected::bad("the default BuildKit cache is private"));
         }
         let info = match volume::ask(self, "inspect", Some(name)) {
+            Err(Rejected(404, _)) if create_if_missing && mount.name.is_none() => {
+                volume::create_anonymous_mount(self, name)?
+            }
             Err(Rejected(404, _)) if create_if_missing => volume::ask(self, "create", Some(name))?,
             result => result?,
         };
