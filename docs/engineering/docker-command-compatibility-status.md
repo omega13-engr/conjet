@@ -10,8 +10,8 @@ production state and fixture cleanup.
 
 | Surface | Status |
 | --- | --- |
-| CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 86 mapped rows, 1,976 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
-| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,620 of 1,774 rows unmapped. API 1.57 has 1,849 of 2,003 rows unmapped. |
+| CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 91 mapped rows, 1,971 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
+| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,619 of 1,774 rows unmapped. API 1.57 has 1,848 of 2,003 rows unmapped. |
 | Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 348 of 402 rows unmapped. |
 | BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Nine entries have mapped fixtures. The other 28 are open. |
 | Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
@@ -156,9 +156,8 @@ mapping for rename named DC-012, which tests concurrent container creation.
 The rename handler now updates the existing container record under the
 lifecycle and name locks. Private BuildKit workers and Compose replacement
 names keep their existing ownership constraints. Ordinary rename for
-containers with bridge attachments remains open. `docker inspect` also
-omits `.State.Pid` on Conjet. The first patched attempt captured that
-difference in `dc103-regression-candidate.json`.
+containers with bridge attachments remains open. That package also
+omitted `.State.Pid`, as recorded in `dc103-regression-candidate.json`.
 
 `dc103-process-comparison-02.json` matched DC-103, concurrent name
 ownership (DC-012), and Compose recreation (DC-071) on the optimized
@@ -175,6 +174,31 @@ expanded results remain in its own ledger.
 
 `command-inventory-06.json` and `schema-inventory-07.json` record the
 updated mappings and their incomplete coverage gates.
+
+## Container inspect PID
+
+The rename package omitted `.State.Pid`. DC-104 independently reproduced
+the missing field in `dc104-candidate-baseline.json`. The guest now reads
+the Linux PID from the existing init pidfd at exec confirmation. The
+daemon publishes it for that generation, clears it at exit, and requests
+a startup observation when an inspect arrives before confirmation.
+Containers created or stopped report zero. The test compares the live
+PID from the API with both official CLI entry points and the engine PID
+from container top.
+
+On the optimized app from `4503b5b`, `dc104-regression-comparison.json`
+matched DC-104, PID 1 signaling (DC-010), container top (DC-093), and
+rename (DC-103). Both engines verified the PID at the first inspect after
+start, held it across pause and unpause, returned zero after stop, and
+reported the new process on restart. DC-104 took 0.48 seconds on Conjet and
+0.96 seconds on reference. All fixtures restored their starting resources,
+and both launchers verified production identities and runtime cleanup.
+`dc104-package-command-coverage.json` ties nine command rows to this
+package and these receipts.
+
+`command-inventory-07.json` and `schema-inventory-08.json` record the
+updated command and Engine API field mappings. Both inventories retain
+unmapped rows and fail their completeness gates.
 
 ## Package sweep findings
 
