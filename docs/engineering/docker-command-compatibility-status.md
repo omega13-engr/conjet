@@ -44,8 +44,8 @@ setting.
 
 | Contract | Status |
 | --- | --- |
-| All 88 baseline cases | All 88 reference matched on one optimized app built from `afdb55c`. The paired records retain an earlier published-port timeout and reference quorum failure, both followed by successful focused replays. |
-| Expanded CLI, API, Compose and Buildx cases | Thirteen of 14 registered cases reference matched on that app. DC-098 remains blocked at certificate trust. The full operation inventories are still incomplete. |
+| All 88 baseline cases | All 88 reference matched on the optimized app from `880de9b`. An earlier run also matched 88 on `afdb55c`. Each ledger preserves its own failed attempts and focused replays. |
+| Expanded CLI, API, Compose and Buildx cases | Seventeen of 18 registered cases reference matched on `880de9b`. DC-098 remains blocked at certificate trust. The full operation inventories remain open. |
 | ChumMem from an empty store | Cold source builds and stack checks passed as separate bounded cases on one optimized app at four vCPUs and 4 GiB. The runtime loaded the verified build outputs, pulled PostgreSQL, and exercised ports, worker completion, interactive exec, Codex JSONL import, and persistence across a native VM restart and Compose recreation. The single-window cold build-through-startup attempt remains failed. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
@@ -153,6 +153,59 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   mount at an explicit ExternalSSD mountpoint. `dmg-attachment-02.log`
   records successful verification at the macOS-managed read-only mount
   and confirms that no device for the image remained attached.
+
+## Optimized package from `880de9b`
+
+The second sweep uses the same optimized Conjet 3.1.3 bundle as the
+ChumMem source and VM restart checks. The candidate uses two vCPUs and
+2 GiB for the standard fixtures, two vCPUs and 4 GiB for DC-032 through
+DC-034, and four vCPUs and 4 GiB for DC-106. Core dynamic memory stays
+enabled. The rootful Linux ARM64 reference uses Docker Engine 29.10.1.
+Both lanes use the pinned Docker, Compose, and Buildx clients.
+
+The paired results are under `package-880de9b-sweep/`.
+`qualification-ledger.json` records 88 baseline passes and 17 expanded
+passes. DC-098 is blocked. The remaining matrix counts for failed,
+partial, and untested are zero after replay. Earlier attempts are
+retained with both engine results and their fixture hashes.
+`command-coverage.json` has 100 passing mappings. The three publish
+mappings remain failed in the command gate because their shared
+fixture stopped at TLS trust. Another 1,959 commands and flags remain
+unmapped, with 208 optional command rows blocked.
+
+The first lifecycle pass omitted the pinned SDK environment on both lanes.
+`sdk-replay-comparison.json` records the successful Java SDK and
+Testcontainers cases. The original failures remain in the ledger.
+`capacity-comparison.json` reports all four online CPUs and checks
+affinity at creation and after an update.
+
+The first registry pass did not witness the drop on Docker in DC-097.
+`registry-replay-comparison.json` records the interrupted upload, absent
+partial tag, and successful retry on both engines. The first Compose
+Watch pass did not find the failed hook in Docker's exited-container
+listing. `compose-watch-replay-comparison.json` confirms the failed hook,
+its cleanup, and the full Watch sequence on both engines. The first
+Swarm quorum pass lost Conjet’s isolated manager connection at restart.
+`quorum-replay-comparison.json` verifies majority writes during the
+partition, minority write rejection, and identical recovered manager
+state. The sweep script reported a parse error after it wrote the Core
+comparison. The separate replay invocation exited successfully.
+
+`core-comparison.json` matches all three Core cases. DC-032 kept
+PostgreSQL healthy through reclaim and a query burst. DC-033 observed
+PostgreSQL and Redis for 150 idle seconds and compared the persisted
+data digest, guest pressure, faults, I/O, and host memory. DC-034
+overlapped PostgreSQL transactions and a BuildKit build, then checked
+reclaim. The longest case was DC-033 at 193.79 seconds on Conjet and
+176.96 seconds on Docker. `network-comparison.json` records 150
+seconds of silence on the same published TCP connection before both
+engines transferred bidirectional payloads and closed on stop.
+
+`dmg-structure.json` verifies the read-only mounted app signature and
+matches the app executable, CLI, daemon, VMM, guest launcher, and
+kernel digests against the qualified bundle. The image was detached
+after inspection. Its SHA256 is
+`ca3d6f2bd408e3dda23d9ed155d8e144cefca69e4571e40749a290c44464779b`.
 
 ## Native Docker CPU configuration
 
