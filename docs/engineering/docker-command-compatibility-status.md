@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 44 expanded
+through DC-110. The current matrix has 88 baseline and 45 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -38,6 +38,7 @@ DC-129 matched compressed OCI load and index preservation through save and reloa
 DC-130 matched explicit API 1.57 platform selection for image history, save and load.
 DC-131 matched full and short image IDs for untagged OCI indexes.
 DC-132 matched container creation and shared image removal by ID.
+DC-133 matched legacy image listing for distinct OCI index targets.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -51,11 +52,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-24.json` indexes the source
-receipts and budgets for all 132 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-25.json` indexes the source
+receipts and budgets for all 133 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 34 distinct matrix cases have a recorded
+Across package revisions, 35 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -69,7 +70,7 @@ Across package revisions, 34 distinct matrix cases have a recorded
 | Changed health checks | DC-116 matched API 1.44 timing, grace, retries, recovery and history. DC-117 matched ordered, deduplicated status events. DC-118 matched the timeout diagnostic, verified that the probe PID was reaped, and observed recovery in the same container. |
 | Changed image listing | DC-119 through DC-122 cover labels, dangling selection, time filters and API 1.57 local summaries. DC-123 through DC-126 cover HTTPS names, provenance and restart. DC-127 covers separate index and child summaries, partial platform availability, and sharing. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
-| Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,504 API 1.44, 1,782 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
+| Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,497 API 1.44, 1,782 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
 
 ## Image summary labels and dangling selection
@@ -382,8 +383,8 @@ SHA256 is
 See `cold-compare-dc-131-image-id-37.json` for the headless API evidence.
 `schema-inventory-19.json` records seven passed and 16 partial API 1.44
 rows on this package. Clippy reports the 13 existing PSCI and HVF FFI
-errors in `image-id-clippy-37.log`. Colliding short IDs and API 1.44 index
-listing still need paired verification.
+errors in `image-id-clippy-37.log`. Colliding short IDs still need paired
+verification.
 
 ## Container creation and shared image removal by ID
 
@@ -408,6 +409,29 @@ rows for this package. Clippy reports the 13 existing PSCI and HVF FFI
 errors in `image-id-lifecycle-clippy-38.log`. Forced image deletion
 remains unsupported. Restoring a container created by short image ID
 after daemon restart still needs dedicated runtime verification.
+
+## Legacy listing of OCI indexes
+
+The prior API 1.44 list collapsed two index targets into a row for the
+staged config. The list now groups indexes by target before applying
+exact, wildcard and dangling filters. Both indexes retain their IDs
+when they share one staged ARM64 image. The legacy summary includes
+tag and digest names, shared size, and the `Containers` sentinel.
+The index descriptor and child manifest details remain available
+through the newer list API. [Moby image list route](https://github.com/moby/moby/blob/54cd494/daemon/server/router/image/image_routes.go)
+
+DC-133 matched in 4.324 seconds on Conjet and 13.894 on Docker 29.10.1
+with verified cleanup. The same app passed DC-119 in 3.981 seconds
+for legacy labels and reference filters and DC-127 in 5.401 seconds
+for API 1.57 index summaries. Two focused Rust checks and strict bundle
+signature verification passed. The executable SHA256 is
+`72178f19447938462fb4d584aa891ea47e8146639e5c16fac0378516240a0334`.
+
+See `cold-compare-dc-133-legacy-index-list-39.json` for the API evidence.
+`schema-inventory-21.json` records seven passed and four partial API 1.44
+rows for this package. Clippy reports the 13 existing PSCI and HVF FFI
+errors in `legacy-index-list-clippy-39.log`. Container counts for sibling
+index targets and ambiguous short-ID time-filter anchors remain open.
 
 ## Health-check startup and history
 

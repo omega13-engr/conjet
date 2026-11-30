@@ -2615,19 +2615,17 @@ impl Owner {
                     .tags
                     .push(tag);
             }
-            if options.modern {
-                for target in ledger.tags.dangling_targets() {
-                    if let Some(manifest) =
-                        registry::index_child(store.root(), target).map_err(|error| {
-                            Rejected::internal(format!("read untagged image index: {error:#}"))
-                        })?
-                    {
-                        tags_by_manifest
-                            .entry(std::borrow::Cow::Owned(manifest))
-                            .or_default()
-                            .entry(target)
-                            .or_default();
-                    }
+            for target in ledger.tags.dangling_targets() {
+                if let Some(manifest) =
+                    registry::index_child(store.root(), target).map_err(|error| {
+                        Rejected::internal(format!("read untagged image index: {error:#}"))
+                    })?
+                {
+                    tags_by_manifest
+                        .entry(std::borrow::Cow::Owned(manifest))
+                        .or_default()
+                        .entry(target)
+                        .or_default();
                 }
             }
             for image in store
@@ -2710,7 +2708,7 @@ impl Owner {
                     recorded,
                     content,
                 };
-                if options.modern && targets.keys().any(|target| *target != image.manifest) {
+                if targets.keys().any(|target| *target != image.manifest) {
                     for (target, names) in targets {
                         let mut target_entry = entry.clone();
                         target_entry.info["RepoTags"] = json!(names.tags);

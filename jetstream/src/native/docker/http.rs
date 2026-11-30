@@ -1322,52 +1322,50 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                         .ok_or_else(|| Rejected::bad("invalid Docker image dangling filter"))
                 })
                 .transpose()?;
-            let reference = filters
-                .get("reference")
+            let until = super::image_time::until(values("until"))?;
+            let inventory = owner.list_images(values("before"), values("since"), until, options)?;
+            let required = values("label");
+            let excluded = values("label!");
+            let references = filters.get("reference");
+            let mut matched = Vec::new();
+            for mut entry in inventory {
+                let image = &mut entry.info;
+                if dangling.is_some_and(|value| value != super::discovery::image_is_dangling(image))
+                    || !super::discovery::image_labels_match(required, excluded, &image["Labels"])
+                {
+                    continue;
+                }
+                if let Some(patterns) = references {
+                    let mut count = 0;
+                    for field in ["RepoTags", "RepoDigests"] {
+                        let aliases = image[field].as_array_mut().expect("image aliases");
+                        aliases.retain(|alias| {
+                            alias.as_str().is_some_and(|alias| {
+                                patterns.iter().any(|pattern| {
+                                    super::discovery::image_reference_match(pattern, alias)
+                                })
+                            })
+                        });
+                        count += aliases.len();
+                    }
+                    if count == 0 {
+                        continue;
+                    }
+                }
+                matched.push(entry);
+            }
+            // Older stores can represent a cached registry digest without a
+            // digest record. Retain discovery of that exact pinned reference.
+            let exact_cached_digest = references
                 .filter(|names| {
                     !modern && !options.shared_size && filters.len() == 1 && names.len() == 1
                 })
                 .map(|names| names[0].as_str())
-                .filter(|name| !name.contains(['*', '?', '[', ']', '\\']));
-            let Some(reference) = reference else {
-                let until = super::image_time::until(values("until"))?;
-                let inventory =
-                    owner.list_images(values("before"), values("since"), until, options)?;
-                let required = values("label");
-                let excluded = values("label!");
-                let references = filters.get("reference");
-                let mut matched = Vec::new();
-                for mut entry in inventory {
-                    let image = &mut entry.info;
-                    if dangling
-                        .is_some_and(|value| value != super::discovery::image_is_dangling(image))
-                        || !super::discovery::image_labels_match(
-                            required,
-                            excluded,
-                            &image["Labels"],
-                        )
-                    {
-                        continue;
-                    }
-                    if let Some(patterns) = references {
-                        let mut count = 0;
-                        for field in ["RepoTags", "RepoDigests"] {
-                            let aliases = image[field].as_array_mut().expect("image aliases");
-                            aliases.retain(|alias| {
-                                alias.as_str().is_some_and(|alias| {
-                                    patterns.iter().any(|pattern| {
-                                        super::discovery::image_reference_match(pattern, alias)
-                                    })
-                                })
-                            });
-                            count += aliases.len();
-                        }
-                        if count == 0 {
-                            continue;
-                        }
-                    }
-                    matched.push(entry);
-                }
+                .filter(|name| {
+                    name.rsplit_once('@')
+                        .is_some_and(|(_, digest)| super::request::digest(digest))
+                });
+            let Some(reference) = exact_cached_digest.filter(|_| matched.is_empty()) else {
                 return Ok(Action::Reply(Reply::json(
                     200,
                     json!(super::image_summary::render(matched, options)),
@@ -1376,16 +1374,19 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             let images = match owner.inspect_image(reference) {
                 Ok(mut image) => {
                     Owner::finish_image_summary(&mut image);
-                    let tag = super::image::Tags::key(reference);
-                    image["RepoTags"]
-                        .as_array_mut()
-                        .expect("image tag inventory")
-                        .retain(|name| name.as_str() == Some(tag.as_ref()));
+                    image["RepoTags"] = json!([]);
                     image["RepoDigests"]
                         .as_array_mut()
                         .expect("image digest inventory")
                         .retain(|name| name.as_str() == Some(reference));
-                    vec![image]
+                    if image["RepoDigests"]
+                        .as_array()
+                        .is_some_and(|digests| !digests.is_empty())
+                    {
+                        vec![image]
+                    } else {
+                        Vec::new()
+                    }
                 }
                 Err(Rejected(404, _)) => Vec::new(),
                 Err(error) => return Err(error),

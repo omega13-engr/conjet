@@ -50,8 +50,8 @@ pub(super) fn render(mut images: Vec<Entry>, options: Options) -> Vec<Value> {
                     .sum::<u64>();
                 image["SharedSize"] = json!(shared);
             }
-            if options.modern {
-                project(&image, options.manifests)
+            if options.modern || image["Descriptor"].is_object() {
+                project(&image, options)
             } else {
                 image
             }
@@ -59,7 +59,7 @@ pub(super) fn render(mut images: Vec<Entry>, options: Options) -> Vec<Value> {
         .collect()
 }
 
-fn project(image: &Value, manifests: bool) -> Value {
+fn project(image: &Value, options: Options) -> Value {
     let index = &image["Descriptor"];
     let descriptor = if index.is_object() {
         index
@@ -94,12 +94,13 @@ fn project(image: &Value, manifests: bool) -> Value {
         "RepoTags": image["RepoTags"], "RepoDigests": repo_digests,
         "Size": image["Size"].as_u64().unwrap_or(0),
         "SharedSize": image["SharedSize"].as_i64().unwrap_or(-1),
-        "Labels": image["Labels"], "Containers": image["Containers"],
+        "Labels": image["Labels"],
+        "Containers": if options.modern { image["Containers"].clone() } else { json!(-1) },
     });
-    if descriptor.is_object() {
+    if options.modern && descriptor.is_object() {
         summary["Descriptor"] = descriptor.clone();
     }
-    if manifests && image["Manifests"].is_array() {
+    if options.modern && options.manifests && image["Manifests"].is_array() {
         summary["Manifests"] = image["Manifests"].clone();
     }
     summary
