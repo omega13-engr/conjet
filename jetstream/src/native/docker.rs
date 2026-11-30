@@ -2451,6 +2451,13 @@ impl Owner {
             ..Default::default()
         }];
         if let Some(store) = store.as_deref() {
+            let mut tags_by_manifest = BTreeMap::<_, Vec<_>>::new();
+            for (tag, target) in ledger.tags.entries() {
+                let manifest = store.manifest_for_reference(target).map_err(|error| {
+                    Rejected::internal(format!("resolve image tag content: {error}"))
+                })?;
+                tags_by_manifest.entry(manifest).or_default().push(tag);
+            }
             for image in store
                 .list(&ledger.registry_images)
                 .map_err(|error| Rejected::internal(error.to_string()))?
@@ -2462,16 +2469,12 @@ impl Owner {
                     &image,
                     options.shared_size.then_some(&mut content),
                 )?;
+                info["RepoTags"] = json!(tags_by_manifest
+                    .get(image.manifest.as_str())
+                    .map_or(&[][..], Vec::as_slice));
                 let digests: Vec<_> = ledger.tags.digest_records(&image.manifest).collect();
                 if ledger.tags.manages_digest_names(&image.manifest) {
                     let archived = format!("{}@{}", archive::LOCAL, image.manifest);
-                    let mut tags = BTreeSet::new();
-                    tags.extend(ledger.tags.names_for(&archived));
-                    tags.extend(ledger.tags.names_for(&image.metadata.reference));
-                    for (reference, _) in &digests {
-                        tags.extend(ledger.tags.names_for(reference));
-                    }
-                    info["RepoTags"] = json!(tags);
                     if !digests.is_empty() {
                         info["RepoDigests"] =
                             json!(digests.iter().map(|(name, _)| *name).collect::<Vec<_>>());
@@ -2487,17 +2490,15 @@ impl Owner {
                     {
                         info["RepoDigests"] = json!([archived]);
                     }
-                    if options.identity {
-                        let origins: BTreeSet<_> = digests
-                            .iter()
-                            .filter(|(_, record)| record.verified_pull)
-                            .filter_map(|(name, _)| Self::pull_identity(name))
-                            .collect();
-                        if !origins.is_empty() {
-                            info["Manifests"][0]["ImageData"]["Identity"] = json!({
-                                "Pull": origins.into_iter().map(|name| json!({"Repository":name})).collect::<Vec<_>>(),
-                            });
-                        }
+                }
+                if options.identity {
+                    let origins: Vec<_> = ledger
+                        .tags
+                        .pull_origins(&image.manifest)
+                        .map(|repository| json!({"Repository":repository}))
+                        .collect();
+                    if !origins.is_empty() {
+                        info["Manifests"][0]["ImageData"]["Identity"] = json!({"Pull":origins});
                     }
                 }
                 let recorded = until
@@ -2613,17 +2614,6 @@ impl Owner {
             summaries.push(entry);
         }
         Ok(summaries)
-    }
-
-    fn pull_identity(reference: &str) -> Option<String> {
-        let (repository, _) = reference.rsplit_once('@')?;
-        let (authority, path) = repository.split_once('/')?;
-        // Docker's distribution source labels key repositories by hostname.
-        let host = authority
-            .rsplit_once(':')
-            .filter(|(_, port)| port.parse::<u16>().is_ok())
-            .map_or(authority, |(host, _)| host);
-        Some(format!("{host}/{path}"))
     }
 
     fn image_timestamp(value: &Value) -> Option<archive::ImageTimestamp> {
@@ -2807,14 +2797,13 @@ impl Owner {
                     .map_err(|error| Rejected::bad(error.to_string()))?,
             )
         };
-        let mut tags = ledger.tags.clone();
         if let Some(reference) = &tagged {
-            tags.insert(&reference.name, reference.tag, String::new())?;
+            ledger.tags.check_tag(&reference.name, reference.tag)?;
         }
         let (image, verified_pull) = match &tagged {
             Some(reference) => store
                 .prepare_tagged(reference, credentials)
-                .map(|image| (image, false)),
+                .map(|image| (image, true)),
             None => store.prepare(reference, credentials),
         }
         .map_err(|error| {
@@ -2872,14 +2861,21 @@ impl Owner {
         }
         install?;
         connected()?;
-        if let Some(reference) = tagged {
+        let mut tags = ledger.tags.clone();
+        tags.retain_stored_manifests(store.root());
+        let record_changed = if let Some(reference) = tagged {
             tags.insert(
                 &reference.name,
                 reference.tag,
                 image.metadata.reference.clone(),
             )?;
-            self.publish_tags(&mut ledger, tags)?;
-        } else if tags.record_digest(&image.metadata.reference, &image.manifest, verified_pull)? {
+            true
+        } else {
+            tags.record_digest(&image.metadata.reference, &image.manifest)?
+        };
+        let origin_changed =
+            verified_pull && tags.record_pull_origin(&image.manifest, &image.metadata.reference);
+        if record_changed || origin_changed {
             if let Err(error) = self.publish_tags(&mut ledger, tags) {
                 ledger.poisoned = true;
                 return Err(error);
@@ -3154,7 +3150,12 @@ impl Owner {
             }
             let target = image.metadata.reference.clone();
             let manifest = image.manifest.clone();
+            let had_origin = ledger.tags.pull_origins(&manifest).next().is_some();
             bytes += self.with_guest(|peer| store.remove(peer, image))?;
+            if had_origin {
+                let tags = ledger.tags.clone();
+                self.publish_tags(&mut ledger, tags)?;
+            }
             ledger.registry_images.remove(&target);
             ledger.transient_build_archives.remove(&target);
             deleted.push(json!({"Deleted": manifest}));
@@ -3261,6 +3262,7 @@ impl Owner {
         }
         let config = image.metadata.config_digest.clone();
         let target = image.metadata.reference.clone();
+        let had_origin = tags.pull_origins(&image.manifest).next().is_some();
         if owned.is_some() || !ledger.active.is_empty() {
             let mut peer = self.scoped_peer()?;
             store
@@ -3272,8 +3274,10 @@ impl Owner {
         if let Some(owned) = owned.as_ref() {
             ledger.registry_images.remove(owned);
         }
-        if recorded {
-            tags.remove_digest(registry_name);
+        if recorded || had_origin {
+            if recorded {
+                tags.remove_digest(registry_name);
+            }
             if let Err(error) = self.publish_tags(&mut ledger, tags) {
                 ledger.poisoned = true;
                 return Err(error);

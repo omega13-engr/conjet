@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 36 expanded cases. Historical
+The matrix tracks 88 baseline and 38 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Twenty-six distinct cases
+The older package receipts match 110 cases. Twenty-eight distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -18,8 +18,8 @@ matched on the health-timeout app. DC-119 matched on the image-list app
 and DC-120 matched on the image-time app. DC-121 matched on the image
 record-time app, DC-122 matched on the API 1.57 image-list app, and
 DC-123 matched on the registry-record app. DC-124 matched on the
-registry-alias app.
-`compatibility-receipt-reconciliation-17.json` records the source
+registry-alias app. DC-125 and DC-126 matched on the pull-provenance app.
+`compatibility-receipt-reconciliation-18.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -43,6 +43,8 @@ packages and case budgets.
 | Image listing on API 1.57 | DC-122 matched both engines | Both engines returned newest-first local summaries, actual container counts, opt-in manifests, filtered shared size and the identity dependency error. |
 | HTTPS digest records and pull identity | DC-123 matched both engines | Both engines retained the named digest clock on repull, reported the verified repository on request, and removed the digest when it was the last reference. |
 | HTTPS digest restart and shared-content removal | DC-124 matched both engines | Both engines retained the digest clock, pull origin and local tag after restart. Removing the digest returned 404 on later lookup while the other tag remained exportable. |
+| Pull provenance after alias deletion | DC-125 matched both engines | The registry name stayed absent after restart and the local tag kept its verified repository. |
+| HTTPS tagged-pull discovery and provenance | DC-126 matched both engines | The tag appeared in explicit API 1.57 listings with opt-in pull identity. Repeating the pull preserved the original cutoff. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -187,21 +189,34 @@ packages and case budgets.
 
 - **Title** Remove a registry name while another tag retains the image
 - **Description** Use persistent name ownership for registry digest lookups and retain local tag access to shared content.
-- **Is blocked by task** Live restart after deletion and retained-content provenance after deletion need separate qualification.
+- **Is blocked by task** No blocker for the recorded shared-content removal case.
 - **Acceptance Criteria** The digest cutoff and pull origin survive restart. Removing the registry digest hides that name and leaves the other tag available for inspect and export.
 - **Problem and Evidence** The prior app returned HTTP 200 when inspecting the deleted registry digest after a post-pull restart.
 - **Approach** Record which manifests have managed names and preserve remaining tag targets in the same snapshot update that removes the digest alias.
 - **Evidence** DC-124 matched in 6.682 seconds on Conjet and 13.943 on Docker, including two verified restarts. DC-123 and DC-121 passed on the same Conjet app.
 - **Source** `cold-compare-dc-124-registry-alias-31.json` and `registry-alias-unit-31.json`.
 - **Review** Checked the retained content path, registry-specific lookups, saved tag timestamps and legacy snapshots.
-- **Next Action** Qualify retained provenance and lookup after a post-deletion restart.
+- **Next Action** Retain the post-deletion restart evidence from DC-125.
+
+### Retained and tagged pull provenance
+
+- **Title** Persist verified source repositories for staged image content
+- **Description** Preserve pull identity through name removal, restart and repeat pulls.
+- **Is blocked by task** Build and signature identity and multi-platform index projections need separate fixtures.
+- **Acceptance Criteria** A retained local tag still exposes its origin after the digest name is deleted and the engine restarts. A verified HTTPS tag is discoverable and keeps its cutoff on repull.
+- **Problem and Evidence** The previous app erased origin metadata with the digest alias and omitted HTTPS tags from summary listings.
+- **Approach** Keep pull metadata by manifest, use staged manifests to group tags, and validate tag names before publishing a new clock.
+- **Evidence** DC-125 matched in 7.070 and 13.794 seconds. DC-126 matched in 5.461 and 13.232 seconds. DC-123 and DC-124 passed on the same Conjet app.
+- **Source** `cold-compare-dc-125-provenance-32.json` and `cold-compare-dc-126-provenance-32.json`.
+- **Review** Checked snapshot migration, content removal, alias-independent retention and the unchanged tag clock.
+- **Next Action** Qualify multi-platform index projections and remaining image identity fields.
 
 ### Prioritized operation inventory
 
 | Family | Existing assertions and open work |
 | --- | --- |
 | Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
-| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 covers labels and dangling selection. DC-120 and DC-121 cover time filters. DC-122 covers explicit 1.57 local summaries. DC-123 and DC-124 cover HTTPS digest clocks, pull provenance, restart and shared-content alias removal. Remaining provenance and multi-platform indexes are open. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS digest and tag discovery, pull provenance, restarts and alias removal. Build and signature provenance and multi-platform indexes are open. |
 | DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
 | Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
 | Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |

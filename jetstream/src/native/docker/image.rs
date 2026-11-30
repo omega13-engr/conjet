@@ -17,7 +17,7 @@ use super::image_time::from_system_time;
 use super::{admission_lock, client, private_directory, Rejected, CHUNK};
 
 const MAX_TAGS: usize = 64;
-const MAX_TAG_SNAPSHOT: usize = 96 * 1024;
+const MAX_TAG_SNAPSHOT: usize = 144 * 1024;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +28,8 @@ pub(super) struct Tags {
     digests: BTreeMap<String, DigestRecord>,
     #[serde(default)]
     managed_manifests: BTreeSet<String>,
+    #[serde(default)]
+    pull_origins: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -40,7 +42,8 @@ struct Tag {
 pub(super) struct DigestRecord {
     pub(super) manifest: String,
     pub(super) created: ImageTimestamp,
-    pub(super) verified_pull: bool,
+    #[serde(default, skip_serializing)]
+    verified_pull: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -58,13 +61,14 @@ impl Tags {
             result => result?,
         };
         let bytes = super::super::oci_stage::read_bounded(root, &path, MAX_TAG_SNAPSHOT)?;
-        let (entries, dangling, digests, mut managed_manifests) =
+        let (entries, dangling, digests, mut managed_manifests, pull_origins) =
             match serde_json::from_slice(&bytes)? {
                 SavedTags::Current(tags) => (
                     tags.names,
                     tags.dangling,
                     tags.digests,
                     tags.managed_manifests,
+                    tags.pull_origins,
                 ),
                 SavedTags::Legacy(names) => {
                     // The legacy snapshot records when the names were already
@@ -86,6 +90,7 @@ impl Tags {
                         BTreeMap::new(),
                         BTreeMap::new(),
                         BTreeSet::new(),
+                        BTreeMap::new(),
                     )
                 }
             };
@@ -98,7 +103,7 @@ impl Tags {
                 .context("invalid saved tag target")?;
             ensure!(
                 !source.is_empty()
-                    && source.len() <= 256
+                    && source.len() <= 512
                     && super::request::digest(digest)
                     && record.recorded_by.1 < 1_000_000_000,
                 "invalid saved tag target"
@@ -122,6 +127,26 @@ impl Tags {
         }
         tags.dangling = dangling;
         ensure!(
+            pull_origins.len() <= super::registry::MAX_IMAGES
+                && pull_origins.values().map(BTreeSet::len).sum::<usize>() <= MAX_TAGS,
+            "too many saved pull origins"
+        );
+        for (manifest, repositories) in &pull_origins {
+            ensure!(
+                super::request::digest(manifest)
+                    && repositories.iter().all(|name| name.len() <= 512
+                        && name
+                            .split_once('/')
+                            .is_some_and(|(host, path)| !host.is_empty()
+                                && !path.is_empty()
+                                && name.bytes().all(|byte| byte.is_ascii_lowercase()
+                                    || byte.is_ascii_digit()
+                                    || b"./_-:[]".contains(&byte)))),
+                "invalid saved pull origin"
+            );
+        }
+        tags.pull_origins = pull_origins;
+        ensure!(
             digests.len() <= MAX_TAGS,
             "too many registry digest records"
         );
@@ -141,6 +166,9 @@ impl Tags {
                 "invalid saved registry digest record"
             );
             managed_manifests.insert(record.manifest.clone());
+            if record.verified_pull {
+                tags.record_pull_origin(&record.manifest, name);
+            }
         }
         ensure!(
             managed_manifests.len() <= super::registry::MAX_IMAGES
@@ -185,7 +213,7 @@ impl Tags {
         )
     }
 
-    fn insert_record(&mut self, repository: &str, tag: &str, record: Tag) -> Result<(), Rejected> {
+    pub(super) fn check_tag(&self, repository: &str, tag: &str) -> Result<String, Rejected> {
         let tag = if tag.is_empty() { "latest" } else { tag };
         let repository = Self::familiar(repository);
         let repository_path = match repository.split_once('/') {
@@ -217,6 +245,11 @@ impl Tags {
         if self.names.len() >= MAX_TAGS && !self.names.contains_key(&name) {
             return Err(Rejected(409, "native image tag capacity exceeded".into()));
         }
+        Ok(name)
+    }
+
+    fn insert_record(&mut self, repository: &str, tag: &str, record: Tag) -> Result<(), Rejected> {
+        let name = self.check_tag(repository, tag)?;
         if self
             .names
             .get(&name)
@@ -280,22 +313,15 @@ impl Tags {
         self.names.get(name).map(|tag| tag.recorded_by)
     }
 
-    pub(super) fn record_digest(
-        &mut self,
-        name: &str,
-        manifest: &str,
-        verified_pull: bool,
-    ) -> Result<bool, Rejected> {
-        if let Some(existing) = self.digests.get_mut(name) {
+    pub(super) fn record_digest(&mut self, name: &str, manifest: &str) -> Result<bool, Rejected> {
+        if let Some(existing) = self.digests.get(name) {
             if existing.manifest != manifest {
                 return Err(Rejected(
                     409,
                     "registry digest resolves to a different manifest".into(),
                 ));
             }
-            let changed = verified_pull && !existing.verified_pull;
-            existing.verified_pull |= verified_pull;
-            return Ok(changed);
+            return Ok(false);
         }
         if self.digests.len() >= MAX_TAGS {
             return Err(Rejected(
@@ -308,11 +334,40 @@ impl Tags {
             DigestRecord {
                 manifest: manifest.to_owned(),
                 created: from_system_time(SystemTime::now()),
-                verified_pull,
+                verified_pull: false,
             },
         );
         self.managed_manifests.insert(manifest.to_owned());
         Ok(true)
+    }
+
+    pub(super) fn record_pull_origin(&mut self, manifest: &str, reference: &str) -> bool {
+        let Some((repository, _)) = reference.rsplit_once('@') else {
+            return false;
+        };
+        let Some((authority, path)) = repository.split_once('/') else {
+            return false;
+        };
+        // Containerd distribution metadata uses the registry hostname.
+        let host = authority
+            .rsplit_once(':')
+            .filter(|(_, port)| port.parse::<u16>().is_ok())
+            .map_or(authority, |(host, _)| host);
+        if self.pull_origins.values().map(BTreeSet::len).sum::<usize>() >= MAX_TAGS {
+            return false;
+        }
+        self.pull_origins
+            .entry(manifest.to_owned())
+            .or_default()
+            .insert(format!("{host}/{path}"))
+    }
+
+    pub(super) fn pull_origins(&self, manifest: &str) -> impl Iterator<Item = &str> {
+        self.pull_origins
+            .get(manifest)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
     }
 
     pub(super) fn digest_record(&self, name: &str) -> Option<&DigestRecord> {
@@ -359,6 +414,7 @@ impl Tags {
         self.dangling.retain(|digest, _| present(digest));
         self.digests.retain(|_, record| present(&record.manifest));
         self.managed_manifests.retain(|digest| present(digest));
+        self.pull_origins.retain(|digest, _| present(digest));
     }
 
     pub(super) fn local_digest(target: &str) -> Option<&str> {
@@ -405,7 +461,8 @@ mod tests {
         let manifest = format!("sha256:{}", "a".repeat(64));
         let registry = format!("127.0.0.1:30123/fixture/image@{manifest}");
         let mut tags = Tags::default();
-        tags.record_digest(&registry, &manifest, true).unwrap();
+        tags.record_digest(&registry, &manifest).unwrap();
+        assert!(tags.record_pull_origin(&manifest, &registry));
         tags.insert("keeper", "local", registry.clone()).unwrap();
         let tag_time = tags.recorded_by("keeper:local");
         tags.remove_digest(&registry);
@@ -413,6 +470,10 @@ mod tests {
         let saved = Tags::load(&root).unwrap();
         assert!(saved.manages_digest_names(&manifest));
         assert!(saved.digest_record(&registry).is_none());
+        assert_eq!(
+            saved.pull_origins(&manifest).collect::<Vec<_>>(),
+            ["127.0.0.1/fixture/image"]
+        );
         assert_eq!(
             saved.resolve("keeper:local"),
             format!("conjet.local/archive@{manifest}")
@@ -440,22 +501,48 @@ mod tests {
             labels.join("."),
             "e".repeat(182)
         );
-        assert!(tags.record_digest(&registry, &manifest, false).unwrap());
+        assert!(tags.record_digest(&registry, &manifest).unwrap());
         let created = tags.digest_record(&registry).unwrap().created;
-        assert!(tags.record_digest(&registry, &manifest, true).unwrap());
-        assert!(!tags.record_digest(&registry, &manifest, true).unwrap());
-        assert!(tags.record_digest(&other, &manifest, true).unwrap());
-        tags.save(&root).unwrap();
+        assert!(!tags.record_digest(&registry, &manifest).unwrap());
+        assert!(tags.record_digest(&other, &manifest).unwrap());
+        let mut old_snapshot = serde_json::to_value(&tags).unwrap();
+        old_snapshot.as_object_mut().unwrap().remove("pull_origins");
+        old_snapshot["digests"][&registry]["verified_pull"] = json!(true);
+        std::fs::write(root.join("tags.json"), old_snapshot.to_string()).unwrap();
         let mut reopened = Tags::load(&root).unwrap();
         let record = reopened.digest_record(&registry).unwrap();
-        assert!(record.verified_pull);
         assert_eq!(record.created, created);
+        assert_eq!(
+            reopened.pull_origins(&manifest).collect::<Vec<_>>(),
+            ["127.0.0.1/fixture/image"]
+        );
+        assert!(!reopened.record_pull_origin(&manifest, &registry));
         assert_eq!(reopened.digest_records(&manifest).count(), 2);
         reopened.remove_digest(&registry);
         reopened.save(&root).unwrap();
         let saved = Tags::load(&root).unwrap();
         assert!(saved.digest_record(&registry).is_none());
         assert_eq!(saved.digest_records(&manifest).count(), 1);
+    }
+
+    #[test]
+    fn provenance_is_pruned_with_the_staged_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let digest = "a".repeat(64);
+        let manifest = format!("sha256:{digest}");
+        let package_dir = root.join("images").join(digest);
+        std::fs::create_dir_all(&package_dir).unwrap();
+        let mut tags = Tags::default();
+        assert!(tags.record_pull_origin(
+            &manifest,
+            &format!("127.0.0.1:30123/fixture/image@{manifest}")
+        ));
+        tags.retain_stored_manifests(&root);
+        assert_eq!(tags.pull_origins(&manifest).count(), 1);
+        std::fs::remove_dir(package_dir).unwrap();
+        tags.retain_stored_manifests(&root);
+        assert_eq!(tags.pull_origins(&manifest).count(), 0);
     }
 
     #[test]

@@ -507,10 +507,17 @@ impl Store {
     }
 
     pub(super) fn uses_manifest(&self, reference: &str, manifest: &str) -> anyhow::Result<bool> {
+        Ok(self.manifest_for_reference(reference)? == manifest)
+    }
+
+    pub(super) fn manifest_for_reference<'a>(
+        &self,
+        reference: &'a str,
+    ) -> anyhow::Result<Cow<'a, str>> {
         let (_, digest) = reference
             .rsplit_once('@')
             .context("missing referenced manifest")?;
-        Ok(self.resolve_manifest(digest)? == manifest)
+        self.resolve_manifest(digest)
     }
 
     pub(super) fn get_manifest(
