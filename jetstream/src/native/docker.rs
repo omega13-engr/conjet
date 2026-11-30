@@ -2841,8 +2841,27 @@ impl Owner {
             .get(owned.as_deref().unwrap_or(reference))
             .map_err(|error| Rejected::bad(error.to_string()))?
             .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
-        if ledger.tags.references_manifest(&image.metadata.reference) {
-            return Err(Rejected(409, "image has local tags".into()));
+        let uses_manifest = |name| {
+            store
+                .uses_manifest(name, &image.manifest)
+                .map_err(|error| Rejected::internal(format!("resolve image ownership: {error:#}")))
+        };
+        for (_, name) in ledger.tags.entries() {
+            if uses_manifest(name)? {
+                return Err(Rejected(409, "image has local tags".into()));
+            }
+        }
+        let mut protected = uses_manifest(&self.image.reference)?;
+        for alias in ledger.registry_images.keys() {
+            if Some(alias.as_str()) != owned.as_deref() && uses_manifest(alias)? {
+                protected = true;
+                break;
+            }
+        }
+        if protected {
+            let alias = owned.ok_or_else(|| Rejected(409, "image has another owner".into()))?;
+            ledger.registry_images.remove(&alias);
+            return Ok(json!([{"Untagged":reference}]));
         }
         if ledger
             .active

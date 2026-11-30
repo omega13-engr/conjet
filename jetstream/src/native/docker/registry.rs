@@ -473,18 +473,33 @@ impl Store {
             return self.get_manifest(reference, manifest);
         }
         let name = self.reference(reference)?;
-        let proof = self.root.join("indexes").join(suffix(name.manifest)?);
-        if proof.try_exists()? {
-            let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
-            let resolved = public_registry::verified_manifest(&bytes, name.manifest)?;
-            let mut image =
-                self.get_manifest(&name.canonical(&resolved.digest), &resolved.digest)?;
+        let manifest = self.resolve_manifest(name.manifest)?;
+        if manifest.as_ref() != name.manifest {
+            let mut image = self.get_manifest(&name.canonical(&manifest), &manifest)?;
             if let Some(image) = &mut image {
                 image.metadata.reference = name.canonical(name.manifest);
             }
             return Ok(image);
         }
         self.get_manifest(reference, name.manifest)
+    }
+
+    fn resolve_manifest<'a>(&self, digest: &'a str) -> anyhow::Result<Cow<'a, str>> {
+        let proof = self.root.join("indexes").join(suffix(digest)?);
+        if !proof.try_exists()? {
+            return Ok(Cow::Borrowed(digest));
+        }
+        let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
+        Ok(Cow::Owned(
+            public_registry::verified_manifest(&bytes, digest)?.digest,
+        ))
+    }
+
+    pub(super) fn uses_manifest(&self, reference: &str, manifest: &str) -> anyhow::Result<bool> {
+        let (_, digest) = reference
+            .rsplit_once('@')
+            .context("missing referenced manifest")?;
+        Ok(self.resolve_manifest(digest)? == manifest)
     }
 
     fn get_manifest(&self, reference: &str, manifest: &str) -> anyhow::Result<Option<Image>> {
@@ -1634,6 +1649,11 @@ mod tests {
         let check = |store: &Store| {
             let image = store.get(&reference).unwrap().unwrap();
             assert_eq!(image.manifest, child);
+            assert!(store.uses_manifest(&reference, &child).unwrap());
+            assert!(store
+                .uses_manifest(&format!("127.0.0.1:9000/fixture@{child}"), &child)
+                .unwrap());
+            assert!(!store.uses_manifest(&reference, &config).unwrap());
             assert_eq!(
                 image.metadata.reference,
                 format!("docker.io/library/postgres@{pinned}")
@@ -1644,6 +1664,7 @@ mod tests {
         let store = open();
         check(&store);
         fs::write(&proof, [index.as_slice(), b" "].concat()).unwrap();
+        assert!(store.uses_manifest(&reference, &child).is_err());
         assert!(store
             .get(&reference)
             .err()
