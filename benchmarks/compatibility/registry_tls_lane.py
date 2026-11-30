@@ -29,6 +29,15 @@ def publish_endpoints(root):
 
 
 @contextmanager
+def auth_endpoints(root, image):
+    config, layers = image
+    with (registry_tls_certs.chains(root) as (context, trusted, unrelated),
+          registry_auth_fixture.reserve_registry() as listener,
+          registry_auth_fixture.token_registry(listener, config, layers, tls_context=context) as registry):
+        yield (registry, None), trusted, unrelated, None
+
+
+@contextmanager
 def activated(session, changes, disable):
     started = False
     try:
@@ -52,7 +61,7 @@ def write_private(path, contents):
 
 def native_fixture(home, report):
     @contextmanager
-    def provision(session, image, *, publish=False):
+    def provision(session, image, *, publish=False, auth=False):
         region = session.connection.root
         if home != region / 'h' or home.resolve(strict=True) != home:
             raise RuntimeError('registry trust requires the private installed profile')
@@ -61,12 +70,14 @@ def native_fixture(home, report):
         if session.connection.server_version['platform'] != 'Conjet Native OCI':
             raise RuntimeError('registry trust requires the identified native endpoint')
         managed = []
-        services = publish_endpoints(region) if publish else endpoints(region, image)
+        direct = publish or auth
+        services = auth_endpoints(region, image) if auth else (
+            publish_endpoints(region) if publish else endpoints(region, image))
         with services as (witness, trusted, unrelated, proxy):
             registry, _ = witness
             with ExitStack() as changes:
-                authorities = (registry.authority,) if publish else registry.routes
-                certificates = {authority: unrelated if not publish and authority == registry.blind else trusted
+                authorities = (registry.authority,) if direct else registry.routes
+                certificates = {authority: unrelated if not direct and authority == registry.blind else trusted
                                 for authority in authorities}
                 for source in sorted(set(certificates.values())):
                     path = home / f'owned-registry-{source.name}'
@@ -81,10 +92,10 @@ def native_fixture(home, report):
                 managed.append(policy)
                 changes.callback(policy.unlink)
                 with activated(session, changes, lambda: None):
-                    yield (registry, trusted, unrelated) if publish else witness
+                    yield registry if auth else (registry, trusted, unrelated) if publish else witness
         if any(path.exists() for path in managed):
             raise RuntimeError('private registry trust files survived the fixture')
-        report['publish_tls_fixture' if publish else 'tls_fixture'] = {
+        report['auth_tls_fixture' if auth else 'publish_tls_fixture' if publish else 'tls_fixture'] = {
             'authorities': len(authorities), 'profile_configuration_removed': True,
                                  'host_servers_reaped': True}
     return provision
@@ -92,7 +103,7 @@ def native_fixture(home, report):
 
 def reference_fixture(root, guest, vm, ssh, ssh_config, env, wait_ready, terminate, toggle_proxy, report):
     @contextmanager
-    def provision(session, image, *, publish=False):
+    def provision(session, image, *, publish=False, auth=False):
         if session.connection.root != root:
             raise RuntimeError('registry trust requires the disposable reference profile')
         session.connection.connect()
@@ -101,10 +112,12 @@ def reference_fixture(root, guest, vm, ssh, ssh_config, env, wait_ready, termina
             raise RuntimeError('TLS fixture requires the pinned Docker Engine')
 
         installed = []
-        services = publish_endpoints(root) if publish else endpoints(root, image)
+        direct = publish or auth
+        services = auth_endpoints(root, image) if auth else (
+            publish_endpoints(root) if publish else endpoints(root, image))
         with services as (witness, trusted, unrelated, host_proxy):
             registry, _ = witness
-            authorities = (registry.authority,) if publish else registry.routes
+            authorities = (registry.authority,) if direct else registry.routes
             with ExitStack() as changes:
                 for authority in authorities:
                     directory = '/etc/docker/certs.d/' + authority
@@ -115,7 +128,7 @@ def reference_fixture(root, guest, vm, ssh, ssh_config, env, wait_ready, termina
                     changes.callback(guest, 'sudo', '-n', 'rm', '-f', '--', certificate, timeout=8)
                     staged = f'/tmp/cf-ref/owned-ca-{len(installed)}.pem'
                     guest('test', '!', '-e', staged, timeout=8)
-                    source = unrelated if not publish and authority == registry.blind else trusted
+                    source = unrelated if not direct and authority == registry.blind else trusted
                     vm('copy', source, f'r:{staged}', timeout=15)
                     changes.callback(guest, 'rm', '--', staged, timeout=8)
                     guest('sudo', '-n', 'install', '-m', '0644', staged, certificate, timeout=8)
@@ -127,7 +140,7 @@ def reference_fixture(root, guest, vm, ssh, ssh_config, env, wait_ready, termina
                 path = root / 'owned-registry-tls-ssh.log'
                 log = changes.enter_context(path.open('x'))
                 changes.callback(path.unlink)
-                if publish:
+                if direct:
                     port = int(registry.authority.split(':')[1])
                     remote_port = host_port = port
                 else:
@@ -141,7 +154,7 @@ def reference_fixture(root, guest, vm, ssh, ssh_config, env, wait_ready, termina
 
                 def allocation():
                     output = path.read_bytes()
-                    if publish:
+                    if direct:
                         return remote_port if b'remote forward success for:' in output else None
                     parsed = re.search(rb'Allocated port ([0-9]+) for remote forward', output)
                     return int(parsed[1]) if parsed else None
@@ -150,17 +163,17 @@ def reference_fixture(root, guest, vm, ssh, ssh_config, env, wait_ready, termina
                 port = allocation()
                 if port is None or not 1024 <= port <= 65535:
                     raise RuntimeError('invalid reference registry relay port')
-                if not publish:
+                if not direct:
                     toggle_proxy((f'HTTPS_PROXY=http://127.0.0.1:{port}', 'NO_PROXY=127.0.0.1,localhost'))
                 with activated(session, changes, lambda: toggle_proxy(())):
-                    yield (registry, trusted, unrelated) if publish else witness
+                    yield registry if auth else (registry, trusted, unrelated) if publish else witness
 
         if proxy.poll() is None or path.exists():
             raise RuntimeError('reference registry relay survived teardown')
         for directory, staged in installed:
             guest('sudo', '-n', 'test', '!', '-e', directory, timeout=8)
             guest('test', '!', '-e', staged, timeout=8)
-        report['publish_tls_fixture' if publish else 'tls_fixture'] = {
+        report['auth_tls_fixture' if auth else 'publish_tls_fixture' if publish else 'tls_fixture'] = {
             'authorities': len(authorities), 'reference_ca_files_removed': True,
                                  'reverse_relay_reaped': True, 'host_servers_reaped': True}
 

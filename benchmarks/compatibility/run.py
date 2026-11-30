@@ -185,9 +185,11 @@ class CaseSession:
         finally:
             self.restart_engine(LEAVE)
 
-    def tls_registry_witness(self, image=None, *, publish=False):
+    def tls_registry_witness(self, image=None, *, publish=False, auth=False):
         if self._tls_registry is None:
             raise RuntimeError('launcher did not provide scoped registry trust')
+        if auth:
+            return self._tls_registry(self, image, auth=True)
         return self._tls_registry(self, image, publish=publish)
 
     def mac_loopback_services(self):

@@ -55,14 +55,21 @@ else:
 
 class CompatibilityTests(unittest.TestCase):
     def test_private_registry_login(self):
+        self.check_login(tls=False)
+
+    def test_private_registry_https_login(self):
+        self.check_login(tls=True)
+
+    def check_login(self, *, tls):
         session = self.compatibility
         docker, expected = CLIENTS['docker']
         with Path(docker).open('rb') as executable:
             self.assertEqual(hashlib.file_digest(executable, 'sha256').hexdigest(), expected)
         with alpine(self, session) as base:
             (_, config, layers), = image_archives.records(self, image_archives.saved(self, session, base))
-            with (session.auth_registry_fixture(config, layers) as registry,
-                  TemporaryDirectory(dir=session.connection.root) as owned):
+            registry_context = (session.tls_registry_witness((config, layers), auth=True) if tls
+                                else session.auth_registry_fixture(config, layers))
+            with (registry_context as registry, TemporaryDirectory(dir=session.connection.root) as owned):
                 root = Path(owned)
                 state = root / 'config'
                 state.mkdir(mode=0o700)
@@ -162,6 +169,7 @@ class CompatibilityTests(unittest.TestCase):
                     clean(tag)
                     clean(immutable)
         session.record({
+            **({'trusted_https': True} if tls else {}),
             'engine_auth_verified': True, 'invalid_credentials_rejected': True,
             'helper_stored_login': True,
             'helper_enabled_private_pull': True, 'logout_erased_login': True,

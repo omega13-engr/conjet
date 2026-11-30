@@ -8,6 +8,8 @@ import http.server
 import json
 import secrets
 import socket
+import ssl
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -20,6 +22,10 @@ def content_digest(body):
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = False
     allow_reuse_address = False
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), ssl.SSLError):
+            super().handle_error(request, client_address)
 
 
 @dataclass(frozen=True, repr=False)
@@ -43,11 +49,13 @@ def reserve_registry():
 
 
 @contextmanager
-def token_registry(server, config, layers, *, advertised_port=None, manifest_gate=None):
+def token_registry(server, config, layers, *, advertised_port=None, manifest_gate=None, tls_context=None):
     repository = 'fixture/token'
     assert len(config) < 65536 and 0 < len(layers) <= 4
     assert all(0 < len(layer) < 16 * 1024 * 1024 for layer in layers)
-    service = 'owned-conjet-fixture'
+    authority = f'127.0.0.1:{advertised_port or server.server_port}'
+    scheme = 'https' if tls_context is not None else 'http'
+    service = authority if tls_context is not None else 'owned-conjet-fixture'
     accepted_scope = f'repository:{repository}:pull'
     username = 'private-fixture'
     good, expired = (secrets.token_urlsafe(24) for _ in range(2))
@@ -70,13 +78,14 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
         protocol_version = 'HTTP/1.1'
 
         def setup(self):
+            self.request.settimeout(3)
+            if tls_context is not None:
+                self.request = tls_context.wrap_socket(self.request, server_side=True)
             super().setup()
-            self.connection.settimeout(3)
 
         def handle_one_request(self):
             try:
-                first = self.connection.recv(1, socket.MSG_PEEK)
-                if first == b'\x16':
+                if tls_context is None and self.connection.recv(1, socket.MSG_PEEK) == b'\x16':
                     # A Docker loopback registry may try TLS before its HTTP
                     # fallback. Return the fixed HTTP framing Go recognizes.
                     self.connection.sendall(b'HTTP/1.1 400 Bad Request\r\n'
@@ -168,7 +177,7 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
             if not hmac.compare_digest(auth, 'Bearer ' + accepted):
                 if hmac.compare_digest(auth, 'Bearer ' + expired_token):
                     measurements.append('denied_expired')
-                challenge = (f'Bearer realm="http://{authority}/token",service="{service}",'
+                challenge = (f'Bearer realm="{scheme}://{authority}/token",service="{service}",'
                              f'scope="{accepted_scope}"')
                 self.reply(401, b'{"errors":[{"code":"UNAUTHORIZED","message":"fixture token rejected"}]}',
                            fields=(('WWW-Authenticate', challenge),))
@@ -191,7 +200,6 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
 
     server.RequestHandlerClass = Handler
     try:
-        authority = f'127.0.0.1:{advertised_port or server.server_port}'
         listener = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1})
         server.server_activate()
         listener.start()
