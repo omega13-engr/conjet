@@ -1211,6 +1211,20 @@
       "upstream_issues": []
     },
     {
+      "id": "DC-098",
+      "group": "compose",
+      "name": "compose-publish-https",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Publish and retrieve a Compose model over a trusted HTTPS registry. Separately publish the Compose application index with referenced images.",
+      "test_file": "cases/test_compose_publish_tls.py",
+      "test_name": "test_compose_oci_publish",
+      "support_files": ["cases/image_archives.py", "cases/registry_auth_fixture.py", "cases/registry_push_fixture.py", "cases/registry_tls_certs.py", "cases/support.py", "cases/test_exec_cli.py"],
+      "timeout_seconds": 135,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-073",
       "group": "compose",
       "name": "build-pull-policy",
