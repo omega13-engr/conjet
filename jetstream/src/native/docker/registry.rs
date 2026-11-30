@@ -25,6 +25,7 @@ use crate::native::oci_stage;
 const MAX_STORED: u64 = 256 * 1024 * 1024;
 const MAX_DISK_STORED: u64 = 16 * 1024 * 1024 * 1024;
 pub(super) const MAX_IMAGES: usize = 16;
+pub(super) const MAX_INDEXES: usize = 64;
 const MAX_HEADERS: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
 const METADATA: usize = oci_stage::METADATA_LIMIT;
@@ -116,6 +117,20 @@ fn suffix(digest: &str) -> anyhow::Result<&str> {
         .context("expected an immutable SHA-256 digest")?;
     unhex::<32>(value)?;
     Ok(value)
+}
+
+pub(super) fn index_child(root: &Path, digest: &str) -> anyhow::Result<Option<String>> {
+    let proof = root.join("indexes").join(suffix(digest)?);
+    if !proof.try_exists()? {
+        return Ok(None);
+    }
+    let bytes = oci_stage::read_bounded(root, &proof, METADATA)?;
+    let selected = public_registry::verified_manifest(&bytes, digest)?;
+    ensure!(
+        selected.index_digest.is_some(),
+        "cached proof is not an image index"
+    );
+    Ok(Some(selected.digest))
 }
 
 fn package_encoding(receipt: &Value) -> anyhow::Result<PackageEncoding> {
@@ -497,14 +512,7 @@ impl Store {
     }
 
     fn resolve_manifest<'a>(&self, digest: &'a str) -> anyhow::Result<Cow<'a, str>> {
-        let proof = self.root.join("indexes").join(suffix(digest)?);
-        if !proof.try_exists()? {
-            return Ok(Cow::Borrowed(digest));
-        }
-        let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
-        Ok(Cow::Owned(
-            public_registry::verified_manifest(&bytes, digest)?.digest,
-        ))
+        Ok(index_child(&self.root, digest)?.map_or(Cow::Borrowed(digest), Cow::Owned))
     }
 
     pub(super) fn uses_manifest(&self, reference: &str, manifest: &str) -> anyhow::Result<bool> {
@@ -776,7 +784,7 @@ impl Store {
             return Ok(None);
         }
         ensure!(
-            indexes.read_dir()?.count() < 64 && self.free_bytes()? >= bytes.len() as u64,
+            indexes.read_dir()?.count() < MAX_INDEXES && self.free_bytes()? >= bytes.len() as u64,
             "native archive index cache capacity exceeded"
         );
         let mut pending = tempfile::NamedTempFile::new_in(indexes)?;
@@ -987,7 +995,8 @@ impl Store {
             let proof = self.root.join("indexes").join(suffix(name.manifest)?);
             if resolved.digest != name.manifest {
                 ensure!(
-                    proof.try_exists()? || self.root.join("indexes").read_dir()?.count() < 64,
+                    proof.try_exists()?
+                        || self.root.join("indexes").read_dir()?.count() < MAX_INDEXES,
                     "native registry index cache capacity exceeded"
                 );
             }

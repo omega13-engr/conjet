@@ -2358,9 +2358,9 @@ impl Owner {
         }
     }
 
-    fn inspect_image(&self, reference: &str) -> Result<Value, Rejected> {
+    fn inspect_image(&self, source: &str) -> Result<Value, Rejected> {
         let ledger = self.ledger.lock().unwrap();
-        let reference = ledger.tags.resolve(reference);
+        let reference = ledger.tags.resolve(source);
         let boot = self.boot_reference(reference);
         if let Ok(store) = self.image_store(&ledger) {
             let reference = if boot {
@@ -2368,8 +2368,25 @@ impl Owner {
             } else {
                 reference
             };
-            if let Ok(Some(image)) = Self::staged_image(&store, &ledger, reference) {
-                return Self::stored_image_info(&ledger, &store, &image, None);
+            match Self::operation_image(&store, &ledger, reference) {
+                Ok(image) => {
+                    let (_, target) = image
+                        .metadata
+                        .reference
+                        .rsplit_once('@')
+                        .expect("immutable image reference");
+                    let mut info = Self::stored_image_info(&ledger, &store, &image, None)?;
+                    if target != image.manifest {
+                        info["Id"] = json!(target);
+                    }
+                    if target != image.manifest || image::id_prefix(reference).is_some() {
+                        info["RepoTags"] =
+                            json!(ledger.tags.names_for_digest(target).collect::<Vec<_>>());
+                    }
+                    return Ok(info);
+                }
+                Err(Rejected(404, _)) if boot => {}
+                Err(error) => return Err(error),
             }
         }
         if boot {
@@ -2377,6 +2394,96 @@ impl Owner {
         } else {
             Err(Rejected(404, "image is not staged".into()))
         }
+    }
+
+    fn operation_image(
+        store: &registry::Store,
+        ledger: &Ledger,
+        reference: &str,
+    ) -> Result<registry::Image, Rejected> {
+        let found = if let Some(prefix) = image::id_prefix(reference) {
+            Self::image_by_id(store, ledger, prefix)?
+        } else {
+            Self::staged_image(store, ledger, reference).ok().flatten()
+        };
+        found.ok_or_else(|| Rejected(404, "image is not staged".into()))
+    }
+
+    fn image_by_id(
+        store: &registry::Store,
+        ledger: &Ledger,
+        prefix: &str,
+    ) -> Result<Option<registry::Image>, Rejected> {
+        let failed = |error| Rejected::internal(format!("resolve image ID: {error:#}"));
+        let staged = store.list(&ledger.registry_images).map_err(failed)?;
+        let available: BTreeSet<_> = staged.iter().map(|image| image.manifest.as_str()).collect();
+        let mut indexed_leaves = BTreeSet::new();
+        let mut targets = BTreeMap::new();
+        let published = ledger
+            .tags
+            .entries()
+            .map(|(_, target)| target)
+            .chain(ledger.tags.digest_references())
+            .chain(ledger.registry_images.keys().map(String::as_str))
+            .map(str::to_owned)
+            .chain(
+                ledger
+                    .tags
+                    .dangling_targets()
+                    .map(|digest| format!("{}@{digest}", archive::LOCAL)),
+            );
+        for reference in published {
+            let (_, target) = reference
+                .rsplit_once('@')
+                .expect("immutable image reference");
+            if targets.contains_key(target) {
+                continue;
+            }
+            let manifest = store.manifest_for_reference(&reference).map_err(failed)?;
+            if !available.contains(manifest.as_ref()) {
+                continue;
+            }
+            if target != manifest {
+                indexed_leaves.insert(manifest.to_string());
+            }
+            targets.insert(
+                target.to_owned(),
+                (reference.clone(), manifest.into_owned()),
+            );
+        }
+        for image in &staged {
+            if !indexed_leaves.contains(&image.manifest) {
+                targets
+                    .entry(image.manifest.clone())
+                    .or_insert_with(|| (image.metadata.reference.clone(), image.manifest.clone()));
+            }
+        }
+        let matches = |digest: &str| {
+            digest
+                .strip_prefix("sha256:")
+                .is_some_and(|id| id.starts_with(prefix))
+        };
+        let mut by_target = targets.iter().filter(|(target, _)| matches(target));
+        let entry = if let Some((_, entry)) = by_target.next() {
+            if by_target.next().is_some() {
+                return Err(Rejected(404, "ambiguous image ID".into()));
+            }
+            Some(entry)
+        } else {
+            // Standalone legacy images expose their config digest as the ID.
+            let mut by_config = staged
+                .iter()
+                .filter(|image| matches(&image.metadata.config_digest))
+                .filter_map(|image| targets.get(&image.manifest));
+            let entry = by_config.next();
+            if by_config.next().is_some() {
+                return Err(Rejected(404, "ambiguous image ID".into()));
+            }
+            entry
+        };
+        entry.map_or(Ok(None), |(reference, manifest)| {
+            store.get_manifest(reference, manifest).map_err(failed)
+        })
     }
 
     fn staged_image(
@@ -2465,6 +2572,21 @@ impl Owner {
                     .tags
                     .push(tag);
             }
+            if options.modern {
+                for target in ledger.tags.dangling_targets() {
+                    if let Some(manifest) =
+                        registry::index_child(store.root(), target).map_err(|error| {
+                            Rejected::internal(format!("read untagged image index: {error:#}"))
+                        })?
+                    {
+                        tags_by_manifest
+                            .entry(std::borrow::Cow::Owned(manifest))
+                            .or_default()
+                            .entry(target)
+                            .or_default();
+                    }
+                }
+            }
             for image in store
                 .list(&ledger.registry_images)
                 .map_err(|error| Rejected::internal(error.to_string()))?
@@ -2551,6 +2673,11 @@ impl Owner {
                         target_entry.info["RepoTags"] = json!(names.tags);
                         target_entry.info["RepoDigests"] = json!(names.digests);
                         if target != image.manifest {
+                            if let Some(dangling) =
+                                until.and_then(|_| ledger.tags.dangling_since(target))
+                            {
+                                target_entry.recorded = Some(dangling);
+                            }
                             Self::add_index_summary(
                                 &ledger,
                                 store,
@@ -2810,9 +2937,7 @@ impl Owner {
             let store = self
                 .image_store(&ledger)
                 .map_err(|_| Rejected(404, "image is not staged".into()))?;
-            Self::staged_image(&store, &ledger, reference)
-                .map_err(|_| Rejected(404, "image is not staged".into()))?
-                .ok_or_else(|| Rejected(404, "image is not staged".into()))?
+            Self::operation_image(&store, &ledger, reference)?
                 .metadata
                 .reference
         };
@@ -3048,9 +3173,15 @@ impl Owner {
                 response.push(b'\n');
             }
             if archive.tags.is_empty() {
+                let label = if archive.index.is_some() {
+                    tags.record_untagged(&reference);
+                    "Loaded image ID"
+                } else {
+                    "Loaded image"
+                };
                 serde_json::to_writer(
                     &mut response,
-                    &json!({"stream":format!("Loaded image: {}\n", archive.target())}),
+                    &json!({"stream":format!("{label}: {}\n", archive.target())}),
                 )
                 .map_err(|_| Rejected::internal("cannot report loaded Docker image"))?;
                 response.push(b'\n');
@@ -3138,23 +3269,20 @@ impl Owner {
         Ok(Some(config))
     }
 
-    fn archived_image<'a>(
-        &'a self,
+    fn archived_image(
+        &self,
         store: &registry::Store,
         ledger: &Ledger,
-        reference: &'a str,
-    ) -> Result<(&'a str, String), Rejected> {
+        reference: &str,
+    ) -> Result<(String, String), Rejected> {
         if self.boot_reference(reference) {
             let manifest = store
                 .manifest_for_reference(&self.image.reference)
                 .map_err(|error| Rejected::internal(format!("read boot manifest: {error:#}")))?;
-            return Ok((&self.image.reference, manifest.into_owned()));
+            return Ok((self.image.reference.clone(), manifest.into_owned()));
         }
-        Self::staged_image(store, ledger, reference)
-            .ok()
-            .flatten()
-            .map(|image| (reference, image.manifest))
-            .ok_or_else(|| Rejected(404, "image is not staged".into()))
+        let image = Self::operation_image(store, ledger, reference)?;
+        Ok((image.metadata.reference, image.manifest))
     }
 
     fn check_archive_platform(
@@ -3191,7 +3319,7 @@ impl Owner {
             .1;
         let tags = ledger
             .tags
-            .names_for(canonical)
+            .names_for_digest(target)
             .map(str::to_owned)
             .collect::<Vec<_>>();
         archive::history(store.root(), target, &manifest, &tags, modern)
@@ -3220,9 +3348,7 @@ impl Owner {
                     .to_owned()
             };
             let tags = targets.entry((target, manifest)).or_default();
-            if name == reference {
-                tags.extend(ledger.tags.names_for(canonical).map(str::to_owned));
-            } else {
+            if name != reference {
                 tags.insert(image::Tags::key(name).into_owned());
             }
         }

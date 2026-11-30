@@ -16,6 +16,15 @@ use super::archive::ImageTimestamp;
 use super::image_time::from_system_time;
 use super::{admission_lock, client, private_directory, Rejected, CHUNK};
 
+pub(super) fn id_prefix(reference: &str) -> Option<&str> {
+    let digest = reference.strip_prefix("sha256:").unwrap_or(reference);
+    ((4..=64).contains(&digest.len())
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some(digest)
+}
+
 const MAX_TAGS: usize = 64;
 const MAX_TAG_SNAPSHOT: usize = 144 * 1024;
 
@@ -116,7 +125,7 @@ impl Tags {
                 .map_err(|error| anyhow::anyhow!(error.1))?;
         }
         ensure!(
-            dangling.len() <= super::registry::MAX_IMAGES,
+            dangling.len() <= super::registry::MAX_IMAGES + super::registry::MAX_INDEXES,
             "too many saved dangling images"
         );
         for (digest, time) in &dangling {
@@ -309,6 +318,15 @@ impl Tags {
             .filter_map(move |(name, tag)| (tag.target == reference).then_some(name.as_str()))
     }
 
+    pub(super) fn names_for_digest<'a>(&'a self, digest: &'a str) -> impl Iterator<Item = &'a str> {
+        self.entries().filter_map(move |(name, target)| {
+            target
+                .rsplit_once('@')
+                .is_some_and(|(_, target)| target == digest)
+                .then_some(name)
+        })
+    }
+
     pub(super) fn recorded_by(&self, name: &str) -> Option<ImageTimestamp> {
         self.names.get(name).map(|tag| tag.recorded_by)
     }
@@ -383,6 +401,10 @@ impl Tags {
         })
     }
 
+    pub(super) fn digest_references(&self) -> impl Iterator<Item = &str> {
+        self.digests.keys().map(String::as_str)
+    }
+
     pub(super) fn remove_digest(&mut self, name: &str) {
         if let Some(record) = self.digests.remove(name) {
             for tag in self.names.values_mut().filter(|tag| tag.target == name) {
@@ -401,6 +423,14 @@ impl Tags {
         self.digests.retain(|_, entry| entry.manifest != manifest);
     }
 
+    pub(super) fn record_untagged(&mut self, target: &str) {
+        self.record_dangling(target, from_system_time(SystemTime::now()));
+    }
+
+    pub(super) fn dangling_targets(&self) -> impl Iterator<Item = &str> {
+        self.dangling.keys().map(String::as_str)
+    }
+
     pub(super) fn dangling_since(&self, manifest: &str) -> Option<ImageTimestamp> {
         self.dangling.get(manifest).copied()
     }
@@ -411,7 +441,13 @@ impl Tags {
                 .strip_prefix("sha256:")
                 .is_some_and(|suffix| root.join("images").join(suffix).is_dir())
         };
-        self.dangling.retain(|digest, _| present(digest));
+        self.dangling.retain(|digest, _| {
+            present(digest)
+                || super::registry::index_child(root, digest)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|selected| present(&selected))
+        });
         self.digests.retain(|_, record| present(&record.manifest));
         self.managed_manifests.retain(|digest| present(digest));
         self.pull_origins.retain(|digest, _| present(digest));
@@ -523,6 +559,46 @@ mod tests {
         let saved = Tags::load(&root).unwrap();
         assert!(saved.digest_record(&registry).is_none());
         assert_eq!(saved.digest_records(&manifest).count(), 1);
+    }
+
+    #[test]
+    fn untagged_index_record_survives_reopen_and_follows_child_lifetime() {
+        use sha2::{Digest, Sha256};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let child = "a".repeat(64);
+        let child_dir = root.join("images").join(&child);
+        std::fs::create_dir_all(&child_dir).unwrap();
+        let indexes = root.join("indexes");
+        std::fs::create_dir(&indexes).unwrap();
+        let index = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":2, "mediaType":super::super::public_registry::IMAGE_INDEX,
+            "manifests":[{"mediaType":super::super::public_registry::IMAGE_MANIFEST,
+                           "digest":format!("sha256:{child}"), "size":128,
+                           "platform":{"os":"linux","architecture":"arm64"}}]
+        }))
+        .unwrap();
+        let digest = format!("{:x}", Sha256::digest(&index));
+        let target = format!("sha256:{digest}");
+        std::fs::write(indexes.join(digest), index).unwrap();
+        let reference = format!("{}@{target}", super::super::archive::LOCAL);
+        let mut tags = Tags::default();
+        tags.record_untagged(&reference);
+        tags.retain_stored_manifests(&root);
+        let recorded = tags.dangling_since(&target).unwrap();
+        tags.save(&root).unwrap();
+
+        let mut tags = Tags::load(&root).unwrap();
+        assert_eq!(tags.dangling_targets().collect::<Vec<_>>(), [&target]);
+        assert_eq!(tags.dangling_since(&target), Some(recorded));
+        tags.insert("fixture", "index", reference.clone()).unwrap();
+        assert!(tags.dangling_since(&target).is_none());
+        tags.remove("fixture:index").unwrap();
+        assert!(tags.dangling_since(&target).is_some());
+        std::fs::remove_dir(child_dir).unwrap();
+        tags.retain_stored_manifests(&root);
+        assert!(tags.dangling_since(&target).is_none());
     }
 
     #[test]
