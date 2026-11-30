@@ -2430,6 +2430,19 @@ impl Owner {
         Ok(json!({"aux":{"Tag":tag,"Digest":image.manifest,"Size":size}}))
     }
 
+    fn authenticate_registry(
+        &self,
+        credentials: &registry_auth::Credentials,
+    ) -> Result<(), Rejected> {
+        let ledger = self.ledger.lock().unwrap();
+        if ledger.poisoned || ledger.closing {
+            return Err(Rejected(409, "native image store is unresolved".into()));
+        }
+        let store = self.image_store(&ledger)?;
+        drop(ledger);
+        store.authenticate(credentials)
+    }
+
     fn inspect_distribution(
         &self,
         reference: &str,

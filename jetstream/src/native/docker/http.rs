@@ -885,6 +885,18 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 "ConjetContainerCapacity":super::CONTAINERS,
             }),
         ),
+        ("POST", "/auth") => {
+            if !query.is_empty() {
+                return Err(Rejected::bad("invalid registry authentication request"));
+            }
+            let credentials = super::registry_auth::Credentials::from_json(&request.body)
+                .map_err(|_| Rejected::bad("invalid registry authentication fields"))?;
+            owner.authenticate_registry(&credentials)?;
+            Reply::json(
+                200,
+                json!({"Status": "Login Succeeded", "IdentityToken": ""}),
+            )
+        }
         ("GET", "/info") if query.is_empty() => {
             let containers = owner.ledger.lock().unwrap().active.clone();
             let (mut running, mut paused, mut stopped) = (0, 0, 0);

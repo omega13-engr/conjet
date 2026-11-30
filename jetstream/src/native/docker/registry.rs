@@ -268,21 +268,7 @@ impl Store {
         let (authority, repository) = name
             .split_once('/')
             .context("native pull requires the allowlisted registry")?;
-        let origin = if self
-            .tls
-            .as_ref()
-            .is_some_and(|trust| trust.allows(authority))
-        {
-            Origin::Tls(authority)
-        } else {
-            Origin::Loopback(
-                [self.registry, self.owned_registry]
-                    .into_iter()
-                    .flatten()
-                    .find(|address| authority == address.to_string())
-                    .context("image is outside the frozen public pins and allowlisted registry")?,
-            )
-        };
+        let origin = self.scoped_origin(authority)?;
         ensure!(
             repository.len() <= 200
                 && repository.split('/').all(|part| {
@@ -297,6 +283,24 @@ impl Store {
             "native pull requires a valid repository at the allowlisted registry"
         );
         Ok((origin, repository))
+    }
+
+    fn scoped_origin<'a>(&self, authority: &'a str) -> anyhow::Result<Origin<'a>> {
+        if self
+            .tls
+            .as_ref()
+            .is_some_and(|trust| trust.allows(authority))
+        {
+            Ok(Origin::Tls(authority))
+        } else {
+            Ok(Origin::Loopback(
+                [self.registry, self.owned_registry]
+                    .into_iter()
+                    .flatten()
+                    .find(|address| authority == address.to_string())
+                    .context("image is outside the frozen public pins and allowlisted registry")?,
+            ))
+        }
     }
 
     pub(super) fn tagged<'a>(&self, reference: &'a str) -> anyhow::Result<Tagged<'a>> {
@@ -821,7 +825,7 @@ impl Store {
             let mut proof = Vec::new();
             self.receive_scoped(
                 name.origin,
-                &name.repository,
+                Some(&name.repository),
                 &format!("/v2/{}/manifests/{}", name.repository, name.manifest),
                 false,
                 METADATA,
@@ -916,7 +920,7 @@ impl Store {
             let mut raw = Vec::new();
             self.receive_scoped(
                 tagged.origin,
-                &tagged.repository,
+                Some(&tagged.repository),
                 &format!("/v2/{}/manifests/{}", tagged.repository, tagged.tag),
                 false,
                 METADATA,
@@ -1001,6 +1005,44 @@ impl Store {
         Ok(encoded.len())
     }
 
+    pub(super) fn authenticate(
+        &self,
+        credentials: &registry_auth::Credentials,
+    ) -> Result<(), Rejected> {
+        let address = credentials
+            .server_address()
+            .ok_or_else(|| Rejected::bad("an approved private registry address is required"))?;
+        let authority = address
+            .strip_prefix("https://")
+            .or_else(|| address.strip_prefix("http://"))
+            .unwrap_or(address);
+        let authority = authority.strip_suffix('/').unwrap_or(authority);
+        let origin = self.scoped_origin(authority).map_err(|_| {
+            Rejected::bad("registry authentication requires an approved private origin")
+        })?;
+        let mut access = self
+            .download(origin, Some(credentials))
+            .map_err(|_| Rejected::bad("invalid credentials for the selected private origin"))?;
+        access.deadline = Instant::now() + Duration::from_secs(15);
+        self.receive_scoped(
+            origin,
+            None,
+            "/v2/",
+            false,
+            16 * 1024,
+            &mut access,
+            &mut io::sink(),
+        )
+        .map_err(|error| {
+            if error.is::<registry_auth::Unauthorized>() {
+                Rejected(401, "registry authentication failed".into())
+            } else {
+                Rejected::internal("private registry login could not be completed")
+            }
+        })?;
+        Ok(())
+    }
+
     pub(super) fn inspect_distribution(
         &self,
         reference: &str,
@@ -1039,7 +1081,7 @@ impl Store {
                 } else {
                     self.receive_scoped(
                         target.origin,
-                        &target.repository,
+                        Some(&target.repository),
                         &format!("/v2/{}/{kind}/{reference}", target.repository),
                         kind == "blobs",
                         bound,
@@ -1268,7 +1310,7 @@ impl Store {
             }
             origin => self.receive_scoped(
                 origin,
-                &name.repository,
+                Some(&name.repository),
                 &format!("/v2/{}/{kind}/{digest}", name.repository),
                 kind == "blobs",
                 bound,
@@ -1291,7 +1333,7 @@ impl Store {
     fn receive_scoped(
         &self,
         origin: Origin<'_>,
-        repository: &str,
+        repository: Option<&str>,
         path: &str,
         redirects: bool,
         bound: usize,
@@ -1540,7 +1582,7 @@ pub(super) fn remaining(deadline: Instant) -> anyhow::Result<Duration> {
 
 fn receive_local(
     address: SocketAddr,
-    repository: &str,
+    repository: Option<&str>,
     path: &str,
     bound: usize,
     download: &mut Download<'_>,

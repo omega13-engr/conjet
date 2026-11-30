@@ -1,4 +1,28 @@
 {
+  "login": {
+    "case": "DC-107",
+    "owner": "Docker CLI and Engine registry authentication",
+    "prerequisite": "Owned private registry and disposable credential helper",
+    "assertion": "Reject invalid credentials, store a verified login, and propagate a credential-helper write failure."
+  },
+  "login --username": {
+    "case": "DC-107",
+    "owner": "Docker CLI and Engine registry authentication",
+    "prerequisite": "Disposable registry account and credential helper",
+    "assertion": "Store and use the supplied registry username."
+  },
+  "login --password-stdin": {
+    "case": "DC-107",
+    "owner": "Docker CLI and Engine registry authentication",
+    "prerequisite": "Disposable password and credential helper",
+    "assertion": "Read a password from stdin, authenticate, and keep it out of command output and the Docker configuration."
+  },
+  "logout": {
+    "case": "DC-107",
+    "owner": "Docker CLI credential helper",
+    "prerequisite": "Verified private registry login in the disposable helper",
+    "assertion": "Erase the stored registry login and reject the next private pull."
+  },
   "container inspect": {
     "case": "DC-104",
     "owner": "Conjet Engine, guest supervisor and Docker CLI",

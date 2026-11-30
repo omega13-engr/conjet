@@ -35,7 +35,15 @@ impl Credentials {
             .decode(encoded)
             .or_else(|_| URL_SAFE_NO_PAD.decode(encoded))
             .map_err(|_| anyhow::anyhow!("invalid registry authentication encoding"))?;
-        let credentials: Self = serde_json::from_slice(&data)
+        Self::from_json(&data)
+    }
+
+    pub(super) fn from_json(data: &[u8]) -> anyhow::Result<Self> {
+        ensure!(
+            data.len() <= 8192,
+            "registry authentication exceeds its bound"
+        );
+        let credentials: Self = serde_json::from_slice(data)
             .map_err(|_| anyhow::anyhow!("invalid registry authentication fields"))?;
         let values = [
             &credentials.username,
@@ -67,6 +75,12 @@ impl Credentials {
             ensure!(valid_token(token), "invalid registry bearer token format");
         }
         Ok(credentials)
+    }
+
+    pub(super) fn server_address(&self) -> Option<&str> {
+        self.serveraddress
+            .as_deref()
+            .filter(|value| !value.is_empty())
     }
 
     pub(super) fn is_anonymous(&self) -> bool {
@@ -154,7 +168,11 @@ pub(super) enum Challenge {
 }
 
 impl Challenge {
-    pub(super) fn parse(line: &str, address: SocketAddr, repository: &str) -> anyhow::Result<Self> {
+    pub(super) fn parse(
+        line: &str,
+        address: SocketAddr,
+        repository: Option<&str>,
+    ) -> anyhow::Result<Self> {
         let (scheme, parameters) = line
             .split_once(' ')
             .context("invalid registry auth challenge")?;
@@ -213,17 +231,17 @@ impl Challenge {
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
             })
             .context("invalid registry token service")?;
-        let expected = format!("repository:{repository}:pull");
-        ensure!(
-            scope.is_none_or(|value| value == expected),
-            "registry requested a different token scope"
-        );
-        let encoded_repository = repository.replace('/', "%2F");
-        Ok(Self::Bearer {
-            request_target: format!(
-                "/{endpoint}?service={service}&scope=repository%3A{encoded_repository}%3Apull"
-            ),
-        })
+        let mut request_target = format!("/{endpoint}?service={service}");
+        if let Some(repository) = repository {
+            let expected = format!("repository:{repository}:pull");
+            ensure!(
+                scope.is_none_or(|value| value == expected),
+                "registry requested a different token scope"
+            );
+            let encoded_repository = repository.replace('/', "%2F");
+            request_target.push_str(&format!("&scope=repository%3A{encoded_repository}%3Apull"));
+        }
+        Ok(Self::Bearer { request_target })
     }
 }
 
@@ -247,13 +265,24 @@ mod tests {
     }
 
     #[test]
+    fn login_never_requests_repository_permissions() {
+        let address = "127.0.0.1:8123".parse().unwrap();
+        let challenge = r#"Bearer realm="http://127.0.0.1:8123/token",service="owned",scope="repository:fixture/image:push""#;
+        assert!(matches!(
+            Challenge::parse(challenge, address, None).unwrap(),
+            Challenge::Bearer { request_target } if request_target == "/token?service=owned"
+        ));
+        assert!(Challenge::parse(challenge, "127.0.0.1:8124".parse().unwrap(), None).is_err());
+    }
+
+    #[test]
     fn token_challenge_is_scoped_to_the_exact_origin_and_repository() {
         let address = "127.0.0.1:8123".parse().unwrap();
         let parse = |realm, scope| {
             Challenge::parse(
                 &format!("Bearer realm=\"{realm}\",service=\"example\",scope=\"{scope}\""),
                 address,
-                "owned/canary",
+                Some("owned/canary"),
             )
         };
         assert!(matches!(

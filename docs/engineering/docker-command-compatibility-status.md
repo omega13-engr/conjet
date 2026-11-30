@@ -298,6 +298,39 @@ its receipt leaves the exact PATCH operation open. The three mapped
 BuildKit declarations need operation traces and version evidence
 from both lanes. The protocol coverage gate remains open.
 
+## Private registry login and logout
+
+DC-107 matched on the optimized registry-login bundle and Docker Engine
+29.10.1. Both clients used API 1.44 and the pinned Docker CLI. The
+fixture called `POST /auth`, rejected an invalid password, stored a
+valid login through an owned credential helper, pulled the private
+image, erased the credential on logout, and confirmed that a subsequent
+pull failed. It also verified that a helper write failure reached the
+caller and that no credential appeared in the CLI output or config file.
+
+`dc107-baseline-candidate-02.json` reproduces the missing Engine operation
+before the patch. `dc107-comparison.json` verifies the new app, both Engine
+identities, the exact fixture, 0.71 and 1.04 seconds of measured fixture
+time, and cleanup and production invariants on both sides.
+`dc107-command-coverage.json` credits four CLI rows and
+`dc107-schema-runtime.json` credits the API 1.44 request and response.
+The versioned receipt carries no API 1.57 runtime credit.
+
+The registry-login bundle accepts origins already approved by the
+existing registry policy. The paired fixture uses an approved loopback
+registry with a Bearer challenge. Trusted HTTPS Basic login still needs
+a paired test. HTTPS Bearer, Docker Hub sign-in, and identity-token refresh
+remain unsupported by this route. The default Swift build system
+failed the stage at SwiftTerm's Metal compilation. Staging succeeded
+with the repository script's native Swift build option, and the
+completed app passed strict signature verification.
+
+`dc107-registry-neighbors-comparison.json` matched the authenticated
+SDK pull, private registry TLS pull, and canceled pull and retry.
+`dc107-package-ledger.json` records the four matched cases on this
+new bundle. The broader 87/88 baseline and 18/18 expanded sweep
+belongs to `af48682`. The new bundle still needs a full sweep.
+
 ## Remaining qualification
 
 | Work item | Evidence or dependency |

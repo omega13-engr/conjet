@@ -868,7 +868,7 @@ def main(argv=None, *, production_snapshot=production):
             with preparation_deadline(240, cleanup_reserve=35):
                 rehearse(args.upgrade_baseline, args.app, args.docker, LAUNCH, peer_pid, production, report)
             report['case_setup_seconds'] = {'DC-079': time.monotonic() - started}
-        with_registry = profile and any(case['id'] in {'DC-036', 'DC-091', 'DC-096', 'DC-097'} for case in selection(profile))
+        with_registry = profile and any(case['id'] in {'DC-036', 'DC-091', 'DC-096', 'DC-097', 'DC-107'} for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
         bounded_lane = args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project
         # Leave room for writing the receipt and removing the temporary profile.

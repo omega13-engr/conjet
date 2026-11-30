@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-107",
+      "group": "images",
+      "name": "private-registry-login",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Reject invalid private registry credentials. Store an authenticated CLI login in a disposable helper, pull by tag, erase the login on logout, and surface helper failures without retaining a secret.",
+      "test_file": "cases/test_registry_login.py",
+      "test_name": "test_private_registry_login",
+      "timeout_seconds": 125,
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/registry_auth_fixture.py", "cases/test_exec_cli.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-001",
       "group": "api",
       "name": "version-negotiation",

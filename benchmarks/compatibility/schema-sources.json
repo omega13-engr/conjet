@@ -19,6 +19,8 @@
     }
   },
   "engine_operations": {
+    "/paths/~1auth/post": ["DC-107"],
+    "/paths/~1auth/post/responses/200": ["DC-107"],
     "/paths/~1_ping/get": ["DC-001"],
     "/paths/~1_ping/get/responses/200": ["DC-001"],
     "/paths/~1_ping/head": ["DC-001"],
