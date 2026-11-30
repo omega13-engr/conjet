@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 48 expanded cases. Historical
+The matrix tracks 88 baseline and 49 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Thirty-seven distinct cases
+The older package receipts match 110 cases. Thirty-eight distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -30,7 +30,8 @@ DC-134 matched on the image index identity app.
 DC-135 passed on Conjet. The paired result failed because Docker Engine
 could load the nested index but could not save it.
 DC-136 matched after one restart on the container metadata app.
-`compatibility-receipt-reconciliation-29.json` records the source
+DC-137 matched forced tag and unowned index removal.
+`compatibility-receipt-reconciliation-30.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -67,6 +68,7 @@ packages and case budgets.
 | Nested OCI image archive | DC-135 passed on Conjet. Docker Engine returned HTTP 500 on save. | Keep the failed comparison and the native round-trip receipt. Nested registry pull has separate acceptance. |
 | Invalid image-load platform response | DC-130 passed on the repaired Conjet app | The malformed platform upload received HTTP 400. Focused checks confirmed bounded body handling and early rejection for large and `100-continue` requests. |
 | Container recovery by short index ID | DC-136 matched both engines | The container kept its image ID, original request and creation time after a restart with a colliding index. Deletion of the pinned index returned 409. |
+| Forced tag and unowned index removal | DC-137 matched both engines | A named alias preserves other owners. Forced ID removal deletes all aliases of the unused index and retains shared content for its sibling. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -362,6 +364,19 @@ packages and case budgets.
 - **Receipts** `cold-compare-dc-136-short-id-restart-43.json`, `short-id-restart-unit-43.json` and `schema-inventory-23.json`.
 - **Review** Checked legacy record loading, valid fractional range, list timestamp representation, retained index identity and exact fixture reuse.
 - **Next action** Verify forced removal across aliases and active container references separately.
+
+### Forced tag and unowned index removal
+
+- **Title** Honor forced image removal by alias and by unowned index ID.
+- **Description** Delete references by immutable target while preserving the shared ARM64 manifest for other index owners.
+- **Dependencies** Image-ID resolution, atomic tag metadata and staged image ownership.
+- **Acceptance criteria** Untag one alias, force-delete an unused index with multiple tags, preserve the sibling, untag an index that a container still owns, and delete the index once its last alias is unowned.
+- **Failure** The prior app returned HTTP 400 for the force option.
+- **Implementation** Route forced deletion to the existing ID ownership and shared-content removal logic where the reference is eligible.
+- **Evidence** DC-137 matched in 4.503 seconds on Conjet and 12.790 on Docker. DC-132 passed in 3.686 seconds. Both focused Rust tests and bundle signature validation passed.
+- **Receipts** `cold-compare-dc-137-force-image-44.json` and `force-image-unit-44.json`.
+- **Review** Checked exact index ownership, shared manifests, alias-specific and all-alias responses, and the default conflict.
+- **Next action** Qualify forced ID removal for running and stopped containers, including retained content across restart.
 
 ### Prioritized operation inventory
 

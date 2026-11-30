@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 48 expanded
+through DC-110. The current matrix has 88 baseline and 49 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -44,6 +44,8 @@ DC-135 passed on Conjet for nested OCI archive operations. Docker Engine
 returned HTTP 500 on save, leaving the paired result failed.
 DC-136 matched container image identity and inspection across restart
 after a previously unique short index ID became ambiguous.
+DC-137 matched forced tag and unowned index removal, including shared
+manifest retention and alias removal for a container-owned image.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -57,11 +59,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-29.json` indexes the source
-receipts and budgets for all 136 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-30.json` indexes the source
+receipts and budgets for all 137 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 37 distinct matrix cases have a recorded
+Across package revisions, 38 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -529,6 +531,28 @@ See `cold-compare-dc-136-short-id-restart-43.json`,
 The inventory records three passed and nine partially exercised
 API 1.44 entries for this app. It still has 1,494 unmapped API 1.44
 entries and 1,782 unmapped API 1.57 entries.
+
+## Forced tag and unowned index removal
+
+The previous app rejected `force=true` with HTTP 400. Forced removal
+by short or full ID now removes all tags and digest names for an unused
+index. Deleting a named alias preserves other aliases and container
+ownership. Deleting the last unused alias removes the index. Sibling
+indexes keep access to the shared manifest and layers.
+[Pinned Docker Engine deletion logic](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_delete.go)
+
+DC-137 matched in 4.503 seconds on Conjet and 12.790 on Docker Engine
+29.10.1, with verified cleanup. DC-132 passed in 3.686 seconds on
+the same Conjet app with the default deletion mode. Two image-tag
+tests and strict bundle signature verification passed. The executable
+SHA256 is `632fab60baa5ef0f227e3dc5e260eff400d6e2fa132a74bcc5f75d85adde6e75`.
+
+Forced ID deletion of an image held by a stopped container still needs
+private image retention and recovery. Qualified registry-digest
+removal and ancestor pruning also remain open. See
+`cold-compare-dc-137-force-image-44.json`,
+`cold-native-dc-132-force-image-regression-44.json` and
+`force-image-unit-44.json`.
 
 ## Health-check startup and history
 

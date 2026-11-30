@@ -1578,13 +1578,15 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             if query
                 .keys()
                 .any(|key| !matches!(key.as_str(), "force" | "noprune"))
-                || !disabled(query.get("force"))
             {
-                return Err(Rejected::bad("forced image removal is unsupported"));
+                return Err(Rejected::bad("unsupported image removal option"));
             }
             Reply::json(
                 200,
-                owner.remove_image(&decode(&path["/images/".len()..])?)?,
+                owner.remove_image(
+                    &decode(&path["/images/".len()..])?,
+                    parse_boolean(query.get("force"))?,
+                )?,
             )
         }
         (_, _) if path.starts_with("/exec/") => {
