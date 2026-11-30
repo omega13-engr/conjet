@@ -2079,6 +2079,20 @@
       "support_files": ["cases/support.py"],
       "status": "UNTESTED",
       "upstream_issues": []
+    },
+    {
+      "id": "FIX-005",
+      "group": "network",
+      "name": "host-first-eof",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Host-first TCP close delivers buffered data and guest EOF, releases the owned host relay socket while the container remains running, and cleans up inside 15 seconds.",
+      "test_file": "cases/test_host_first_eof.py",
+      "test_name": "test_host_first_eof",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 15,
+      "status": "UNTESTED",
+      "upstream_issues": []
     }
   ]
 }
