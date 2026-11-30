@@ -101,12 +101,16 @@ impl HvfSmokeRunner {
 
         if !stage(
             "memory-map",
-            vm.map_memory(
-                memory.as_ptr(),
-                self.guest_physical_address,
-                memory.len(),
-                HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC,
-            )
+            unsafe {
+                // SAFETY: GuestMemory owns this checked backing range for the mapping lifetime;
+                // the VM lifecycle coordinates guest access and unmapping.
+                vm.map_memory(
+                    memory.as_ptr(),
+                    self.guest_physical_address,
+                    memory.len(),
+                    HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC,
+                )
+            }
             .map(|_| "mapped guest RAM".to_string())
             .map_err(Into::into),
         ) {

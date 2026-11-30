@@ -75,7 +75,13 @@ mod imp {
             Ok(Self)
         }
 
-        pub fn map_memory(
+        /// Maps caller-owned host memory into the guest address space.
+        ///
+        /// # Safety
+        /// `uva` must reference `size` bytes of suitably aligned, accessible backing
+        /// memory. The caller must retain that backing until it is unmapped or the
+        /// VM is destroyed, and synchronize host access with guest access.
+        pub unsafe fn map_memory(
             &self,
             uva: *mut libc::c_void,
             gpa: u64,
@@ -230,7 +236,13 @@ mod imp {
         pub fn create() -> HvfResult<Self> {
             Err(unsupported("hv_vm_create"))
         }
-        pub fn map_memory(
+        /// Maps caller-owned host memory into the guest address space.
+        ///
+        /// # Safety
+        /// `uva` must reference `size` bytes of suitably aligned, accessible backing
+        /// memory. The caller must retain that backing until it is unmapped or the
+        /// VM is destroyed, and synchronize host access with guest access.
+        pub unsafe fn map_memory(
             &self,
             _uva: *mut libc::c_void,
             _gpa: u64,
