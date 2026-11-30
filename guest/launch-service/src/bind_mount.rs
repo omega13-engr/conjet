@@ -74,6 +74,7 @@ pub(crate) struct Mount {
     path: PathBuf,
     target: CString,
     mounted: bool,
+    inode_events: bool,
 }
 
 impl Mount {
@@ -112,6 +113,7 @@ impl Mount {
             path,
             target,
             mounted: false,
+            inode_events: false,
         };
         let flags = libc::MS_NODEV
             | libc::MS_NOSUID
@@ -131,6 +133,15 @@ impl Mount {
             )
         })?;
         mount.mounted = true;
+        // A successful private no-op probe identifies the bundled kernel ABI.
+        // Older kernels keep ordinary bind behavior and receive no events.
+        let probe = crate::bind_events::frame(0, 0);
+        mount.inode_events = match mount.endpoint.write(&probe) {
+            Ok(count) if count == probe.len() => true,
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => false,
+            Err(error) => return Err(error),
+            _ => return Err(io::ErrorKind::WriteZero.into()),
+        };
         Ok(mount)
     }
 
@@ -159,12 +170,13 @@ impl Mount {
             }
             if poll[0].revents != 0 {
                 stream.deadline(Some(Instant::now() + EXCHANGE_BUDGET));
-                stream.read_exact(&mut response[..16])?;
-                return if stop_signal(&response[..16]) {
-                    Ok(())
-                } else {
-                    Err(io::ErrorKind::InvalidData.into())
-                };
+                let length = Self::response(stream, &mut response)?;
+                if stop_signal(&response[..16]) {
+                    return Ok(());
+                }
+                if !self.notification(&response[..length])? {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
             }
             if poll[1].revents == 0 {
                 continue;
@@ -184,24 +196,58 @@ impl Mount {
             };
             let opcode = u32::from_le_bytes(request[4..8].try_into().expect("FUSE opcode"));
             stream.deadline(Some(Instant::now() + EXCHANGE_BUDGET));
+            if opcode == 26 && self.inode_events {
+                // Padding belongs to this private relay, not to the kernel ABI.
+                request[36..40].copy_from_slice(&crate::bind_events::INIT_MARKER.to_le_bytes());
+            }
             stream.write_all(&request[..count])?;
             if matches!(opcode, 2 | 42) {
                 continue;
             }
-            stream.read_exact(&mut response[..16])?;
-            if stop_signal(&response[..16]) {
-                return Ok(());
-            }
-            let length = u32::from_le_bytes(response[..4].try_into().expect("FUSE size")) as usize;
-            if !(16..=LIMIT).contains(&length) || response[8..16] != request[8..16] {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            stream.read_exact(&mut response[16..length])?;
-            if self.endpoint.write(&response[..length])? != length {
-                return Err(io::ErrorKind::WriteZero.into());
+            loop {
+                let length = Self::response(stream, &mut response)?;
+                if stop_signal(&response[..16]) {
+                    return Ok(());
+                }
+                if self.notification(&response[..length])? {
+                    continue;
+                }
+                if response[8..16] != request[8..16] {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                if self.endpoint.write(&response[..length])? != length {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                break;
             }
         }
         Err(io::ErrorKind::Interrupted.into())
+    }
+
+    fn response(stream: &mut Stream, response: &mut [u8]) -> io::Result<usize> {
+        stream.read_exact(&mut response[..16])?;
+        let length = u32::from_le_bytes(response[..4].try_into().unwrap()) as usize;
+        if !(16..=LIMIT).contains(&length) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        stream.read_exact(&mut response[16..length])?;
+        Ok(length)
+    }
+
+    fn notification(&mut self, response: &[u8]) -> io::Result<bool> {
+        if response[8..16] != [0; 8] {
+            return Ok(false);
+        }
+        if !self.inode_events || !crate::bind_events::notification(response) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        match self.endpoint.write(response) {
+            Ok(count) if count == response.len() => Ok(true),
+            // A concurrent kernel FORGET may have removed this precise node.
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(true),
+            Err(error) => Err(error),
+            _ => Err(io::ErrorKind::WriteZero.into()),
+        }
     }
 
     fn close(&mut self) -> io::Result<()> {

@@ -1,3 +1,6 @@
+#[path = "bind_fuse_watch.rs"]
+mod watch;
+
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{File, Metadata};
@@ -191,6 +194,7 @@ struct Files {
     handles: BTreeMap<u64, OpenFile>,
     directories: BTreeMap<u64, Vec<(u64, CString, u32)>>,
     next: u64,
+    events: Option<watch::Queue>,
 }
 
 impl Files {
@@ -210,6 +214,7 @@ impl Files {
             handles: BTreeMap::new(),
             directories: BTreeMap::new(),
             next: ROOT + 1,
+            events: None,
         })
     }
 
@@ -295,6 +300,15 @@ impl Files {
             );
             id
         };
+        if info.is_file()
+            && self
+                .events
+                .as_ref()
+                .is_some_and(|events| !events.contains(id))
+        {
+            let file = self.reopen(id, libc::O_RDONLY)?;
+            self.events.as_mut().unwrap().add(id, file)?;
+        }
         let mut out = vec![0; 128];
         put_wide(&mut out, 0, id);
         put_wide(&mut out, 8, id);
@@ -832,6 +846,20 @@ fn init(body: &[u8]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
+fn deliver_events(files: &mut Files, writer: &Mutex<Stream>) -> io::Result<()> {
+    if let Some(events) = &mut files.events {
+        let pending = events.pending()?;
+        if !pending.is_empty() {
+            let mut writer = writer.lock().unwrap();
+            writer.deadline(Some(Instant::now() + Duration::from_secs(5)));
+            for (node, kind) in pending {
+                writer.write_all(&conjet_launch_service::bind_events::frame(node, kind))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn serve(
     mut stream: Stream,
     writer: &Mutex<Stream>,
@@ -842,6 +870,18 @@ pub(super) fn serve(
     let mut files = Files::new(source, writable, Identity::for_host(workload_uid))?;
     let mut buffer = vec![0; REQUEST_LIMIT];
     loop {
+        deliver_events(&mut files, writer)?;
+        let deadline = files
+            .events
+            .as_ref()
+            .map(|_| Instant::now() + Duration::from_millis(50));
+        match stream.readable(deadline) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+            Err(error) => return Err(error),
+        }
+        // Drain old-node events before a replacement lookup can return its new ID.
+        deliver_events(&mut files, writer)?;
         stream.read_exact(&mut buffer[..REQUEST_HEADER])?;
         let length = word(&buffer, 0)? as usize;
         if !(REQUEST_HEADER..=REQUEST_LIMIT).contains(&length) {
@@ -859,6 +899,9 @@ pub(super) fn serve(
         if matches!(opcode, 2 | 42) {
             continue;
         } // FORGET, BATCH_FORGET
+        if opcode == 26 && word(&buffer, 36)? == conjet_launch_service::bind_events::INIT_MARKER {
+            files.events = Some(watch::Queue::new()?);
+        }
         let unique = wide(&buffer, 8)?;
         let node = wide(&buffer, 16)?;
         let request_owner = Identity {
@@ -866,6 +909,14 @@ pub(super) fn serve(
             gid: word(&buffer, 28)?,
         };
         let result = files.dispatch(opcode, node, &buffer[REQUEST_HEADER..length], request_owner);
+        if result.is_ok() && matches!(opcode, 4 | 16) {
+            if let Some(events) = &mut files.events {
+                events.written(node)?;
+            }
+        }
+        // A rename may race the lookup itself. Drain again before returning
+        // the replacement ID, so the old inode receives its terminal event.
+        deliver_events(&mut files, writer)?;
         let (payload, error) = match result {
             Ok(payload) => (payload, 0),
             Err(error) => (Vec::new(), -linux_errno(&error)),
@@ -885,6 +936,67 @@ pub(super) fn serve(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn host_replacement_notifies_old_node_and_reattached_node_gets_write() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("file"), b"first").unwrap();
+        let mut files = Files::new(File::open(root.path()).unwrap(), true, Identity::ROOT).unwrap();
+        files.events = Some(watch::Queue::new().unwrap());
+        let old = files.dispatch(1, ROOT, b"file\0", Identity::ROOT).unwrap();
+        let old = wide(&old, 0).unwrap();
+        fs::write(root.path().join("replacement"), b"second").unwrap();
+        fs::rename(root.path().join("replacement"), root.path().join("file")).unwrap();
+        let pending = files.events.as_mut().unwrap().pending().unwrap();
+        assert_eq!(pending, [(old, conjet_launch_service::bind_events::DELETE)]);
+        let new = files.dispatch(1, ROOT, b"file\0", Identity::ROOT).unwrap();
+        let new = wide(&new, 0).unwrap();
+        assert_ne!(old, new);
+        fs::write(root.path().join("file"), b"third").unwrap();
+        assert_eq!(
+            files.events.as_mut().unwrap().pending().unwrap(),
+            [(new, conjet_launch_service::bind_events::MODIFY)]
+        );
+        assert_eq!(fs::read(root.path().join("file")).unwrap(), b"third");
+        assert!(files.events.as_mut().unwrap().pending().unwrap().is_empty());
+    }
+
+    #[test]
+    fn coalesced_events_drain_more_than_one_batch_without_loss() {
+        let root = tempfile::tempdir().unwrap();
+        let mut queue = watch::Queue::new().unwrap();
+        for id in 2..=66 {
+            let path = root.path().join(id.to_string());
+            fs::write(&path, b"first").unwrap();
+            queue.add(id, File::open(&path).unwrap()).unwrap();
+        }
+        for id in 2..=66 {
+            fs::write(root.path().join(id.to_string()), b"changed").unwrap();
+        }
+        let actual = queue.pending().unwrap();
+        let expected: Vec<_> = (2..=66)
+            .map(|id| (id, conjet_launch_service::bind_events::MODIFY))
+            .collect();
+        assert_eq!(actual, expected);
+        assert!(queue.pending().unwrap().is_empty());
+    }
+
+    #[test]
+    fn guest_write_baseline_suppresses_duplicate_host_event() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        fs::write(&path, b"first").unwrap();
+        let mut queue = watch::Queue::new().unwrap();
+        queue.add(2, File::open(&path).unwrap()).unwrap();
+        fs::write(&path, b"guest write").unwrap();
+        queue.written(2).unwrap();
+        assert!(queue.pending().unwrap().is_empty());
+        fs::write(&path, b"later host write").unwrap();
+        assert_eq!(
+            queue.pending().unwrap(),
+            [(2, conjet_launch_service::bind_events::MODIFY)]
+        );
+    }
 
     #[test]
     fn directory_listing_pages_regular_files_and_releases_the_snapshot() {

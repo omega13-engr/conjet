@@ -1,6 +1,6 @@
 # FIX-001–009 execution disposition — 2026-12-01
 
-New worker authorized for this finite batch; old workers remain paused. Actual model and reasoning effort are not observable through available session metadata. No new worker, production runtime, installation, release, Terminal window or persistent service was started. Dynamic-memory implementation is unchanged. The batch is **incomplete**, with the blockers below; no universal compatibility claim is made.
+New worker authorized for this finite batch; old workers remain paused. Actual model and reasoning effort are not observable through available session metadata. No new worker, production runtime, production installation, release, Terminal window or persistent service was started. Dynamic-memory implementation is unchanged. The batch is **incomplete**, with the blockers below; no universal compatibility claim is made.
 
 ## Issue dispositions
 
@@ -11,7 +11,7 @@ New worker authorized for this finite batch; old workers remain paused. Actual m
 | FIX-003 | Implemented and locally verified; live account verification pending | Fixed-authority Hub username/token login and authenticated pull routing. Fourteen focused local tests pass; no live credential exchange was attempted. |
 | FIX-004 | Blocked: independent LAN peer | No authorized second peer or successful peer-to-host control was supplied. The same-host control was not rerun. No firewall, VPN or permission changes were made. |
 | FIX-005 | Closed: defect not reproduced | Shared-relay half-close tests and bounded native host-first-close E2E pass. Close-delimited HTTP proves guest EOF and exact buffered bytes; the VMM socket disappears while the container stays running. See final runtime evidence below. |
-| FIX-006 | Confirmed defect; implementation remains open | New raw inotify fixture receives no old-file invalidation after host replacement (`mask=0`), with runtime cleanup passing in 5.888 seconds. The fixture is now available; this is no longer a missing-fixture blocker. |
+| FIX-006 | Fixed and verified on the patched kernel | Native raw-watch test passes in 5.134 seconds including cleanup: old inode receives DELETE_SELF/IGNORED, explicit reattachment sees the subsequent write and current content. Host/guest transport and a minimal bundled Linux patch are implemented; no production installation. |
 | FIX-007 | Blocked: VPN prerequisites | Read-only `scutil --nc list` listed no connection services; `scutil --dns` contained zero Supplemental markers. No authorized VPN-only hostname was supplied. No private DNS names were recorded and no network configuration was changed. |
 | FIX-008 | Fixed and verified for the bounded Compose-file Bake batch | Seventeen independent local exports passed in 15.005 seconds under the approved 60-second budget. Transport capacity, status/Solve starvation and local-export routing are corrected; runtime cleanup passed. |
 | FIX-009 | Existing historical backing evidence sufficient; no demonstrated new defect | The September backing regression checks original nonreusable VM-object pages, live canaries and entitled guest reuse, beyond target/RSS accounting. Historical workload receipts also preserve live data and guest execution. These are historical evidence, not fresh qualification of the current package; applicability limits below remain explicit. No new soak or memory change. |
@@ -110,10 +110,92 @@ The native launcher applies 60 seconds only to FIX-008, measured from before set
 
 Failed attempts `sixty-01` through `sixty-04` remain retained, each with successful runtime cleanup and below 60 seconds. No unchanged full batch was repeated: each rerun followed a diagnosed product or fixture correction. The shared image/guest store and dynamic-memory behavior were not changed.
 
-## Final review and remaining scope
+## Earlier batch review and remaining scope
 
-FIX-006 remains open with a confirmed defect, not an external-fixture blocker. A scope question is pending about extending the guest kernel notification ABI: the user's no-scope-growth constraint does not clearly authorize that larger host/guest/kernel mechanism. No kernel patch or memory change was made. The watcher fixture was subsequently corrected to emit its observation once via cleanup, so a future passing reattach path can add its result without violating the harness's one-observation rule. The failing runtime receipt still identifies the prior fixture hash; the product was not changed or rerun for this bookkeeping correction.
+At the earlier batch checkpoint, FIX-006 remained open pending authorization for a host/guest/kernel notification extension. The user subsequently authorized that focused implementation, including an isolated Linux builder with disposable build dependencies. Production installation remains prohibited. See the resumed implementation evidence below. The watcher fixture was subsequently corrected to emit its observation once via cleanup, so a future passing reattach path can add its result without violating the harness's one-observation rule. The failing runtime receipt still identifies the prior fixture hash; the product was not changed or rerun for this bookkeeping correction.
 
 FIX-003 still needs an already authorized account for live valid/invalid login and authenticated pull. FIX-004 still needs an independent authorized LAN peer; FIX-007 still needs configured supplemental VPN DNS and an authorized name. FIX-001/FIX-005/FIX-009 retain their closed dispositions and applicability limits. The saved goal remains blocked and was not rewritten or marked complete. Final model/effort remain unobservable. Local commits and receipts do not imply installation, release or universal Docker compatibility.
 
 `final-cleanup-audit.json` verifies the task-owned candidate app scratch was removed and no Conjet daemon, Core, BuildKit companion or installed app process remained. Production is stopped. Source review found no dynamic-memory changes. Final `get_goal` reports `blocked`; it was not marked complete. The task/status boards were updated in place while preserving their pre-existing dirty edits. All product changes and focused regression fixtures are committed; unrelated DC-143/schema/archive/skill/graph work remains preserved.
+
+
+## FIX-006 resumed implementation
+
+The user authorized bounded host/guest transport and a minimal bundled Linux
+patch, then explicitly authorized disposable build dependencies in an isolated
+ExternalSSD Linux builder. The saved goal still reports `blocked`; this is
+separate from authorization to continue the active turn. Model/effort remain
+unobservable.
+
+The host watches admitted regular-file descriptors with a bounded kqueue and
+connection-local node IDs. Replacement invalidates the old inode before a new
+lookup reply; a reattached node receives subsequent modifications. The guest
+probes the kernel capability, validates unsolicited frames and forwards them
+through its owned FUSE descriptor. Linux 6.12.86 receives a small private FUSE
+notification handler; no global pathname injector, synthetic writes, ownership
+changes, noexec relaxation or memory changes are included. Older kernels keep
+their prior bind behavior. Kiri's patch was reviewed as a reference, not copied
+or treated as proof that its open atomic-save issue was resolved.
+
+Focused source evidence:
+
+- `fix006-host-watch-unit-04.json`: seven bind/event tests pass in 4.468 seconds,
+  including replacement/reattach, subsequent writes, multi-batch coalescing,
+  guest-write duplicate suppression and existing ownership/read-only checks.
+- `fix006-wire-unit.json`: the private notification parser rejects probes,
+  root/invalid nodes, malformed kinds, reserved fields and malformed frames;
+  pass in 1.478 seconds.
+- `fix006-kernel-patch-test-03.json`: final exact-source application, idempotence
+  and rejection checks pass in 0.067 seconds. The patch uses zero context
+  because its exact input/output hashes already enforce applicability; the
+  resulting source matches the built kernel. Each test invocation includes setup
+  and descendant cleanup inside 15 seconds; no timeout occurred.
+- Host and ARM64 musl guest release builds pass. Rustfmt, Bash syntax and
+  `git diff --check` pass. `graphify update .` completed.
+- `fix006-clippy.log`: Clippy is blocked by 13 existing denied
+  `enum_clike_unportable_variant` diagnostics in unchanged `devices/psci.rs`.
+  These are not reported as passing lint.
+
+The exploratory `host-watch-unit-03` unreadable-file assertion failed because
+lookup already required readable host files before this change. That unrelated
+experiment was removed; no permission contract was widened. Other earlier
+passing receipts remain retained rather than rerunning unchanged tests.
+
+Kernel builder attempts preserve failure evidence: guest DNS fetch failure
+(`02`), slow guest mirror transfers stopped with cleanup (`03`), and execution
+of generated helpers rejected by the intentionally noexec volume (`04`). The
+next build (`05`) uses signed Alpine packages and kernel.org inputs downloaded
+on the host, the existing project kernel script/configuration, executable
+container scratch, and a task-owned output volume. No production or host
+toolchain installation was used.
+
+The offline native build completed successfully: `fix006-kernel-build-05/`
+retains the kernel Image, build manifest, resolved configuration, dependency
+versions/input hashes, toolchain details and cleanup receipt. Clang 20.1.8 and
+GNU Make 4.4.1 compiled the existing Docker profile and both Conjet patches.
+Image SHA-256 is
+`07afcf622f6389423b6190c76ea68b217de637dd8ad08b3d5625cff16dc6d022`.
+The builder's children were reaped and its scratch removed.
+
+`fix006-after-01.json` is the booted-kernel proof: **5.133907 seconds** including
+package setup, boot, watcher compilation, observations and teardown. Old-file
+mask **33792 (`0x8400`, IN_DELETE_SELF | IN_IGNORED)** replaces the previous zero.
+Explicit reattachment receives IN_MODIFY and reads `third`. Parent-watch events
+are only a control and do not determine the pass. Guest cleanup, child reaping,
+owned scratch removal and production-unchanged checks pass; no timeout.
+Free-page reporting remains active and reclaim failures are zero. This is
+focused native qualification, not a new Docker-reference or full-matrix sweep.
+No meaningful UI screenshot target exists for the inode/transport change.
+
+The reviewed source fix is complete and locally qualified with its built kernel.
+It was not installed or released; the existing production kernel asset pin is
+unchanged. A future authorized package build must include the patched kernel
+together with the host and guest binaries to provide this capability.
+
+`fix006-cleanup-audit.json` verifies no production Conjet processes remain.
+The candidate app, downloaded build inputs, patch scratch and temporary builder
+script were removed after preserving receipts and the built kernel. All builder
+VM scratch roots are gone. The task/status boards were updated in place without
+staging their pre-existing unrelated edits. Final saved goal status remains
+`blocked` for the unfinished finite batch; FIX-006 is now closed. FIX-003 live
+account verification and FIX-004/007 peer/VPN prerequisites remain pending.
