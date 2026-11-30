@@ -13,14 +13,16 @@ import time
 
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
+from .registry_tls_lane import native_fixture as tls_fixture
 from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
 
 
 # Review fixture operations and teardown before adding cases to this lane.
 API_CASES = {'DC-001', 'DC-002', 'DC-003'}
-IMAGE_CASES = {'DC-043', 'DC-044', 'DC-104', 'DC-106', 'DC-108', 'DC-109', 'DC-110'}
+IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-104', 'DC-106', 'DC-108', 'DC-109', 'DC-110'}
 RESTART_CASE = 'DC-109'
-NATIVE_CASES = API_CASES | IMAGE_CASES
+TLS_AUTH_CASE = 'DC-111'
+NATIVE_CASES = API_CASES | IMAGE_CASES | {TLS_AUTH_CASE}
 
 
 def session_members(sessions):
@@ -165,8 +167,10 @@ def qualify(args, launch, production_snapshot):
                             raise RuntimeError('expected the packaged native Docker engine')
                         work_phase = 'API fixture'
                         report['compatibility'] = record_lane(
-                            profile, connection, core, report['identity'], seed_alpine=profile in IMAGE_CASES,
-                            restart_engine=restart_vm if profile == RESTART_CASE else None,
+                            profile, connection, core, report['identity'],
+                            seed_alpine=profile in IMAGE_CASES or profile == TLS_AUTH_CASE,
+                            restart_engine=restart_vm if profile in (RESTART_CASE, TLS_AUTH_CASE) else None,
+                            tls_registry=tls_fixture(home, report) if profile == TLS_AUTH_CASE else None,
                             work_deadline=work_end,
                         )
                     finally:

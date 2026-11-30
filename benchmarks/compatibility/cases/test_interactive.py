@@ -1,7 +1,6 @@
 """Interactive conformance fixtures and pending contracts."""
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import time
 import unittest
@@ -10,6 +9,13 @@ import uuid
 
 import websocket_fixture
 from support import API, alpine, container, exec_command
+
+try:
+    from compatibility.run import remaining_case_timeout
+except ModuleNotFoundError as error:
+    if error.name != 'compatibility':
+        raise
+    from run import remaining_case_timeout
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -136,31 +142,28 @@ class CompatibilityTests(unittest.TestCase):
             identifier = API + '/exec/' + json.loads(raw)['Id']
             resize = identifier + f'/resize?h={height}&w={width}'
 
-            def launch():
-                peer = session.connection.peer(timeout=12)
-                try:
-                    peer.request('POST', identifier + '/start', json.dumps({'Tty': True, 'Detach': False}),
-                                 {'Content-Type': 'application/json'})
-                    with peer.getresponse() as response:
-                        return response.status, response.read(4097)
-                finally:
-                    peer.close()
-
-            with ThreadPoolExecutor(max_workers=1) as worker:
-                attached = worker.submit(launch)
-                deadline = time.monotonic() + 5
+            with closing(session.connection.peer(timeout=remaining_case_timeout(12))) as peer:
+                # Send the attach request on a separate connection. Read its
+                # bounded output after a successful resize on the API connection.
+                peer.request('POST', identifier + '/start', json.dumps({'Tty': True, 'Detach': False}),
+                             {'Content-Type': 'application/json'})
+                deadline = time.monotonic() + remaining_case_timeout(5)
                 while True:
                     status, raw = session.request('GET', identifier + '/json')
                     self.assertEqual(status, 200, raw)
-                    if json.loads(raw)['Running']:
+                    state = json.loads(raw)
+                    if state['Running']:
                         status, raw = session.request('POST', resize)
                         if status == 200:
                             break
                         self.assertIn(status, (404, 409), raw)
+                    else:
+                        self.assertIn(state.get('ExitCode'), (None, 0), raw)
                     self.assertLess(time.monotonic(), deadline, raw)
-                    self.assertFalse(attached.done(), attached.result() if attached.done() else None)
                     time.sleep(0.04)
-                status, output = attached.result(timeout=10)
+                peer.sock.settimeout(remaining_case_timeout(10))
+                with peer.getresponse() as response:
+                    status, output = response.status, response.read(4097)
             self.assertEqual(status, 200, output)
             self.assertEqual(output, b'tty-stdout\r\ntty-stderr\r\n' +
                              f'dimensions:{height} {width}\r\n'.encode())

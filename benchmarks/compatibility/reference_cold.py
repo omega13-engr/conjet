@@ -17,7 +17,7 @@ import time
 
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
-from .native_cold import IMAGE_CASES, NATIVE_CASES, RESTART_CASE, session_members
+from .native_cold import API_CASES, IMAGE_CASES, RESTART_CASE, session_members
 from .offline_alpine import archive_for, load_archive
 from .run import CaseSession, CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
 from .workloads import ensure_alpine
@@ -34,7 +34,7 @@ KERNEL_RELEASE = '6.1.0-54-cloud-arm64'
 SSH = Path('/usr/bin/ssh')
 DOCKER_SOCKET = '/run/conjet-docker.sock'
 PID_FILE = '/run/conjet-reference-dockerd.pid'
-REFERENCE_CASES = NATIVE_CASES
+REFERENCE_CASES = API_CASES | IMAGE_CASES
 SEED_LABEL = 'CJREFDOCKER'
 SEED_MOUNT = '/mnt/lima-engine'
 SEED_BINARIES = {

@@ -18,9 +18,9 @@ cases, and DC-055 blocked on an independent LAN peer.
 | DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | DC-043, DC-108 and DC-110 matched the current pair. DC-044 matched the earlier pair and timed out on replay. DC-109 passed on Conjet in 5.962 seconds with a new Core PID. | Docker cleared the first daemon but its replacement missed the fixture cutoff. Use `cold-reference-dc-109-paired-03.json` to isolate reference time before the next attempt. |
 | DC-104 PID and DC-106 CPU API | Matched both engines | The same package passed PID lifecycle, both inspect aliases, guest CPU count, highest-CPU selection and live affinity change. |
 | DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
-| Docker and Compose long non-TTY exec | Committed, runtime incomplete | Preserve the declared idle duration and verify exit status, output streams and disconnect. Qualify any shorter smoke case separately. |
+| Docker and Compose long non-TTY exec | DC-016 matched both engines for PTY sizing and non-TTY streams and exit codes | Preserve the declared idle duration and verify client stdin EOF and disconnect through their separate contracts. |
 | Private-registry HTTPS Basic | Missing fixture | Use the existing HTTPS Basic handling in a paired login, helper and private-pull fixture. |
-| Private-registry same-origin HTTPS Bearer | Committed, runtime incomplete | Run DC-111 against both pinned engines with verified setup and cleanup. |
+| Private-registry same-origin HTTPS Bearer | DC-111 passed on packaged Conjet in 6.944 seconds with both restarts | Run DC-111 on Docker Engine 29.10.1 with bounded TLS, relay, restart and cleanup. |
 | HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
@@ -50,10 +50,10 @@ cases, and DC-055 blocked on an independent LAN peer.
 - **Acceptance Criteria** Both engines pass trusted TLS login, helper-backed pull, logout and credential failure handling.
 - **Problem and Evidence** An approved private HTTPS registry that challenged for Bearer authentication failed before its token exchange.
 - **Approach** Validate the challenge, remove cross-origin mirror challenges and prohibit token redirects.
-- **Evidence** Focused registry tests and the loopback TLS fixture passed. The fixture receives a port-bearing service and a valid pull scope.
+- **Evidence** Focused registry tests and the loopback TLS fixture passed. The packaged native app passed all DC-111 checks under the deadline, including both restarts.
 - **Source** `d4784d3`, `b817dd5`, DC-036 through DC-038 and DC-107.
 - **Review** Verified exact authority, pull-only normalization, error handling and secret delivery through a pipe.
-- **Next Action** Run DC-111 on both engines and keep HTTPS Basic and external authorities separate.
+- **Next Action** Qualify the pinned Docker reference under the same deadline and retain the separate HTTPS Basic and external authority contracts.
 
 ### Attached exec
 
@@ -63,7 +63,7 @@ cases, and DC-055 blocked on an independent LAN peer.
 - **Acceptance Criteria** Pinned clients preserve split output, stdin EOF, inspect status, disconnect behavior and slot cleanup.
 - **Problem and Evidence** Buffered and streaming paths capped otherwise ordinary attached commands at two and 30 seconds.
 - **Approach** Reuse the continuous stream, observe disconnect independently of backpressured stdin and wake blocked guest input during cleanup.
-- **Evidence** Focused exec and HTTP tests passed and the optimized ARM64 guest built. No fresh packaged runtime outcome.
+- **Evidence** Focused exec and HTTP tests passed and the optimized ARM64 guest built. DC-016 matched packaged Conjet and the pinned Docker engine with distinct non-TTY outputs and correct exit status.
 - **Source** `9eec3d3`, DC-004, DC-016, DC-089 and DC-105.
 - **Review** Checked stdout and stderr framing, half-close, error propagation and cancellation.
 - **Next Action** Qualify short exec regressions and preserve the separate long-duration contract.

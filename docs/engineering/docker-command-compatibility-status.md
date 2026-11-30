@@ -45,6 +45,22 @@ while cleaning up fixture resources. Its earlier match remains recorded
 in `cold-paired-ledger-02.json`. Started timeouts retain elapsed time,
 phase and runtime cleanup evidence alongside the unstarted cases.
 
+The next focused run matched DC-016 in 4.112 seconds on Conjet and
+12.350 seconds on Docker. Both returned identical PTY dimensions,
+merged PTY output, separated non-TTY streams and the expected exit
+codes. The fixture uses two bounded API connections within one
+thread so teardown can close the attach stream directly.
+The paired receipt is `cold-compare-dc-016-exec-auth-04.json`.
+
+The same optimized Conjet app passed DC-111 in 6.944 seconds,
+including two verified Core restarts, HTTPS token exchange, invalid
+credential rejection, credential-helper pull, logout, denial after
+logout and helper write failure. The fixture removed the private
+trust policy and credentials and reaped its server. The launcher
+verified runtime and scratch cleanup and the production fingerprint.
+The receipt is `cold-native-dc-111-exec-auth-04.json`. The reference
+still requires a bounded TLS trust, reverse relay and restart fixture.
+
 ## Initial bounded cold paired qualification
 
 The new reference launcher starts a private Lima 2.3.0 VZ VM from a
