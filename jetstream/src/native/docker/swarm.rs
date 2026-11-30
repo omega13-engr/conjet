@@ -18,15 +18,17 @@ pub(super) struct Gateway {
     program: PathBuf,
     native_socket: PathBuf,
     state: PathBuf,
+    vcpu_count: u8,
     child: Mutex<Option<Companion>>,
 }
 
 impl Gateway {
-    pub(super) fn new(program: PathBuf, socket: &Path, state: PathBuf) -> Self {
+    pub(super) fn new(program: PathBuf, socket: &Path, state: PathBuf, vcpu_count: u8) -> Self {
         Self {
             program,
             native_socket: socket.to_owned(),
             state,
+            vcpu_count,
             child: Mutex::new(None),
         }
     }
@@ -77,7 +79,7 @@ impl Gateway {
             .context("missing native profile")?;
         let directory = tempfile::Builder::new().prefix("sw").tempdir_in(parent)?;
         let memory = (memory_bytes / (1024 * 1024)).to_string();
-        let cpus = super::super::session::NATIVE_VCPU_COUNT.to_string();
+        let cpus = self.vcpu_count.to_string();
         Companion::start(&self.program, directory, |command, _scratch| {
             command
                 .arg("--native")

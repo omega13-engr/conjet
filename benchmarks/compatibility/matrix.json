@@ -100,7 +100,7 @@
       "name": "reported-cpu-count",
       "profile": "single-host",
       "level": "conformance",
-      "acceptance": "The Engine API CPU count equals the count of online CPUs visible to an isolated Linux container.",
+      "acceptance": "The Engine API CPU count matches online guest CPUs. The highest CPU can be selected at create and affinity can change while the container runs.",
       "test_file": "cases/test_api.py",
       "test_name": "test_reported_cpu_count",
       "support_files": ["cases/support.py"],

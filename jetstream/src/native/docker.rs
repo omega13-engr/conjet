@@ -357,7 +357,12 @@ pub(super) fn serve(
                 state != root,
                 "Swarm state must have a dedicated private directory"
             );
-            Ok::<_, anyhow::Error>(swarm::Gateway::new(program, &options.socket, state))
+            Ok::<_, anyhow::Error>(swarm::Gateway::new(
+                program,
+                &options.socket,
+                state,
+                native.identity.vcpu_count,
+            ))
         })
         .transpose()?;
     serve_endpoint(
@@ -1563,11 +1568,11 @@ impl Owner {
         let reference = ledger.tags.resolve(requested);
         let process = |image: &request::Image| {
             if requested == image.reference {
-                image.process(config, self.mapped_ids)
+                image.process(config, self.mapped_ids, self.vcpu_count)
             } else {
                 let mut canonical = config.clone();
                 canonical["Image"] = json!(image.reference);
-                image.process(&canonical, self.mapped_ids)
+                image.process(&canonical, self.mapped_ids, self.vcpu_count)
             }
         };
         if self.boot_reference(reference) {
@@ -1575,7 +1580,11 @@ impl Owner {
         }
         if self.store.is_none() {
             // Preserve the existing request validation on the boot-only route.
-            return self.resolve_account(self.image.process(config, self.mapped_ids)?);
+            return self.resolve_account(self.image.process(
+                config,
+                self.mapped_ids,
+                self.vcpu_count,
+            )?);
         }
         let mut store = self.image_store(ledger)?;
         let image = store
@@ -3642,7 +3651,7 @@ impl Owner {
                 .resource_override
                 .as_ref()
                 .map_or(&item.container.config["HostConfig"], |(host, _)| host);
-            let previous = request::resource_limits(current)?;
+            let previous = request::resource_limits(current, self.vcpu_count)?;
             let mut updated = current.clone();
             for (field, value) in fields {
                 let omitted = match field.as_str() {
@@ -3658,7 +3667,7 @@ impl Owner {
             (updated, previous, state.native_handle.clone())
         };
         // Validate the complete resulting configuration before any kernel write.
-        let updated = request::resource_limits(&after)?;
+        let updated = request::resource_limits(&after, self.vcpu_count)?;
         let apply = |handle: &Value, limits| {
             self.workload_control(
                 handle,
