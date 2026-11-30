@@ -180,6 +180,11 @@
   },
   "planned_cases": {
     "engine-1.44.yaml": {
+      "/definitions/DistributionInspect/properties/Descriptor": ["DC-098"],
+      "/definitions/DistributionInspect/properties/Platforms": ["DC-098"],
+      "/paths/~1distribution~1{name}~1json/get": ["DC-098"],
+      "/paths/~1distribution~1{name}~1json/get/parameters/0": ["DC-098"],
+      "/paths/~1distribution~1{name}~1json/get/responses/200": ["DC-098"],
       "/definitions/Network/properties/Containers": ["DC-053"],
       "/paths/~1commit/post/parameters/1": ["DC-095"],
       "/paths/~1commit/post/parameters/2": ["DC-095"],

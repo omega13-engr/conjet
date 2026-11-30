@@ -1276,7 +1276,8 @@
       "test_file": "cases/test_compose_publish_tls.py",
       "test_name": "test_compose_oci_publish",
       "support_files": ["cases/image_archives.py", "cases/registry_auth_fixture.py", "cases/registry_push_fixture.py", "cases/registry_tls_certs.py", "cases/support.py", "cases/test_exec_cli.py"],
-      "timeout_seconds": 135,
+      "timeout_seconds": 270,
+      "required_restarts": 2,
       "status": "UNTESTED",
       "upstream_issues": []
     },

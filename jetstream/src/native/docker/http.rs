@@ -447,6 +447,12 @@ fn parse(
             .strip_prefix("/images/")
             .is_some_and(|path| path.ends_with("/push"));
     let pull = method == "POST" && matches!(path, "/v1.44/images/create" | "/images/create");
+    let inspect_distribution = method == "GET"
+        && path
+            .strip_prefix("/v1.44")
+            .unwrap_or(path)
+            .strip_prefix("/distribution/")
+            .is_some_and(|path| path.ends_with("/json"));
     let spooled = load || copy || build;
     let accepts_body = matches!(method, "POST" | "PUT");
     let body_limit = if load {
@@ -497,7 +503,7 @@ fn parse(
             }
             push_auth = true;
         }
-        if pull && key.eq_ignore_ascii_case("x-registry-auth") {
+        if (pull || inspect_distribution) && key.eq_ignore_ascii_case("x-registry-auth") {
             if registry_auth.is_some() {
                 return Err(Rejected::bad(
                     "duplicate Docker registry authentication header",
@@ -1308,6 +1314,22 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 config,
             };
             Reply::json(201, owner.commit_container(&item, options)?)
+        }
+        ("GET", _) if path.starts_with("/distribution/") && path.ends_with("/json") => {
+            if !query.is_empty() || !request.body.is_empty() {
+                return Err(Rejected::bad("invalid distribution inspect request"));
+            }
+            let path = path
+                .strip_prefix("/distribution/")
+                .expect("distribution route");
+            let reference = path
+                .strip_suffix("/json")
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| Rejected::bad("missing Docker image reference"))?;
+            Reply::json(
+                200,
+                owner.inspect_distribution(&decode(reference)?, request.registry_auth.as_ref())?,
+            )
         }
         ("POST", "/images/create") => {
             if query

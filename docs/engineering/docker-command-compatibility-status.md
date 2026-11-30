@@ -11,7 +11,7 @@ production state and fixture cleanup.
 | Surface | Status |
 | --- | --- |
 | CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 103 mapped rows, 1,959 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
-| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,618 of 1,774 rows unmapped. API 1.57 has 1,847 of 2,003 rows unmapped. |
+| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,613 of 1,774 rows unmapped. API 1.57 has 1,847 of 2,003 rows unmapped. |
 | Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 355 of 402 rows unmapped. |
 | BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Nine entries have mapped fixtures. The other 28 are open. |
 | Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
@@ -35,7 +35,7 @@ setting.
 | 05 | Write and cancel a container filesystem export | Reference matched for a running container. DC-094 read Docker and Compose tar streams, verified changed bytes, mode and symlink, excluded the mounted data, and canceled midstream without stopping the service. |
 | 06 | Commit a running container and run the new image | Reference matched. DC-095 retained the parent layers, applied a writable diff with a file deletion, preserved configuration and excluded volume data. Both commit clients preserved the source lifecycle and pre-paused state. |
 | 07 | Registry push with opaque upload IDs | Reference matched for the real Distribution registry (DC-038) and opaque-session registry (DC-096 and DC-097). The cases verified digest retrieval, authorization rejection, connection loss, and a successful retry. |
-| 08 | Compose publish over trusted HTTPS | Blocked for the pinned macOS client. Both engines reached the same scoped HTTPS fixture, but Compose did not trust the per-process CA. The independent CA-pinned request passed. The application-index variant remains untested. |
+| 08 | Compose publish over trusted HTTPS | Reference matched in DC-098 on the optimized bundle with distribution inspect. Both pinned Compose clients rejected an unrelated CA, published and reloaded the model, and verified that the separate application index includes the resolved service image. |
 | 09 | Bridge transformation listing | Reference matched. DC-099 verified an empty listing, one labeled transformation beside an ordinary image, the list alias, reference glob and their intersection. |
 | 10 | Bridge transformation creation from a mutable tag | Reference matched. Both cold creates required the image to be pulled first. DC-100 resolved the mutable tag to the checked index, used the Linux ARM64 child, and extracted identical templates without starting the container. |
 | 11 | Bridge convert with a service, volume and active sibling | Reference matched. DC-101 ran the official transformer after two cold pulls, resolved the service port names to container ports, linked the volume claim, and confirmed the live sibling remained usable. |
@@ -45,7 +45,7 @@ setting.
 | Contract | Status |
 | --- | --- |
 | All 88 baseline cases | All 88 reference matched on the optimized app from `880de9b`. An earlier run also matched 88 on `afdb55c`. Each ledger preserves its own failed attempts and focused replays. |
-| Expanded CLI, API, Compose and Buildx cases | Seventeen of 18 registered cases reference matched on `880de9b`. DC-098 remains blocked at certificate trust. The full operation inventories remain open. |
+| Expanded CLI, API, Compose and Buildx cases | Seventeen of 18 matched on `880de9b`. DC-098 matched in a focused run on the newer optimized bundle. The full operation inventories and a new combined sweep remain open. |
 | ChumMem from an empty store | Cold source builds and stack checks passed as separate bounded cases on one optimized app at four vCPUs and 4 GiB. The runtime loaded the verified build outputs, pulled PostgreSQL, and exercised ports, worker completion, interactive exec, Codex JSONL import, and persistence across a native VM restart and Compose recreation. The single-window cold build-through-startup attempt remains failed. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
@@ -206,6 +206,46 @@ matches the app executable, CLI, daemon, VMM, guest launcher, and
 kernel digests against the qualified bundle. The image was detached
 after inspection. Its SHA256 is
 `ca3d6f2bd408e3dda23d9ed155d8e144cefca69e4571e40749a290c44464779b`.
+
+## Compose publish over HTTPS
+
+`publish-trust-01-comparison.json` records what happened after the
+pinned Go 1.27.4 Compose executable was given the fixture CA through
+its process environment. Both lanes reached service digest resolution
+in `publish --app`. The reference engine could not reach the registry
+on the host loopback. Conjet returned an unsupported-operation error
+for `GET /distribution/{name}/json`.
+
+The fixture now supplies its CA only to the Compose processes and the
+isolated engine profiles. It forwards the registry port into the
+reference VM and removes the relay and trust files during teardown.
+The native distribution route reads metadata from the configured
+registry origin using the existing bounded transport and credential
+scope. It computes the manifest descriptor without staging an image.
+
+`package-880de9b-sweep/publish-trust-04-comparison.json` passed on the
+new optimized bundle and Docker Engine 29.10.1. It verifies a rejected
+unrelated CA, trusted model publication and reload, tag and digest
+resolution, Docker manifest platform metadata, missing-tag behavior,
+and the separately published OCI application index. Compose reloaded
+the application model with the original service tag pinned to the
+exact image digest. Conjet took 2.98 seconds and Docker took 7.64
+seconds for the case, with two verified engine restarts in each lane.
+The host trust store was not changed. The earlier trust and fixture
+failures remain in their attempt receipts.
+
+`distribution-regressions-comparison.json` matched all seven nearby
+registry and Bridge cases on the newer bundle. The package ledger
+`distribution-qualification-ledger.json` records two baseline and six
+expanded matches. `schema-inventory-13.json` adds five tested Engine
+API 1.44 mappings. The earlier 88-case sweep and ChumMem receipts
+belong to `880de9b`. The newer app needs its own full matrix and
+workload qualification.
+
+`distribution-dmg-structure.json` records strict signature verification
+of the read-only mounted app, six matching binary and kernel digests,
+and detachment. The DMG SHA256 is
+`c27341339f3fca9fbb689f2b382cae22a58a4e9b4b2854b5e0d93203cdfa693d`.
 
 ## Native Docker CPU configuration
 

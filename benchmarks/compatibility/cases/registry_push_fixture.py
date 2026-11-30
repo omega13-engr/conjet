@@ -114,7 +114,12 @@ def push_registry(server, *, advertised_port=None, tls_context=None):
                 index = path.rsplit('/', 1)[1]
                 self.reply(200, entry, headers=(('Docker-Content-Digest', index),
                                                 ('Content-Type', 'application/octet-stream')))
-            elif path.startswith(prefix + 'manifests/') and (entry := fixture.manifests.get(path.rsplit('/', 1)[1])) is not None:
+            elif path.startswith(prefix + 'manifests/'):
+                entry = fixture.manifests.get(path.rsplit('/', 1)[1])
+                if entry is None:
+                    self.reply(404, b'{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}',
+                               headers=(('Content-Type', 'application/json'),))
+                    return
                 content, media = entry
                 self.reply(200, content, headers=(('Docker-Content-Digest', digest(content)),
                                                   ('Content-Type', media)))

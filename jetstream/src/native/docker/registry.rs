@@ -12,11 +12,13 @@ use std::time::{Duration, Instant};
 use anyhow::{ensure, Context};
 use conjet_launch_service::handshake::unhex;
 use conjet_launch_service::oci::PackageEncoding;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::public_registry::{DOCKER_LIST, DOCKER_MANIFEST, IMAGE_INDEX, IMAGE_MANIFEST};
 use super::{
-    archive, client, image, private_directory, public_registry, registry_auth, request, STOP,
+    archive, client, image, private_directory, public_registry, registry_auth, request, Rejected,
+    STOP,
 };
 use crate::native::oci_stage;
 
@@ -27,6 +29,10 @@ const MAX_HEADERS: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
 const METADATA: usize = oci_stage::METADATA_LIMIT;
 const LAYERS: usize = oci_stage::LAYER_BUDGET;
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct NotFound(&'static str);
+
 const STORE_VERSION: &[u8] = b"conjet-native-image-store-1\n";
 
 pub(super) struct Store {
@@ -995,6 +1001,116 @@ impl Store {
         Ok(encoded.len())
     }
 
+    pub(super) fn inspect_distribution(
+        &self,
+        reference: &str,
+        credentials: Option<&registry_auth::Credentials>,
+    ) -> Result<Value, Rejected> {
+        let (name, digest) = match reference.rsplit_once('@') {
+            Some((name, digest)) => {
+                suffix(digest).map_err(|error| Rejected::bad(error.to_string()))?;
+                (name, Some(digest))
+            }
+            None => (reference, None),
+        };
+        let target = self
+            .tagged(name)
+            .map_err(|error| Rejected::bad(error.to_string()))?;
+        let result = (|| {
+            let mut access = self.download(target.origin, credentials)?;
+            access.deadline = Instant::now() + Duration::from_secs(15);
+            if matches!(target.origin, Origin::Public) {
+                access.token = Some(public_registry::Token::acquire(
+                    &target.repository,
+                    access.deadline,
+                )?);
+            }
+            let mut fetch = |kind, reference, bound| {
+                let mut bytes = Vec::new();
+                if let Some(token) = &access.token {
+                    token.download(
+                        &target.repository,
+                        kind,
+                        reference,
+                        bound,
+                        access.deadline,
+                        &mut bytes,
+                    )?;
+                } else {
+                    self.receive_scoped(
+                        target.origin,
+                        &target.repository,
+                        &format!("/v2/{}/{kind}/{reference}", target.repository),
+                        kind == "blobs",
+                        bound,
+                        &mut access,
+                        &mut bytes,
+                    )?;
+                }
+                Ok::<_, anyhow::Error>(bytes)
+            };
+            let bytes = fetch("manifests", digest.unwrap_or(target.tag), METADATA)?;
+            let manifest_digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+            ensure!(
+                digest.is_none_or(|expected| expected == manifest_digest),
+                "registry manifest digest mismatch"
+            );
+            let manifest: Value = serde_json::from_slice(&bytes)?;
+            ensure!(
+                manifest["schemaVersion"] == 2,
+                "unsupported registry schema version"
+            );
+            let media = manifest["mediaType"].as_str().unwrap_or(DOCKER_MANIFEST);
+            let platforms = match media {
+                DOCKER_LIST => Some(
+                    manifest["manifests"]
+                        .as_array()
+                        .context("registry manifest list lacks descriptors")?
+                        .iter()
+                        .map(|entry| distribution_platform(&entry["platform"]))
+                        .collect::<Vec<_>>(),
+                ),
+                DOCKER_MANIFEST => {
+                    let config = &manifest["config"];
+                    let digest = config["digest"]
+                        .as_str()
+                        .context("registry manifest lacks config digest")?;
+                    let digest_hex = suffix(digest)?;
+                    let size = config["size"]
+                        .as_u64()
+                        .filter(|size| (1..=METADATA as u64).contains(size))
+                        .context("registry manifest config size exceeds its bound")?
+                        as usize;
+                    let bytes = fetch("blobs", digest, size)?;
+                    ensure!(
+                        bytes.len() == size
+                            && format!("{:x}", Sha256::digest(&bytes)) == digest_hex,
+                        "registry config digest or size differs"
+                    );
+                    let config: Value = serde_json::from_slice(&bytes)?;
+                    let platform = distribution_platform(&config);
+                    (platform["os"] != "" || platform["architecture"] != "")
+                        .then_some(vec![platform])
+                }
+                IMAGE_INDEX | IMAGE_MANIFEST => None,
+                _ => anyhow::bail!("unsupported registry manifest media type"),
+            };
+            Ok(json!({
+                "Descriptor": {"mediaType": media, "digest": manifest_digest, "size": bytes.len()},
+                "Platforms": platforms,
+            }))
+        })();
+        result.map_err(|error: anyhow::Error| {
+            if error.is::<registry_auth::Unauthorized>() {
+                Rejected(401, "registry authentication failed".into())
+            } else if error.is::<NotFound>() {
+                Rejected(404, "registry resource not found".into())
+            } else {
+                Rejected::internal(format!("{error:#}"))
+            }
+        })
+    }
+
     fn download<'a>(
         &self,
         origin: Origin<'_>,
@@ -1236,6 +1352,9 @@ impl Store {
                 if matches!(response.status, 401 | 403) {
                     return Err(registry_auth::Unauthorized.into());
                 }
+                if response.status == 404 {
+                    return Err(NotFound("HTTPS registry request failed").into());
+                }
                 ensure!(response.status == 200, "HTTPS registry request failed");
                 Ok(response.bytes)
             }
@@ -1390,6 +1509,25 @@ impl Store {
     }
 }
 
+fn distribution_platform(value: &Value) -> Value {
+    let mut platform = json!({
+        "architecture": value["architecture"].as_str().unwrap_or_default(),
+        "os": value["os"].as_str().unwrap_or_default(),
+    });
+    for key in ["variant", "os.version"] {
+        if let Some(field) = value[key].as_str().filter(|field| !field.is_empty()) {
+            platform[key] = json!(field);
+        }
+    }
+    if let Some(features) = value["os.features"]
+        .as_array()
+        .filter(|features| !features.is_empty())
+    {
+        platform["os.features"] = json!(features);
+    }
+    platform
+}
+
 pub(super) fn remaining(deadline: Instant) -> anyhow::Result<Duration> {
     ensure!(
         !STOP.load(Ordering::Acquire),
@@ -1470,6 +1608,9 @@ impl LocalResponse {
     ) -> anyhow::Result<u64> {
         if matches!(self.status, 401 | 403) {
             return Err(registry_auth::Unauthorized.into());
+        }
+        if self.status == 404 {
+            return Err(NotFound("registry request failed").into());
         }
         ensure!(self.status == 200, "registry request failed");
         let length = self
