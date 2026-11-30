@@ -9,6 +9,41 @@ Linux ARM64 Docker Engine 29.10.1. Historical results retain their original
 versions and case IDs. The runners require isolated sockets and verify
 production state and fixture cleanup.
 
+## Receipt reconciliation
+
+Six older ledgers contain paired matches for every case from DC-001
+through DC-110. The current matrix has 88 baseline and 23 expanded
+cases. The change from 110 to 111 is DC-111, the same-origin HTTPS
+Bearer login case. Its packaged Conjet lane passed and its Docker
+lane timed out. The historical results retain their package hashes,
+fixture hashes and original budgets. This includes the DC-110
+match under a 150-second case budget and the full-duration DC-033,
+DC-056 and DC-105 runs.
+
+The current optimized app has 11 recorded pairs under the
+15-second policy across harness revisions. These are DC-001 through
+DC-003, DC-016, DC-043, DC-044, DC-104, DC-106 and DC-108 through
+DC-110. DC-044 retains its passing pair and both later timeouts.
+DC-055 has an older match and a newer reference-comparison failure.
+The latest host-only LAN-to-LAN control timed out at accept and
+independent peer evidence is pending.
+
+`compatibility-receipt-reconciliation-01.json` indexes the source
+receipts and budgets for all 111 rows. Ninety-seven older matches
+have an exact current fixture hash. The other thirteen retain their
+older fixture evidence. Those hashes include shared support files,
+so a changed hash can reflect an edit to a sibling case.
+
+| Review | Recorded disposition |
+| --- | --- |
+| Confirmed implementation gaps | An ordinary bridge-attached container rename is rejected by the native route. The HTTPS credential flow limits token exchange to the registry origin. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
+| Changed volume behavior | DC-043, DC-044 and DC-108 through DC-110 have bounded matches. Recheck only the operation touched by a subsequent volume change. |
+| Changed HTTPS auth behavior | DC-111 passed on packaged Conjet in 8.638 seconds with a shared deterministic OCI image. The reference validated and removed scoped trust, then missed the cutoff during its second restart. Verify packaged redirect rejection and transport cleanup in a dedicated focused case. |
+| Changed attached non-TTY exec | DC-016 matched framing and exit status from the current app. DC-089 historically checked Docker and Compose clients and EOF. Current-artifact EOF, disconnect, concurrent attachment and cleanup need focused evidence. The DC-105 35-second PTY case retains its historical result. |
+| Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
+| Untested or unmapped contracts | Combined HTTPS Basic login and helper pull, external token authority and refresh, bridge rename DNS behavior, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,562 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
+| Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
+
 ## Cold restart and process compatibility
 
 The cold launchers now run DC-109 against the same storage across a
@@ -61,8 +96,14 @@ credential rejection, credential-helper pull, logout, denial after
 logout and helper write failure. The fixture removed the private
 trust policy and credentials and reaped its server. The launcher
 verified runtime and scratch cleanup and the production fingerprint.
-The receipt is `cold-native-dc-111-exec-auth-04.json`. The reference
-still requires a bounded TLS trust, reverse relay and restart fixture.
+The receipt is `cold-native-dc-111-exec-auth-04.json`. A subsequent
+focused case supplied the same deterministic OCI image with a real
+gzip layer to both engines. The packaged native case passed in
+8.638 seconds. The Docker lane authenticated the scoped TLS relay
+and verified CA removal. It timed out during the second restart and
+stopped both dockerd and containerd during cleanup in 14.287 seconds
+overall. Receipts are `cold-native-dc-111-service-09.json` and
+`cold-reference-dc-111-service-09.json`.
 
 ## Initial bounded cold paired qualification
 

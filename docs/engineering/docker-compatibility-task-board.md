@@ -7,8 +7,11 @@ Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
 The matrix tracks 88 baseline and 23 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-`cold-paired-ledger-03.json` records eight matched cases, 102 incomplete
-cases, and DC-055 blocked on an independent LAN peer.
+The historical receipt union matches 110 cases. The current app has
+11 bounded pairs across harness revisions. `cold-paired-ledger-03.json`
+is the latest consolidated snapshot. DC-111 adds the 111th case and
+remains incomplete as a pair. The receipt reconciliation lists the
+source packages and the exact budgets for each case.
 
 ## Current execution queue
 
@@ -20,7 +23,7 @@ cases, and DC-055 blocked on an independent LAN peer.
 | DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
 | Docker and Compose long non-TTY exec | DC-016 matched both engines for PTY sizing and non-TTY streams and exit codes | Preserve the declared idle duration and verify client stdin EOF and disconnect through their separate contracts. |
 | Private-registry HTTPS Basic | Missing fixture | Use the existing HTTPS Basic handling in a paired login, helper and private-pull fixture. |
-| Private-registry same-origin HTTPS Bearer | DC-111 passed on packaged Conjet in 6.944 seconds with both restarts | Run DC-111 on Docker Engine 29.10.1 with bounded TLS, relay, restart and cleanup. |
+| Private-registry same-origin HTTPS Bearer | DC-111 passed on packaged Conjet with both restarts. The Docker restart case timed out after removing its scoped CA. | Verify packaged token-redirect rejection with a focused owned HTTPS test. Retain the Docker timeout. |
 | HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |

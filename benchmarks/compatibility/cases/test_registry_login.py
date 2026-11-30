@@ -1,14 +1,17 @@
 """Exercise registry authentication with the pinned CLI and an owned helper."""
 
 from base64 import b64encode
-from contextlib import closing
+from contextlib import closing, ExitStack
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 from urllib.parse import quote
@@ -53,6 +56,24 @@ else:
 """
 
 
+def tls_fixture_image():
+    data = b'private registry compatibility fixture\n'
+    layer = io.BytesIO()
+    with tarfile.open(fileobj=layer, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+        marker = tarfile.TarInfo('registry-proof.txt')
+        marker.size = len(data)
+        marker.mode = 0o644
+        archive.addfile(marker, io.BytesIO(data))
+    raw = layer.getvalue()
+    config = {
+        'architecture': 'arm64',
+        'os': 'linux',
+        'config': {},
+        'rootfs': {'type': 'layers', 'diff_ids': ['sha256:' + hashlib.sha256(raw).hexdigest()]},
+    }
+    return json.dumps(config, separators=(',', ':')).encode(), [gzip.compress(raw, mtime=0)]
+
+
 class CompatibilityTests(unittest.TestCase):
     def test_private_registry_login(self):
         self.check_login(tls=False)
@@ -65,8 +86,12 @@ class CompatibilityTests(unittest.TestCase):
         docker, expected = CLIENTS['docker']
         with Path(docker).open('rb') as executable:
             self.assertEqual(hashlib.file_digest(executable, 'sha256').hexdigest(), expected)
-        with alpine(self, session) as base:
-            (_, config, layers), = image_archives.records(self, image_archives.saved(self, session, base))
+        with ExitStack() as fixtures:
+            if tls:
+                config, layers = tls_fixture_image()
+            else:
+                base = fixtures.enter_context(alpine(self, session))
+                (_, config, layers), = image_archives.records(self, image_archives.saved(self, session, base))
             registry_context = (session.tls_registry_witness((config, layers), auth=True) if tls
                                 else session.auth_registry_fixture(config, layers))
             with (registry_context as registry, TemporaryDirectory(dir=session.connection.root) as owned):

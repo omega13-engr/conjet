@@ -1,6 +1,6 @@
 """Bounded single-case Docker reference using a private foreground Lima VM."""
 
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 import ctypes
 import errno
 import hashlib
@@ -17,8 +17,9 @@ import time
 
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
-from .native_cold import API_CASES, IMAGE_CASES, RESTART_CASE, session_members
+from .native_cold import API_CASES, IMAGE_CASES, RESTART_CASE, TLS_AUTH_CASE, session_members
 from .offline_alpine import archive_for, load_archive
+from .registry_tls_lane import activated, auth_endpoints
 from .run import CaseSession, CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
 from .workloads import ensure_alpine
 
@@ -36,7 +37,8 @@ DOCKER_SOCKET = '/run/conjet-docker.sock'
 PID_FILE = '/run/conjet-reference-dockerd.pid'
 CONTAINERD_PID = '/run/conjet-reference-containerd.pid'
 CONTAINERD_SOCKET = '/run/conjet-reference-containerd/containerd.sock'
-REFERENCE_CASES = API_CASES | IMAGE_CASES
+REFERENCE_CASES = API_CASES | IMAGE_CASES | {TLS_AUTH_CASE}
+RESTART_CASES = {RESTART_CASE, TLS_AUTH_CASE}
 SEED_LABEL = 'CJREFDOCKER'
 SEED_MOUNT = '/mnt/lima-engine'
 SEED_BINARIES = {
@@ -180,7 +182,7 @@ umask 077
 '''
 
 
-def remote_start(*, restarting=False, external_containerd=False):
+def remote_start(*, restarting=False, external_containerd=False, registry_only=False):
     if restarting or external_containerd:
         prepare = f'''case "$(findmnt -rn -o OPTIONS --mountpoint {SEED_MOUNT})" in
     ro|ro,*) ;;
@@ -196,9 +198,12 @@ test "$(sudo -n readlink "/proc/$backend/exe")" = {SEED_MOUNT}/containerd
 printf "containerd-pid %s\\n" "$backend"
 '''
     backend_arg = f' --containerd {CONTAINERD_SOCKET}' if external_containerd else ''
+    network_arg = ' --bridge=none' if registry_only else ''
+    # The seed verification already checked dockerd's digest. Its mount is
+    # read-only and, when supplied by the companion, proved before launching.
     hashes = '' if restarting else f'''
     printf "kernel-sha256 %s\\n" "$(sha256sum "/boot/vmlinuz-$kernel" | cut -d " " -f 1)"
-    printf "engine-sha256 %s\\n" "$(sha256sum {SEED_MOUNT}/dockerd | cut -d " " -f 1)"'''
+    printf "engine-sha256 %s\\n" "{ENGINE_SHA256}"'''
     return f'''set -eu
 umask 077
 {prepare}group=$(id -gn)
@@ -209,7 +214,7 @@ sudo -n env PATH={SEED_MOUNT}:/usr/sbin:/usr/bin:/sbin:/bin sh -eu -c '
     printf "seed-device %s\\n" "$(findmnt -rn -o MAJ:MIN --mountpoint {SEED_MOUNT})"
     dockerd --host unix://{DOCKER_SOCKET} --group "$1" \\
         --data-root /var/lib/conjet-reference/docker --exec-root /run/conjet-reference \\
-        --pidfile {PID_FILE}{backend_arg} >&2 &
+        --pidfile {PID_FILE}{backend_arg}{network_arg} >&2 &
     child=$!
     trap "kill -TERM $child 2>/dev/null || true; wait $child || true" EXIT HUP INT TERM
     while [ ! -S {DOCKER_SOCKET} ]; do kill -0 "$child"; sleep 0.025; done
@@ -355,11 +360,12 @@ def stage_instance(args, root, report):
 
 
 def start_reference_engine(owned, ssh_config, endpoint, proof, log, *, restarting=False,
-                           external_containerd=False):
+                           external_containerd=False, registry_only=False):
     with proof.open('x') as identity:
         process = owned.spawn([
             *ssh_arguments(ssh_config), '-T', '-L', f'{endpoint}:{DOCKER_SOCKET}',
-            'lima-r', remote_start(restarting=restarting, external_containerd=external_containerd),
+            'lima-r', remote_start(restarting=restarting, external_containerd=external_containerd,
+                                   registry_only=registry_only),
         ], stdin=subprocess.DEVNULL, stdout=identity, stderr=log)
     # Keep the caller's handle before the potentially interruptible witness.
     return process
@@ -368,6 +374,67 @@ def start_reference_engine(owned, ssh_config, endpoint, proof, log, *, restartin
 def engine_connection(engine, endpoint, owned, forbidden, proof, work_end):
     wait_for(engine, lambda: endpoint.is_socket() and 'socket-owner ' in proof.read_text(), work_end)
     return DockerConnection(endpoint, owned.root, forbidden, engine.pid)
+
+
+def reference_auth_fixture(owned, ssh_config, work_end, report, log_path):
+    @contextmanager
+    def provision(session, image, *, auth=False):
+        if (not auth or session.connection.root != owned.root
+                or session.connection.server_version['platform'] != 'Docker Engine - Community'):
+            raise RuntimeError('registry auth requires the verified private reference')
+        with auth_endpoints(owned.root, image) as ((registry, _), trusted, _, _):
+            match = re.fullmatch(r'127\.0\.0\.1:([0-9]{4,5})', registry.authority)
+            if match is None or not 1024 <= int(match[1]) <= 65535:
+                raise RuntimeError('invalid reference registry relay authority')
+            port = int(match[1])
+            certificate = trusted.read_bytes()
+            directory = '/etc/docker/certs.d/' + registry.authority
+            command = f'''set -eu
+sudo -n test ! -e {directory}
+sudo -n install -d -m 0755 {directory}
+cleanup() {{
+    sudo -n rm -- {directory}/ca.crt
+    sudo -n rmdir -- {directory}
+    sudo -n test ! -e {directory}
+    printf 'trust-removed\\n'
+}}
+trap cleanup EXIT
+head -c {len(certificate)} | sudo -n tee {directory}/ca.crt >/dev/null
+printf '%s  %s\\n' {hashlib.sha256(certificate).hexdigest()} {directory}/ca.crt | sha256sum -c --status
+printf 'trust-ready\\n'
+cat >/dev/null
+'''
+            proof = owned.root / 'registry-trust.identity'
+            with ExitStack() as changes:
+                with proof.open('x') as identity, log_path.open('x') as log:
+                    relay = owned.spawn([
+                        *ssh_arguments(ssh_config), '-o', 'LogLevel=DEBUG1', '-T', '-R',
+                        f'127.0.0.1:{port}:127.0.0.1:{port}', 'lima-r', command,
+                    ], stdin=subprocess.PIPE, stdout=identity, stderr=log)
+
+                def stop_relay():
+                    relay.stdin.close()
+                    wait_for(relay, lambda: 'trust-removed' in proof.read_text().splitlines(),
+                             min(work_end, time.monotonic() + 0.5))
+                    report['auth_trust_removed'] = True
+                    if relay.poll() is None:
+                        # Dispose of any existing forwarded keepalive connections.
+                        relay.terminate()
+                    relay.wait(timeout=remaining_case_timeout(0.5))
+
+                changes.callback(stop_relay)
+                relay.stdin.write(certificate)
+                relay.stdin.flush()
+                wait_for(relay, lambda: ('trust-ready' in proof.read_text().splitlines()
+                                         and b'remote forward success for:' in log_path.read_bytes()), work_end)
+                report['auth_trust_verified'] = True
+                with activated(session, changes, lambda: None):
+                    yield registry
+        report['auth_tls_fixture'] = {
+            'authorities': 1, 'reference_ca_files_removed': True,
+            'reverse_relay_reaped': True, 'host_servers_reaped': True,
+        }
+    return provision
 
 
 def verify_reference(report, client, proof, *, previous=None, backend_pid=None):
@@ -462,7 +529,8 @@ def run_case(args, production_snapshot):
 
 def qualify(args, production_snapshot):
     started = time.monotonic()
-    separate_containerd = args.profile == RESTART_CASE
+    separate_containerd = args.profile in RESTART_CASES
+    registry_only = args.profile == TLS_AUTH_CASE
     # With a separately supervised containerd, dockerd can stop without the
     # extra wait for its managed containerd to shut down.
     cleanup_seconds = 1.75 if separate_containerd else 2.7
@@ -529,34 +597,38 @@ def qualify(args, production_snapshot):
                         engine_log = args.evidence.with_suffix('.dockerd.log')
                         with engine_log.open('x') as log:
                             engine = start_reference_engine(owned, ssh_config, endpoint, proof, log,
-                                                            external_containerd=separate_containerd)
+                                                            external_containerd=separate_containerd,
+                                                            registry_only=registry_only)
                         client = engine_connection(engine, endpoint, owned, forbidden, proof, work_end)
                         report['docker_socket_ready_seconds'] = time.monotonic() - started
                         verify_reference(report, client, proof.read_text(), backend_pid=backend_pid)
+                        guest_identity = report.copy()
 
                         def restart_engine():
-                            nonlocal engine
-                            before_pid = report['engine_pid']
+                            nonlocal engine, guest_identity
+                            before_pid = guest_identity['engine_pid']
                             report['restart_requested_seconds'] = time.monotonic() - started
                             if not stop_guest_process(owned, engine, ssh_config, 'dockerd', PID_FILE, before_pid):
                                 raise RuntimeError('reference dockerd did not stop before restart')
                             report['initial_engine_stopped_seconds'] = time.monotonic() - started
                             if endpoint.is_socket():
                                 endpoint.unlink()
-                            replacement = root / 'identity-restart'
+                            replacement = root / f'identity-restart-{before_pid}'
                             with engine_log.open('a') as log:
                                 engine = start_reference_engine(
                                     owned, ssh_config, endpoint, replacement, log, restarting=True,
-                                    external_containerd=separate_containerd,
+                                    external_containerd=separate_containerd, registry_only=registry_only,
                                 )
                             connection = engine_connection(engine, endpoint, owned, forbidden,
                                                            replacement, work_end)
                             witness = {}
                             verify_reference(witness, connection, replacement.read_text(),
-                                             previous=report, backend_pid=backend_pid)
+                                             previous=guest_identity, backend_pid=backend_pid)
                             report['replacement_ready_seconds'] = time.monotonic() - started
                             report['engine_restart'] = {'before_pid': before_pid,
                                                         'after_pid': witness['engine_pid']}
+                            report.setdefault('engine_restarts', []).append(report['engine_restart'])
+                            guest_identity = witness
                             return connection
 
                         if offline_archive is not None:
@@ -567,9 +639,13 @@ def qualify(args, production_snapshot):
                                 'archive_sha256': hashlib.sha256(offline_archive).hexdigest(),
                                 'ready_seconds': time.monotonic() - started}
                         phase = 'API fixture'
+                        auth_fixture = (reference_auth_fixture(owned, ssh_config, work_end, report,
+                                                              args.evidence.with_suffix('.ssh.log'))
+                                        if registry_only else None)
                         lane = record_lane(args.profile, client, SSH, report['identity'],
                                            seed_alpine=alpine and offline_archive is None,
-                                           restart_engine=restart_engine if args.profile == RESTART_CASE else None,
+                                           restart_engine=restart_engine if args.profile in RESTART_CASES else None,
+                                           tls_registry=auth_fixture,
                                            work_deadline=work_end)
                         if offline_archive is not None:
                             lane['seeded_alpine'] = seeded
@@ -610,7 +686,7 @@ def qualify(args, production_snapshot):
         row['passed'] &= (all(cleanup.get(key) is True for key in
                               ('vm_removed', 'children_reaped', 'production_unchanged'))
                           and report.get('engine_stopped') is True
-                          and (args.profile != RESTART_CASE or report.get('containerd_stopped') is True)
+                          and (not separate_containerd or report.get('containerd_stopped') is True)
                           and not report['timed_out'] and 'error' not in report)
         report['passed'] = row['passed'] and lane['endpoint_verified_after']
     with args.evidence.open('x') as stream:

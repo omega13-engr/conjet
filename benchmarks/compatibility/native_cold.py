@@ -168,7 +168,7 @@ def qualify(args, launch, production_snapshot):
                         work_phase = 'API fixture'
                         report['compatibility'] = record_lane(
                             profile, connection, core, report['identity'],
-                            seed_alpine=profile in IMAGE_CASES or profile == TLS_AUTH_CASE,
+                            seed_alpine=profile in IMAGE_CASES,
                             restart_engine=restart_vm if profile in (RESTART_CASE, TLS_AUTH_CASE) else None,
                             tls_registry=tls_fixture(home, report) if profile == TLS_AUTH_CASE else None,
                             work_deadline=work_end,
