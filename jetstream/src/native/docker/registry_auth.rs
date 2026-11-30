@@ -1,6 +1,6 @@
 //! Authentication for an explicitly allowlisted local registry origin.
 
-use std::net::SocketAddr;
+use std::{fmt::Write, net::SocketAddr};
 
 use anyhow::{ensure, Context};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -126,11 +126,13 @@ impl Credentials {
                 "registry credentials are for another origin"
             );
         }
-        ensure!(
-            self.identitytoken.as_deref().is_none_or(str::is_empty),
-            "registry refresh tokens are unavailable for scoped HTTPS pulls"
-        );
         Ok(())
+    }
+
+    pub(super) fn identity_token(&self) -> Option<&str> {
+        self.identitytoken
+            .as_deref()
+            .filter(|token| !token.is_empty())
     }
 
     pub(super) fn basic_header(&self) -> anyhow::Result<String> {
@@ -277,6 +279,15 @@ impl Challenge {
 }
 
 pub(super) fn token_authorization(raw: &[u8]) -> anyhow::Result<String> {
+    Ok(token_response(raw)?.authorization)
+}
+
+pub(super) struct TokenResponse {
+    pub(super) authorization: String,
+    pub(super) identity_token: Option<String>,
+}
+
+pub(super) fn token_response(raw: &[u8]) -> anyhow::Result<TokenResponse> {
     let document: serde_json::Value = serde_json::from_slice(raw)
         .map_err(|_| anyhow::anyhow!("invalid registry token response"))?;
     let token = ["token", "access_token"]
@@ -284,7 +295,28 @@ pub(super) fn token_authorization(raw: &[u8]) -> anyhow::Result<String> {
         .filter_map(|key| document[key].as_str())
         .find(|value| valid_token(value))
         .context("registry token response is missing a usable bearer token")?;
-    Ok(format!("Bearer {token}"))
+    let identity_token = document["refresh_token"]
+        .as_str()
+        .filter(|token| {
+            !token.is_empty() && token.len() <= 2048 && !token.chars().any(char::is_control)
+        })
+        .map(str::to_owned);
+    Ok(TokenResponse {
+        authorization: format!("Bearer {token}"),
+        identity_token,
+    })
+}
+
+pub(super) fn refresh_form(parameters: &str, identity_token: &str) -> String {
+    let mut form = format!("{parameters}&client_id=docker&grant_type=refresh_token&refresh_token=");
+    for byte in identity_token.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            form.push(char::from(byte));
+        } else {
+            write!(form, "%{byte:02X}").expect("write to string");
+        }
+    }
+    form
 }
 
 #[cfg(test)]
@@ -320,6 +352,26 @@ mod tests {
             "Bearer opaque_fixture"
         );
         assert!(token_authorization(br#"{"token":"unexpected whitespace"}"#).is_err());
+    }
+
+    #[test]
+    fn refresh_exchange_preserves_opaque_tokens_as_one_form_value() {
+        let raw = "{\"token\":\"access-proof\",\"refresh_token\":\"a+b&c=d %✨\"}";
+        let tokens = token_response(raw.as_bytes()).unwrap();
+        assert_eq!(tokens.authorization, "Bearer access-proof");
+        assert_eq!(
+            refresh_form(
+                "service=owned&scope=repository%3Afixture%2Fimage%3Apull",
+                &tokens.identity_token.unwrap()
+            ),
+            "service=owned&scope=repository%3Afixture%2Fimage%3Apull&client_id=docker&grant_type=refresh_token&refresh_token=a%2Bb%26c%3Dd%20%25%E2%9C%A8"
+        );
+        assert!(
+            token_response(br#"{"token":"access-proof","refresh_token":"\u000a"}"#)
+                .unwrap()
+                .identity_token
+                .is_none()
+        );
     }
 
     #[test]

@@ -90,6 +90,7 @@ struct Download<'a> {
 struct LocalAuth<'a> {
     credentials: &'a registry_auth::Credentials,
     authorization: Option<String>,
+    identity_token: Option<String>,
 }
 
 fn incomplete_entry(name: &str) -> bool {
@@ -1008,7 +1009,7 @@ impl Store {
     pub(super) fn authenticate(
         &self,
         credentials: &registry_auth::Credentials,
-    ) -> Result<(), Rejected> {
+    ) -> Result<String, Rejected> {
         let address = credentials
             .server_address()
             .ok_or_else(|| Rejected::bad("an approved private registry address is required"))?;
@@ -1040,7 +1041,10 @@ impl Store {
                 Rejected::internal("private registry login could not be completed")
             }
         })?;
-        Ok(())
+        Ok(access
+            .local
+            .and_then(|auth| auth.identity_token)
+            .unwrap_or_default())
     }
 
     pub(super) fn inspect_distribution(
@@ -1169,6 +1173,7 @@ impl Store {
             Some(LocalAuth {
                 credentials,
                 authorization: credentials.bearer_header(),
+                identity_token: None,
             })
         } else {
             None
@@ -1373,35 +1378,32 @@ impl Store {
                         .as_deref()
                         .ok_or(registry_auth::Unauthorized)?;
                     let token_authority = trust.token_authority(authority);
-                    let header = match registry_auth::Challenge::parse_https(
+                    let (header, identity_token) = match registry_auth::Challenge::parse_https(
                         challenge,
                         token_authority,
                         repository,
                     )
                     .map_err(|_| registry_auth::Unauthorized)?
                     {
-                        registry_auth::Challenge::Basic => auth.credentials.basic_header()?,
+                        registry_auth::Challenge::Basic => (auth.credentials.basic_header()?, None),
                         registry_auth::Challenge::Bearer { request_target } => {
-                            let basic = auth.credentials.basic_header()?;
-                            let mut raw = Vec::new();
-                            let token_response = trust.get(
+                            let login = repository.is_none();
+                            let tokens = self.https_token(
+                                trust,
                                 token_authority,
                                 &request_target,
-                                Some(&basic),
-                                false,
-                                16 * 1024,
+                                auth.credentials,
+                                login,
                                 download.deadline,
-                                &self.root,
-                                &mut raw,
                             )?;
-                            if matches!(token_response.status, 401 | 403) {
-                                return Err(registry_auth::Unauthorized.into());
-                            }
-                            ensure!(
-                                token_response.status == 200,
-                                "HTTPS registry token request failed"
-                            );
-                            registry_auth::token_authorization(&raw)?
+                            let identity_token = if login {
+                                tokens.identity_token.or_else(|| {
+                                    auth.credentials.identity_token().map(str::to_owned)
+                                })
+                            } else {
+                                None
+                            };
+                            (tokens.authorization, identity_token)
                         }
                     };
                     response = trust.get(
@@ -1416,6 +1418,7 @@ impl Store {
                     )?;
                     if response.status == 200 {
                         auth.authorization = Some(header);
+                        auth.identity_token = identity_token;
                     }
                 }
                 if matches!(response.status, 401 | 403) {
@@ -1429,6 +1432,50 @@ impl Store {
             }
             Origin::Public => anyhow::bail!("public registry requires pinned transport"),
         }
+    }
+
+    fn https_token(
+        &self,
+        trust: &super::registry_tls::Trust,
+        authority: &str,
+        request_target: &str,
+        credentials: &registry_auth::Credentials,
+        login: bool,
+        deadline: Instant,
+    ) -> anyhow::Result<registry_auth::TokenResponse> {
+        let (status, raw) = if let Some(token) = credentials.identity_token() {
+            let (path, query) = request_target
+                .split_once('?')
+                .context("HTTPS token request is missing service parameters")?;
+            let form = registry_auth::refresh_form(query, token);
+            trust.post_token(authority, path, &form, deadline, &self.root)?
+        } else {
+            let path = if login {
+                Cow::Owned(format!(
+                    "{request_target}&offline_token=true&client_id=docker"
+                ))
+            } else {
+                Cow::Borrowed(request_target)
+            };
+            let basic = credentials.basic_header()?;
+            let mut raw = Vec::new();
+            let response = trust.get(
+                authority,
+                &path,
+                Some(&basic),
+                false,
+                16 * 1024,
+                deadline,
+                &self.root,
+                &mut raw,
+            )?;
+            (response.status, raw)
+        };
+        if matches!(status, 401 | 403) {
+            return Err(registry_auth::Unauthorized.into());
+        }
+        ensure!(status == 200, "HTTPS registry token request failed");
+        registry_auth::token_response(&raw)
     }
 
     pub(super) fn ensure_guest(

@@ -127,6 +127,12 @@ pub struct Reply {
     pub bytes: u64,
 }
 
+#[derive(Clone, Copy)]
+enum RequestData<'a> {
+    Get(Option<&'a str>),
+    TokenForm(&'a str),
+}
+
 impl Trust {
     pub fn load(profile: &Path, file: &Path) -> anyhow::Result<Self> {
         ensure!(
@@ -223,7 +229,13 @@ impl Trust {
         };
         let mut authorization = authorization;
         let location;
-        let mut response = self.request(&target, authorization, bound, deadline, storage)?;
+        let mut response = self.request(
+            &target,
+            RequestData::Get(authorization),
+            bound,
+            deadline,
+            storage,
+        )?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             ensure!(allow_redirect, "trusted registry response may not redirect");
             location = response
@@ -238,7 +250,13 @@ impl Trust {
             if target.authority != origin {
                 authorization = None;
             }
-            response = self.request(&target, authorization, bound, deadline, storage)?;
+            response = self.request(
+                &target,
+                RequestData::Get(authorization),
+                bound,
+                deadline,
+                storage,
+            )?;
             ensure!(
                 !matches!(response.status, 301 | 302 | 303 | 307 | 308),
                 "registry redirect limit exceeded"
@@ -262,10 +280,43 @@ impl Trust {
         })
     }
 
+    pub fn post_token(
+        &self,
+        authority: &str,
+        path: &str,
+        form: &str,
+        deadline: Instant,
+        storage: &Path,
+    ) -> anyhow::Result<(u16, Vec<u8>)> {
+        const LIMIT: usize = 16 * 1024;
+        ensure!(valid_path(path), "invalid trusted token path");
+        let target = Destination { authority, path };
+        let response = self.request(
+            &target,
+            RequestData::TokenForm(form),
+            LIMIT,
+            deadline,
+            storage,
+        )?;
+        let mut bytes = Vec::new();
+        if response.status == 200 {
+            response
+                .body
+                .reopen()?
+                .take(LIMIT as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            ensure!(
+                bytes.len() <= LIMIT,
+                "HTTPS token response exceeds its byte bound"
+            );
+        }
+        Ok((response.status, bytes))
+    }
+
     fn request(
         &self,
         target: &Destination<'_>,
-        authorization: Option<&str>,
+        data: RequestData<'_>,
         bound: usize,
         deadline: Instant,
         storage: &Path,
@@ -317,25 +368,49 @@ impl Trust {
             .arg("--output")
             .arg(body.path())
             .args(["--write-out", "%{http_code}", "--url", &endpoint]);
-        if let Some(value) = authorization {
-            ensure!(
-                value.len() <= 8192 && value.bytes().all(|part| (0x20..=0x7e).contains(&part)),
-                "invalid private registry authorization"
-            );
-            command.args(["--header", "@-"]).stdin(Stdio::piped());
-        } else {
-            command.stdin(Stdio::null());
+        match data {
+            RequestData::Get(Some(value)) => {
+                ensure!(
+                    value.len() <= 8192 && value.bytes().all(|part| (0x20..=0x7e).contains(&part)),
+                    "invalid private registry authorization"
+                );
+                command.args(["--header", "@-"]).stdin(Stdio::piped());
+            }
+            RequestData::TokenForm(form) => {
+                ensure!(
+                    form.len() <= 8192,
+                    "registry token form exceeds its byte bound"
+                );
+                command
+                    .args([
+                        "--header",
+                        "Content-Type: application/x-www-form-urlencoded",
+                        "--data-binary",
+                        "@-",
+                    ])
+                    .stdin(Stdio::piped());
+            }
+            RequestData::Get(None) => {
+                command.stdin(Stdio::null());
+            }
         }
         let mut child = command
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()?;
-        if let Some(value) = authorization {
+        if !matches!(data, RequestData::Get(None)) {
             let sent = child
                 .stdin
                 .take()
-                .context("missing registry authorization pipe")
-                .and_then(|mut pipe| Ok(writeln!(pipe, "Authorization: {value}")?));
+                .context("missing registry request pipe")
+                .and_then(|mut pipe| {
+                    match data {
+                        RequestData::Get(Some(value)) => writeln!(pipe, "Authorization: {value}")?,
+                        RequestData::TokenForm(form) => pipe.write_all(form.as_bytes())?,
+                        RequestData::Get(None) => unreachable!(),
+                    }
+                    Ok(())
+                });
             if let Err(error) = sent {
                 let _ = child.kill();
                 let _ = child.wait();

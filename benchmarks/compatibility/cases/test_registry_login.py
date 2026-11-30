@@ -87,7 +87,10 @@ class CompatibilityTests(unittest.TestCase):
     def test_private_registry_https_separate_token_authority(self):
         self.check_login(tls=True, separate_issuer=True)
 
-    def check_login(self, *, tls, basic=False, separate_issuer=False):
+    def test_private_registry_https_identity_refresh(self):
+        self.check_login(tls=True, separate_issuer=True, identity_refresh=True)
+
+    def check_login(self, *, tls, basic=False, separate_issuer=False, identity_refresh=False):
         session = self.compatibility
         docker, expected = CLIENTS['docker']
         with Path(docker).open('rb') as executable:
@@ -150,11 +153,29 @@ class CompatibilityTests(unittest.TestCase):
                         'username': registry.username, 'password': registry.valid_password,
                         'serveraddress': address,
                     })
+                    self.assertEqual(response_code, 200, 'Engine rejected valid registry credentials')
+                    auth = json.loads(response)
+                    self.assertEqual(auth['Status'], 'Login Succeeded')
+                    if identity_refresh:
+                        expected = registry.identity_token
+                        self.assertTrue(expected and auth.get('IdentityToken') == expected,
+                                        'Engine returned the wrong fixture identity token')
+                        auth = {key: value for key, value in auth.items() if key != 'IdentityToken'}
+                        response = json.dumps(auth).encode()
                     self.assertFalse(any(secret in response for secret in forbidden),
                                      'Engine echoed a fixture credential')
-                    self.assertEqual(response_code, 200, 'Engine rejected valid registry credentials')
-                    self.assertEqual(json.loads(response)['Status'], 'Login Succeeded')
                     self.assertFalse(credential.exists(), 'Engine wrote to the CLI credential helper')
+
+                    if identity_refresh:
+                        begin = len(registry.measurements)
+                        code, refused = session.request('POST', API + '/auth', {
+                            'identitytoken': wrong, 'serveraddress': address,
+                        })
+                        self.assertGreaterEqual(code, 400)
+                        self.assertFalse(any(secret in refused for secret in forbidden),
+                                         'Engine echoed a rejected identity token')
+                        self.assertIn('identity_refresh_denied', registry.measurements[begin:])
+                        self.assertFalse(credential.exists())
 
                     begin = len(registry.measurements)
                     invalid = login(wrong)
@@ -171,13 +192,17 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertEqual(credential.stat().st_mode & 0o777, 0o600)
                     stored = json.loads(credential.read_text())
                     self.assertEqual(stored['ServerURL'], address)
-                    self.assertEqual(stored['Username'], registry.username)
-                    self.assertTrue(stored['Secret'] == registry.valid_password, 'wrong stored credential')
+                    self.assertEqual(stored['Username'], '<token>' if identity_refresh else registry.username)
+                    expected = registry.identity_token if identity_refresh else registry.valid_password
+                    self.assertTrue(stored['Secret'] == expected, 'wrong stored credential')
                     events = state / 'helper-events'
                     self.assertIn('store', events.read_text().splitlines())
 
+                    begin = len(registry.measurements)
                     pulled = cli('pull', pull_ref)
                     self.assertEqual(pulled.returncode, 0, pulled.stderr.decode(errors='replace')[:512])
+                    if identity_refresh:
+                        self.assertIn('identity_refreshed_for_pull', registry.measurements[begin:])
                     details = image_archives.inspect(self, session, pull_ref)
                     self.assertIn(immutable, details['RepoDigests'])
                     self.assertIn('get', events.read_text().splitlines())
@@ -214,6 +239,8 @@ class CompatibilityTests(unittest.TestCase):
             **({'trusted_https': True} if tls else {}),
             **({'basic_challenge_verified': True} if basic else {}),
             **({'separate_token_authority_verified': True} if separate_issuer else {}),
+            **({'identity_token_stored_and_refreshed': True,
+                'invalid_identity_token_rejected': True} if identity_refresh else {}),
             'engine_auth_verified': True, 'invalid_credentials_rejected': True,
             'helper_stored_login': True,
             'helper_enabled_private_pull': True, 'logout_erased_login': True,

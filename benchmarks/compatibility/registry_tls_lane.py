@@ -33,7 +33,7 @@ def publish_endpoints(root):
 
 @contextmanager
 def auth_endpoints(root, image, *, redirect_tokens=None, basic=False, separate_issuer=False,
-                   certificates=None):
+                   identity_refresh=False, certificates=None):
     config, layers = image
     if certificates is None:
         certificates = registry_tls_certs.chains(root)
@@ -44,7 +44,7 @@ def auth_endpoints(root, image, *, redirect_tokens=None, basic=False, separate_i
                           if separate_issuer else None)
         registry = services.enter_context(registry_auth_fixture.token_registry(
             listener, config, layers, tls_context=context, redirect_tokens=redirect_tokens,
-            basic=basic, token_listener=token_listener))
+            basic=basic, token_listener=token_listener, identity_refresh=identity_refresh))
         yield (registry, None), trusted, unrelated, None
 
 
@@ -87,7 +87,7 @@ def write_private(path, contents):
         file.write(contents)
 
 
-def native_fixture(home, report, *, basic=False, separate_issuer=False):
+def native_fixture(home, report, *, basic=False, separate_issuer=False, identity_refresh=False):
     @contextmanager
     def provision(session, image, *, publish=False, auth=False):
         region = session.connection.root
@@ -101,7 +101,8 @@ def native_fixture(home, report, *, basic=False, separate_issuer=False):
         direct = publish or auth
         redirects = Event() if auth and not (basic or separate_issuer) else None
         services = (auth_endpoints(region, image, redirect_tokens=redirects, basic=basic,
-                                   separate_issuer=separate_issuer) if auth else (
+                                   separate_issuer=separate_issuer,
+                                   identity_refresh=identity_refresh) if auth else (
             publish_endpoints(region) if publish else endpoints(region, image)))
         with services as (witness, trusted, unrelated, proxy):
             registry, _ = witness

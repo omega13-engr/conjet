@@ -940,10 +940,10 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             }
             let credentials = super::registry_auth::Credentials::from_json(&request.body)
                 .map_err(|_| Rejected::bad("invalid registry authentication fields"))?;
-            owner.authenticate_registry(&credentials)?;
+            let identity_token = owner.authenticate_registry(&credentials)?;
             Reply::json(
                 200,
-                json!({"Status": "Login Succeeded", "IdentityToken": ""}),
+                json!({"Status": "Login Succeeded", "IdentityToken": identity_token}),
             )
         }
         ("GET", "/info") if query.is_empty() => {

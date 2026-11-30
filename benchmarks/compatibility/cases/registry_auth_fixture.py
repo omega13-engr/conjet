@@ -38,6 +38,7 @@ class Client:
     forbidden: tuple[str, ...]
     manifest_digest: str
     token_authority: str | None = None
+    identity_token: str | None = None
 
 
 @contextmanager
@@ -68,7 +69,8 @@ def serve(server, handler):
 
 @contextmanager
 def token_registry(server, config, layers, *, advertised_port=None, manifest_gate=None,
-                   tls_context=None, redirect_tokens=None, basic=False, token_listener=None):
+                   tls_context=None, redirect_tokens=None, basic=False, token_listener=None,
+                   identity_refresh=False):
     repository = 'fixture/token'
     assert len(config) < 65536 and 0 < len(layers) <= 4
     assert all(0 < len(layer) < 16 * 1024 * 1024 for layer in layers)
@@ -80,6 +82,7 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
     username = 'private-fixture'
     good, expired = (secrets.token_urlsafe(24) for _ in range(2))
     accepted, expired_token = (secrets.token_urlsafe(32) for _ in range(2))
+    identity_token = secrets.token_urlsafe(24) + '+&=%' if identity_refresh else None
 
     def basic_header(password):
         return 'Basic ' + base64.b64encode((username + ':' + password).encode()).decode()
@@ -88,6 +91,8 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
         raise ValueError('the Basic fixture requires TLS and has no token redirect')
     if token_listener is not None and (basic or tls_context is None or token_listener is server):
         raise ValueError('the separate token fixture requires distinct HTTPS Bearer endpoints')
+    if identity_refresh and token_listener is None:
+        raise ValueError('the identity refresh fixture requires a separate HTTPS token service')
     authorization = basic_header(good) if basic else 'Bearer ' + accepted
     challenge = ('Basic realm="owned-compat-fixture"' if basic else
                  f'Bearer realm="{scheme}://{token_authority}/token",service="{service}",scope="{accepted_scope}"')
@@ -167,6 +172,9 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
                 return
             try:
                 fields = parse_qs(self.rfile.read(int(length)).decode('ascii'), max_num_fields=12)
+                if identity_refresh and fields.get('grant_type') == ['refresh_token']:
+                    self.refresh_identity(fields)
+                    return
                 (name,) = fields.get('username', ())
                 (password,) = fields.get('password', ())
             except (ValueError, UnicodeError):
@@ -178,6 +186,19 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
             auth = 'Basic ' + base64.b64encode((name + ':' + password).encode()).decode()
             self.issue_token(fields, auth)
 
+        def refresh_identity(self, fields):
+            token = fields.get('refresh_token', [])
+            if (fields.get('service') != [service] or fields.get('scope', []) not in ([], [accepted_scope])
+                    or not fields.get('client_id') or any(key in fields for key in ('username', 'password'))):
+                self.reply(400)
+                return
+            if len(token) != 1 or not hmac.compare_digest(token[0].encode(), identity_token.encode()):
+                measurements.append('identity_refresh_denied')
+                self.reply(401, b'{"errors":[{"code":"UNAUTHORIZED","message":"invalid fixture identity"}]}')
+                return
+            measurements.append('identity_refreshed_for_pull' if fields.get('scope') else 'identity_refreshed_for_login')
+            self.reply_token(accepted, 300)
+
         def issue_token(self, fields, auth):
             if fields.get('service') != [service] or any(
                     scope != accepted_scope for scope in fields.get('scope', ())):
@@ -185,6 +206,9 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
                 return
 
             if hmac.compare_digest(auth, basic_header(good)):
+                if identity_refresh and (fields.get('offline_token') != ['true'] or fields.get('scope')):
+                    self.reply(401)
+                    return
                 if redirect_tokens is not None and redirect_tokens.is_set():
                     measurements.append('token_redirect_offered')
                     self.reply(307, fields=(('Location', f'{scheme}://{token_authority}/redirected-token'),))
@@ -200,10 +224,15 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
                 measurements.append('denied_basic')
                 self.reply(401, b'{"errors":[{"code":"UNAUTHORIZED","message":"invalid fixture identity"}]}')
                 return
+            self.reply_token(token, lifetime, identity_token if token == accepted else None)
+
+        def reply_token(self, token, lifetime, refresh=None):
             issued = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(
                 time.time() if token == accepted else time.time() - 600))
-            self.reply(200, json.dumps({'token': token, 'access_token': token,
-                                        'expires_in': lifetime, 'issued_at': issued}).encode())
+            document = {'token': token, 'access_token': token, 'expires_in': lifetime, 'issued_at': issued}
+            if refresh is not None:
+                document['refresh_token'] = refresh
+            self.reply(200, json.dumps(document).encode())
 
         def route(self):
             parsed = urlsplit(self.path)
@@ -258,5 +287,5 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
         if token_listener is not None:
             listeners.enter_context(serve(token_listener, Handler))
         yield Client(authority, username, good, expired, measurements,
-                     (good, expired, accepted, expired_token), manifest_hash,
-                     token_authority if token_listener is not None else None)
+                     (good, expired, accepted, expired_token) + ((identity_token,) if identity_refresh else ()),
+                     manifest_hash, token_authority if token_listener is not None else None, identity_token)

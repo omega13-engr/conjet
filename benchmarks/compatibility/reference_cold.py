@@ -19,7 +19,8 @@ from .cases import registry_tls_certs
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
 from .native_cold import (
-    API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASE, TLS_ISSUER_CASE, session_members,
+    API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASE, TLS_ISSUER_CASES,
+    TLS_REFRESH_CASE, session_members,
 )
 from .offline_alpine import archive_for, load_archive
 from .registry_tls_lane import activated, auth_endpoints
@@ -379,14 +380,15 @@ def engine_connection(engine, endpoint, owned, forbidden, proof, work_end):
 
 
 def reference_auth_fixture(owned, ssh_config, work_end, report, log_path, *, basic=False,
-                           separate_issuer=False, certificates=None):
+                           separate_issuer=False, identity_refresh=False, certificates=None):
     @contextmanager
     def provision(session, image, *, auth=False):
         if (not auth or session.connection.root != owned.root
                 or session.connection.server_version['platform'] != 'Docker Engine - Community'):
             raise RuntimeError('registry auth requires the verified private reference')
         with auth_endpoints(owned.root, image, basic=basic, separate_issuer=separate_issuer,
-                            certificates=certificates) as ((registry, _), trusted, _, _):
+                            identity_refresh=identity_refresh, certificates=certificates) as (
+                (registry, _), trusted, _, _):
             authorities = ((registry.authority, registry.token_authority) if separate_issuer
                            else (registry.authority,))
             forwards = []
@@ -661,7 +663,8 @@ def qualify(args, production_snapshot):
                         auth_fixture = (reference_auth_fixture(owned, ssh_config, work_end, report,
                                                               args.evidence.with_suffix('.ssh.log'),
                                                               basic=args.profile == TLS_BASIC_CASE,
-                                                              separate_issuer=args.profile == TLS_ISSUER_CASE,
+                                                              separate_issuer=args.profile in TLS_ISSUER_CASES,
+                                                              identity_refresh=args.profile == TLS_REFRESH_CASE,
                                                               certificates=certificates)
                                         if registry_only else None)
                         lane = record_lane(args.profile, client, SSH, report['identity'],

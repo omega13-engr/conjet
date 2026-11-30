@@ -2447,7 +2447,7 @@ impl Owner {
     fn authenticate_registry(
         &self,
         credentials: &registry_auth::Credentials,
-    ) -> Result<(), Rejected> {
+    ) -> Result<String, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         if ledger.poisoned || ledger.closing {
             return Err(Rejected(409, "native image store is unresolved".into()));

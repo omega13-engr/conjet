@@ -92,6 +92,10 @@ Each optional `token_authorities` entry sets the exact HTTPS token service
 authorized to receive credentials for that registry. Both authorities require
 their own entry in `authorities`. A registry without a mapping uses its own
 authority for Bearer exchanges. Token requests reject redirects.
+When the token service supplies an offline token during HTTPS login, the
+Docker CLI can store it in a credential helper. Conjet exchanges it only
+with the registry's authorized HTTPS token service and requests pull scope
+for the selected repository.
 The profile and trust files must belong to the user running Conjet. Use regular
 files in the profile directory and remove group and world write permissions.
 
