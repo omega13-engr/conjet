@@ -1,0 +1,478 @@
+"""Bounded single-case Docker reference using a private foreground Lima VM."""
+
+from contextlib import suppress
+import ctypes
+import errno
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+import time
+
+from .deadline import CASE_WALL_SECONDS
+from .identity import DockerConnection, SCRATCH, production_sockets, sha256
+from .native_cold import NATIVE_CASES, VOLUME_CASES, session_members
+from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
+
+
+DISK_SHA512 = ('f42866fe22b4baf9f0ed4f81d620064f2a4b86b18b92bfe3aaaa40babf6819d39'
+               'cbf0caaaad13f4ae3e7c9f82cbd78b0c8cabadd8bc737ce13578e61fa86970c')
+BOOT_DISK_DIGEST = '9dae321a76e058452c7f96e4b24c8fa3ce08a20ba1e6150ea8e93aefa2c97a32'
+ARCHIVE_SHA256 = 'a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e'
+LIMA_SHA256 = 'f0b05d09511621106bae7e447ff7aed4705f40f8d71784a844a1258d3c14426c'
+ENGINE_SHA256 = '0b6d78f6bb3779602834e8d0e79f7beaef60e7474a81345531758d73358645ee'
+KERNEL_SHA256 = '6683b5fae5944edbf72168c20ec9fa0ad0d7a025adf34cf676cbcf41e2b84fb3'
+KERNEL_RELEASE = '6.1.0-54-cloud-arm64'
+SSH = Path('/usr/bin/ssh')
+DOCKER_SOCKET = '/run/conjet-docker.sock'
+PID_FILE = '/run/conjet-reference-dockerd.pid'
+REFERENCE_CASES = NATIVE_CASES
+SEED_LABEL = 'CJREFDOCKER'
+SEED_MOUNT = '/mnt/lima-engine'
+SEED_BINARIES = {
+    'containerd': '41b08cf35ac6eb46a990fc0d07ee5c959744a62cc8c4721da9c01fb9318eb51d',
+    'containerd-shim-runc-v2': '54c4d739071199334f373324f578bb63b89810f567cb138802181e40c91a2f71',
+    'ctr': 'a6369ddbce84e1726cf8f4730ca2aed74c9c895c03a4f5b997516b9079d295e9',
+    'docker': '18ef622cfd90a2790d6eb391e5ec191fe02c80035902b8d14ef1a8e87a9eee7c',
+    'docker-init': 'ec361e88a6b6c5fb2a8766e67d4c9e0e3639e044b679d221c1ddfe2f6e65d1cd',
+    'docker-proxy': '034998e1f85079f75ef620d133899631146cf6839bac0127e06fc55fee9fbe9f',
+    'dockerd': ENGINE_SHA256,
+    'runc': 'a10943ce47bc222424a675b90a215ca9fbba240c1043b4bbbf230ad6ba52f3de',
+}
+
+
+def build_engine_seed(archive, output):
+    if not SCRATCH.parents[1].is_mount():
+        raise RuntimeError('ExternalSSD is not mounted')
+    for path in (archive, output):
+        if path.resolve() != path or not path.is_relative_to(SCRATCH):
+            raise ValueError('use canonical paths under ExternalSSD')
+    if output.exists() or sha256(archive) != ARCHIVE_SHA256:
+        raise ValueError('seed requires the pinned archive and a new output')
+    with TemporaryDirectory(dir=SCRATCH, prefix='cr-seed-') as temporary:
+        root = Path(temporary)
+        files = root / 'files'
+        files.mkdir()
+        with tarfile.open(archive) as distribution:
+            for binary, expected in SEED_BINARIES.items():
+                entry = distribution.getmember(f'docker/{binary}')
+                if not entry.isfile():
+                    raise ValueError(f'expected a regular Docker binary: {binary}')
+                path = files / binary
+                with distribution.extractfile(entry) as source, path.open('xb') as target:
+                    shutil.copyfileobj(source, target)
+                if sha256(path) != expected:
+                    raise ValueError(f'Docker binary digest changed: {binary}')
+                path.chmod(0o555)
+        image = root / 'engine.raw'
+        subprocess.run(['/opt/homebrew/opt/e2fsprogs/sbin/mke2fs', '-q', '-t', 'ext4', '-L', SEED_LABEL,
+                        '-d', files, image, '256M'], check=True)
+        image.chmod(0o400)
+        os.link(image, output)
+
+
+def boot_disk_digest(path):
+    # Hash logical nonzero blocks with their offsets. The identity is stable
+    # across APFS clones and avoids reading the empty 16 GiB capacity.
+    block_size = 1024 * 1024
+    with path.open('rb') as disk:
+        fd = disk.fileno()
+        size = os.fstat(fd).st_size
+        result = hashlib.sha256(size.to_bytes(8, 'big'))
+        zero = bytes(block_size)
+        offset = 0
+        while offset < size:
+            try:
+                data = os.lseek(fd, offset, os.SEEK_DATA)
+            except OSError as error:
+                if error.errno == errno.ENXIO:
+                    break
+                raise
+            offset = (data // block_size) * block_size
+            raw = os.pread(fd, block_size, offset)
+            if raw != zero[:len(raw)]:
+                result.update(offset.to_bytes(8, 'big'))
+                result.update(hashlib.sha256(raw).digest())
+            offset += block_size
+    return result.hexdigest()
+
+
+def build_boot_disk(source, output):
+    if not SCRATCH.parents[1].is_mount():
+        raise RuntimeError('ExternalSSD is not mounted')
+    for path in (source, output):
+        if path.resolve() != path or not path.is_relative_to(SCRATCH):
+            raise ValueError('use canonical paths under ExternalSSD')
+    with source.open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha512').hexdigest() != DISK_SHA512:
+            raise ValueError('boot disk requires the pinned Debian qcow2 image')
+    if output.exists():
+        raise ValueError('choose a new boot disk output')
+    with TemporaryDirectory(dir=SCRATCH, prefix='cr-image-') as temporary:
+        raw = Path(temporary) / 'boot.raw'
+        qemu = '/opt/homebrew/bin/qemu-img'
+        subprocess.run([qemu, 'convert', '-S', '4k', '-f', 'qcow2', '-O', 'raw', source, raw], check=True)
+        os.truncate(raw, 16 * 1024**3)
+        subprocess.run([qemu, 'compare', '-q', '-f', 'qcow2', '-F', 'raw', source, raw], check=True)
+        identity = boot_disk_digest(raw)
+        raw.chmod(0o400)
+        os.link(raw, output)
+    return identity
+
+
+def reference_config(disk, cpus):
+    return f'''images:
+- location: {json.dumps(str(disk))}
+  arch: aarch64
+  digest: "sha512:{DISK_SHA512}"
+arch: aarch64
+vmType: vz
+plain: true
+cpus: {cpus}
+memory: 4GiB
+disk: 16GiB
+mounts: []
+additionalDisks:
+- name: engine
+  format: false
+  mount: false
+ssh:
+  loadDotSSHPubKeys: false
+'''
+
+
+def remote_start():
+    # Recheck each executable on the read-only disk before starting Docker.
+    checksums = '\n'.join(f'{digest}  {SEED_MOUNT}/{name}' for name, digest in SEED_BINARIES.items())
+    return f'''set -eu
+umask 077
+sudo -n mkdir -p {SEED_MOUNT}
+sudo -n mount -o ro,noload LABEL={SEED_LABEL} {SEED_MOUNT}
+cat <<'CHECKSUMS' | sha256sum -c --status
+{checksums}
+CHECKSUMS
+printf "seed-binaries-verified true\\n"
+group=$(id -gn)
+sudo -n env PATH={SEED_MOUNT}:/usr/sbin:/usr/bin:/sbin:/bin sh -eu -c '
+    kernel=$(uname -r)
+    printf "kernel-release %s\\n" "$kernel"
+    printf "kernel-sha256 %s\\n" "$(sha256sum "/boot/vmlinuz-$kernel" | cut -d " " -f 1)"
+    printf "engine-sha256 %s\\n" "$(sha256sum {SEED_MOUNT}/dockerd | cut -d " " -f 1)"
+    dockerd --host unix://{DOCKER_SOCKET} --group "$1" \\
+        --data-root /var/lib/conjet-reference/docker --exec-root /run/conjet-reference \\
+        --pidfile {PID_FILE} >&2 &
+    child=$!
+    trap "kill -TERM $child 2>/dev/null || true; wait $child || true" EXIT HUP INT TERM
+    while [ ! -S {DOCKER_SOCKET} ]; do kill -0 "$child"; sleep 0.025; done
+    printf "socket-owner %s\\n" "$(stat -c %u {DOCKER_SOCKET})"
+    wait "$child"
+' sh "$group"
+'''
+
+
+class OwnedProcesses:
+    def __init__(self, root, env):
+        self.root = root
+        self.env = env
+        self.processes = []
+
+    def spawn(self, argv, **streams):
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        try:
+            process = subprocess.Popen(argv, env=self.env, cwd=self.root,
+                                       start_new_session=True, **streams)
+            self.processes.append(process)
+            return process
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+
+    def run(self, argv, timeout):
+        process = self.spawn(argv, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return process.wait(timeout=remaining_case_timeout(timeout))
+
+    def live(self):
+        for process in self.processes:
+            process.poll()
+        sessions = {process.pid for process in self.processes}
+        return session_members(sessions)
+
+    def reap(self, master, remembered_master):
+        # Stop the VM's sessions before signaling the SSH mux process, which
+        # ControlPersist may have moved into another session.
+        for action in (signal.SIGSTOP, signal.SIGKILL):
+            for pid in self.live():
+                with suppress(ProcessLookupError):
+                    os.kill(pid, action)
+        for process in self.processes:
+            process.wait(timeout=remaining_case_timeout(0.3))
+        remembered_master.update(mux_processes(master))
+        for pid, identity in remembered_master.items():
+            if ssh_identity(pid) == identity:
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        while (self.live() or mux_processes(master)
+               or any(ssh_identity(pid) == identity for pid, identity in remembered_master.items())):
+            if remaining_case_timeout(1) <= 0.005:
+                raise CleanupDeadline('reference VM still has owned host processes')
+            time.sleep(0.005)
+
+
+def ssh_identity(pid):
+    # OpenSSH can rewrite argv (including what ps reports as comm). Resolve
+    # the executable independently and bind a recheck to the process birth.
+    path = ctypes.create_string_buffer(4096)
+    libproc = ctypes.CDLL('/usr/lib/libproc.dylib')
+    if libproc.proc_pidpath(pid, path, len(path)) <= 0 or path.value != b'/usr/bin/ssh':
+        return None
+    result = subprocess.run(['/bin/ps', '-p', str(pid), '-o', 'uid=,lstart='],
+                            capture_output=True, text=True,
+                            timeout=remaining_case_timeout(0.5))
+    fields = result.stdout.split()
+    if result.returncode == 0 and len(fields) == 6 and int(fields[0]) == os.geteuid():
+        return tuple(fields)
+    return None
+
+
+def mux_processes(master):
+    # LOCAL_PEERPID may identify the SSH process that bound the socket before
+    # OpenSSH forked its persistent master. Resolve live holders by the exact
+    # private socket pathname instead.
+    result = subprocess.run(['/usr/sbin/lsof', '-n', '-w', '-a', '-U', '-c', 'ssh', '-Fpn'],
+                            capture_output=True, text=True, timeout=remaining_case_timeout(0.5))
+    if result.returncode not in (0, 1):
+        raise RuntimeError('could not locate the private SSH mux process')
+    matches = {}
+    name = re.compile(rf'n{re.escape(str(master))}(?:\.[0-9A-Za-z]{{16}})?')
+    pid = None
+    for field in result.stdout.splitlines():
+        if field.startswith('p') and field[1:].isdigit():
+            pid = int(field[1:])
+        elif pid is not None and name.fullmatch(field):
+            identity = ssh_identity(pid)
+            if identity is not None:
+                matches[pid] = identity
+    return matches
+
+
+def wait_for(process, witness, work_end):
+    while not witness():
+        if process.poll() is not None:
+            raise RuntimeError(f'reference process exited early ({process.returncode})')
+        available = work_end - time.monotonic()
+        if available <= 0:
+            raise TimeoutError('reference preparation exhausted the work budget')
+        time.sleep(min(0.025, available))
+
+
+def ssh_arguments(config):
+    return [SSH, '-F', config, '-o', 'BatchMode=yes', '-o', 'ControlMaster=no',
+            '-o', 'ControlPath=none', '-o', 'ControlPersist=no',
+            '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=1', '-o', 'Compression=no']
+
+
+def wait_for_ssh(owned, host, ssh_config, work_end):
+    wait_for(host, ssh_config.is_file, work_end)
+    # The config is created before the SSH server starts. Provision as soon
+    # as the guest can authenticate its case-owned key.
+    while owned.run([*ssh_arguments(ssh_config), '-n', '-T', 'lima-r', 'true'], 1.25):
+        if host.poll() is not None or time.monotonic() >= work_end:
+            raise TimeoutError('reference SSH endpoint did not become ready')
+        time.sleep(0.05)
+
+
+def stage_instance(args, root, report):
+    instance = root / 'l/r'
+    instance.mkdir(mode=0o700)
+    # Start with only the pinned disk and Lima config. Lima generates SSH
+    # keys, the EFI identifier and cloud-init for this run.
+    config = instance / 'lima.yaml'
+    config.write_text(reference_config(args.disk, args.cpus))
+    report['lima_config_sha256'] = sha256(config)
+    (instance / 'lima-version').write_text('2.3.0')
+    seed = root / 'l/_disks/engine/datadisk'
+    seed.parent.mkdir(parents=True, mode=0o700)
+    for source, dest in ((args.boot_disk, instance / 'disk'), (args.engine_seed, seed)):
+        subprocess.run(['/bin/cp', '-c', source, dest], check=True,
+                       timeout=remaining_case_timeout(0.75))
+        dest.chmod(0o600)
+    report['boot_disk_digest'] = boot_disk_digest(instance / 'disk')
+    if report['boot_disk_digest'] != BOOT_DISK_DIGEST:
+        raise RuntimeError('prepared boot disk differs from the pinned Debian image')
+    report['seed_sha256'] = sha256(seed)
+
+
+def verify_reference(report, client, proof):
+    fields = dict(line.split(' ', 1) for line in proof.splitlines() if ' ' in line)
+    report.update(engine_sha256=fields.get('engine-sha256'),
+                  kernel_release=fields.get('kernel-release'),
+                  kernel_sha256=fields.get('kernel-sha256'),
+                  rootful=fields.get('socket-owner') == '0')
+    if (report['engine_sha256'] != ENGINE_SHA256 or report['kernel_release'] != KERNEL_RELEASE
+            or report['kernel_sha256'] != KERNEL_SHA256 or not report['rootful']):
+        raise RuntimeError('reference Docker or kernel provenance differs from the pinned lane')
+    report['identity'] = client.capture(SSH)
+    version = report['identity']['version']
+    expected = {'Version': '29.10.1', 'ApiVersion': '1.57', 'Os': 'linux', 'Arch': 'arm64',
+                'KernelVersion': KERNEL_RELEASE, 'platform': 'Docker Engine - Community'}
+    if any(version.get(key) != value for key, value in expected.items()):
+        raise RuntimeError('the reference API does not identify the pinned Linux ARM64 Docker Engine')
+
+
+def stop_reference(owned, host, engine, ssh_config, master, report):
+    remembered = {}
+    try:
+        remembered = mux_processes(master)
+        if engine is not None and engine.poll() is None and report.get('rootful'):
+            command = (f'pid=$(sudo -n cat {PID_FILE}); '
+                       'case "$pid" in (*[!0-9]*|""|0|1) exit 1;; esac; '
+                       f'test "$(sudo -n readlink "/proc/$pid/exe")" = {SEED_MOUNT}/dockerd && '
+                       'sudo -n kill -TERM "$pid"')
+            try:
+                if owned.run([*ssh_arguments(ssh_config), '-n', '-T', 'lima-r', command], 0.65) == 0:
+                    report['engine_stopped'] = engine.wait(timeout=remaining_case_timeout(1.45)) == 0
+            except subprocess.TimeoutExpired:
+                report['engine_stopped'] = False
+        if host is not None and host.poll() is None:
+            host.terminate()
+            with suppress(subprocess.TimeoutExpired):
+                host.wait(timeout=remaining_case_timeout(0.7))
+    finally:
+        owned.reap(master, remembered)
+
+
+def run_case(args, production_snapshot):
+    if not SCRATCH.parents[1].is_mount():
+        raise RuntimeError('ExternalSSD is not mounted')
+
+    def interrupt(signum, _frame):
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        return qualify(args, production_snapshot)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def qualify(args, production_snapshot):
+    started = time.monotonic()
+    cleanup_seconds = 2.7
+    work_end = started + CASE_WALL_SECONDS - cleanup_seconds
+    report = {'engine': 'Docker', 'profile': args.profile, 'passed': False,
+              'started': False, 'wall_budget_seconds': CASE_WALL_SECONDS}
+    cleanup = report['cleanup'] = {}
+    phase = 'reference inputs'
+    root = None
+    try:
+        with preparation_deadline(CASE_WALL_SECONDS, cleanup_seconds, started=started) as enter_cleanup:
+            lima = Path('/opt/homebrew/bin/limactl').resolve(strict=True)
+            report['lima_sha256'] = sha256(lima)
+            report['docker_archive_sha256'] = sha256(args.docker_archive)
+            if report['lima_sha256'] != LIMA_SHA256 or report['docker_archive_sha256'] != ARCHIVE_SHA256:
+                raise RuntimeError('reference inputs do not match the pinned Lima and Docker artifacts')
+            before = production_snapshot()
+            forbidden = production_sockets(Path('/opt/homebrew/bin/docker'))
+            try:
+                with TemporaryDirectory(dir=SCRATCH, prefix='cr-') as temporary:
+                    root = Path(temporary)
+                    env = {'HOME': str(root), 'LIMA_HOME': str(root / 'l'),
+                           'XDG_CACHE_HOME': str(root / 'c'), 'TMPDIR': str(root / 't'),
+                           'USER': os.environ['USER'], 'LOGNAME': os.environ['LOGNAME'],
+                           'PATH': '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin'}
+                    for key in ('LIMA_HOME', 'XDG_CACHE_HOME', 'TMPDIR'):
+                        Path(env[key]).mkdir(mode=0o700)
+                    stage_instance(args, root, report)
+                    ssh_config = root / 'l/r/ssh.config'
+                    master = ssh_config.with_name('ssh.sock')
+                    endpoint = root / 'docker.sock'
+                    owned = OwnedProcesses(root, env)
+                    host = engine = None
+                    try:
+                        phase = 'Lima boot and SSH'
+                        report['lima_start_seconds'] = time.monotonic() - started
+                        with args.evidence.with_suffix('.lima.log').open('x') as log:
+                            host = owned.spawn([lima, '--tty=false', 'start', '--foreground', '--timeout',
+                                                '11s', 'r'], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                        wait_for_ssh(owned, host, ssh_config, work_end)
+                        report['started'] = True
+                        report['ssh_ready_seconds'] = time.monotonic() - started
+                        phase = 'Docker archive and engine startup'
+                        proof = root / 'identity'
+                        with (args.evidence.with_suffix('.dockerd.log').open('x') as log,
+                              proof.open('w') as identity):
+                            engine = owned.spawn([
+                                *ssh_arguments(ssh_config), '-T', '-L', f'{endpoint}:{DOCKER_SOCKET}',
+                                'lima-r', remote_start(),
+                            ], stdin=subprocess.DEVNULL, stdout=identity, stderr=log)
+                        wait_for(engine, lambda: (endpoint.is_socket()
+                                                 and 'socket-owner ' in proof.read_text()), work_end)
+                        report['docker_socket_ready_seconds'] = time.monotonic() - started
+                        client = DockerConnection(endpoint, root, forbidden, engine.pid)
+                        verify_reference(report, client, proof.read_text())
+                        phase = 'API fixture'
+                        report['compatibility'] = record_lane(args.profile, client, SSH, report['identity'],
+                                                              seed_alpine=args.profile in VOLUME_CASES,
+                                                              work_deadline=work_end)
+                    except (Exception, CleanupDeadline, KeyboardInterrupt) as error:
+                        report['work_error'] = f'{type(error).__name__}: {error}'
+                        report['timed_out'] = isinstance(error, (TimeoutError, subprocess.TimeoutExpired, CleanupDeadline))
+                        raise
+                    finally:
+                        enter_cleanup()
+                        report['started'] = bool(owned.processes)
+                        proof = root / 'identity'
+                        if proof.is_file():
+                            report['guest_startup'] = proof.read_text().splitlines()
+                        stop_reference(owned, host, engine, ssh_config, master, report)
+                        cleanup['children_reaped'] = True
+            finally:
+                cleanup['vm_removed'] = root is None or not root.exists()
+                cleanup['production_unchanged'] = production_snapshot() == before
+    except (Exception, CleanupDeadline, KeyboardInterrupt) as error:
+        report['error'] = f'{type(error).__name__}: {error}'
+        report['timed_out'] = report.get('timed_out', False) or isinstance(
+            error, (TimeoutError, subprocess.TimeoutExpired, CleanupDeadline))
+        report['timeout_phase' if report['timed_out'] else 'failure_phase'] = phase
+
+    elapsed = time.monotonic() - started
+    report['elapsed_seconds'] = elapsed
+    report['timed_out'] = report.get('timed_out', False) or elapsed > CASE_WALL_SECONDS
+    lane = report.get('compatibility', {})
+    row = lane.get('cases', {}).get(args.profile)
+    if row is not None:
+        row['fixture_elapsed_seconds'] = row['elapsed_seconds']
+        if row.get('timed_out'):
+            report['timed_out'] = True
+            report.setdefault('timeout_phase', row.get('timeout_phase', 'API fixture'))
+        row.update(elapsed_seconds=elapsed, wall_budget_seconds=CASE_WALL_SECONDS,
+                   timed_out=report['timed_out'])
+        row['passed'] &= (all(cleanup.get(key) is True for key in
+                              ('vm_removed', 'children_reaped', 'production_unchanged'))
+                          and report.get('engine_stopped') is True
+                          and not report['timed_out'] and 'error' not in report)
+        report['passed'] = row['passed'] and lane['endpoint_verified_after']
+    with args.evidence.open('x') as stream:
+        json.dump(report, stream, indent=2)
+        stream.write('\n')
+    return 0 if report['passed'] else 1
+
+
+if __name__ == '__main__':
+    import argparse
+
+    parser = argparse.ArgumentParser(description='Prepare pinned Docker reference disk artifacts offline.')
+    parser.add_argument('kind', choices=('engine', 'boot'))
+    parser.add_argument('source', type=Path)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    if args.kind == 'engine':
+        build_engine_seed(args.source, args.output)
+    else:
+        print(build_boot_disk(args.source, args.output))

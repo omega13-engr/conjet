@@ -11,11 +11,30 @@ The current policy allows 15 seconds per case per engine, including VM
 setup and verified teardown. The candidate launcher supports individual
 DC-001, DC-002, DC-003, DC-043, DC-044, DC-108 and DC-110 cases with the
 default two vCPUs and 2 GiB. Select exactly one of these IDs for a cold
-run. Its receipt records the total and fixture-only timings, runtime
-cleanup and production state. Other candidate selections and reference
-matrix selections write an incomplete receipt and exit 2 before
-provisioning. Historical comparisons retain their original budgets and
-fixture hashes.
+run. Its receipt records total and fixture-only timings, runtime
+cleanup and production state. The reference launcher supports these
+same single cases with two vCPUs and both prepared disks. Other matrix
+selections write an incomplete receipt and exit 2 before provisioning.
+Historical comparisons retain their original budgets and fixture hashes.
+
+Build the two reference disks offline from the pinned Debian cloud disk
+and Docker 29.10.1 archive. The boot builder verifies the sparse raw
+disk against the source. The engine builder verifies every extracted
+Docker binary. Each case clones both disks into a fresh private Lima
+instance, checks the boot disk identity and verifies the Docker
+binaries before starting the daemon. The reference uses a Unix socket
+over foreground SSH and terminates its VM and SSH processes before
+crediting a pass.
+
+```sh
+PYTHONPATH=benchmarks python3 -B -m compatibility.reference_cold boot \
+  "$reference_disk" "$prepared_boot_disk"
+PYTHONPATH=benchmarks python3 -B -m compatibility.reference_cold engine \
+  "$reference_archive" "$prepared_engine_disk"
+python3 -B benchmarks/compatibility-reference.py --disk "$reference_disk" \
+  --docker-archive "$reference_archive" --boot-disk "$prepared_boot_disk" \
+  --engine-seed "$prepared_engine_disk" --profile DC-001 --evidence "$reference_receipt"
+```
 
 Run reference and candidate batches separately. The reference launcher takes
 the pinned aarch64 Debian 12 cloud disk and Docker 29.10.1 Linux aarch64 archive.

@@ -7,14 +7,14 @@ Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
 The matrix tracks 88 baseline and 23 expanded cases. Historical
 results remain tied to their original packages. The resumed package
-ledger currently records 111 incomplete cases.
+paired ledger records three passes and 108 incomplete cases.
 
 ## Current execution queue
 
 | Work | State | Completion evidence |
 | --- | --- | --- |
-| Cold launcher deadline | Seven candidate cases passed | Add bounded reference setup and proof of host agent and SSH cleanup. Other candidate selections still defer. |
-| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | Four candidate cases passed | Obtain matching reference receipts and qualify DC-109 across a runtime restart. |
+| Cold launcher deadline | Three cases matched both engines | Use the prepared reference disks for short cases. Extend bounded setup and cleanup to the remaining case families. |
+| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | Four candidate passes and four reference timeouts | Verify offline pinned Alpine staging. Qualify the same volume cases on the reference and DC-109 across a runtime restart. |
 | DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
 | Docker and Compose long non-TTY exec | Committed, runtime incomplete | Preserve the declared idle duration and verify exit status, output streams and disconnect. Qualify any shorter smoke case separately. |
 | Private-registry HTTPS Basic | Missing fixture | Use the existing HTTPS Basic handling in a paired login, helper and private-pull fixture. |

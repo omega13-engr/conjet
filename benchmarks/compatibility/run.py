@@ -32,7 +32,7 @@ MAX_CASE_TIMEOUT_SECONDS = 300
 RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py', 'bounded_disk.py',
                 'lost_reply.py', 'registry_tls_lane.py', 'mixed_pressure.py',
                 'host_gateway.py', 'vpn_proxy.py', 'release_rehearsal.py', 'host_gateway_guest.py',
-                'deadline.py', 'native_cold.py')
+                'deadline.py', 'native_cold.py', 'reference_cold.py')
 RESOURCE_LISTS = {
     'containers': ('/containers/json?all=1', None, 'Id'),
     'images': ('/images/json?all=1', None, 'Id'),
@@ -123,9 +123,9 @@ def profile_argument(profile):
     return profile
 
 
-def load_tests():
+def load_tests(pattern='test_*.py'):
     # Discovery loads repository-owned test modules; no commands come from the manifest.
-    discovered = unittest.TestLoader().discover(str(HERE / 'cases'), pattern='test_*.py')
+    discovered = unittest.TestLoader().discover(str(HERE / 'cases'), pattern=pattern)
     return {test.id().rsplit('.', 2)[0] + '.' + test._testMethodName: test
             for module in discovered for cls in module for test in cls}
 
@@ -605,7 +605,8 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
     if set(setup) - {case['id'] for case in selected}:
         raise ValueError('preparation receipt does not belong to the selected cases')
     fixtures = {case['id']: case_hash(case) for case in selected}
-    tests = load_tests()
+    tests = (load_tests(Path(selected[0]['test_file']).name)
+             if work_deadline is not None and len(selected) == 1 else load_tests())
     rows = {}
     start = connection.capture(executable)
     if start != identity:

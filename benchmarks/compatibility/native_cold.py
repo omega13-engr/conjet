@@ -23,14 +23,14 @@ VOLUME_CASES = {'DC-043', 'DC-044', 'DC-108', 'DC-110'}
 NATIVE_CASES = API_CASES | VOLUME_CASES
 
 
-def session_members(session):
+def session_members(sessions):
     listing = subprocess.run(['/bin/ps', '-axo', 'pid='], text=True, capture_output=True,
                              timeout=remaining_case_timeout(1), check=True)
     members = []
     for value in listing.stdout.split():
         pid = int(value)
         with suppress(ProcessLookupError):
-            if os.getsid(pid) == session:
+            if os.getsid(pid) in sessions:
                 members.append(pid)
     return members
 
@@ -46,18 +46,18 @@ def stop_session(process, control, request, report):
             process.wait(timeout=remaining_case_timeout(0.75))
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
             report['graceful_stop_error'] = str(error)
-    members = session_members(process.pid)
+    members = session_members({process.pid})
     if members:
         report['forced_cleanup'] = True
         # Freeze all process groups in this private session before terminating
         # the observed members. Swift can start tar in another process group.
         for action in (signal.SIGSTOP, signal.SIGKILL):
-            for pid in session_members(process.pid):
+            for pid in session_members({process.pid}):
                 with suppress(ProcessLookupError):
                     if os.getsid(pid) == process.pid:
                         os.kill(pid, action)
     process.wait(timeout=remaining_case_timeout(0.5))
-    while session_members(process.pid):
+    while session_members({process.pid}):
         if remaining_case_timeout(1) <= 0.005:
             raise CleanupDeadline('native daemon session still has live descendants')
         time.sleep(0.005)

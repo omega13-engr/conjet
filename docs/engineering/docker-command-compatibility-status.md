@@ -9,6 +9,41 @@ Linux ARM64 Docker Engine 29.10.1. Historical results retain their original
 versions and case IDs. The runners require isolated sockets and verify
 production state and fixture cleanup.
 
+## Bounded cold paired qualification
+
+The new reference launcher starts a private Lima 2.3.0 VZ VM from a
+sparse disk verified against the pinned Debian 12 image. It starts
+rootful Docker Engine 29.10.1 from a separately prepared, read-only
+seed. The case verifies the running kernel and Docker hashes, then
+authenticates the private Docker socket before the fixture.
+
+| Case | Conjet seconds | Docker seconds | Pair |
+| --- | ---: | ---: | --- |
+| DC-001 | 5.154 | 12.738 | Pass |
+| DC-002 | 4.213 | 12.766 | Pass |
+| DC-003 | 4.184 | 12.671 | Pass |
+| DC-043 | 5.529 | 14.420 | Reference incomplete |
+| DC-044 | 5.416 | 14.427 | Reference incomplete |
+| DC-108 | 4.463 | 14.228 | Reference incomplete |
+| DC-110 | 4.273 | 14.433 | Reference incomplete |
+
+All durations include setup and teardown. Both launchers verified
+production fingerprints and removed their scratch directories. The
+reference verified dockerd shutdown and host process reaping for
+all seven runs. The four volume attempts exhausted the reference
+work budget inside the fixture phase. The fixture phase currently
+includes a pull of the pinned Alpine image. Qualify loading that
+same image from an offline verified archive before rerunning.
+
+`cold-paired-ledger-01.json` accepts three matching comparisons and
+records 108 incomplete cases across the 111-row matrix.
+`cold-native-dc*-paired-01.json` and
+`cold-reference-dc*-paired-01.json` preserve the separate runtime
+attempts. The prepared boot disk logical digest is
+`9dae321a76e058452c7f96e4b24c8fa3ce08a20ba1e6150ea8e93aefa2c97a32`.
+The Docker and kernel identities are unchanged from the historical
+reference lane. No other scope was qualified.
+
 ## Bounded cold candidate qualification
 
 The optimized app from `9eec3d3` passed these individual cold

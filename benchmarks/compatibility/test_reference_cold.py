@@ -1,0 +1,48 @@
+"""Regression checks for cold reference artifact and process provenance."""
+
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from compatibility.identity import SCRATCH
+from compatibility.reference_cold import boot_disk_digest, mux_processes
+
+
+class ReferenceColdTests(unittest.TestCase):
+    def test_sparse_boot_identity_binds_logical_data_and_size(self):
+        block = 1024 * 1024
+        with TemporaryDirectory(dir=SCRATCH, prefix='cr-id-') as temporary:
+            root = Path(temporary)
+            sparse, dense = root / 'sparse', root / 'dense'
+            with sparse.open('wb') as disk:
+                disk.seek(block + 3)
+                disk.write(b'pinned')
+                disk.truncate(3 * block + 5)
+            dense.write_bytes(sparse.read_bytes())
+            expected = boot_disk_digest(sparse)
+            self.assertEqual(boot_disk_digest(dense), expected)
+            with dense.open('r+b') as disk:
+                disk.truncate(3 * block)
+            self.assertNotEqual(boot_disk_digest(dense), expected)
+            with dense.open('r+b') as disk:
+                disk.seek(3 * block)
+                disk.write(b'bytes')
+            self.assertNotEqual(boot_disk_digest(dense), expected)
+
+    def test_ssh_mux_selection_requires_an_owned_socket_and_executable(self):
+        master = SCRATCH / 'private-ref' / 'l' / 'r' / 'ssh.sock'
+        listing = '\n'.join((
+            'p10', f'n{master}',
+            'p20', f'n{master}.abcdefghijklmnop',
+            'p30', f'n{master}.unrelated',
+            'p40', f'n{master}',
+            'p50', 'n/production/ssh.sock',
+        ))
+        result = subprocess.CompletedProcess([], 0, listing, '')
+        with (patch('compatibility.reference_cold.subprocess.run', return_value=result),
+              patch('compatibility.reference_cold.ssh_identity',
+                    side_effect=lambda pid: None if pid == 40 else (pid, 'birth')) as identity):
+            self.assertEqual(mux_processes(master), {10: (10, 'birth'), 20: (20, 'birth')})
+        self.assertEqual([call.args[0] for call in identity.call_args_list], [10, 20, 40])

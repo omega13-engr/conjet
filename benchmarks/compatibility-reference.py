@@ -24,6 +24,7 @@ from compatibility.host_gateway import reference_fixture as host_gateway_fixture
 from compatibility.lost_reply import reference_probe
 from compatibility.mixed_pressure import reference_fixture as mixed_pressure_fixture
 from compatibility.published_ports import reference_ports
+from compatibility.reference_cold import REFERENCE_CASES, run_case as run_cold_case
 from compatibility.reference_memory import resident_bytes
 from compatibility.reference_swarm import Nodes
 from compatibility.registry_tls_lane import reference_fixture as tls_fixture
@@ -37,18 +38,27 @@ def main():
     parser.add_argument('--disk', required=True, type=Path)
     parser.add_argument('--docker-archive', required=True, type=Path)
     parser.add_argument('--evidence', required=True, type=Path)
+    parser.add_argument('--engine-seed', type=Path, help='offline disk built from the pinned Docker archive')
+    parser.add_argument('--boot-disk', type=Path, help='offline raw disk built from the pinned Debian image')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--profile', type=profile_argument, metavar='PROFILE_OR_CASES')
     mode.add_argument('--direct-egress-ip', type=public_ipv4)
     parser.add_argument("--cpus", type=int, default=2, choices=range(1, 5))
     args = parser.parse_args()
-    for path in (args.disk, args.docker_archive, args.evidence):
+    for path in (args.disk, args.docker_archive, args.evidence, args.engine_seed, args.boot_disk):
+        if path is None:
+            continue
         if path.resolve() != path or not path.is_relative_to(SCRATCH):
             parser.error('reference inputs and evidence must be canonical ExternalSSD paths')
     receipt = args.evidence
     if receipt.suffix != '.json' or any(receipt.with_suffix(suffix).exists()
            for suffix in ('.json', '.lima.log', '.dockerd.log', '.ssh.log')):
         parser.error('reference evidence must be a new .json path with no existing logs')
+    if args.profile in REFERENCE_CASES and args.cpus == 2 and args.engine_seed and args.boot_disk:
+        production = runpy.run_path(str(Path(__file__).with_name('native-fresh-buildx.py')))['production']
+        return run_cold_case(args, production)
+    if args.engine_seed or args.boot_disk:
+        parser.error('both prepared disks require a single supported cold case and two CPUs')
     if args.profile:
         return record_cold_lane_deferral(receipt, 'Docker', selection(args.profile))
     lima = Path('/opt/homebrew/bin/limactl').resolve(strict=True)
