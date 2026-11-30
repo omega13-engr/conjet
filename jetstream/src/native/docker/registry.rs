@@ -481,7 +481,8 @@ impl Store {
             .strip_prefix(archive::LOCAL)
             .and_then(|reference| reference.strip_prefix('@'))
         {
-            return self.get_manifest(reference, manifest);
+            let selected = self.resolve_manifest(manifest)?;
+            return self.get_manifest(reference, &selected);
         }
         let name = self.reference(reference)?;
         let manifest = self.resolve_manifest(name.manifest)?;
@@ -732,26 +733,57 @@ impl Store {
     pub(super) fn import(&self, images: Vec<archive::Import<'_>>) -> anyhow::Result<Vec<String>> {
         let mut manifests = Vec::new();
         let mut created = Vec::new();
-        for image in images {
-            match self.publish_blobs(&image.manifest, image.blobs) {
-                Ok(Some(blobs)) => {
+        let result = (|| {
+            for image in images {
+                if let Some(blobs) = self.publish_blobs(&image.manifest, image.blobs)? {
                     created.extend(blobs);
-                    manifests.push(image.manifest);
+                    manifests.push(image.manifest.clone());
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    for manifest in &manifests {
-                        fs::remove_dir_all(self.path(manifest)?)
-                            .context("cannot roll back a Docker archive image")?;
+                if let Some((target, bytes)) = image.index {
+                    if let Some(proof) =
+                        self.publish_archive_index(&target, &image.manifest, &bytes)?
+                    {
+                        created.push(proof);
+                        File::open(self.root.join("indexes"))?.sync_all()?;
                     }
-                    for path in created {
-                        fs::remove_file(path).context("cannot roll back a Docker archive blob")?;
-                    }
-                    return Err(error);
                 }
             }
+            Ok::<_, anyhow::Error>(())
+        })();
+        if let Err(error) = result {
+            for manifest in &manifests {
+                fs::remove_dir_all(self.path(manifest)?)
+                    .context("cannot roll back a Docker archive image")?;
+            }
+            for path in created {
+                fs::remove_file(path).context("cannot roll back a Docker archive blob or index")?;
+            }
+            return Err(error);
         }
         Ok(manifests)
+    }
+
+    fn publish_archive_index(
+        &self,
+        target: &str,
+        manifest: &str,
+        bytes: &[u8],
+    ) -> anyhow::Result<Option<PathBuf>> {
+        let indexes = self.root.join("indexes");
+        let proof = indexes.join(suffix(target)?);
+        if proof.try_exists()? {
+            self.verified_index(target, manifest)?;
+            return Ok(None);
+        }
+        ensure!(
+            indexes.read_dir()?.count() < 64 && self.free_bytes()? >= bytes.len() as u64,
+            "native archive index cache capacity exceeded"
+        );
+        let mut pending = tempfile::NamedTempFile::new_in(indexes)?;
+        pending.write_all(bytes)?;
+        pending.as_file().sync_all()?;
+        pending.persist_noclobber(&proof)?;
+        Ok(Some(proof))
     }
 
     pub(super) fn seed_layout(

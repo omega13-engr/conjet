@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-129",
+      "group": "images",
+      "name": "load-indexed-oci-archive",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "Load a gzip-compressed OCI-only image archive with two tags and a partial index. Preserve the index identity and the available manifest, config and layer bytes through a Docker save and load round trip. The absent platform remains absent.",
+      "test_file": "cases/test_index_archive_load.py",
+      "test_name": "test_load_preserves_partial_index_through_save",
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/test_registry_index_summary.py", "cases/test_registry_login.py", "cases/test_exec_cli.py", "cases/registry_auth_fixture.py", "cases/registry_push_fixture.py", "cases/registry_tls_certs.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-128",
       "group": "images",
       "name": "image-index-history-and-archive",

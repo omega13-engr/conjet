@@ -3044,7 +3044,7 @@ impl Owner {
             if archive.tags.is_empty() {
                 serde_json::to_writer(
                     &mut response,
-                    &json!({"stream":format!("Loaded image: {}\n", archive.manifest)}),
+                    &json!({"stream":format!("Loaded image: {}\n", archive.target())}),
                 )
                 .map_err(|_| Rejected::internal("cannot report loaded Docker image"))?;
                 response.push(b'\n');
@@ -3106,6 +3106,16 @@ impl Owner {
             .get(reference)
             .map_err(|error| Rejected::internal(error.to_string()))?
             .ok_or_else(|| Rejected::internal("tracked build archive is missing"))?;
+        for (_, target) in ledger.tags.entries() {
+            if store
+                .uses_manifest(target, &image.manifest)
+                .map_err(|error| {
+                    Rejected::internal(format!("resolve tracked archive ownership: {error:#}"))
+                })?
+            {
+                return Ok(None);
+            }
+        }
         if ledger
             .active
             .iter()

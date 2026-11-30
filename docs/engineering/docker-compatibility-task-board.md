@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 40 expanded cases. Historical
+The matrix tracks 88 baseline and 41 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Thirty distinct cases
+The older package receipts match 110 cases. Thirty-one distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -21,7 +21,8 @@ DC-123 matched on the registry-record app. DC-124 matched on the
 registry-alias app. DC-125 and DC-126 matched on the pull-provenance app.
 DC-127 matched on the registry-index app.
 DC-128 matched on the index-archive app.
-`compatibility-receipt-reconciliation-20.json` records the source
+DC-129 matched on the OCI archive load app.
+`compatibility-receipt-reconciliation-21.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -49,6 +50,7 @@ packages and case budgets.
 | HTTPS tagged-pull discovery and provenance | DC-126 matched both engines | The tag appeared in explicit API 1.57 listings with opt-in pull identity. Repeating the pull preserved the original cutoff. |
 | OCI index summaries and shared package size | DC-127 matched both engines | Both engines retained the index and child as separate summaries, distinguished platform availability, and reported shared size for the selected content. |
 | Indexed image history and save | DC-128 matched both engines on API 1.44 | History uses the available platform and retains the index ID. Both save routes preserve the verified index and include a Docker compatibility manifest. |
+| Indexed OCI archive load | DC-129 matched both engines on API 1.44 | Compressed OCI-only input preserved the index and its staged platform through save and reload, with both aliases restored. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -228,12 +230,25 @@ packages and case budgets.
 - **Review** Checked original descriptors, unavailable child size, alias independence, shared size and the persisted index proof.
 - **Next Action** Qualify nested indexes, attestations and platform-specific image actions.
 
+### Indexed OCI archive load
+
+- **Title** Preserve a named OCI index through load and save.
+- **Description** Load a gzip-compressed OCI archive and use its original target for restored tags.
+- **Dependencies** Nested indexes, untagged index discovery and explicit platform options have separate acceptance.
+- **Acceptance criteria** Restore both aliases, verify available content and preserve the partial index across the save and reload.
+- **Failure** The prior app returned HTTP 400 for the missing Docker compatibility manifest.
+- **Implementation** Verify descriptor sizes and digests before publishing staged content and index proofs. Retain proofs when their selected manifest is still tagged.
+- **Evidence** DC-129 matched in 4.250 seconds on Conjet and 12.866 on Docker. The DC-122 legacy load regression and four Rust checks passed.
+- **Receipts** `cold-compare-dc-129-index-load-35.json` and `index-load-unit-35.json`.
+- **Review** Checked bounded metadata, alias conflicts, blob hashing, partial publication rollback and ownership of shared content.
+- **Next action** Qualify explicit platform selection for history, save and load.
+
 ### Prioritized operation inventory
 
 | Family | Existing assertions and open work |
 | --- | --- |
 | Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
-| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS discovery, provenance, restarts and alias removal. DC-127 covers index and child summaries and shared sizes. DC-128 covers indexed history and exports. Build and signature provenance, nested indexes, index-preserving imports and platform-specific actions are open. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS discovery, provenance, restarts and alias removal. DC-127 covers index and child summaries and shared sizes. DC-128 covers indexed history and exports. DC-129 covers compressed OCI load and named index round-trip. Build and signature provenance, nested indexes, untagged index discovery and platform-specific actions are open. |
 | DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
 | Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
 | Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |

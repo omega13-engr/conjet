@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{public_registry::DOCKER_MANIFEST, registry::Store};
+use super::{
+    public_registry::{self, DOCKER_LIST, DOCKER_MANIFEST, IMAGE_INDEX, IMAGE_MANIFEST},
+    registry::Store,
+};
 use crate::native::oci_stage;
 
 // Archive payloads are spooled to private files, not retained in RAM.
@@ -62,13 +65,20 @@ impl Blob<'_> {
 
 pub(super) struct Import<'a> {
     pub(super) manifest: String,
+    pub(super) index: Option<(String, Vec<u8>)>,
     pub(super) blobs: BTreeMap<String, Blob<'a>>,
     pub(super) tags: Vec<String>,
 }
 
 impl Import<'_> {
+    pub(super) fn target(&self) -> &str {
+        self.index
+            .as_ref()
+            .map_or(&self.manifest, |(digest, _)| digest)
+    }
+
     pub(super) fn reference(&self) -> String {
-        format!("{LOCAL}@{}", self.manifest)
+        format!("{LOCAL}@{}", self.target())
     }
 }
 
@@ -182,6 +192,9 @@ pub(super) fn read(mut file: &File, layer_limit: u64) -> anyhow::Result<Vec<Impo
             "unexpected Docker archive trailing bytes"
         );
     }
+    if parts.contains_key("oci-layout") {
+        return read_oci(file, &parts, layer_limit);
+    }
     let records: Vec<Record> = serde_json::from_slice(&read_metadata(
         file,
         parts
@@ -197,6 +210,162 @@ pub(super) fn read(mut file: &File, layer_limit: u64) -> anyhow::Result<Vec<Impo
         .into_iter()
         .map(|record| read_record(file, &parts, &mut descriptors, record, layer_limit))
         .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OciIndex {
+    schema_version: u32,
+    manifests: Vec<OciTarget>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OciTarget {
+    media_type: String,
+    digest: String,
+    size: u64,
+    #[serde(default)]
+    annotations: BTreeMap<String, String>,
+}
+
+fn metadata_blob(
+    file: &File,
+    parts: &BTreeMap<String, Range<u64>>,
+    expected: &str,
+    size: u64,
+) -> anyhow::Result<Vec<u8>> {
+    let path = blob_path(expected)?;
+    let extent = parts
+        .get(&path)
+        .with_context(|| format!("missing OCI archive blob {expected}"))?;
+    ensure!(
+        extent.end - extent.start == size,
+        "OCI archive descriptor size differs"
+    );
+    let bytes = read_metadata(file, extent.clone())?;
+    ensure!(
+        digest(&bytes) == expected,
+        "OCI archive metadata digest differs"
+    );
+    Ok(bytes)
+}
+
+fn read_oci<'a>(
+    file: &'a File,
+    parts: &BTreeMap<String, Range<u64>>,
+    layer_limit: u64,
+) -> anyhow::Result<Vec<Import<'a>>> {
+    let layout: Value = serde_json::from_slice(&read_metadata(file, parts["oci-layout"].clone())?)?;
+    ensure!(
+        layout["imageLayoutVersion"] == "1.0.0",
+        "unsupported OCI archive layout"
+    );
+    let index: OciIndex = serde_json::from_slice(&read_metadata(
+        file,
+        parts
+            .get("index.json")
+            .cloned()
+            .context("missing OCI archive index")?,
+    )?)?;
+    ensure!(
+        index.schema_version == 2 && !index.manifests.is_empty(),
+        "invalid OCI archive index"
+    );
+    let mut imports = BTreeMap::new();
+    let mut checked_layers = BTreeSet::new();
+    let mut names = BTreeMap::new();
+    for target in index.manifests {
+        let (import, size, media_type) = match imports.entry(target.digest.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let import =
+                    read_oci_target(file, parts, layer_limit, &mut checked_layers, &target)?;
+                entry.insert((import, target.size, target.media_type.clone()))
+            }
+        };
+        ensure!(
+            *size == target.size && *media_type == target.media_type,
+            "OCI archive target has conflicting descriptors"
+        );
+        let name = target
+            .annotations
+            .get("io.containerd.image.name")
+            .or_else(|| target.annotations.get("org.opencontainers.image.ref.name"));
+        if let Some(name) = name {
+            let name = super::image::Tags::key(name).into_owned();
+            let previous = names.insert(name.clone(), target.digest.clone());
+            ensure!(
+                previous
+                    .as_ref()
+                    .is_none_or(|digest| digest == &target.digest),
+                "OCI archive tag has conflicting targets"
+            );
+            if previous.is_none() {
+                import.tags.push(name);
+            }
+        }
+        ensure!(
+            imports.len() <= MAX_IMAGES,
+            "invalid OCI archive image count"
+        );
+    }
+    Ok(imports.into_values().map(|(import, _, _)| import).collect())
+}
+
+fn read_oci_target<'a>(
+    file: &'a File,
+    parts: &BTreeMap<String, Range<u64>>,
+    mut layer_limit: u64,
+    checked_layers: &mut BTreeSet<String>,
+    target: &OciTarget,
+) -> anyhow::Result<Import<'a>> {
+    let root = metadata_blob(file, parts, &target.digest, target.size)?;
+    let selected = public_registry::resolve_manifest(&root)?;
+    let (index, manifest) = match target.media_type.as_str() {
+        IMAGE_INDEX | DOCKER_LIST if selected.index_digest.is_some() => {
+            let bytes = metadata_blob(file, parts, &selected.digest, selected.size as u64)?;
+            (Some((target.digest.clone(), root)), bytes)
+        }
+        IMAGE_MANIFEST | DOCKER_MANIFEST if selected.index_digest.is_none() => (None, root),
+        _ => anyhow::bail!("OCI archive target media type differs from its content"),
+    };
+    let image = oci_stage::parse_manifest(&manifest)?;
+    let config = metadata_blob(file, parts, &image.config.digest, image.config.size as u64)?;
+    let mut blobs = BTreeMap::from([
+        (selected.digest.clone(), Blob::Inline(manifest)),
+        (image.config.digest, Blob::Inline(config)),
+    ]);
+    for layer in image.layers {
+        let path = blob_path(&layer.digest)?;
+        let bytes = parts
+            .get(&path)
+            .context("missing OCI archive image layer")?
+            .clone();
+        let blob = Blob::Extent { file, bytes };
+        ensure!(
+            blob.len() == layer.size as u64,
+            "OCI archive layer size differs"
+        );
+        layer_limit = layer_limit
+            .checked_sub(blob.len())
+            .context("OCI archive layers exceed their ingest bound")?;
+        if checked_layers.insert(layer.digest.clone()) {
+            let mut hash = Sha256::new();
+            blob.copy_to(&mut hash)?;
+            ensure!(
+                format!("sha256:{:x}", hash.finalize()) == layer.digest,
+                "OCI archive layer digest differs"
+            );
+        }
+        blobs.insert(layer.digest, blob);
+    }
+    Ok(Import {
+        manifest: selected.digest,
+        index,
+        blobs,
+        tags: Vec::new(),
+    })
 }
 
 struct Layer {
@@ -285,6 +454,7 @@ fn read_record<'a>(
     blobs.insert(manifest.clone(), Blob::Inline(oci));
     Ok(Import {
         manifest,
+        index: None,
         blobs,
         tags: record.repo_tags.unwrap_or_default(),
     })
@@ -533,6 +703,64 @@ pub(super) fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oci_archive_checks_descriptors_and_layers_before_import() {
+        let configuration = b"{}";
+        let layer = b"filesystem bytes";
+        let descriptor = |bytes: &[u8], media: &str| json!({"digest":digest(bytes), "size":bytes.len(), "mediaType":media});
+        let manifest = serde_json::to_vec(&json!({
+            "schemaVersion":2, "mediaType":IMAGE_MANIFEST,
+            "config":descriptor(configuration, "application/vnd.oci.image.config.v1+json"),
+            "layers":[descriptor(layer, "application/vnd.oci.image.layer.v1.tar")],
+        }))
+        .unwrap();
+        let target = descriptor(&manifest, IMAGE_MANIFEST);
+        for (descriptor_size, layer_contents, failure) in [
+            (manifest.len(), layer.as_slice(), None),
+            (
+                manifest.len() + 1,
+                layer.as_slice(),
+                Some("descriptor size"),
+            ),
+            (
+                manifest.len(),
+                b"filesystem byteX".as_slice(),
+                Some("layer digest"),
+            ),
+        ] {
+            let mut declaration = target.clone();
+            declaration["size"] = json!(descriptor_size);
+            let index =
+                serde_json::to_vec(&json!({"schemaVersion":2, "manifests":[declaration]})).unwrap();
+            let mut tar = tar::Builder::new(tempfile::tempfile().unwrap());
+            for (name, data) in [
+                (
+                    "oci-layout".into(),
+                    br#"{"imageLayoutVersion":"1.0.0"}"#.as_slice(),
+                ),
+                ("index.json".into(), index.as_slice()),
+                (blob_path(&digest(&manifest)).unwrap(), &manifest),
+                (blob_path(&digest(configuration)).unwrap(), configuration),
+                (blob_path(&digest(layer)).unwrap(), layer_contents),
+            ] {
+                let mut header = tar::Header::new_ustar();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, name, data).unwrap();
+            }
+            let file = tar.into_inner().unwrap();
+            let result = read(&file, 1024);
+            if let Some(expected) = failure {
+                assert!(result.err().unwrap().to_string().contains(expected));
+            } else {
+                let imports = result.unwrap();
+                assert_eq!(imports.len(), 1);
+                assert_eq!(imports[0].manifest, digest(&manifest));
+            }
+        }
+    }
 
     #[test]
     fn archive_and_oci_manifest_share_the_layer_count_bound() {
