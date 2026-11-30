@@ -547,6 +547,17 @@ impl Store {
     pub(super) fn add_size_summary(&self, image: &Image, info: &mut Value) -> anyhow::Result<()> {
         let bytes = oci_stage::blob(&self.root, &image.manifest, METADATA)?;
         let manifest: Value = serde_json::from_slice(&bytes)?;
+        let config: Value = serde_json::from_slice(&oci_stage::blob(
+            &self.root,
+            &image.metadata.config_digest,
+            METADATA,
+        )?)?;
+        if let Some(labels) = config["config"]
+            .get("Labels")
+            .filter(|labels| labels.is_object())
+        {
+            info["Config"]["Labels"] = labels.clone();
+        }
         let mut content = 0;
         for digest in Self::references(&image.receipt)? {
             let path = self.root.join("blobs/sha256").join(suffix(&digest)?);

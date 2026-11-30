@@ -28,7 +28,7 @@ production state and fixture cleanup.
 | 06 | Commit a running container and run the new image | Reference matched. DC-095 retained the parent layers, applied a writable diff with a file deletion, preserved configuration and excluded volume data. Both commit clients preserved the source lifecycle and pre-paused state. |
 | 07 | Registry push with opaque upload IDs | Reference matched for the real Distribution registry (DC-038) and opaque-session registry (DC-096 and DC-097). The cases verified digest retrieval, authorization rejection, connection loss, and a successful retry. |
 | 08 | Compose publish over trusted HTTPS | Blocked for the pinned macOS client. Both engines reached the same scoped HTTPS fixture, but Compose did not trust the per-process CA. The independent CA-pinned request passed. The application-index variant remains untested. |
-| 09 | Bridge transformation listing | Reference matched. DC-099 verified an empty listing, a labeled transformation beside a non-transformation image, the list alias, reference glob and intersection. |
+| 09 | Bridge transformation listing | Reference matched. DC-099 verified an empty listing, one labeled transformation beside an ordinary image, the list alias, reference glob and their intersection. |
 | 10 | Bridge transformation creation from a mutable tag | Untested in the paired lane. The historical audit reported that a pinned digest was required. |
 | 11 | Bridge convert with a service, volume and active sibling | Untested in the paired lane. The historical audit reported that the guest had to be idle. |
 
@@ -101,6 +101,9 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   same CA file to both Compose invocations. Host trust settings stayed
   untouched. Neither run published an artifact.
 
-- `dc099-comparison-01.json` passed. The Compose listing used its real
-  image-label filter and the wire fixture cross-checked combined label
-  and reference filters against two seeded images.
+- `dc099-candidate-01.json` shows the image-label query reached the new
+  handler but did not match the seeded transformation.
+
+- `dc099-comparison-02.json` passed after image summaries began reading
+  labels from the verified stored image configuration. The earlier candidate
+  receipt that returned an empty list remains available.
