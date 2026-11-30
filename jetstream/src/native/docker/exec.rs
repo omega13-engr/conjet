@@ -1,7 +1,6 @@
 use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -398,56 +397,28 @@ impl Entry {
             };
             let mut sender = guest.try_clone()?;
             input.get_ref().set_read_timeout(None)?;
-            let disconnect = if self.tty {
-                None
-            } else {
-                Some((output.try_clone()?, guest.try_clone()?))
-            };
-            let finished = AtomicBool::new(false);
             let result = std::thread::scope(|workers| -> io::Result<i64> {
-                // Input can be blocked writing to the guest. Observe the client
-                // independently so a full close still releases the guest slot.
-                let finished = &finished;
-                let watcher = disconnect.map(|(client, peer)| {
-                    workers.spawn(move || {
-                        while !finished.load(Ordering::Acquire) {
-                            if super::http::client_disconnected(&client) {
-                                let _ = peer.shutdown(Shutdown::Both);
-                                break;
-                            }
-                            std::thread::park_timeout(Duration::from_millis(100));
-                        }
-                    })
-                });
                 let sender = workers.spawn(move || {
-                    let result = if self.stdin {
+                    if self.stdin {
                         let mut bytes = [0; EXEC_STREAM_INPUT];
                         loop {
-                            match input.read(&mut bytes) {
-                                Ok(0) if self.tty => break Ok(()),
-                                Ok(count) => {
-                                    if let Err(error) =
-                                        write_exec_input(&mut sender, &bytes[..count])
-                                    {
-                                        break Err(error);
-                                    }
-                                    if count == 0 {
-                                        break Ok(());
-                                    }
-                                }
+                            let count = match input.read(&mut bytes) {
+                                Ok(count) => count,
                                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                                     continue
                                 }
-                                Err(error) => break Err(error),
+                                Err(_) => 0,
+                            };
+                            if count == 0 && self.tty {
+                                break;
+                            }
+                            if write_exec_input(&mut sender, &bytes[..count]).is_err() || count == 0
+                            {
+                                break;
                             }
                         }
-                    } else if self.tty {
-                        Ok(())
-                    } else {
-                        write_exec_input(&mut sender, &[])
-                    };
-                    if !self.tty && result.is_err() {
-                        let _ = sender.shutdown(Shutdown::Both);
+                    } else if !self.tty {
+                        let _ = write_exec_input(&mut sender, &[]);
                     }
                 });
                 let outcome = (|| {
@@ -458,28 +429,23 @@ impl Entry {
                         if stream == 4 {
                             return Ok(i64::from(bytes[0]));
                         }
+                        // The client may detach while the exec is still running.
+                        // Drain guest output until its actual exit status arrives.
+                        if !attached {
+                            continue;
+                        }
                         if self.tty {
-                            // Docker leaves a started exec alive after the CLI departs.
-                            // Keep draining the scoped stream until its exit status arrives.
-                            if attached
-                                && (stream == 3 || self.output.iter().any(|enabled| *enabled))
-                            {
+                            if stream == 3 || self.output.iter().any(|enabled| *enabled) {
                                 attached = output.write_all(&bytes[..count]).is_ok();
                             }
                         } else if stream == 3 || self.output[usize::from(stream - 1)] {
-                            write_exec_stream(&mut *output, stream, &bytes[..count])?;
+                            attached =
+                                write_exec_stream(&mut *output, stream, &bytes[..count]).is_ok();
                         }
                     }
                 })();
-                finished.store(true, Ordering::Release);
                 let _ = output.shutdown(Shutdown::Read);
                 let _ = guest.shutdown(Shutdown::Both);
-                if let Some(watcher) = watcher {
-                    watcher.thread().unpark();
-                    watcher
-                        .join()
-                        .map_err(|_| io::Error::other("Docker exec disconnect watcher stopped"))?;
-                }
                 sender
                     .join()
                     .map_err(|_| io::Error::other("Docker exec input stream stopped"))?;

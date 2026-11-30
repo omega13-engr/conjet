@@ -5,7 +5,10 @@
 
 The isolated worktree starts at `dea320c`. The target clients are Docker
 29.10.1, Compose 5.8.1, and Buildx 0.39.1. The reference lane uses rootful
-Linux ARM64 Docker Engine 29.10.1. Historical results retain their original
+Linux ARM64 Docker Engine 29.10.1 with API 1.57. The native endpoint
+negotiates API 1.44 and admits explicit 1.57 requests on the mapped
+volume routes. The broader Engine, CLI, Compose, Buildx, and OCI scope
+remains tracked in the frozen inventories. Historical results retain their original
 versions and case IDs. The runners require isolated sockets and verify
 production state and fixture cleanup.
 
@@ -20,7 +23,7 @@ fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
 DC-056 and DC-105 runs.
 
-The current optimized app has 11 recorded pairs under the
+The optimized app from `9eec3d3` has 11 recorded pairs under the
 15-second policy across harness revisions. These are DC-001 through
 DC-003, DC-016, DC-043, DC-044, DC-104, DC-106 and DC-108 through
 DC-110. DC-044 retains its passing pair and both later timeouts.
@@ -39,7 +42,7 @@ so a changed hash can reflect an edit to a sibling case.
 | Confirmed implementation gaps | An ordinary bridge-attached container rename is rejected by the native route. The HTTPS credential flow limits token exchange to the registry origin. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
 | Changed volume behavior | DC-043, DC-044 and DC-108 through DC-110 have bounded matches. Recheck only the operation touched by a subsequent volume change. |
 | Changed HTTPS auth behavior | DC-111 passed on packaged Conjet in 8.002 seconds, including rejection of an offered same-origin HTTPS token redirect before contacting its target. The reference validated and removed scoped trust, then missed the cutoff during its second restart. |
-| Changed attached non-TTY exec | DC-016 matched framing and exit status from the current app. DC-089 historically checked Docker and Compose clients and EOF. Current-artifact EOF, disconnect, concurrent attachment and cleanup need focused evidence. The DC-105 35-second PTY case retains its historical result. |
+| Changed attached non-TTY exec | The expanded DC-016 exposed exit 125 on disconnect. The repaired app matched the Docker reference for concurrent attachment, stdin EOF, intact framing, post-disconnect output and terminal status. DC-089 retains historical client evidence and DC-105 retains its historical 35-second PTY result. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
 | Untested or unmapped contracts | Combined HTTPS Basic login and helper pull, external token authority and refresh, bridge rename DNS behavior, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,562 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
@@ -89,6 +92,19 @@ merged PTY output, separated non-TTY streams and the expected exit
 codes. The fixture uses two bounded API connections within one
 thread so teardown can close the attach stream directly.
 The paired receipt is `cold-compare-dc-016-exec-auth-04.json`.
+
+Two concurrent non-TTY execs then verified independent stdin EOF,
+stdout, stderr, and exit statuses. Closing a third client's socket
+made the original app report exit 125, while Docker continued the
+guest command and returned 23. The fix keeps draining guest output
+after client close, allowing the command to finish and report its
+own status. The repaired app passed in 5.621 seconds and Docker
+passed in 13.626 seconds, including cleanup. The package app SHA256 is
+`afd857c490917965b897927fac2e56d71f24ef5ba578de97b72682c8c81b6e18`.
+The reproduction and fixed comparison are
+`cold-compare-dc-016-disconnect-11.json` and
+`cold-compare-dc-016-disconnect-fixed-12.json`.
+[Docker 29.10.1 exec router](https://github.com/moby/moby/blob/54cd494/daemon/server/router/container/exec.go)
 
 The same optimized Conjet app passed DC-111 in 6.944 seconds,
 including two verified Core restarts, HTTPS token exchange, invalid
@@ -671,6 +687,15 @@ loopback and LAN addresses. Both mixed-address paths and loopback
 echoed. Only LAN-to-LAN timed out in accept after connecting.
 `dc055-source-bound-host-control.json` records the 1.26-second check
 and socket cleanup. Keep the original two-address engine assertion.
+
+`dc055-owned-kernel-route-control-12.json` repeated the host-only
+check in 1.279 seconds. The default interface was `en0` and the host's
+route to its own LAN address used `lo0`. The three loopback or
+mixed-address cases echoed the payload. The LAN-to-LAN caller
+connected with LAN-specific and wildcard listeners and neither
+listener accepted. An owned-port TCP table snapshot did not show
+the connected pair. All fixture sockets closed. An authorized
+independent LAN peer is still required for ingress testing.
 
 The focused Rust prune regression covers anonymous defaults, positive
 and negative label filters, repeated boolean values and conflicting

@@ -21,7 +21,7 @@ source packages and the exact budgets for each case.
 | DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | DC-043, DC-108 and DC-110 matched the latest ledger. DC-044 matched the earlier ledger and timed out on replay. DC-109 matched with verified runtime restarts. | Reconcile DC-044 on the next consolidated run. |
 | DC-104 PID and DC-106 CPU API | Matched both engines | The same package passed PID lifecycle, both inspect aliases, guest CPU count, highest-CPU selection and live affinity change. |
 | DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
-| Docker and Compose long non-TTY exec | DC-016 matched both engines for PTY sizing and non-TTY streams and exit codes | Preserve the declared idle duration and verify client stdin EOF and disconnect through their separate contracts. |
+| Docker and Compose long non-TTY exec | DC-016 exposed and then verified a fix for canceled non-TTY execs after client close. Both engines matched framing, concurrent EOF, output draining and exit status. | Retain historical client and long-duration evidence. The changed stream path has bounded packaged coverage. |
 | Private-registry HTTPS Basic | Missing fixture | Use the existing HTTPS Basic handling in a paired login, helper and private-pull fixture. |
 | Private-registry same-origin HTTPS Bearer | Packaged Conjet passed DC-111 with both restarts and rejected the offered token redirect before contacting its target. The Docker restart case timed out after removing its scoped CA. | Retain the Docker timeout and the candidate redirect receipt. |
 | HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
@@ -66,10 +66,10 @@ source packages and the exact budgets for each case.
 - **Acceptance Criteria** Pinned clients preserve split output, stdin EOF, inspect status, disconnect behavior and slot cleanup.
 - **Problem and Evidence** Buffered and streaming paths capped otherwise ordinary attached commands at two and 30 seconds.
 - **Approach** Reuse the continuous stream, observe disconnect independently of backpressured stdin and wake blocked guest input during cleanup.
-- **Evidence** Focused exec and HTTP tests passed and the optimized ARM64 guest built. DC-016 matched packaged Conjet and the pinned Docker engine with distinct non-TTY outputs and correct exit status.
+- **Evidence** The original app returned exit 125 after attachment closed. The repaired app matched Docker in the expanded DC-016, including two concurrent stdin EOF checks and exit 23 after a disconnected command wrote output and a file. Both runtimes cleaned up.
 - **Source** `9eec3d3`, DC-004, DC-016, DC-089 and DC-105.
 - **Review** Checked stdout and stderr framing, half-close, error propagation and cancellation.
-- **Next Action** Qualify short exec regressions and preserve the separate long-duration contract.
+- **Next Action** Preserve the separate long-duration contract and the historical official-client receipts.
 
 ### Prioritized operation inventory
 
