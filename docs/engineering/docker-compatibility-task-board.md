@@ -27,6 +27,7 @@ source packages and the exact budgets for each case.
 | HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
+| Container rename API | DC-103 matched both engines for canonical names, self-rename, conflicts, process identity and both client spellings without bridge attachments. | Verify and fix the running bridge endpoint's name and DNS records. |
 | Remaining CLI, Engine, Compose, Buildx and protocol rows | Open | Triage each frozen row by confirmed defect, missing fixture, missing mapping or prerequisite. Retain an operation identifier and evidence for each disposition. |
 | Final optimized package, ChumMem, ARTEX and Core memory | Open | Reconcile the full baseline and expanded denominator on one exact bundle. Retain the long-duration, external and project blockers with their receipts. |
 

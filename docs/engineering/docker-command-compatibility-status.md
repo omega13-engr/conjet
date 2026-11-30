@@ -871,6 +871,20 @@ command coverage receipt keeps the untested rows visible.
 
 ## Container rename
 
+The focused DC-103 extension found a second conflict-status defect.
+Renaming a container to its own current name returned 409 on Conjet
+and 400 on Docker. The handler now normalizes surrounding whitespace
+and a single leading slash, rejects the current name as invalid, and
+continues to return 409 when another container owns the destination.
+The response and original identity assertions matched in 4.734
+seconds on the repaired app and 13.363 seconds on Docker, including
+cleanup. The test reused the exact passing reference receipt from
+before the product fix. Evidence is
+`cold-compare-dc-103-name-validation-fixed-13.json` and the app
+SHA256 is `4c6bfe5de66c2293bd7187fc0d2568a2ec6a700dc5a0c4c83545d3c8c7c9758c`.
+The attached bridge DNS regression remains open.
+[Docker 29.10.1 rename implementation](https://github.com/moby/moby/blob/54cd494/daemon/rename.go)
+
 DC-103 exercises both official CLI entry points with `--network none`.
 The original candidate returned HTTP 400 for an occupied destination.
 The same request returned HTTP 409 on the reference. The earlier API

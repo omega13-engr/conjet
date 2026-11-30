@@ -19,8 +19,8 @@ class CompatibilityTests(unittest.TestCase):
         with Path(docker).open('rb') as executable:
             self.assertEqual(hashlib.file_digest(executable, 'sha256').hexdigest(), expected)
         prefix = 'conjet-rename-' + uuid4().hex[:12]
-        initial, running, stopped, sibling = (prefix + '-' + suffix for suffix in (
-            'initial', 'running', 'stopped', 'sibling'))
+        initial, running, canonical, stopped, sibling = (prefix + '-' + suffix for suffix in (
+            'initial', 'running', 'canonical', 'stopped', 'sibling'))
         containers = API + '/containers/'
         with alpine(self, session) as image, TemporaryDirectory(dir=session.connection.root) as scratch:
             root = Path(scratch)
@@ -69,6 +69,11 @@ class CompatibilityTests(unittest.TestCase):
                 before = inspect(initial, subject)
                 self.assertTrue(before['Running'])
 
+                same = urlencode({'name': initial})
+                self.assertEqual(session.request(
+                    'POST', containers + initial + '/rename?' + same)[0], 400)
+                self.assertEqual(inspect(initial, subject)['StartedAt'], before['StartedAt'])
+
                 conflict = urlencode({'name': sibling})
                 self.assertEqual(session.request(
                     'POST', containers + initial + '/rename?' + conflict)[0], 409)
@@ -85,13 +90,19 @@ class CompatibilityTests(unittest.TestCase):
                 self.assertNotEqual(create(initial), subject)
 
                 self.assertEqual(session.request('POST', containers + subject + '/stop?t=0')[0], 204)
-                self.assertEqual(cli('container', 'rename', running, stopped), b'')
-                self.assertFalse(inspect(stopped, subject)['Running'])
+                spelling = urlencode({'name': f' /{canonical} '})
+                self.assertEqual(session.request(
+                    'POST', containers + running + '/rename?' + spelling)[0], 204)
+                self.assertFalse(inspect(canonical, subject)['Running'])
                 self.assertEqual(session.request('GET', containers + running + '/json')[0], 404)
+                self.assertEqual(cli('container', 'rename', canonical, stopped), b'')
+                self.assertFalse(inspect(stopped, subject)['Running'])
+                self.assertEqual(session.request('GET', containers + canonical + '/json')[0], 404)
             finally:
                 for identifier in owned:
                     status, raw = session.request('DELETE', containers + identifier + '?force=true')
                     self.assertIn(status, (204, 404), raw)
 
         session.record({'running_identity_preserved': True, 'occupied_name_status': 409,
-                        'old_name_reusable': True, 'stopped_rename_alias': True})
+                        'old_name_reusable': True, 'stopped_rename_alias': True,
+                        'same_name_status': 400, 'canonicalized_destination': True})

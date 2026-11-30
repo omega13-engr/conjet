@@ -1578,6 +1578,10 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
         ("POST", "rename") => {
             let name = query
                 .get("name")
+                .map(|name| {
+                    let name = name.trim();
+                    name.strip_prefix('/').unwrap_or(name)
+                })
                 .filter(|name| super::request::name(name))
                 .ok_or_else(|| Rejected::bad("invalid Docker container name"))?;
             owner.rename(&item, name)?;

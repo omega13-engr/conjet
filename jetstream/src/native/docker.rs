@@ -3841,6 +3841,11 @@ impl Owner {
         if item.container.buildkit_worker {
             return Err(Rejected::bad("the verified BuildKit worker owns its name"));
         }
+        if item.container.name().as_str() == name {
+            return Err(Rejected::bad(
+                "renaming a container with the same name as its current name",
+            ));
+        }
         if let Some(replacement) = state.replacement_name.as_deref() {
             if state.started || replacement != name {
                 return Err(Rejected::bad(
