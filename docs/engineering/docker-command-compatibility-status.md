@@ -20,7 +20,7 @@ production state and fixture cleanup.
 
 | Order | Contract | Status |
 | --- | --- | --- |
-| 01 | Interactive Docker and Compose exec | Reference matched for the bounded DC-089 fixture. Docker and Compose passed input, initial dimensions, resize, Ctrl-C, exit status, and disconnect. Compose also passed non-TTY stdin EOF and split output. DC-016 wire TTY and split output passed. Sessions longer than the existing 30-second stream budget remain unqualified. |
+| 01 | Interactive Docker and Compose exec | Reference matched for the bounded DC-089 fixture. Docker and Compose passed input, initial dimensions, resize, Ctrl-C, exit status, and disconnect. Compose also passed non-TTY stdin EOF and split output. DC-016 wire TTY and split output passed. DC-105 matched both stock clients after 35 seconds of silence. Longer non-TTY exec remains open. |
 | 02 | Pull a previously absent image while PostgreSQL remains active | Reference matched. DC-090 held the same PostgreSQL backend and ran the newly pulled image. DC-091 canceled at a held registry response, verified no tag and retried while a sibling service ran. |
 | 03 | Compose watch sync to a missing destination | Reference matched. DC-092 synced and edited files in absent and existing destinations, preserved mode and ownership, and kept ordinary copying to a missing parent rejected. |
 | 04 | Docker and Compose container top | Reference matched for Docker top with named columns and default Compose top. DC-093 distinguished each sibling and removed the exited process from the listing. |
@@ -38,7 +38,7 @@ production state and fixture cleanup.
 | --- | --- |
 | All 88 baseline cases | All 88 reference matched on one optimized app built from `afdb55c`. The paired records retain an earlier published-port timeout and reference quorum failure, both followed by successful focused replays. |
 | Expanded CLI, API, Compose and Buildx cases | Thirteen of 14 registered cases reference matched on that app. DC-098 remains blocked at certificate trust. The full operation inventories are still incomplete. |
-| ChumMem from an empty store | Partial. The web image built from an empty store on the BuildKit-fixed package. The full attempt stopped at the API build. Independent API and worker builds also timed out during Rust compilation on the newest package. Stack startup, interactive exec, and persistence remain open. |
+| ChumMem from an empty store | Partial. The web image built from an empty store on the BuildKit-fixed package. The full attempt stopped at the API build. Independent API and worker builds also timed out during Rust compilation on the `afdb55c` package. Stack startup, interactive exec, and persistence remain open. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
 | Optimized app and DMG structure | Staged locally with ad-hoc signatures and verified. The read-only mounted app passed strict signature verification and the test image was detached. |
@@ -145,6 +145,27 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   mount at an explicit ExternalSSD mountpoint. `dmg-attachment-02.log`
   records successful verification at the macOS-managed read-only mount
   and confirms that no device for the image remained attached.
+
+## Idle attached exec terminals
+
+DC-105 starts two real PTYs through the pinned Docker and Compose
+clients. It observes 35 seconds without input, output, or resize, then
+resizes both terminals, sends input, and checks exit status 19. The
+older optimized app from `4503b5b` lost its Docker CLI session with exit
+status 125. The same input passed on Docker Engine 29.10.1.
+
+Attached PTYs now use process completion and transport shutdown as their
+lifetime boundaries. Guest stream slots and per-write deadlines still
+apply. Longer non-TTY sessions and the other exec start transports remain
+open. `schema-inventory-09.json` links the new fixture to the relevant
+exec operations.
+
+`dc105-build-regression-comparison.json` records four reference matches
+on the optimized app from `62c3e45`. DC-105 took 36.41 seconds on
+Conjet and 35.97 seconds on reference. DC-016, DC-089, and both Buildx
+drivers in DC-063 passed on the same app. Both launchers verified
+resource cleanup and unchanged production identities. The package
+command coverage receipt keeps the untested rows visible.
 
 ## Container rename
 
