@@ -13,8 +13,8 @@ ledger currently records 111 incomplete cases.
 
 | Work | State | Completion evidence |
 | --- | --- | --- |
-| Cold launcher deadline | Incomplete | Enforce one 15-second deadline starting before VM setup, reserve cleanup, prove owned process reaping, and retain timed-out or unstarted receipts. |
-| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | Incomplete | One exact package with matching engine receipts and verified production fingerprints. Current deferrals account for all five cases. |
+| Cold launcher deadline | Seven candidate cases passed | Add bounded reference setup and proof of host agent and SSH cleanup. Other candidate selections still defer. |
+| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | Four candidate cases passed | Obtain matching reference receipts and qualify DC-109 across a runtime restart. |
 | DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
 | Docker and Compose long non-TTY exec | Committed, runtime incomplete | Preserve the declared idle duration and verify exit status, output streams and disconnect. Qualify any shorter smoke case separately. |
 | Private-registry HTTPS Basic | Missing fixture | Use the existing HTTPS Basic handling in a paired login, helper and private-pull fixture. |

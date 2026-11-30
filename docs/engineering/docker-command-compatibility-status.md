@@ -9,6 +9,38 @@ Linux ARM64 Docker Engine 29.10.1. Historical results retain their original
 versions and case IDs. The runners require isolated sockets and verify
 production state and fixture cleanup.
 
+## Bounded cold candidate qualification
+
+The optimized app from `9eec3d3` passed these individual cold
+candidate runs. Timings include a private app copy, daemon and VM
+startup, fixture setup and execution, clean guest shutdown, host
+process reaping, scratch removal and the production fingerprint check.
+Every case used one 15-second monotonic deadline with four seconds
+reserved for teardown.
+
+| Case | Contract | Total seconds |
+| --- | --- | ---: |
+| DC-001 | API negotiation | 3.973 |
+| DC-002 | API responses and volume filters | 3.765 |
+| DC-003 | HTTP framing | 3.795 |
+| DC-043 | In-use volume protection | 5.609 |
+| DC-044 | Volume copy-up | 5.326 |
+| DC-108 | Local volume lifecycle and filters on API 1.57 | 4.240 |
+| DC-110 | Scoped local volume prune | 4.170 |
+
+The ExternalSSD evidence directory contains `cold-native-dc*-02.json`,
+`cold-native-differential.log` and `cold-native-session-cleanup.log`.
+All 26 differential harness unit tests passed. A separate process test
+verified reaping across process groups within one private session.
+The seven candidate passes leave the paired ledger incomplete until
+matching reference receipts exist.
+
+The pinned reference lane's historical lifecycle trace took about
+14 seconds to reach dockerd startup, before fixture execution and
+teardown. The current launcher still defers reference cases. A bounded
+reference path needs to reduce setup overhead and verify cleanup of
+Lima's private foreground host agent and associated SSH control process.
+
 ## Resumed implementation and qualification
 
 The optimized Conjet 3.1.3 app contains `6e8ff92` for local volume

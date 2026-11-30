@@ -29,6 +29,7 @@ from compatibility.host_gateway import native_fixture as host_gateway_fixture
 from compatibility.lost_reply import configure_native, native_probe
 from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
+from compatibility.native_cold import NATIVE_CASES, run_case as run_cold_case
 from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
@@ -853,6 +854,9 @@ def main(argv=None, *, production_snapshot=production):
     args.evidence = args.evidence.resolve()
     if not args.evidence.is_relative_to(SCRATCH) or args.evidence.exists():
         parser.error('choose a new evidence file under ExternalSSD scratch')
+    if (args.compatibility_profile in NATIVE_CASES and not args.upgrade_baseline
+            and args.cpus == 2 and args.memory_mib == 2048):
+        return run_cold_case(args, LAUNCH, production_snapshot)
     if args.compatibility_profile or args.chum_mem_project:
         cases = selection(args.compatibility_profile) if args.compatibility_profile else [
             {'id': 'ChumMem'},

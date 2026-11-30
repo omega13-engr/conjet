@@ -8,11 +8,14 @@ Python fixtures. An executable mapping alone does not qualify a contract.
 `run.py --check` validates the mapping without accessing an engine.
 
 The current policy allows 15 seconds per case per engine, including VM
-setup and verified teardown. The cold candidate and reference matrix
-entry points write an incomplete receipt and exit 2 before provisioning.
-The commands below document the full-lane interface for a future
-launcher that can enforce this deadline. Historical comparison receipts
-retain their original budgets and fixture hashes.
+setup and verified teardown. The candidate launcher supports individual
+DC-001, DC-002, DC-003, DC-043, DC-044, DC-108 and DC-110 cases with the
+default two vCPUs and 2 GiB. Select exactly one of these IDs for a cold
+run. Its receipt records the total and fixture-only timings, runtime
+cleanup and production state. Other candidate selections and reference
+matrix selections write an incomplete receipt and exit 2 before
+provisioning. Historical comparisons retain their original budgets and
+fixture hashes.
 
 Run reference and candidate batches separately. The reference launcher takes
 the pinned aarch64 Debian 12 cloud disk and Docker 29.10.1 Linux aarch64 archive.
@@ -24,7 +27,7 @@ It synchronizes the full production checks before either VM starts and
 after both private runtimes verify cleanup. Memory pressure, published-port
 replays, multi-node Swarm, upgrade, and capacity cases use solo sessions.
 Use new receipt paths under ExternalSSD. Each launcher and the comparison
-accept an individual case ID in the profile argument, such as `DC-089`,
+accept an individual case ID in the profile argument, such as `DC-001`,
 for a focused runtime check.
 
 ```sh

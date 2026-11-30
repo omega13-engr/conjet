@@ -31,7 +31,8 @@ MATRIX = HERE / 'matrix.json'
 MAX_CASE_TIMEOUT_SECONDS = 300
 RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py', 'bounded_disk.py',
                 'lost_reply.py', 'registry_tls_lane.py', 'mixed_pressure.py',
-                'host_gateway.py', 'vpn_proxy.py', 'release_rehearsal.py', 'host_gateway_guest.py')
+                'host_gateway.py', 'vpn_proxy.py', 'release_rehearsal.py', 'host_gateway_guest.py',
+                'deadline.py', 'native_cold.py')
 RESOURCE_LISTS = {
     'containers': ('/containers/json?all=1', None, 'Id'),
     'images': ('/images/json?all=1', None, 'Id'),
@@ -424,10 +425,10 @@ def bounded_timeout(timeout):
 
 
 @contextmanager
-def preparation_deadline(timeout, cleanup_reserve):
+def preparation_deadline(timeout, cleanup_reserve, *, started=None):
     if not bounded_timeout(timeout) or not 0 < cleanup_reserve < timeout:
         raise ValueError('invalid preparation and cleanup budget')
-    hard = time.monotonic() + timeout
+    hard = (time.monotonic() if started is None else started) + timeout
     interrupted = False
     cleaning = False
 
@@ -496,6 +497,10 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
         cleanup_expired = True
         raise CleanupDeadline(f'compatibility {phase} deadline exceeded')
 
+    # A cold launcher can own a second alarm outside this fixture. Save its
+    # absolute expiry so entering the fixture cannot reset its work budget.
+    delay, interval = signal.setitimer(signal.ITIMER_REAL, 0)
+    outer_alarm = time.monotonic() + delay if delay else None
     previous = signal.signal(signal.SIGALRM, expired)
     deadline_token = _case_deadline.set(None)
     try:
@@ -558,6 +563,8 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
         _case_deadline.reset(deadline_token)
+        if outer_alarm is not None:
+            signal.setitimer(signal.ITIMER_REAL, max(0.000001, outer_alarm - time.monotonic()), interval)
 
     row['elapsed_seconds'] = setup_seconds + (time.monotonic() - started)
     if row['elapsed_seconds'] > timeout:
@@ -588,7 +595,7 @@ def same_engine_new_peer(before, after):
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
                 engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None,
-                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None, *, abort_lane=None, case_setup_seconds=None):
+                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None, *, abort_lane=None, case_setup_seconds=None, seed_alpine=True, work_deadline=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
@@ -606,7 +613,7 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
     live = start
     # Pull the immutable workload once per disposable lane. In-memory case
     # inventories still verify every resource relative to their own baseline.
-    seeded = ensure_alpine(CaseSession(connection))
+    seeded = ensure_alpine(CaseSession(connection)) if seed_alpine else None
     transitions = []
 
     def restart(maintenance=None):
@@ -629,7 +636,12 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
         if case_hash(case) != fixture:
             raise RuntimeError(f"fixture changed before running {case['id']}")
         prior_restarts = len(transitions)
-        row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
+        budget = case.get('timeout_seconds', timeout)
+        if work_deadline is not None:
+            budget = min(budget, work_deadline - time.monotonic())
+            if budget <= 0:
+                raise TimeoutError('no time remains for the compatibility fixture')
+        row = execute_case(tests[key], connection, budget,
                            restart if restart_engine else None, engine_rss, published_tcp, bind_stager,
                            runtime_metrics, auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal, swarm_nodes, port_fixture,
                            abort_lane=abort_lane, setup_seconds=setup.get(case['id'], 0))

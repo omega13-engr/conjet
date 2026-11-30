@@ -205,6 +205,14 @@ class LaneCaseTests(unittest.TestCase):
             time.sleep(0.15)
             self.assertGreater(run.remaining_case_timeout(1), 0)
 
+    def test_case_restores_the_cold_launcher_alarm(self):
+        with run.preparation_deadline(8, cleanup_reserve=3):
+            before, _ = signal.getitimer(signal.ITIMER_REAL)
+            self.execute_fixture(lambda: None)
+            after, _ = signal.getitimer(signal.ITIMER_REAL)
+            self.assertGreater(after, 0)
+            self.assertLessEqual(after, before)
+
     def test_preparation_is_charged_against_case_budget(self):
         with patch.object(run.CaseSession, 'resources', side_effect=[(), ()]):
             row = run.execute_case(unittest.FunctionTestCase(lambda: time.sleep(1)),
