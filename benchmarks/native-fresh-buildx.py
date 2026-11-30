@@ -2,7 +2,7 @@
 """Qualify stock Buildx and Compose against a fresh package on macOS."""
 
 import argparse
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from functools import partial
 import hashlib
 import http.client
@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 
 from compatibility.bounded_disk import NativeDisk
-from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
+from compatibility.cases.registry_auth_fixture import Server as RegistryServer, reserve_registry, token_registry
 from compatibility.cases.registry_push_fixture import push_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, production_sockets
@@ -32,7 +32,9 @@ from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.release_rehearsal import rehearse, verify_native_witness
-from compatibility.run import preparation_deadline, profile_argument, record_lane, remaining_case_timeout, selection
+from compatibility.run import (
+    CleanupDeadline, preparation_deadline, profile_argument, record_lane, remaining_case_timeout, selection,
+)
 from compatibility.vpn_proxy import native_fixture as vpn_proxy_fixture
 
 HERE = Path(__file__).resolve().parent
@@ -338,10 +340,19 @@ def qualify(args, root, report, token_server=None):
                     report['case_abort_cleanup'] = state
                     return state
 
+                @contextmanager
                 def auth_registry(config, layers, *, manifest_gate=None, push=False):
-                    if push:
-                        return push_registry(token_server)
-                    return token_registry(token_server, config, layers, manifest_gate=manifest_gate)
+                    # The daemon authorizes one port for this lane. A fixture
+                    # owns its server and workers without closing that reservation.
+                    with RegistryServer(token_server.server_address, None, bind_and_activate=False) as server:
+                        server.socket.close()
+                        server.socket = token_server.socket.dup()
+                        server.server_name, server.server_port = token_server.server_name, token_server.server_port
+                        fixture = push_registry(server) if push else token_registry(
+                            server, config, layers, manifest_gate=manifest_gate,
+                        )
+                        with fixture as active:
+                            yield active
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
                                    restart_engine=restart_engine, auth_registry=auth_registry if token_server else None,
                                    lost_reply=lost_reply, tls_registry=tls_fixture(home, report),
@@ -744,6 +755,7 @@ def main():
     if not args.evidence.is_relative_to(SCRATCH) or args.evidence.exists():
         parser.error('choose a new evidence file under ExternalSSD scratch')
     report = {'calls': {}, 'passed': False}
+    chum_mem_started = time.monotonic() if args.chum_mem_project else None
 
     def interrupt(signum, _):
         raise KeyboardInterrupt(signal.Signals(signum).name)
@@ -768,10 +780,18 @@ def main():
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)
         report['passed'] = False
+        if chum_mem_started is not None:
+            report['timed_out'] = isinstance(error, (subprocess.TimeoutExpired, TimeoutError, CleanupDeadline))
         raise
     finally:
+        if chum_mem_started is not None:
+            elapsed = time.monotonic() - chum_mem_started
+            report.update(elapsed_seconds=elapsed, wall_budget_seconds=300)
+            if elapsed > 300:
+                report['passed'] = False
+                report['timed_out'] = True
         args.evidence.write_text(json.dumps(report, indent=2) + '\n')
-    return int(args.compatibility_profile is not None and not report['passed'])
+    return int(bool(args.compatibility_profile or args.chum_mem_project) and not report['passed'])
 
 
 if __name__ == '__main__':
