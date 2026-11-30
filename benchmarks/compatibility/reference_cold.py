@@ -34,6 +34,8 @@ KERNEL_RELEASE = '6.1.0-54-cloud-arm64'
 SSH = Path('/usr/bin/ssh')
 DOCKER_SOCKET = '/run/conjet-docker.sock'
 PID_FILE = '/run/conjet-reference-dockerd.pid'
+CONTAINERD_PID = '/run/conjet-reference-containerd.pid'
+CONTAINERD_SOCKET = '/run/conjet-reference-containerd/containerd.sock'
 REFERENCE_CASES = API_CASES | IMAGE_CASES
 SEED_LABEL = 'CJREFDOCKER'
 SEED_MOUNT = '/mnt/lima-engine'
@@ -149,23 +151,51 @@ ssh:
 '''
 
 
-def remote_start(*, restarting=False):
+def prepare_seed():
     # Check each executable on the read-only disk before its initial use.
     checksums = '\n'.join(f'{digest}  {SEED_MOUNT}/{name}' for name, digest in SEED_BINARIES.items())
-    if restarting:
-        prepare = f'''case "$(findmnt -rn -o OPTIONS --mountpoint {SEED_MOUNT})" in
-    ro|ro,*) ;;
-    *) exit 1 ;;
-esac
-'''
-    else:
-        prepare = f'''sudo -n mkdir -p {SEED_MOUNT}
+    return f'''sudo -n mkdir -p {SEED_MOUNT}
 sudo -n mount -o ro,noload LABEL={SEED_LABEL} {SEED_MOUNT}
 cat <<'CHECKSUMS' | sha256sum -c --status
 {checksums}
 CHECKSUMS
 printf "seed-binaries-verified true\\n"
 '''
+
+
+def remote_containerd():
+    return f'''set -eu
+umask 077
+{prepare_seed()}sudo -n env PATH={SEED_MOUNT}:/usr/sbin:/usr/bin:/sbin:/bin sh -eu -c '
+    containerd --address {CONTAINERD_SOCKET} --state /run/conjet-reference-containerd \\
+        --root /var/lib/conjet-reference/containerd >&2 &
+    child=$!
+    trap "kill -TERM $child 2>/dev/null || true; wait $child || true" EXIT HUP INT TERM
+    printf "%s\\n" "$child" > {CONTAINERD_PID}
+    while [ ! -S {CONTAINERD_SOCKET} ]; do kill -0 "$child"; sleep 0.025; done
+    test "$(readlink "/proc/$child/exe")" = {SEED_MOUNT}/containerd
+    printf "containerd-pid %s\\n" "$child"
+    wait "$child"
+'
+'''
+
+
+def remote_start(*, restarting=False, external_containerd=False):
+    if restarting or external_containerd:
+        prepare = f'''case "$(findmnt -rn -o OPTIONS --mountpoint {SEED_MOUNT})" in
+    ro|ro,*) ;;
+    *) exit 1 ;;
+esac
+'''
+    else:
+        prepare = prepare_seed()
+    if external_containerd:
+        prepare += f'''backend=$(sudo -n cat {CONTAINERD_PID})
+case "$backend" in (*[!0-9]*|""|0|1) exit 1;; esac
+test "$(sudo -n readlink "/proc/$backend/exe")" = {SEED_MOUNT}/containerd
+printf "containerd-pid %s\\n" "$backend"
+'''
+    backend_arg = f' --containerd {CONTAINERD_SOCKET}' if external_containerd else ''
     hashes = '' if restarting else f'''
     printf "kernel-sha256 %s\\n" "$(sha256sum "/boot/vmlinuz-$kernel" | cut -d " " -f 1)"
     printf "engine-sha256 %s\\n" "$(sha256sum {SEED_MOUNT}/dockerd | cut -d " " -f 1)"'''
@@ -179,7 +209,7 @@ sudo -n env PATH={SEED_MOUNT}:/usr/sbin:/usr/bin:/sbin:/bin sh -eu -c '
     printf "seed-device %s\\n" "$(findmnt -rn -o MAJ:MIN --mountpoint {SEED_MOUNT})"
     dockerd --host unix://{DOCKER_SOCKET} --group "$1" \\
         --data-root /var/lib/conjet-reference/docker --exec-root /run/conjet-reference \\
-        --pidfile {PID_FILE} >&2 &
+        --pidfile {PID_FILE}{backend_arg} >&2 &
     child=$!
     trap "kill -TERM $child 2>/dev/null || true; wait $child || true" EXIT HUP INT TERM
     while [ ! -S {DOCKER_SOCKET} ]; do kill -0 "$child"; sleep 0.025; done
@@ -324,11 +354,12 @@ def stage_instance(args, root, report):
     report['seed_sha256'] = sha256(seed)
 
 
-def start_reference_engine(owned, ssh_config, endpoint, proof, log, *, restarting=False):
+def start_reference_engine(owned, ssh_config, endpoint, proof, log, *, restarting=False,
+                           external_containerd=False):
     with proof.open('x') as identity:
         process = owned.spawn([
             *ssh_arguments(ssh_config), '-T', '-L', f'{endpoint}:{DOCKER_SOCKET}',
-            'lima-r', remote_start(restarting=restarting),
+            'lima-r', remote_start(restarting=restarting, external_containerd=external_containerd),
         ], stdin=subprocess.DEVNULL, stdout=identity, stderr=log)
     # Keep the caller's handle before the potentially interruptible witness.
     return process
@@ -339,7 +370,7 @@ def engine_connection(engine, endpoint, owned, forbidden, proof, work_end):
     return DockerConnection(endpoint, owned.root, forbidden, engine.pid)
 
 
-def verify_reference(report, client, proof, *, previous=None):
+def verify_reference(report, client, proof, *, previous=None, backend_pid=None):
     fields = dict(line.split(' ', 1) for line in proof.splitlines() if ' ' in line)
     pid = fields.get('engine-pid', '')
     if not pid.isascii() or not pid.isdecimal() or int(pid) <= 1:
@@ -349,8 +380,10 @@ def verify_reference(report, client, proof, *, previous=None):
     if (not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', boot_id)
             or not re.fullmatch(r'[0-9]+:[0-9]+', seed_device)):
         raise RuntimeError('reference proof does not identify the guest and read-only seed')
+    if backend_pid is not None and fields.get('containerd-pid') != str(backend_pid):
+        raise RuntimeError('reference dockerd did not use the verified containerd process')
     if previous is None:
-        if fields.get('seed-binaries-verified') != 'true':
+        if backend_pid is None and fields.get('seed-binaries-verified') != 'true':
             raise RuntimeError('reference startup did not verify the read-only seed binaries')
     else:
         if boot_id != previous['guest_boot_id'] or seed_device != previous['seed_device']:
@@ -375,33 +408,40 @@ def verify_reference(report, client, proof, *, previous=None):
         raise RuntimeError('the reference API does not identify the pinned Linux ARM64 Docker Engine')
 
 
-def stop_engine(owned, engine, ssh_config, pid=None):
+def stop_guest_process(owned, process, ssh_config, binary, pidfile, pid=None):
     expected = f'test "$pid" = {pid} && ' if pid is not None else ''
-    command = (f'pid=$(sudo -n cat {PID_FILE}); '
+    command = (f'pid=$(sudo -n cat {pidfile}); '
                'case "$pid" in (*[!0-9]*|""|0|1) exit 1;; esac; '
-               f'{expected}test "$(sudo -n readlink "/proc/$pid/exe")" = {SEED_MOUNT}/dockerd && '
+               f'{expected}test "$(sudo -n readlink "/proc/$pid/exe")" = {SEED_MOUNT}/{binary} && '
                'sudo -n kill -TERM "$pid"')
-    if engine.poll() is not None:
+    if process.poll() is not None:
         return False
     if owned.run([*ssh_arguments(ssh_config), '-n', '-T', 'lima-r', command], 0.65):
         return False
-    return engine.wait(timeout=remaining_case_timeout(1.5)) == 0
+    return process.wait(timeout=remaining_case_timeout(1.5)) == 0
 
 
-def stop_reference(owned, host, engine, ssh_config, master, report):
+def stop_reference(owned, host, engine, backend, ssh_config, master, report):
     remembered = {}
     try:
         remembered = mux_processes(master)
-        if engine is not None:
-            try:
-                # In a failed startup, the shell still verifies the private PID file.
-                report['engine_stopped'] = stop_engine(owned, engine, ssh_config)
-            except subprocess.TimeoutExpired:
-                report['engine_stopped'] = False
-        if host is not None and host.poll() is None:
-            host.terminate()
-            with suppress(subprocess.TimeoutExpired):
-                host.wait(timeout=remaining_case_timeout(0.7))
+        # Bound graceful shutdown so it cannot consume the final process-reap budget.
+        grace = remaining_case_timeout(CASE_WALL_SECONDS) - 0.55
+        if grace > 0:
+            with suppress(TimeoutError), CaseSession(None).operation_budget(grace):
+                for process, binary, pidfile, field in (
+                    (engine, 'dockerd', PID_FILE, 'engine_stopped'),
+                    (backend, 'containerd', CONTAINERD_PID, 'containerd_stopped'),
+                ):
+                    if process is None:
+                        continue
+                    report[field] = False
+                    with suppress(subprocess.TimeoutExpired):
+                        report[field] = stop_guest_process(owned, process, ssh_config, binary, pidfile)
+                if host is not None and host.poll() is None:
+                    host.terminate()
+                    with suppress(subprocess.TimeoutExpired):
+                        host.wait(timeout=remaining_case_timeout(0.7))
     finally:
         owned.reap(master, remembered)
 
@@ -422,7 +462,10 @@ def run_case(args, production_snapshot):
 
 def qualify(args, production_snapshot):
     started = time.monotonic()
-    cleanup_seconds = 2.7
+    separate_containerd = args.profile == RESTART_CASE
+    # With a separately supervised containerd, dockerd can stop without the
+    # extra wait for its managed containerd to shut down.
+    cleanup_seconds = 1.75 if separate_containerd else 2.7
     work_end = started + CASE_WALL_SECONDS - cleanup_seconds
     report = {'engine': 'Docker', 'profile': args.profile, 'passed': False,
               'started': False, 'wall_budget_seconds': CASE_WALL_SECONDS}
@@ -454,7 +497,8 @@ def qualify(args, production_snapshot):
                     master = ssh_config.with_name('ssh.sock')
                     endpoint = root / 'docker.sock'
                     owned = OwnedProcesses(root, env)
-                    host = engine = None
+                    host = engine = backend = None
+                    backend_pid = None
                     try:
                         phase = 'Lima boot and SSH'
                         report['lima_start_seconds'] = time.monotonic() - started
@@ -464,20 +508,37 @@ def qualify(args, production_snapshot):
                         wait_for_ssh(owned, host, ssh_config, work_end)
                         report['started'] = True
                         report['ssh_ready_seconds'] = time.monotonic() - started
+                        if separate_containerd:
+                            phase = 'Docker archive and containerd startup'
+                            backend_proof = root / 'containerd.identity'
+                            with (args.evidence.with_suffix('.containerd.log').open('x') as log,
+                                  backend_proof.open('x') as identity):
+                                backend = owned.spawn([*ssh_arguments(ssh_config), '-T', 'lima-r',
+                                                       remote_containerd()], stdin=subprocess.DEVNULL,
+                                                      stdout=identity, stderr=log)
+                            wait_for(backend, lambda: 'containerd-pid ' in backend_proof.read_text(), work_end)
+                            witness = dict(line.split(' ', 1) for line in backend_proof.read_text().splitlines())
+                            if (witness.get('seed-binaries-verified') != 'true'
+                                    or not re.fullmatch(r'[1-9][0-9]*', witness.get('containerd-pid', ''))
+                                    or int(witness['containerd-pid']) <= 1):
+                                raise RuntimeError('reference containerd did not verify the pinned seed')
+                            backend_pid = report['containerd_pid'] = int(witness['containerd-pid'])
+                            report['containerd_ready_seconds'] = time.monotonic() - started
                         phase = 'Docker archive and engine startup'
                         proof = root / 'identity'
                         engine_log = args.evidence.with_suffix('.dockerd.log')
                         with engine_log.open('x') as log:
-                            engine = start_reference_engine(owned, ssh_config, endpoint, proof, log)
+                            engine = start_reference_engine(owned, ssh_config, endpoint, proof, log,
+                                                            external_containerd=separate_containerd)
                         client = engine_connection(engine, endpoint, owned, forbidden, proof, work_end)
                         report['docker_socket_ready_seconds'] = time.monotonic() - started
-                        verify_reference(report, client, proof.read_text())
+                        verify_reference(report, client, proof.read_text(), backend_pid=backend_pid)
 
                         def restart_engine():
                             nonlocal engine
                             before_pid = report['engine_pid']
                             report['restart_requested_seconds'] = time.monotonic() - started
-                            if not stop_engine(owned, engine, ssh_config, before_pid):
+                            if not stop_guest_process(owned, engine, ssh_config, 'dockerd', PID_FILE, before_pid):
                                 raise RuntimeError('reference dockerd did not stop before restart')
                             report['initial_engine_stopped_seconds'] = time.monotonic() - started
                             if endpoint.is_socket():
@@ -486,11 +547,13 @@ def qualify(args, production_snapshot):
                             with engine_log.open('a') as log:
                                 engine = start_reference_engine(
                                     owned, ssh_config, endpoint, replacement, log, restarting=True,
+                                    external_containerd=separate_containerd,
                                 )
                             connection = engine_connection(engine, endpoint, owned, forbidden,
                                                            replacement, work_end)
                             witness = {}
-                            verify_reference(witness, connection, replacement.read_text(), previous=report)
+                            verify_reference(witness, connection, replacement.read_text(),
+                                             previous=report, backend_pid=backend_pid)
                             report['replacement_ready_seconds'] = time.monotonic() - started
                             report['engine_restart'] = {'before_pid': before_pid,
                                                         'after_pid': witness['engine_pid']}
@@ -521,7 +584,7 @@ def qualify(args, production_snapshot):
                         proof = root / 'identity'
                         if proof.is_file():
                             report['guest_startup'] = proof.read_text().splitlines()
-                        stop_reference(owned, host, engine, ssh_config, master, report)
+                        stop_reference(owned, host, engine, backend, ssh_config, master, report)
                         cleanup['children_reaped'] = True
             finally:
                 cleanup['vm_removed'] = root is None or not root.exists()
@@ -547,6 +610,7 @@ def qualify(args, production_snapshot):
         row['passed'] &= (all(cleanup.get(key) is True for key in
                               ('vm_removed', 'children_reaped', 'production_unchanged'))
                           and report.get('engine_stopped') is True
+                          and (args.profile != RESTART_CASE or report.get('containerd_stopped') is True)
                           and not report['timed_out'] and 'error' not in report)
         report['passed'] = row['passed'] and lane['endpoint_verified_after']
     with args.evidence.open('x') as stream:

@@ -79,6 +79,11 @@ class ReferenceColdTests(unittest.TestCase):
         for changed in (proof.replace('1:2', '1:3'), proof.replace('aaaa', 'bbbb')):
             with self.assertRaisesRegex(RuntimeError, 'changed the pinned VM or seed'):
                 verify_reference({}, client, f'{changed}\nengine-pid 456', previous=initial)
+        with self.assertRaisesRegex(RuntimeError, 'verified containerd process'):
+            verify_reference({}, client, f'{proof}\nengine-pid 456\ncontainerd-pid 101',
+                             previous=initial, backend_pid=100)
+        verify_reference({}, client, f'{proof}\nengine-pid 456\ncontainerd-pid 100',
+                         previous=initial, backend_pid=100)
 
     def test_alpine_archive_preserves_digest_and_rejects_corrupt_blob(self):
         with TemporaryDirectory(dir=SCRATCH, prefix='cr-image-') as temporary:

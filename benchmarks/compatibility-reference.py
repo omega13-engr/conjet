@@ -53,7 +53,7 @@ def main():
             parser.error('reference inputs and evidence must be canonical ExternalSSD paths')
     receipt = args.evidence
     if receipt.suffix != '.json' or any(receipt.with_suffix(suffix).exists()
-           for suffix in ('.json', '.lima.log', '.dockerd.log', '.ssh.log')):
+           for suffix in ('.json', '.lima.log', '.dockerd.log', '.containerd.log', '.ssh.log')):
         parser.error('reference evidence must be a new .json path with no existing logs')
     if args.profile in REFERENCE_CASES and args.cpus == 2 and args.engine_seed and args.boot_disk:
         production = runpy.run_path(str(Path(__file__).with_name('native-fresh-buildx.py')))['production']

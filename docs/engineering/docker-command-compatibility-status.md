@@ -22,24 +22,27 @@ guest boot ID, read-only seed device, and a new SSH socket peer.
 | --- | ---: | ---: | --- |
 | DC-104 container PID, top and inspect aliases | 4.849 | 13.823 | Matched |
 | DC-106 guest CPU count and live affinity update | 5.853 | 13.403 | Matched |
-| DC-109 anonymous volume restart and persistence | 5.962 | 14.328 | Reference timed out |
+| DC-109 anonymous volume restart and persistence | 6.757 | 13.924 | Matched |
 
-Conjet verified the original volume data and labels after one Core
-restart in DC-109. In the latest Docker attempt, the restart was
-requested at 10.467 seconds. The old daemon stopped at 11.571 seconds.
-The replacement missed the work cutoff before the fixture could check
-the persisted volumes. The outer cleanup stopped the replacement
-daemon, reaped the owned host processes, removed the private runtime
-directory and verified the production fingerprint. Booting the same
-Debian kernel directly through VZ took 13.751 seconds overall and also
-missed the fixture cutoff. That experimental boot path was removed.
+Conjet restarted Core and Docker restarted dockerd for DC-109. The
+Docker lane ran the pinned containerd as a separately supervised process
+in the same private VM, following the upstream service configuration.
+The original dockerd stopped at 11.470 seconds and the replacement
+verified the API at 12.405 seconds. Both engines confirmed the original
+volume data and labels after restart. The reference shut down both
+services, reaped its host processes, and removed the private runtime.
+Both lanes verified the production fingerprint. The paired receipt is
+`cold-compare-dc-109-service-06.json`.
+[Upstream Docker service](https://github.com/moby/moby/blob/master/contrib/init/systemd/docker.service)
 
-The evidence directory contains `cold-*-dc-104-paired-03.json`,
+Earlier Docker attempts timed out before verifying the replacement. The
+evidence directory contains `cold-*-dc-104-paired-03.json`,
 `cold-*-dc-106-paired-03.json`, `cold-*-dc-109-paired-03.json`, and
-`cold-reference-dc109-direct-01.json`. The current
+`cold-reference-dc109-direct-01.json`. The latest consolidated
 `cold-paired-ledger-03.json` accepts eight matched cases, records 102
 incomplete cases, and records DC-055 as blocked on an independent LAN
-peer. No receipts were rejected. DC-043 matched on the focused reference
+peer under its harness revision. It predates the focused DC-016 and
+DC-109 comparisons. No receipts were rejected. DC-043 matched on the focused reference
 replay after an earlier timeout. Both DC-044 reference replays timed out
 while cleaning up fixture resources. Its earlier match remains recorded
 in `cold-paired-ledger-02.json`. Started timeouts retain elapsed time,
