@@ -401,6 +401,12 @@
     "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
     "assertion": "Start the replicas using the fixture readiness deadline."
   },
+  "compose up --build": {
+    "case": "DC-073",
+    "owner": "Docker Compose, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Compose and Buildx clients, a private BuildKit builder and a running sibling",
+    "assertion": "Build and run a replacement image supplying a build secret and named context; verify its running sibling keeps the original image."
+  },
   "compose up --force-recreate": {
     "case": "DC-071",
     "owner": "Compose client and Conjet service lifecycle",
@@ -502,6 +508,72 @@
     "owner": "Buildx and BuildKit Dockerfile execution",
     "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
     "assertion": "Run the fixture builds using Linux ARM64."
+  },
+  "buildx build --build-arg": {
+    "case": "DC-060",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Pass PREFIX to a Dockerfile ARG and verify the exported file contains the derived environment value."
+  },
+  "buildx build --network": {
+    "case": "DC-060",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Fetch a fixture in the build network and verify a RUN step with network disabled cannot fetch it."
+  },
+  "buildx build --allow": {
+    "case": "DC-060",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Grant the network.host entitlement and verify a host-network RUN step retrieves the owned fixture."
+  },
+  "buildx build --progress": {
+    "case": "DC-061",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Read the plain progress records to distinguish cache hits after source and dependency changes."
+  },
+  "buildx build --build-context": {
+    "case": "DC-066",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Resolve a local named context and verify its file in the exported output."
+  },
+  "buildx build --cache-to": {
+    "case": "DC-066",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Export a local BuildKit cache and verify its index contains manifests."
+  },
+  "buildx build --cache-from": {
+    "case": "DC-066",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Import the verified cache into a fresh worker, observe a RUN cache hit, and compare the output bytes."
+  },
+  "buildx bake": {
+    "case": "DC-066",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Execute a grouped Bake plan with inherited targets and both target and local named contexts."
+  },
+  "buildx bake --builder": {
+    "case": "DC-066",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Execute Bake through the new docker-container worker and verify both group outputs."
+  },
+  "buildx bake --file": {
+    "case": "DC-066",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Read the explicitly selected JSON Bake plan and export the files specified by its group."
+  },
+  "buildx bake --allow": {
+    "case": "DC-066",
+    "owner": "Docker Buildx, BuildKit and Conjet Engine",
+    "prerequisite": "Pinned Docker and Buildx clients, private ARM64 BuildKit worker and fixture directories",
+    "assertion": "Authorize the fixture input and output directories and verify both exported trees."
   },
   "buildx build --target": {
     "case": "DC-060",

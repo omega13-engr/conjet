@@ -10,11 +10,19 @@ production state and fixture cleanup.
 
 | Surface | Status |
 | --- | --- |
-| CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 91 mapped rows, 1,971 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
+| CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 103 mapped rows, 1,959 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
 | Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,618 of 1,774 rows unmapped. API 1.57 has 1,847 of 2,003 rows unmapped. |
-| Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 348 of 402 rows unmapped. |
+| Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 355 of 402 rows unmapped. |
 | BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Nine entries have mapped fixtures. The other 28 are open. |
 | Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
+
+`command-inventory-09.json` maps the observed Buildx named contexts,
+local cache import and export, Bake group execution, build arguments,
+and Compose's explicit rebuild. `schema-inventory-12.json` maps tested
+Compose model fields including health dependencies, deployment limits,
+file and environment sources, and Watch hooks. It leaves fields open
+when the prior mapping exercised only a Buildx flag or an Engine API
+setting.
 
 ## Audited gaps
 
