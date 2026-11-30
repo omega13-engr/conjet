@@ -2966,9 +2966,7 @@ impl FreshFixture {
                 return Err(("stale_generation", "unexpected native exec boot ID"));
             }
             let continuous = request.budget_ms == crate::wire::EXEC_STREAM_NO_DEADLINE;
-            if request.budget_ms > crate::wire::BUILDKIT_EXEC_BUDGET_MS
-                || (continuous && request.console.is_none())
-            {
+            if request.budget_ms > crate::wire::BUILDKIT_EXEC_BUDGET_MS {
                 return Err(("malformed", "invalid exec stream budget"));
             }
             let mut ledger = self.ledger.lock().expect("fresh ledger");

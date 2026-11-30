@@ -1,6 +1,7 @@
 use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,8 +10,8 @@ use conjet_launch_service::handshake::{hex, random, unhex};
 use conjet_launch_service::spec::{buildkit_control_exec, ExecOverrides, LaunchSpec};
 use conjet_launch_service::wire::{
     read_exec_stream, write_exec_input, write_exec_stream, ExecConsole, Kind, WireError,
-    BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_BUDGET_MS, EXEC_STREAM_CHUNK,
-    EXEC_STREAM_INPUT, EXEC_STREAM_NO_DEADLINE,
+    BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_CHUNK, EXEC_STREAM_INPUT,
+    EXEC_STREAM_NO_DEADLINE,
 };
 use serde_json::{json, Value};
 
@@ -369,10 +370,8 @@ impl Entry {
                 .unwrap_or_default();
             let budget_ms = if buildkit_control_exec(digest, &self.invocation.argv) {
                 BUILDKIT_EXEC_BUDGET_MS
-            } else if self.tty {
-                EXEC_STREAM_NO_DEADLINE
             } else {
-                EXEC_STREAM_BUDGET_MS
+                EXEC_STREAM_NO_DEADLINE
             };
             let console = self.console(size);
             let mut guest = loop {
@@ -399,34 +398,56 @@ impl Entry {
             };
             let mut sender = guest.try_clone()?;
             input.get_ref().set_read_timeout(None)?;
+            let disconnect = if self.tty {
+                None
+            } else {
+                Some((output.try_clone()?, guest.try_clone()?))
+            };
+            let finished = AtomicBool::new(false);
             let result = std::thread::scope(|workers| -> io::Result<i64> {
+                // Input can be blocked writing to the guest. Observe the client
+                // independently so a full close still releases the guest slot.
+                let finished = &finished;
+                let watcher = disconnect.map(|(client, peer)| {
+                    workers.spawn(move || {
+                        while !finished.load(Ordering::Acquire) {
+                            if super::http::client_disconnected(&client) {
+                                let _ = peer.shutdown(Shutdown::Both);
+                                break;
+                            }
+                            std::thread::park_timeout(Duration::from_millis(100));
+                        }
+                    })
+                });
                 let sender = workers.spawn(move || {
-                    if !self.stdin {
-                        return;
-                    }
-                    let mut bytes = [0; EXEC_STREAM_INPUT];
-                    loop {
-                        match input.read(&mut bytes) {
-                            Ok(0) if self.tty => break,
-                            Ok(0) if super::http::client_disconnected(input.get_ref()) => {
-                                let _ = sender.shutdown(Shutdown::Both);
-                                break;
-                            }
-                            Ok(count) => {
-                                if write_exec_input(&mut sender, &bytes[..count]).is_err()
-                                    || count == 0
-                                {
-                                    break;
+                    let result = if self.stdin {
+                        let mut bytes = [0; EXEC_STREAM_INPUT];
+                        loop {
+                            match input.read(&mut bytes) {
+                                Ok(0) if self.tty => break Ok(()),
+                                Ok(count) => {
+                                    if let Err(error) =
+                                        write_exec_input(&mut sender, &bytes[..count])
+                                    {
+                                        break Err(error);
+                                    }
+                                    if count == 0 {
+                                        break Ok(());
+                                    }
                                 }
-                            }
-                            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                            Err(_) => {
-                                if !self.tty {
-                                    let _ = sender.shutdown(Shutdown::Both);
+                                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                                    continue
                                 }
-                                break;
+                                Err(error) => break Err(error),
                             }
                         }
+                    } else if self.tty {
+                        Ok(())
+                    } else {
+                        write_exec_input(&mut sender, &[])
+                    };
+                    if !self.tty && result.is_err() {
+                        let _ = sender.shutdown(Shutdown::Both);
                     }
                 });
                 let outcome = (|| {
@@ -450,8 +471,15 @@ impl Entry {
                         }
                     }
                 })();
+                finished.store(true, Ordering::Release);
                 let _ = output.shutdown(Shutdown::Read);
                 let _ = guest.shutdown(Shutdown::Both);
+                if let Some(watcher) = watcher {
+                    watcher.thread().unpark();
+                    watcher
+                        .join()
+                        .map_err(|_| io::Error::other("Docker exec disconnect watcher stopped"))?;
+                }
                 sender
                     .join()
                     .map_err(|_| io::Error::other("Docker exec input stream stopped"))?;

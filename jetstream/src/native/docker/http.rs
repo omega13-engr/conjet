@@ -2492,7 +2492,7 @@ pub(super) fn serve(
                         break;
                     }
                 };
-                if entry.stdin() || (entry.tty() && request.tcp_upgrade) {
+                if !entry.tty() || entry.stdin() || request.tcp_upgrade {
                     if let Err(error) =
                         entry.run_stream(owner, &handle, size, &mut reader, &mut stream)
                     {

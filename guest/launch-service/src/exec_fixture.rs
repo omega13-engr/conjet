@@ -451,6 +451,7 @@ pub(crate) fn execute_stream(
 
     thread::scope(|workers| {
         let stopped = &cancelled;
+        let stop_pipe = stop_input.clone();
         let input = workers.spawn(move || -> io::Result<()> {
             let mut chunk = [0; crate::wire::EXEC_STREAM_INPUT];
             let mut writer = Some(writer);
@@ -487,7 +488,18 @@ pub(crate) fn execute_stream(
                     match crate::workload_input::write(pipe, &chunk[..count]) {
                         Ok(true) => break,
                         Ok(false) => {
-                            crate::socket::wait(pipe.as_raw_fd(), libc::POLLOUT, None, deadline)?
+                            if let Err(error) = crate::socket::wait(
+                                pipe.as_raw_fd(),
+                                libc::POLLOUT,
+                                Some(&stop_pipe),
+                                deadline,
+                            ) {
+                                if stop_pipe.requested() {
+                                    return Ok(());
+                                }
+                                stopped.store(true, Ordering::Release);
+                                return Err(error);
+                            }
                         }
                         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
                         Err(error) => {
@@ -589,9 +601,7 @@ pub fn run_helper(
         .ok_or("missing exec budget")?
         .parse()?;
     let continuous = budget == crate::wire::EXEC_STREAM_NO_DEADLINE;
-    if budget > crate::wire::BUILDKIT_EXEC_BUDGET_MS
-        || (continuous && unsafe { libc::isatty(libc::STDIN_FILENO) } != 1)
-    {
+    if budget > crate::wire::BUILDKIT_EXEC_BUDGET_MS {
         return Err("invalid exec budget".into());
     }
     let deadline = (!continuous).then(|| Instant::now() + Duration::from_millis(budget));
