@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 32 expanded
+through DC-110. The current matrix has 88 baseline and 33 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -26,6 +26,7 @@ DC-117 matched on the health-event bundle for ordered status transitions.
 DC-118 matched on the health-timeout bundle for retained diagnostics and process cleanup.
 DC-119 matched image summary labels and dangling selection after a tag replacement.
 DC-120 matched image summary creation time and strict `before` and `since` filters.
+DC-121 matched record-time `until` selection, including alias and dangling record creation.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -39,11 +40,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-13.json` indexes the source
-receipts and budgets for all 120 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-14.json` indexes the source
+receipts and budgets for all 121 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 22 distinct matrix cases have a recorded
+Across package revisions, 23 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -55,7 +56,7 @@ Across package revisions, 22 distinct matrix cases have a recorded
 | Changed rename events | DC-103 matched renamed entity IDs, previous names, filtered historical replay, and rejection of a reversed time window. |
 | Changed explicit bridge aliases | DC-112 matched through two live renames. Two declared aliases remained reachable, including one equal to the original container name. Only the generated name followed the second rename. The address and process start time stayed stable. |
 | Changed health checks | DC-116 matched API 1.44 timing, grace, retries, recovery and history. DC-117 matched ordered, deduplicated status events. DC-118 matched the timeout diagnostic, verified that the probe PID was reaped, and observed recovery in the same container. |
-| Changed image listing | DC-119 matched summary labels, exact reference selection, both dangling filter values and negated labels after a test-owned tag replacement. DC-120 matched image creation seconds and strict subsecond `before` and `since` selection. |
+| Changed image listing | DC-119 matched summary labels, exact reference selection, both dangling filter values and negated labels after a test-owned tag replacement. DC-120 matched image creation seconds and strict subsecond `before` and `since` selection. DC-121 matched `until` using the tag and dangling record clocks. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
 | Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,529 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
@@ -91,7 +92,8 @@ tags and image IDs, compare strict bounds at subsecond precision and
 intersect multiple anchors. An undated anchor contributes no bound.
 An active range excludes undated candidates, and a missing anchor
 returns HTTP 404. Docker's `until` uses the image record creation
-time. That filter and the explicit API 1.57 list route remain open.
+time. DC-121 qualifies that filter below. The explicit API 1.57 list
+route remains open.
 [Docker 29.10.1 image listing](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_list.go)
 
 DC-120 matched in 4.936 seconds on Conjet and 13.017 on Docker,
@@ -107,6 +109,39 @@ Two focused Rust tests passed in `image-time-unit-27.json`.
 `ImageSummary.Created` and partial credit for three shared list rows.
 Clippy remains blocked by the existing PSCI and HVF FFI errors in
 `image-time-clippy-normal-27.log`.
+
+## Image record time cutoff
+
+The older Conjet app rejected `until`. DC-121 passed on Docker 29.10.1
+with an OCI image dated 1999 and image records created during the test.
+The repaired Conjet app filters the local records before projecting
+their aliases. A new alias has its own clock, repeating an existing tag
+preserves its clock, and a retained local image gets a dangling record
+clock when its last tag moves. An earlier cutoff excludes that record.
+The test also covers absolute and relative cutoffs, multiple bounds,
+and HTTP 400 for malformed cutoffs.
+[Moby image list](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_list.go)
+[Moby dangling records](https://github.com/moby/moby/blob/54cd494/daemon/containerd/soft_delete.go)
+
+The tag snapshot persists new tag and dangling timestamps together.
+Legacy snapshots supply the time by which their tags were known to
+exist. Their original per-tag creation times are unavailable, so an
+earlier cutoff can omit those records. Registry digest-only alias
+clocks and the explicit API 1.57 list route still need dedicated
+qualification.
+
+The expanded DC-121 fixture matched in 4.387 seconds on Conjet and
+13.426 on Docker. DC-120 passed in 4.267 seconds and DC-119 in 3.984
+on the same Conjet app. Each run verified cleanup. Four focused Rust
+tests passed after correcting the out-of-range duration assertion.
+The app passed strict signing verification and its executable SHA256 is
+`4cb38c1317e4dd5011e8d616191a0746368c533679653ce9e991768d32972a04`.
+See `cold-compare-dc-121-image-until-28.json`,
+`cold-native-dc-120-image-until-regression-28.json`, and
+`cold-native-dc-119-image-until-regression-28.json`.
+`image-until-api-v144-coverage-28.json` links the case to three partial
+list rows. Clippy reports the existing PSCI and HVF FFI errors in
+`image-until-clippy-28.log`.
 
 ## Health-check startup and history
 

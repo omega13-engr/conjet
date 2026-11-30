@@ -1227,13 +1227,13 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             if filters.is_empty() {
                 return Ok(Action::Reply(Reply::json(
                     200,
-                    json!(owner.list_images(&[], &[])?),
+                    json!(owner.list_images(&[], &[], None)?),
                 )));
             }
             if filters.keys().any(|filter| {
                 !matches!(
                     filter.as_str(),
-                    "label" | "label!" | "dangling" | "reference" | "before" | "since"
+                    "label" | "label!" | "dangling" | "reference" | "before" | "since" | "until"
                 )
             }) {
                 return Err(Rejected::bad("unsupported Docker image list filter"));
@@ -1252,7 +1252,8 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 .map(|names| names[0].as_str())
                 .filter(|name| !name.contains(['*', '?', '[', ']', '\\']));
             let Some(reference) = reference else {
-                let inventory = owner.list_images(values("before"), values("since"))?;
+                let until = super::image_time::until(values("until"))?;
+                let inventory = owner.list_images(values("before"), values("since"), until)?;
                 let required = values("label");
                 let excluded = values("label!");
                 let references = filters.get("reference");

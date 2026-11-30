@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 32 expanded cases. Historical
+The matrix tracks 88 baseline and 33 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Twenty-two distinct cases
+The older package receipts match 110 cases. Twenty-three distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -15,8 +15,9 @@ DC-111 through DC-113 matched both engines on the optimized app from
 matched on the identity-refresh app, DC-116 matched on the
 health-check app, DC-117 matched on the health-event app, and DC-118
 matched on the health-timeout app. DC-119 matched on the image-list app
-and DC-120 matched on the image-time app.
-`compatibility-receipt-reconciliation-13.json` records the source
+and DC-120 matched on the image-time app. DC-121 matched on the image
+record-time app.
+`compatibility-receipt-reconciliation-14.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -36,6 +37,7 @@ packages and case budgets.
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Image summary labels and dangling selection | DC-119 matched both engines on API 1.44 | After retagging the replacement, both engines returned summary labels, selected the dangling or tagged image, and honored label negation. |
 | Image summary creation time and bounds | DC-120 matched both engines on API 1.44 | Both engines reported OCI creation seconds and intersected strict subsecond `before` and `since` bounds. |
+| Image record time cutoff | DC-121 matched both engines on API 1.44 | Both engines honored absolute and relative `until` cutoffs for retained tags, newly created aliases and a local dangling record after retagging. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -128,21 +130,34 @@ packages and case budgets.
 
 - **Title** Image summary creation time and strict bounds
 - **Description** Report OCI creation seconds and apply `before` and `since` image anchors.
-- **Is blocked by task** Explicit API 1.57 listing and the `until` image-record clock remain open.
+- **Is blocked by task** Explicit API 1.57 listing remains open.
 - **Acceptance Criteria** Both engines return creation seconds, intersect strict subsecond bounds, resolve a tag and an image ID, and handle missing or undated anchors.
 - **Problem and Evidence** The previous app omitted summary `Created` and rejected both filters.
 - **Approach** Read OCI configuration metadata and intersect the earliest upper and latest lower timestamp bounds.
 - **Evidence** DC-120 matched in 4.936 seconds on Conjet and 13.017 on Docker. DC-119 passed on the same Conjet app in 3.968 seconds. All three runs verified cleanup.
 - **Source** DC-120 and `cold-compare-dc-120-image-time-27.json`.
 - **Review** Checked time-zone offsets, subsecond comparisons, tag and ID anchors, and exact-reference summaries.
-- **Next Action** Implement and qualify `until` against persisted image record creation time.
+- **Next Action** Retain the verified DC-120 regression from the image record-time app.
+
+### Image record time cutoff
+
+- **Title** Image list `until` on local records
+- **Description** Apply the cutoff to tag and dangling creation times.
+- **Is blocked by task** Separate registry digest-only alias clocks and explicit API 1.57 listing need qualification.
+- **Acceptance Criteria** Both engines honor absolute and relative cutoffs and filter aliases independently. A local image left dangling after retagging uses its new record time.
+- **Problem and Evidence** The previous app rejected `until`. Docker's source and the live fixture distinguish record creation from the OCI timestamp.
+- **Approach** Persist tag and dangling timestamps in the existing atomic tag snapshot. Import the legacy snapshot clock as an upper bound for old tags.
+- **Evidence** DC-121 matched in 4.387 seconds on Conjet and 13.426 on Docker. DC-120 and DC-119 passed with verified cleanup on the same Conjet app.
+- **Source** DC-121 and `cold-compare-dc-121-image-until-28.json`.
+- **Review** Verified unchanged-tag time, alias replacement, the clock on a newly dangling record and legacy snapshot migration.
+- **Next Action** Qualify registry digest-only records and the explicit API 1.57 summary options.
 
 ### Prioritized operation inventory
 
 | Family | Existing assertions and open work |
 | --- | --- |
 | Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
-| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 covers image summary labels, dangling selection and label negation. DC-120 covers creation time and strict `before` and `since` filters. `until` and additional API versions remain open. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 covers image summary labels, dangling selection and label negation. DC-120 covers creation time and strict `before` and `since` filters. DC-121 covers `until` on local names and dangling records. Registry digest-only alias clocks and additional API versions remain open. |
 | DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
 | Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
 | Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |

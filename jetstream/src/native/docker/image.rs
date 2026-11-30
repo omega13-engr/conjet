@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{ensure, Context};
 use base64::Engine;
@@ -12,47 +12,101 @@ use conjet_launch_service::wire::Kind;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::archive::ImageTimestamp;
+use super::image_time::from_system_time;
 use super::{admission_lock, client, private_directory, Rejected, CHUNK};
 
 const MAX_TAGS: usize = 64;
 
-#[derive(Clone, Default)]
-pub(super) struct Tags(BTreeMap<String, String>);
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Tags {
+    names: BTreeMap<String, Tag>,
+    dangling: BTreeMap<String, ImageTimestamp>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Tag {
+    target: String,
+    recorded_by: ImageTimestamp,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum SavedTags {
+    Current(Tags),
+    Legacy(BTreeMap<String, String>),
+}
 
 impl Tags {
     pub(super) fn load(root: &Path) -> anyhow::Result<Self> {
         let path = root.join("tags.json");
-        match std::fs::symlink_metadata(&path) {
+        let metadata = match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            result => {
-                result?;
-            }
-        }
+            result => result?,
+        };
         let bytes = super::super::oci_stage::read_bounded(root, &path, 64 * 1024)?;
-        let entries: BTreeMap<String, String> = serde_json::from_slice(&bytes)?;
+        let (entries, dangling) = match serde_json::from_slice(&bytes)? {
+            SavedTags::Current(tags) => (tags.names, tags.dangling),
+            SavedTags::Legacy(names) => {
+                // The legacy snapshot records when the names were already
+                // present. Their individual creation times are unavailable.
+                let recorded_by = from_system_time(metadata.modified()?);
+                (
+                    names
+                        .into_iter()
+                        .map(|(name, target)| {
+                            (
+                                name,
+                                Tag {
+                                    target,
+                                    recorded_by,
+                                },
+                            )
+                        })
+                        .collect(),
+                    BTreeMap::new(),
+                )
+            }
+        };
         let mut tags = Self::default();
-        for (name, target) in entries {
+        for (name, record) in entries {
             let (repository, tag) = name.rsplit_once(':').context("invalid saved image tag")?;
-            let (source, digest) = target
+            let (source, digest) = record
+                .target
                 .rsplit_once('@')
                 .context("invalid saved tag target")?;
             ensure!(
-                !source.is_empty() && source.len() <= 256 && super::request::digest(digest),
+                !source.is_empty()
+                    && source.len() <= 256
+                    && super::request::digest(digest)
+                    && record.recorded_by.1 < 1_000_000_000,
                 "invalid saved tag target"
             );
             ensure!(
                 Self::key(&name).as_ref() == name,
                 "noncanonical saved image tag"
             );
-            tags.insert(repository, tag, target)
+            tags.insert_record(repository, tag, record)
                 .map_err(|error| anyhow::anyhow!(error.1))?;
         }
+        ensure!(
+            dangling.len() <= super::registry::MAX_IMAGES,
+            "too many saved dangling images"
+        );
+        for (digest, time) in &dangling {
+            ensure!(
+                super::request::digest(digest) && time.1 < 1_000_000_000,
+                "invalid dangling image record"
+            );
+        }
+        tags.dangling = dangling;
         Ok(tags)
     }
 
     pub(super) fn save(&self, root: &Path) -> anyhow::Result<()> {
         use std::io::Write;
-        let bytes = serde_json::to_vec(&self.0)?;
+        let bytes = serde_json::to_vec(self)?;
         ensure!(
             bytes.len() <= 64 * 1024,
             "saved image tags exceed metadata bound"
@@ -71,6 +125,17 @@ impl Tags {
         tag: &str,
         target: String,
     ) -> Result<(), Rejected> {
+        self.insert_record(
+            repository,
+            tag,
+            Tag {
+                target,
+                recorded_by: from_system_time(SystemTime::now()),
+            },
+        )
+    }
+
+    fn insert_record(&mut self, repository: &str, tag: &str, record: Tag) -> Result<(), Rejected> {
         let tag = if tag.is_empty() { "latest" } else { tag };
         let repository = Self::familiar(repository);
         let repository_path = match repository.split_once('/') {
@@ -99,10 +164,23 @@ impl Tags {
             return Err(Rejected::bad("invalid local Docker image tag"));
         }
         let name = format!("{repository}:{tag}");
-        if self.0.len() >= MAX_TAGS && !self.0.contains_key(&name) {
+        if self.names.len() >= MAX_TAGS && !self.names.contains_key(&name) {
             return Err(Rejected(409, "native image tag capacity exceeded".into()));
         }
-        self.0.insert(name, target);
+        if self
+            .names
+            .get(&name)
+            .is_some_and(|existing| existing.target == record.target)
+        {
+            return Ok(());
+        }
+        if let Some(digest) = Self::local_digest(&record.target) {
+            self.dangling.remove(digest);
+        }
+        let recorded_by = record.recorded_by;
+        if let Some(previous) = self.names.insert(name, record) {
+            self.record_dangling(&previous.target, recorded_by);
+        }
         Ok(())
     }
 
@@ -128,35 +206,69 @@ impl Tags {
     }
 
     pub(super) fn resolve<'a>(&'a self, reference: &'a str) -> &'a str {
-        if self.0.is_empty() {
+        if self.names.is_empty() {
             return reference;
         }
-        self.0
+        self.names
             .get(Self::key(reference).as_ref())
-            .map_or(reference, String::as_str)
+            .map_or(reference, |tag| tag.target.as_str())
     }
 
     pub(super) fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.0
+        self.names
             .iter()
-            .map(|(name, target)| (name.as_str(), target.as_str()))
+            .map(|(name, tag)| (name.as_str(), tag.target.as_str()))
     }
 
     pub(super) fn names_for<'a>(&'a self, reference: &'a str) -> impl Iterator<Item = &'a str> {
-        self.0
+        self.names
             .iter()
-            .filter_map(move |(name, target)| (target == reference).then_some(name.as_str()))
+            .filter_map(move |(name, tag)| (tag.target == reference).then_some(name.as_str()))
+    }
+
+    pub(super) fn recorded_by(&self, name: &str) -> Option<ImageTimestamp> {
+        self.names.get(name).map(|tag| tag.recorded_by)
+    }
+
+    pub(super) fn dangling_since(&self, manifest: &str) -> Option<ImageTimestamp> {
+        self.dangling.get(manifest).copied()
+    }
+
+    pub(super) fn retain_stored_dangling(&mut self, root: &Path) {
+        self.dangling.retain(|digest, _| {
+            digest
+                .strip_prefix("sha256:")
+                .is_some_and(|suffix| root.join("images").join(suffix).is_dir())
+        });
+    }
+
+    fn local_digest(target: &str) -> Option<&str> {
+        let (repository, digest) = target.rsplit_once('@')?;
+        (repository == super::archive::LOCAL).then_some(digest)
+    }
+
+    fn record_dangling(&mut self, target: &str, recorded_by: ImageTimestamp) {
+        if let Some(digest) =
+            Self::local_digest(target).filter(|_| !self.references_manifest(target))
+        {
+            self.dangling
+                .entry(digest.to_owned())
+                .or_insert(recorded_by);
+        }
     }
 
     pub(super) fn remove(&mut self, reference: &str) -> Option<String> {
         let key = Self::key(reference);
-        self.0.remove(key.as_ref()).map(|_| key.into_owned())
+        let previous = self.names.remove(key.as_ref())?;
+        self.record_dangling(&previous.target, from_system_time(SystemTime::now()));
+        Some(key.into_owned())
     }
 
     pub(super) fn references_manifest(&self, reference: &str) -> bool {
         let digest = reference.rsplit_once('@').map(|(_, digest)| digest);
-        self.0.values().any(|target| {
+        self.names.values().any(|target| {
             target
+                .target
                 .rsplit_once('@')
                 .is_some_and(|(_, target)| Some(target) == digest)
         })
@@ -166,6 +278,54 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_cutoffs_survive_replacement_and_legacy_snapshot_migration() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let snapshot = root.join("tags.json");
+        let first = format!("conjet.local/archive@sha256:{}", "a".repeat(64));
+        let second = format!("conjet.local/archive@sha256:{}", "b".repeat(64));
+        std::fs::write(&snapshot, json!({"sample:first":first}).to_string()).unwrap();
+        let legacy = from_system_time(std::fs::metadata(&snapshot).unwrap().modified().unwrap());
+        let mut tags = Tags::load(&root).unwrap();
+        assert_eq!(tags.resolve("sample:first"), first);
+        assert_eq!(tags.recorded_by("sample:first"), Some(legacy));
+
+        tags.insert_record(
+            "sample",
+            "first",
+            Tag {
+                target: first.clone(),
+                recorded_by: (7, 0),
+            },
+        )
+        .unwrap();
+        assert_eq!(tags.recorded_by("sample:first"), Some(legacy));
+        tags.insert_record(
+            "sample",
+            "first",
+            Tag {
+                target: second.clone(),
+                recorded_by: (8, 1),
+            },
+        )
+        .unwrap();
+        tags.insert_record(
+            "sample",
+            "other",
+            Tag {
+                target: second.clone(),
+                recorded_by: (9, 0),
+            },
+        )
+        .unwrap();
+        tags.save(&root).unwrap();
+        let saved = Tags::load(&root).unwrap();
+        assert_eq!(saved.resolve("sample:first"), second);
+        assert_eq!(saved.recorded_by("sample:first"), Some((8, 1)));
+        assert_eq!(saved.recorded_by("sample:other"), Some((9, 0)));
+    }
 
     #[test]
     fn saved_tags_survive_retarget_removal_and_reject_invalid_files() {

@@ -17,6 +17,7 @@ mod health;
 mod host_gateway;
 mod http;
 mod image;
+mod image_time;
 mod managed_companion;
 mod namespace;
 mod network;
@@ -1366,6 +1367,7 @@ struct Owner {
     vcpu_count: u8,
     memory_bytes: u64,
     image: request::Image,
+    boot_image_recorded: archive::ImageTimestamp,
     mapped_ids: bool,
     native: Mutex<Native>,
     ledger: Mutex<Ledger>,
@@ -1415,6 +1417,7 @@ impl Owner {
             vcpu_count: native.identity.vcpu_count,
             memory_bytes: native.identity.memory_mib * 1024 * 1024,
             image,
+            boot_image_recorded: image_time::from_system_time(SystemTime::now()),
             mapped_ids: native.mapped_ids,
             archive_root: store.as_ref().map(|store| store.root().to_owned()),
             retain_containers,
@@ -1490,8 +1493,9 @@ impl Owner {
         self.publish_containers(ledger, records)
     }
 
-    fn publish_tags(&self, ledger: &mut Ledger, tags: image::Tags) -> Result<(), Rejected> {
+    fn publish_tags(&self, ledger: &mut Ledger, mut tags: image::Tags) -> Result<(), Rejected> {
         if let Some(root) = &self.archive_root {
+            tags.retain_stored_dangling(root);
             tags.save(root).map_err(|error| {
                 Rejected::internal(format!("cannot persist image tags: {error:#}"))
             })?;
@@ -2396,24 +2400,56 @@ impl Owner {
         })
     }
 
-    fn list_images(&self, before: &[String], since: &[String]) -> Result<Vec<Value>, Rejected> {
+    fn list_images(
+        &self,
+        before: &[String],
+        since: &[String],
+        until: Option<archive::ImageTimestamp>,
+    ) -> Result<Vec<Value>, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let store = self
             .store
             .as_ref()
             .map(|_| self.image_store(&ledger))
             .transpose()?;
-        let mut images = vec![Self::image_info(&ledger, &self.image)];
+        let mut images = vec![(
+            Self::image_info(&ledger, &self.image),
+            until.map(|_| self.boot_image_recorded),
+        )];
         if let Some(store) = store.as_deref() {
             for image in store
                 .list(&ledger.registry_images)
                 .map_err(|error| Rejected::internal(error.to_string()))?
             {
                 let info = Self::stored_image_info(&ledger, store, &image)?;
+                let recorded = until
+                    .filter(|_| {
+                        info["RepoTags"]
+                            .as_array()
+                            .expect("image aliases")
+                            .is_empty()
+                    })
+                    .map(|_| {
+                        store.image_record_time(&image).map(|published| {
+                            let is_local = image
+                                .metadata
+                                .reference
+                                .split_once('@')
+                                .is_some_and(|(repo, _)| repo == archive::LOCAL);
+                            let dangling = is_local
+                                .then(|| ledger.tags.dangling_since(&image.manifest))
+                                .flatten();
+                            published.max(dangling.unwrap_or(published))
+                        })
+                    })
+                    .transpose()
+                    .map_err(|error| {
+                        Rejected::internal(format!("read image record time: {error}"))
+                    })?;
                 if image.metadata.reference == self.image.reference {
-                    images[0] = info;
+                    images[0] = (info, recorded);
                 } else {
-                    images.push(info);
+                    images.push((info, recorded));
                 }
             }
         }
@@ -2428,17 +2464,36 @@ impl Owner {
         let before = anchor_times(before)?.into_iter().min();
         let since = anchor_times(since)?.into_iter().max();
         if before.is_some() || since.is_some() {
-            images.retain(|image| {
+            images.retain(|(image, _)| {
                 Self::image_timestamp(&image["Created"]).is_some_and(|created| {
                     before.is_none_or(|limit| created < limit)
                         && since.is_none_or(|limit| created > limit)
                 })
             });
         }
-        for image in &mut images {
-            Self::finish_image_summary(image);
+        let mut summaries = Vec::with_capacity(images.len());
+        for (mut image, recorded) in images {
+            if let Some(cutoff) = until {
+                let tags = image["RepoTags"].as_array_mut().expect("image aliases");
+                if tags.is_empty() {
+                    if recorded.is_none_or(|created| created >= cutoff) {
+                        continue;
+                    }
+                } else {
+                    tags.retain(|tag| {
+                        tag.as_str()
+                            .and_then(|name| ledger.tags.recorded_by(name))
+                            .is_some_and(|created| created < cutoff)
+                    });
+                    if tags.is_empty() {
+                        continue;
+                    }
+                }
+            }
+            Self::finish_image_summary(&mut image);
+            summaries.push(image);
         }
-        Ok(images)
+        Ok(summaries)
     }
 
     fn image_timestamp(value: &Value) -> Option<archive::ImageTimestamp> {
@@ -2448,12 +2503,13 @@ impl Owner {
     fn image_anchor_time(
         ledger: &Ledger,
         store: Option<&registry::Store>,
-        images: &[Value],
+        images: &[(Value, Option<archive::ImageTimestamp>)],
         name: &str,
     ) -> Result<Option<archive::ImageTimestamp>, Rejected> {
         let reference = ledger.tags.resolve(name);
         if let Some(image) = images
             .iter()
+            .map(|(image, _)| image)
             .find(|image| image["RepoDigests"][0] == reference)
         {
             return Ok(Self::image_timestamp(&image["Created"]));
@@ -2469,7 +2525,7 @@ impl Owner {
 
         let prefix = reference.strip_prefix("sha256:").unwrap_or(reference);
         if !prefix.is_empty() {
-            let mut matches = images.iter().filter(|image| {
+            let mut matches = images.iter().map(|(image, _)| image).filter(|image| {
                 image["Id"]
                     .as_str()
                     .and_then(|id| id.strip_prefix("sha256:"))

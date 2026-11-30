@@ -24,7 +24,7 @@ use crate::native::oci_stage;
 
 const MAX_STORED: u64 = 256 * 1024 * 1024;
 const MAX_DISK_STORED: u64 = 16 * 1024 * 1024 * 1024;
-const MAX_IMAGES: usize = 16;
+pub(super) const MAX_IMAGES: usize = 16;
 const MAX_HEADERS: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
 const METADATA: usize = oci_stage::METADATA_LIMIT;
@@ -610,6 +610,17 @@ impl Store {
     pub(super) fn image_config(&self, image: &Image) -> anyhow::Result<Value> {
         let bytes = oci_stage::blob(&self.root, &image.metadata.config_digest, METADATA)?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub(super) fn image_record_time(
+        &self,
+        image: &Image,
+    ) -> anyhow::Result<archive::ImageTimestamp> {
+        let receipt = self.path(&image.manifest)?.join("receipt.json");
+        let file = oci_stage::open_bounded(&self.root, &receipt, METADATA as u64)?;
+        Ok(super::image_time::from_system_time(
+            file.metadata()?.modified()?,
+        ))
     }
 
     pub(super) fn root(&self) -> &Path {

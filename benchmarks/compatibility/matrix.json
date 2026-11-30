@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-121",
+      "group": "images",
+      "name": "image-list-until-record-time",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "Use image record creation time for until independently of the OCI config clock. Qualify absolute dates, daemon UTC time with fractions, relative durations, the intersection of cutoffs, rejection of malformed cutoffs, and selection of eligible aliases after adding a new alias and repeating an existing tag. A locally retained dangling image has its own creation time when the last tag moves.",
+      "test_file": "cases/test_image_until.py",
+      "test_name": "test_until_uses_image_record_times",
+      "support_files": ["cases/support.py", "cases/image_archives.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-120",
       "group": "images",
       "name": "image-list-before-and-since",
