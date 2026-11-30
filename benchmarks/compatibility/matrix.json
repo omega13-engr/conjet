@@ -327,6 +327,20 @@
       "upstream_issues": []
     },
     {
+      "id": "DC-105",
+      "group": "interactive",
+      "name": "official-cli-idle-terminal",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "The pinned Docker and Compose CLI PTYs remain attached through 35 seconds of silence, then accept resize and input and report the process exit status.",
+      "test_file": "cases/test_exec_cli.py",
+      "test_name": "test_idle_terminal",
+      "support_files": ["cases/support.py", "terminal.py"],
+      "timeout_seconds": 120,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-017",
       "group": "interactive",
       "name": "detach-keys",

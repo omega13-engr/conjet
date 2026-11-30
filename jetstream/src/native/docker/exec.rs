@@ -10,7 +10,7 @@ use conjet_launch_service::spec::{buildkit_control_exec, ExecOverrides, LaunchSp
 use conjet_launch_service::wire::{
     read_exec_stream, write_exec_input, write_exec_stream, ExecConsole, Kind, WireError,
     BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_BUDGET_MS, EXEC_STREAM_CHUNK,
-    EXEC_STREAM_INPUT,
+    EXEC_STREAM_INPUT, EXEC_STREAM_NO_DEADLINE,
 };
 use serde_json::{json, Value};
 
@@ -369,6 +369,8 @@ impl Entry {
                 .unwrap_or_default();
             let budget_ms = if buildkit_control_exec(digest, &self.invocation.argv) {
                 BUILDKIT_EXEC_BUDGET_MS
+            } else if self.tty {
+                EXEC_STREAM_NO_DEADLINE
             } else {
                 EXEC_STREAM_BUDGET_MS
             };
@@ -437,7 +439,7 @@ impl Entry {
                         }
                         if self.tty {
                             // Docker leaves a started exec alive after the CLI departs.
-                            // Keep draining the scoped stream until its bounded exit status.
+                            // Keep draining the scoped stream until its exit status arrives.
                             if attached
                                 && (stream == 3 || self.output.iter().any(|enabled| *enabled))
                             {

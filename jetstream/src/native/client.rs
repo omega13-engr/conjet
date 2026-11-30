@@ -375,7 +375,8 @@ impl Connection {
         budget_ms: u64,
         console: Option<&ExecConsole>,
     ) -> anyhow::Result<Stream> {
-        let deadline = Instant::now() + Duration::from_millis(budget_ms) + Duration::from_secs(5);
+        let deadline = (budget_ms != conjet_launch_service::wire::EXEC_STREAM_NO_DEADLINE)
+            .then(|| Instant::now() + Duration::from_millis(budget_ms) + Duration::from_secs(5));
         let mut request = json!({"handle":handle,"argv":argv,"budget_ms":budget_ms});
         if !overrides.is_empty() {
             request["overrides"] = json!(overrides);
@@ -393,7 +394,7 @@ impl Connection {
             response["attached"] == true,
             "invalid native exec stream acknowledgement"
         );
-        self.stream.deadline(Some(deadline));
+        self.stream.deadline(deadline);
         Ok(self.stream)
     }
 

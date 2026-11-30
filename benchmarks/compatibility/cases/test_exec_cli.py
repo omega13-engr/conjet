@@ -1,5 +1,6 @@
 """Run official Docker and Compose exec clients with a macOS pseudo-terminal."""
 
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -32,6 +33,12 @@ CLIENTS = {
 
 class CompatibilityTests(unittest.TestCase):
     def test_official_clients(self):
+        self.exercise_clients()
+
+    def test_idle_terminal(self):
+        self.exercise_clients(idle_seconds=35)
+
+    def exercise_clients(self, idle_seconds=None):
         session = self.compatibility
         connection = session.connection
         project = 'conjet-exec-' + uuid.uuid4().hex[:12]
@@ -83,9 +90,16 @@ class CompatibilityTests(unittest.TestCase):
             session.runtime_measurements['api'] = {'negotiated': negotiated, 'server_max': server_max}
             try:
                 checked([*compose, 'up', '--detach', '--pull', 'never'])
+                terminals = (('docker', [*docker, 'exec', '-it', project]),
+                             ('compose', [*compose, 'exec', 'probe']))
+                if idle_seconds is not None:
+                    self.check_idle_terminals(terminals, env, root, verify, idle_seconds)
+                    session.record({'clients': hashes, 'idle_seconds': idle_seconds,
+                                    'input_after_idle': True, 'resize_after_idle': [37, 119],
+                                    'exit_status': 19})
+                    return
                 clients = []
-                for kind, base in (('docker', [*docker, 'exec', '-it', project]),
-                                   ('compose', [*compose, 'exec', 'probe'])):
+                for kind, base in terminals:
                     with self.subTest(client=kind):
                         self.check_terminal(base, env, root, verify)
                         self.check_disconnect(base, docker, project, kind, env, root, verify, call)
@@ -104,6 +118,34 @@ class CompatibilityTests(unittest.TestCase):
                         'terminal_sizes': [[24, 80], [37, 119]], 'ctrl_c_exit': 130,
                         'disconnected_exec_survived_and_reaped': clients, 'pipe_exit': 19, 'stdin_eof': True,
                         'pipe_stdout': 'input\neof', 'pipe_stderr': 'separate', 'container_exec_alias': True})
+
+    def check_idle_terminals(self, commands, env, root, verify, idle_seconds):
+        script = r"""
+            stty -echo || exit 41
+            printf 'ready:%s\n' "$(stty size)"
+            IFS= read -r line || exit 42
+            while [ "$(stty size)" != '37 119' ]; do sleep 0.05; done
+            printf 'input:%s:%s\n' "$line" "$(stty size)"
+            exit 19
+        """
+        with ExitStack() as stack:
+            active = []
+            for kind, args in commands:
+                verify()
+                tty = stack.enter_context(terminal([*args, '/bin/sh', '-c', script], env, root))
+                tty.read_until(b'ready:24 80\r\n')
+                active.append((kind, tty))
+            started = time.monotonic()
+            time.sleep(remaining_case_timeout(idle_seconds))
+            self.assertGreaterEqual(time.monotonic() - started, idle_seconds)
+            for kind, tty in active:
+                self.assertIsNone(tty.process.poll(), (kind, tty.output))
+                resize(tty.fd, 37, 119)
+                os.killpg(tty.process.pid, signal.SIGWINCH)
+                os.write(tty.fd, b'after-idle\n')
+                tty.read_until(b'input:after-idle:37 119\r\n')
+                self.assertEqual(tty.process.wait(timeout=remaining_case_timeout(8)), 19, kind)
+        verify()
 
     def check_terminal(self, args, env, root, verify):
         verify()
