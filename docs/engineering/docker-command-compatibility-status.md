@@ -144,3 +144,20 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   mount at an explicit ExternalSSD mountpoint. `dmg-attachment-02.log`
   records successful verification at the macOS-managed read-only mount
   and confirms that no device for the image remained attached.
+
+## Package sweep findings
+
+- `final-registry-01-comparison.json` retains the candidate failures in
+  DC-036, DC-096, and DC-097. The earlier case in the same shard closed
+  the reserved listener. The launcher now isolates each registry handler
+  lifetime while retaining the daemon's one authorized port.
+- `final-build-01-candidate.json` records DC-061 rejecting a valid Buildx
+  builder name and DC-063 finding the default builder cache in the volume
+  inventory after its worker exited. DC-063 stopped the shard and the
+  launcher verified isolated teardown. DC-064 through DC-066 were reached
+  only on the reference.
+- The BuildKit fix limits private names to the generated worker and cache
+  formats and keeps the persistent default cache out of volume listings.
+  Checks on the next optimized package remain open.
+- Default Clippy reported 13 errors in unchanged PSCI and HVF FFI files.
+  Rust formatting passed using the edition configured for each crate.
