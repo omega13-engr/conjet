@@ -1,0 +1,49 @@
+# FIX-001–009 execution disposition — 2026-12-01
+
+New worker authorized for this finite batch; old workers remain paused. Actual model and reasoning effort are not observable through available session metadata. No new worker, production runtime, installation, release, Terminal window or persistent service was started. Dynamic-memory implementation is unchanged. The batch is **incomplete**, with the blockers below; no universal compatibility claim is made.
+
+## Issue dispositions
+
+| Issue | Disposition | Evidence and remaining requirement |
+|---|---|---|
+| FIX-001 | Closed: retain reference behavior, as requested | User selected “Retain Docker reference behavior” after receipt verification. Docker 29.10.1 historically returns `Platforms: null` for this OCI manifest. No registry change is needed for that behavior. OCI flat-index and invalid-descriptor coverage are not newly qualified. |
+| FIX-002 | Blocked: isolated overlay runtime | Source confirms the explicit rejection in `Owner::rename` in `jetstream/src/native/docker.rs`. No isolated runtime is running. The existing cold launcher explicitly cannot enforce the 15-second deadline across setup and teardown. No guard was removed and no bridge-only result relabeled as overlay evidence. |
+| FIX-003 | Blocked: account and runtime verification | `Store::authenticate` still rejects non-private origins before exchange. No authorized Hub test account was identified in the provided task context. No credentials were read, requested or sent. Live valid/invalid login and authenticated pull remain unverified; implementation is unchanged. |
+| FIX-004 | Blocked: independent LAN peer | No authorized second peer or successful peer-to-host control was supplied. The same-host control was not rerun. No firewall, VPN or permission changes were made. |
+| FIX-005 | Shared-relay defect not reproduced; integrated verification blocked | Two focused regressions pass: host-first EOF preserves buffered data and reverse half-close traffic; actual TCP host close delivers data and releases the owned relay worker after the guest closes. The `host.docker.internal` container route and runtime resource counts remain unverified without the isolated runtime. Not DONE. |
+| FIX-006 | Blocked: raw watcher/runtime fixture | Active native bind handling is `jetstream/src/native/docker/bind_fuse.rs` and `guest/launch-service/src/bind_mount.rs`. Direct-I/O handling does not prove inode-watch invalidation. No running isolated bind fixture or guest watcher was available. Compose sync evidence was not substituted for raw file watches. |
+| FIX-007 | Blocked: VPN prerequisites | Read-only `scutil --nc list` listed no connection services; `scutil --dns` contained zero Supplemental markers. No authorized VPN-only hostname was supplied. No private DNS names were recorded and no network configuration was changed. |
+| FIX-008 | Blocked: 17-target runtime batch | The scoped hijack relay in `buildkit_hijack.rs` owns its companion socket and cloned sender; receive completion shuts down that companion and joins its sender. This alone neither proves nor reproduces shared-session draining across targets. No live isolated builder fixture exists, and the cold launcher cannot enforce the deadline. No smaller concurrency test was substituted. |
+| FIX-009 | Existing historical backing evidence sufficient; no demonstrated new defect | The September backing regression checks original nonreusable VM-object pages, live canaries and entitled guest reuse, beyond target/RSS accounting. Historical workload receipts also preserve live data and guest execution. These are historical evidence, not fresh qualification of the current package; applicability limits below remain explicit. No new soak or memory change. |
+
+## FIX-001 reference identity
+
+Receipts under `/Volumes/ExternalSSD/dev_workspace/tmp/conjet-command-compat-receipts/package-880de9b-sweep/`:
+
+- `publish-trust-04-reference.json`: Docker 29.10.1, DC-098 passed, fixture elapsed 7.644990790984593 seconds; VM removed, children reaped, production unchanged.
+- `publish-trust-04-candidate.json`: DC-098 passed, fixture elapsed 2.983538916974794 seconds, runtime cleanup true.
+- Both record fixture hash `c874fb0001f69def78cd74ba6e27b126a5a2a51ae9a388789faaace940844f91`. Recomputing the composite fixture hash at commit `af48682` exactly matches. The current composite hash differs, so these are explicitly historical receipts.
+- That historical fixture asserts OCI manifest `Platforms: null` by tag and digest, then Docker manifest/list platform arrays. It does not establish OCI flat-index behavior or invalid descriptor handling.
+- Historical configured budget was 270 seconds; the reported fixture durations do not establish the current end-to-end 15-second budget. Nothing was rerun to upgrade that claim.
+
+## FIX-005 checks and review
+
+Added only two regression tests to `guest/launch-service/src/relay.rs`; product behavior is unchanged. The half-close test sends more than four relay buffers, reads host EOF, then sends reverse data. The TCP-close test uses a loopback TCP host connection and a Unix guest-side connection, closes the host, verifies all bytes and EOF, closes the guest and joins the worker. Moving relay sockets into the worker makes its return release its descriptors. This does not assert immediate cleanup while the guest legitimately retains a write half.
+
+Receipts are retained at `/Volumes/ExternalSSD/dev_workspace/tmp/conjet-command-compat-receipts/fix-001-009-20261201/`:
+
+- `fix005-relay.json`: half-close test, 3.033 seconds including compilation, exit 0, no timeout, process group gone.
+- `fix005-host-tcp-close.json`: TCP full-close test, 1.293 seconds including compilation, exit 0, no timeout, process group gone.
+- `fix005-host-close.json`: preserved failed preliminary Unix-host fixture, 1.485 seconds, exit 101. Data/EOF and worker join completed, but unwrapping the worker result encountered `ENOTCONN` on shutdown of an already-disconnected Unix socket. Replaced that host fixture with TCP to match the actual host-gateway transport; no product error was suppressed.
+
+Each invocation starts a monotonic deadline before spawning Cargo, kills its process group at 13 seconds if needed, reserves the remainder for reaping, and verifies the process group is gone. No timeout occurred. Existing external Cargo cache was reused. Scratch directory was removed after retaining receipts. No screenshot target exists for these socket-level tests; container/UI E2E is not claimed.
+
+## FIX-009 evidence applicability
+
+`docs/qa/jetstream-backing-2026-09-11/` contains `hvf-regressions.log` (two entitled tests passed in 0.10 seconds), `rust-tests.log` (partial original-backing regression passed), `regression-before-fix.log` (counterfactual retained 512 nonreusable pages), `results.json` (workload canaries and source hashes), and `cleanup.json` (QA VMM exited and temporary root removed). The README records continued guest execution, demand-zero reuse, live canaries and workload data persistence.
+
+The recorded `macos_memory.rs` and Docker-memory-runner hashes still match current source. The recorded `memory.rs` matches commit `fe3820c`; current source adds bounded retry of retained-page discard and adjusts the rollback test while retaining verification-before-replacement and ownership gates. `hvf/boot.rs` has changed for Native runtime integration. Thus these receipts prove the established backing-release mechanism, not a fresh current-package integration pass. Clean reusable backing can remain physically resident until macOS reuses it. A lower guest target or cumulative decommit counter alone is not the evidence used here. No new long-duration acceptance was claimed.
+
+## Final validation
+
+`rustfmt --check --edition 2024 guest/launch-service/src/relay.rs` passed. `cargo clippy -p conjet-launch-service --lib --tests --no-deps` passed using the external target directory, with pre-existing deprecation/dead-code/style warnings. The two focused tests compile the changed test module and each passed within the enforced deadline. No broad suite was run. Diff review found only socket-level test additions; production relay, memory, authentication and network behavior are unchanged.
