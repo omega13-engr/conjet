@@ -35,7 +35,7 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-08.json` indexes the source
+`compatibility-receipt-reconciliation-09.json` indexes the source
 receipts and budgets for all 116 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
@@ -69,9 +69,20 @@ passed strict signing verification. Its SHA256 is
 See `cold-native-dc-116-baseline-23.json`,
 `cold-compare-dc-116-health-23.json` and `health-check-unit-23.json`.
 
+The same app ran the complete DC-068 Compose readiness fixture in
+9.883 seconds with pinned Compose 5.8.1 and verified cleanup. It checked
+started, healthy and completed dependencies, `up --wait`, and failure
+of unhealthy and failed-job dependencies. See
+`cold-native-dc-068-health-regression-23.json`. The reference evidence
+for DC-068 retains its original package and case budget. The complete
+reference fixture previously took 5.709 seconds after setup, and the
+bounded Docker launcher takes about ten seconds to provision and load
+Alpine before running this family.
+
 `health-check-api-v144-coverage-23.json` records DC-116 evidence on
 20 API 1.44 routes, responses and health fields. Seventeen rows have
 full credit on this app and three shared routes have partial credit.
+The comparison and schema receipts use the runner from `b2a5041`.
 Clippy still reports the 13 existing PSCI and HVF FFI errors. See
 `health-check-clippy-23.log`.
 [Docker health monitoring source](https://github.com/moby/moby/blob/54cd494/daemon/health.go)

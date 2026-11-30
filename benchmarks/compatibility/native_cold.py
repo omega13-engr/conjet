@@ -21,12 +21,13 @@ from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_c
 API_CASES = {'DC-001', 'DC-002', 'DC-003'}
 IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108',
                'DC-109', 'DC-110', 'DC-112', 'DC-116'}
+NATIVE_IMAGE_CASES = IMAGE_CASES | {'DC-068'}
 RESTART_CASE = 'DC-109'
 TLS_BASIC_CASE = 'DC-113'
 TLS_REFRESH_CASE = 'DC-115'
 TLS_ISSUER_CASES = {'DC-114', TLS_REFRESH_CASE}
 TLS_AUTH_CASES = {'DC-111', TLS_BASIC_CASE} | TLS_ISSUER_CASES
-NATIVE_CASES = API_CASES | IMAGE_CASES | TLS_AUTH_CASES
+NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES
 RESTART_CASES = {RESTART_CASE} | TLS_AUTH_CASES
 
 
@@ -173,7 +174,7 @@ def qualify(args, launch, production_snapshot):
                         work_phase = 'API fixture'
                         report['compatibility'] = record_lane(
                             profile, connection, core, report['identity'],
-                            seed_alpine=profile in IMAGE_CASES,
+                            seed_alpine=profile in NATIVE_IMAGE_CASES,
                             restart_engine=restart_vm if profile in RESTART_CASES else None,
                             tls_registry=(tls_fixture(home, report, basic=profile == TLS_BASIC_CASE,
                                                       separate_issuer=profile in TLS_ISSUER_CASES,
