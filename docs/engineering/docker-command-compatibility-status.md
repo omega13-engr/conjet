@@ -11,7 +11,7 @@ production state and fixture cleanup.
 | Surface | Status |
 | --- | --- |
 | CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 91 mapped rows, 1,971 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
-| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,619 of 1,774 rows unmapped. API 1.57 has 1,848 of 2,003 rows unmapped. |
+| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,618 of 1,774 rows unmapped. API 1.57 has 1,847 of 2,003 rows unmapped. |
 | Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 348 of 402 rows unmapped. |
 | BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Nine entries have mapped fixtures. The other 28 are open. |
 | Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
@@ -38,7 +38,7 @@ production state and fixture cleanup.
 | --- | --- |
 | All 88 baseline cases | All 88 reference matched on one optimized app built from `afdb55c`. The paired records retain an earlier published-port timeout and reference quorum failure, both followed by successful focused replays. |
 | Expanded CLI, API, Compose and Buildx cases | Thirteen of 14 registered cases reference matched on that app. DC-098 remains blocked at certificate trust. The full operation inventories are still incomplete. |
-| ChumMem from an empty store | Partial. The web image built from an empty store on the BuildKit-fixed package. The full attempt stopped at the API build. Independent API and worker builds also timed out during Rust compilation on the `afdb55c` package. Stack startup, interactive exec, and persistence remain open. |
+| ChumMem from an empty store | Partial. At four vCPUs and 4 GiB, one fresh store built all three ChumMem application images from source. The case then timed out on the dependency pull and crossed its cleanup deadline. Startup, interactive exec, and persistence remain open. Earlier two-vCPU API and worker timeouts remain recorded. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
 | Optimized app and DMG structure | Staged locally with ad-hoc signatures and verified. The read-only mounted app passed strict signature verification and the test image was detached. |
@@ -145,6 +145,52 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   mount at an explicit ExternalSSD mountpoint. `dmg-attachment-02.log`
   records successful verification at the macOS-managed read-only mount
   and confirms that no device for the image remained attached.
+
+## Native Docker CPU configuration
+
+The prior optimized app rejected a four-vCPU configuration at VM start
+(`dc106-candidate-baseline.json`). Native Docker now passes the profile's
+CPU count into the VMM and reports that count in Docker info. New profiles
+and older session manifests default to two vCPUs. CPU affinity validation
+and the Swarm gateway use the same capacity. The supported VMM range is
+one to four vCPUs.
+
+`schema-inventory-10.json` maps the Engine API's `NCPU` field to DC-106.
+The case compares Docker info with the online Linux CPUs, creates a
+container on the highest CPU, and verifies a live move to CPU 0.
+Lowering the CPU count across a restart with retained containers pinned
+to a now-unavailable CPU remains open.
+
+`dc106-comparison-02.json` records matching DC-106, DC-027, and DC-032
+results on the optimized app from `880de9b` using four vCPUs and 4 GiB
+with Core dynamic memory. Linux exposed all four CPUs and enforced both
+the initial and updated affinities. The PostgreSQL fixture maintained
+health and data integrity through idle reclaim and the verified burst.
+Both launchers restored the starting resources and preserved production
+process identities.
+
+## Four-vCPU cold ChumMem run
+
+`chum-mem-cold-cpu4-01.json` records the same 145-file source snapshot
+as the two-vCPU attempts. All four service images were absent. The API,
+worker, and web image builds succeeded in 221.20, 7.54, and 51.03 seconds,
+respectively, and recorded their content digests. The worker reused the
+shared Rust build stage. The subsequent dependency pull hit the deadline,
+and a diagnostic interrupted the runner before it could verify cleanup.
+The case failed at 300.28 seconds. A follow-up host check found only the
+four existing production Conjet processes and no test directory or mount.
+
+The runner now gives commands an explicit work cutoff, switches to the
+cleanup deadline before shutdown, and visits shutdown even if diagnostics
+fail. A shortened cancellation rehearsal recorded a clean drain with
+the staged package. The full cold path now asks Compose for one build
+graph so the common Rust stage and independent web work can overlap.
+
+`chum-mem-cold-cpu4-batch-01.json` confirms the retry timed out while
+Compose was completing the image exports. The runner did not reach image
+inspection or start the stack. It canceled the command, recorded complete
+guest cleanup with zero reclaim failures, and verified production
+fingerprints. The entire case took 263.30 seconds including teardown.
 
 ## Idle attached exec terminals
 
