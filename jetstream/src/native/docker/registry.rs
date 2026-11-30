@@ -106,6 +106,16 @@ pub(super) struct Image {
     fresh_index: Option<NewIndex>,
 }
 
+impl Image {
+    pub(super) fn target(&self) -> &str {
+        self.metadata
+            .reference
+            .rsplit_once('@')
+            .expect("immutable image reference")
+            .1
+    }
+}
+
 struct NewIndex {
     proof: PathBuf,
     downloaded_manifest: Option<String>,
@@ -792,6 +802,21 @@ impl Store {
         pending.as_file().sync_all()?;
         pending.persist_noclobber(&proof)?;
         Ok(Some(proof))
+    }
+
+    pub(super) fn remove_index(&self, target: &str) -> anyhow::Result<()> {
+        let name = suffix(target)?;
+        let directory = self.root.join("indexes");
+        let proof = directory.join(name);
+        fs::remove_file(&proof).context("cannot remove image index proof")?;
+        File::open(directory)?.sync_all()?;
+
+        let blob = self.root.join("blobs/sha256").join(name);
+        if blob.try_exists()? && !self.inventory()?.contains(target) {
+            fs::remove_file(&blob).context("cannot remove cached image index")?;
+            File::open(blob.parent().expect("OCI blob directory"))?.sync_all()?;
+        }
+        Ok(())
     }
 
     pub(super) fn seed_layout(

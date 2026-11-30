@@ -427,6 +427,10 @@ impl Tags {
         self.record_dangling(target, from_system_time(SystemTime::now()));
     }
 
+    pub(super) fn remove_untagged(&mut self, target: &str) {
+        self.dangling.remove(target);
+    }
+
     pub(super) fn dangling_targets(&self) -> impl Iterator<Item = &str> {
         self.dangling.keys().map(String::as_str)
     }

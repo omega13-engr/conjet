@@ -728,12 +728,17 @@ mod tests {
 
     #[test]
     fn admitted_target_that_exits_before_readiness_cannot_reserve_an_exec() {
+        let image_id = format!("sha256:{}", "e".repeat(64));
         let item = Arc::new(Item {
             container: super::super::Container {
                 id: "exec-fixture".into(),
                 name: Mutex::new("exec-fixture".into()),
                 config: Value::Null,
                 spec: Value::Null,
+                image: super::super::ContainerImage {
+                    reference: format!("{}@{image_id}", super::super::archive::LOCAL),
+                    id: image_id,
+                },
                 volume: None,
                 anonymous_volume: false,
                 bind: None,

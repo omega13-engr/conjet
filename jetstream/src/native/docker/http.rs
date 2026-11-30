@@ -1894,7 +1894,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             let mut reply = Reply::json(
                 200,
                 json!({
-                    "Id":container.id,"Name":format!("/{}",container.name().as_str()),"Image":container.spec["image_digest"],
+                    "Id":container.id,"Name":format!("/{}",container.name().as_str()),"Image":container.image.id,
                     "Driver":BACKEND,"Platform":"linux","Path":specs[0],"Args":specs[1..],
                     "Mounts":container.mounts(),
                     "RestartCount":state.restart_count,

@@ -1089,11 +1089,33 @@ impl Rejected {
     }
 }
 
+struct ContainerImage {
+    reference: String,
+    id: String,
+}
+
+impl ContainerImage {
+    fn new(image: &request::Image, index: Option<&str>) -> Self {
+        Self {
+            reference: image.reference.clone(),
+            id: index.unwrap_or(&image.config_digest).to_owned(),
+        }
+    }
+
+    fn target(&self) -> &str {
+        self.reference
+            .rsplit_once('@')
+            .expect("immutable container image")
+            .1
+    }
+}
+
 struct Container {
     id: String,
     name: Mutex<String>,
     config: Value,
     spec: Value,
+    image: ContainerImage,
     volume: Option<conjet_launch_service::spec::VolumeMount>,
     anonymous_volume: bool,
     bind: Option<bind::Binding>,
@@ -1595,7 +1617,11 @@ impl Owner {
         Ok(peer)
     }
 
-    fn process(&self, ledger: &Ledger, config: &Value) -> Result<Value, Rejected> {
+    fn process(
+        &self,
+        ledger: &Ledger,
+        config: &Value,
+    ) -> Result<(Value, ContainerImage), Rejected> {
         let requested = config["Image"]
             .as_str()
             .ok_or_else(|| Rejected::bad("missing Docker image reference"))?;
@@ -1610,23 +1636,35 @@ impl Owner {
             }
         };
         if self.boot_reference(reference) {
-            return self.resolve_account(process(&self.image)?);
+            return Ok((
+                self.resolve_account(process(&self.image)?)?,
+                ContainerImage::new(&self.image, None),
+            ));
         }
         if self.store.is_none() {
             // Preserve the existing request validation on the boot-only route.
-            return self.resolve_account(self.image.process(
-                config,
-                self.mapped_ids,
-                self.vcpu_count,
-            )?);
+            return Ok((
+                self.resolve_account(self.image.process(
+                    config,
+                    self.mapped_ids,
+                    self.vcpu_count,
+                )?)?,
+                ContainerImage::new(&self.image, None),
+            ));
         }
         let mut store = self.image_store(ledger)?;
-        let image = Self::staged_image(&store, ledger, reference)
-            .map_err(|error| Rejected::bad(error.to_string()))?
-            .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
+        let image = if let Some(prefix) = image::id_prefix(reference) {
+            Self::image_by_id(&store, ledger, prefix)?
+        } else {
+            Self::staged_image(&store, ledger, reference)
+                .map_err(|error| Rejected::bad(error.to_string()))?
+        }
+        .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
         let spec = process(&image.metadata)?;
+        let target = (image.target() != image.manifest).then(|| image.target());
+        let container_image = ContainerImage::new(&image.metadata, target);
         if image.metadata.config_digest == self.image.config_digest {
-            return self.resolve_account(spec);
+            return Ok((self.resolve_account(spec)?, container_image));
         }
         if !store
             .installed(&image)
@@ -1637,7 +1675,8 @@ impl Owner {
                 // another authenticated channel without touching live roots.
                 let mut peer = self.scoped_peer()?;
                 let install = store.ensure_guest(&mut peer, &image);
-                let archive_capacity = reference.starts_with(&format!("{}@", archive::LOCAL))
+                let archive_capacity = image::Tags::local_digest(&image.metadata.reference)
+                    .is_some()
                     && install.as_ref().is_err_and(|error| {
                         matches!(error.downcast_ref::<WireError>(),
                             Some(WireError::PeerError(code)) if code == "capacity")
@@ -1659,7 +1698,7 @@ impl Owner {
                 self.with_guest(|peer| store.ensure_guest(peer, &image))?;
             }
         }
-        self.resolve_account(spec)
+        Ok((self.resolve_account(spec)?, container_image))
     }
 
     fn resolve_account(&self, mut spec: Value) -> Result<Value, Rejected> {
@@ -2051,7 +2090,7 @@ impl Owner {
                     .map(port::PublishedPort::summary)
                     .unwrap_or_default();
                 Some(json!({"Id":container.id,"Names":[format!("/{name}")],
-                        "Image":container.config["Image"],"ImageID":container.spec["image_digest"],
+                        "Image":container.config["Image"],"ImageID":container.image.id,
                         "Command":command,"Created":container.created,"Labels":labels,
                         "State":state.status(),"Status":state.status(),
                         "NetworkSettings":{"Networks":networks},"Ports":ports,
@@ -2409,6 +2448,15 @@ impl Owner {
         found.ok_or_else(|| Rejected(404, "image is not staged".into()))
     }
 
+    fn named_image_references(ledger: &Ledger) -> impl Iterator<Item = &str> {
+        ledger
+            .tags
+            .entries()
+            .map(|(_, target)| target)
+            .chain(ledger.tags.digest_references())
+            .chain(ledger.registry_images.keys().map(String::as_str))
+    }
+
     fn image_by_id(
         store: &registry::Store,
         ledger: &Ledger,
@@ -2419,12 +2467,7 @@ impl Owner {
         let available: BTreeSet<_> = staged.iter().map(|image| image.manifest.as_str()).collect();
         let mut indexed_leaves = BTreeSet::new();
         let mut targets = BTreeMap::new();
-        let published = ledger
-            .tags
-            .entries()
-            .map(|(_, target)| target)
-            .chain(ledger.tags.digest_references())
-            .chain(ledger.registry_images.keys().map(String::as_str))
+        let published = Self::named_image_references(ledger)
             .map(str::to_owned)
             .chain(
                 ledger
@@ -3488,6 +3531,12 @@ impl Owner {
             }
             return Ok(json!(response));
         }
+        if self.boot_reference(reference) {
+            return Err(Rejected(409, "image is referenced by the boot".into()));
+        }
+        if let Some(prefix) = image::id_prefix(reference) {
+            return self.remove_image_by_id(&mut ledger, prefix);
+        }
         let mut registered = ledger
             .registry_images
             .iter()
@@ -3498,9 +3547,6 @@ impl Owner {
                 409,
                 "image config belongs to several registry references".into(),
             ));
-        }
-        if self.boot_reference(reference) {
-            return Err(Rejected(409, "image is referenced by the boot".into()));
         }
         // A removed local tag is not a request to resolve a registry pull.
         if owned.is_none() && !reference.contains('@') {
@@ -3585,6 +3631,115 @@ impl Owner {
         }
         ledger.transient_build_archives.remove(&target);
         Ok(json!([{"Untagged":reference},{"Deleted":config}]))
+    }
+
+    fn remove_image_by_id(&self, ledger: &mut Ledger, prefix: &str) -> Result<Value, Rejected> {
+        let mut store = self.image_store(ledger)?;
+        let image = Self::image_by_id(&store, ledger, prefix)?
+            .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
+        let target = image.target().to_owned();
+        let indexed = target != image.manifest;
+        let boot_target = self
+            .image
+            .reference
+            .rsplit_once('@')
+            .expect("immutable boot image")
+            .1;
+        if target == boot_target {
+            return Err(Rejected(409, "image is referenced by the boot".into()));
+        }
+        if ledger
+            .active
+            .iter()
+            .any(|item| item.container.image.target() == target)
+        {
+            return Err(Rejected(409, "image is referenced by a container".into()));
+        }
+        let aliases: Vec<_> = ledger
+            .tags
+            .names_for_digest(&target)
+            .map(str::to_owned)
+            .collect();
+        let registry_names: BTreeSet<_> = ledger
+            .tags
+            .digest_references()
+            .chain(ledger.registry_images.keys().map(String::as_str))
+            .filter(|name| {
+                name.rsplit_once('@')
+                    .is_some_and(|(_, digest)| digest == target)
+            })
+            .map(str::to_owned)
+            .collect();
+        if aliases.len() + registry_names.len() > 1 {
+            return Err(Rejected(
+                409,
+                "image is referenced in multiple repositories".into(),
+            ));
+        }
+
+        // The target can be removed while its materialized leaf is still in use.
+        let mut keep_leaf = false;
+        let named_targets = Self::named_image_references(ledger)
+            .chain(std::iter::once(self.image.reference.as_str()))
+            .map(|name| name.rsplit_once('@').expect("immutable image reference").1);
+        let container_targets = ledger
+            .active
+            .iter()
+            .map(|item| item.container.image.target());
+        for other in named_targets
+            .chain(ledger.tags.dangling_targets())
+            .chain(container_targets)
+            .filter(|other| *other != target)
+        {
+            if other == image.manifest
+                || registry::index_child(store.root(), other)
+                    .map_err(|error| {
+                        Rejected::internal(format!("resolve shared image content: {error:#}"))
+                    })?
+                    .is_some_and(|selected| selected == image.manifest)
+            {
+                keep_leaf = true;
+                break;
+            }
+        }
+
+        let physical = format!("{}@{}", archive::LOCAL, image.manifest);
+        if !keep_leaf {
+            if ledger.active.is_empty() {
+                self.with_guest(|peer| store.remove(peer, image))?;
+            } else {
+                let mut peer = self.scoped_peer()?;
+                store.remove(&mut peer, image).map_err(Rejected::guest)?;
+            }
+            ledger.transient_build_archives.remove(&physical);
+        }
+
+        let mut tags = ledger.tags.clone();
+        let mut deleted = Vec::new();
+        for alias in aliases {
+            tags.remove(&alias);
+            deleted.push(json!({"Untagged":alias}));
+        }
+        for name in &registry_names {
+            tags.remove_digest(name);
+            deleted.push(json!({"Untagged":name}));
+        }
+        tags.remove_untagged(&target);
+        if let Err(error) = self.publish_tags(ledger, tags) {
+            ledger.poisoned = true;
+            return Err(error);
+        }
+        for name in registry_names {
+            ledger.registry_images.remove(&name);
+        }
+
+        if indexed {
+            store
+                .remove_index(&target)
+                .map_err(|error| Rejected::internal(format!("remove image index: {error:#}")))?;
+        }
+        deleted.push(json!({"Deleted":target}));
+        Ok(json!(deleted))
     }
 
     fn event(&self, ledger: &mut Ledger, action: &str, item: &Item, terminal: Option<&Terminal>) {
@@ -3800,7 +3955,7 @@ impl Owner {
                 "loopback port publication requires a private bridge",
             ));
         }
-        let mut spec =
+        let (mut spec, container_image) =
             if !networks.is_empty() || mount.is_some() || bind.is_some() || source.is_some() {
                 let mut process = config.clone();
                 if !networks.is_empty() {
@@ -3970,10 +4125,7 @@ impl Owner {
         if let Some((_, _)) = restored {
             config["Image"] = requested_image;
         } else if retained {
-            let image = ledger
-                .tags
-                .resolve(config["Image"].as_str().expect("validated image"))
-                .to_owned();
+            let image = container_image.reference.clone();
             let mut records = ledger.saved_containers.clone();
             let mut saved_config = config.clone();
             // Built-in bridge IDs are derived from the guest boot.
@@ -4034,6 +4186,7 @@ impl Owner {
                 name: Mutex::new(name),
                 config,
                 spec,
+                image: container_image,
                 volume,
                 anonymous_volume,
                 bind,
