@@ -1123,8 +1123,7 @@ impl NetworkOwner {
                 .ok_or(io::ErrorKind::NotFound)?;
             let links = network.links.lock().expect("private bridge registry");
             let port = links.ports[slot].as_ref().ok_or(io::ErrorKind::NotFound)?;
-            if links.overlay_dns.is_some()
-                || port.aliases.len() != expected.len()
+            if port.aliases.len() != expected.len()
                 || port
                     .aliases
                     .iter()
@@ -1149,9 +1148,29 @@ impl NetworkOwner {
             verified.push((
                 links,
                 slot,
-                names.iter().map(|name| name.to_ascii_lowercase()).collect(),
+                names
+                    .iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect::<Vec<_>>(),
             ));
         }
+        let overlay_changes: Vec<_> = verified
+            .iter()
+            .zip(changes)
+            .filter_map(|((links, slot, names), (_, expected, _))| {
+                links.overlay_dns.as_ref().map(|zone| {
+                    (
+                        zone,
+                        links.ports[*slot].as_ref().expect("verified port").address,
+                        *expected,
+                        names.as_slice(),
+                    )
+                })
+            })
+            .collect();
+        // Shared overlay zones validate every endpoint before changing any
+        // entry. Keep the local DNS tables locked through both commits.
+        overlay::Zone::replace_aliases(&overlay_changes)?;
         // Keep the DNS tables locked until all ports have passed validation.
         for (mut links, slot, names) in verified {
             links.ports[slot].as_mut().expect("verified port").aliases = names;

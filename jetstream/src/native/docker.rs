@@ -5268,9 +5268,6 @@ impl Owner {
             }
             let mut networks = state.networks.clone();
             for attachment in &mut networks {
-                if attachment.network.overlay.is_some() {
-                    return Err(Rejected::bad("overlay endpoint rename is unsupported"));
-                }
                 attachment.container_name = name.to_owned();
                 if attachment.implicit_name_alias {
                     attachment.aliases[0] = name.to_owned();

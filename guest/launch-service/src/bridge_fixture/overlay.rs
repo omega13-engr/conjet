@@ -1,11 +1,9 @@
 use super::{NetworkOwner, Route, attribute, enter_namespace, interface_index};
 use crate::security::checked;
-use std::collections::{BTreeMap, btree_map::Entry};
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex};
 
 const IFLA_VXLAN_ID: u16 = 1;
 const IFLA_VXLAN_LINK: u16 = 3;
@@ -18,41 +16,7 @@ pub(super) const MTU: [u8; 4] = 1450u32.to_ne_bytes();
 const UNDERLAY: &std::ffi::CStr = c"cjovunderlay";
 const TUNNEL: &std::ffi::CStr = c"cjovtunnel";
 
-#[derive(Clone, Default)]
-pub(super) struct Zone(Arc<Mutex<BTreeMap<Ipv4Addr, Vec<String>>>>);
-
-impl Zone {
-    pub(super) fn contains(&self, address: Ipv4Addr) -> bool {
-        self.0
-            .lock()
-            .expect("owned overlay DNS")
-            .contains_key(&address)
-    }
-
-    pub(super) fn attach(&self, address: Ipv4Addr, aliases: Vec<String>) -> bool {
-        let mut zone = self.0.lock().expect("owned overlay DNS");
-        let Entry::Vacant(endpoint) = zone.entry(address) else {
-            return false;
-        };
-        endpoint.insert(aliases);
-        true
-    }
-
-    pub(super) fn detach(&self, address: Ipv4Addr) {
-        self.0.lock().expect("owned overlay DNS").remove(&address);
-    }
-
-    pub(super) fn resolve(&self, name: &str) -> Vec<Ipv4Addr> {
-        self.0
-            .lock()
-            .expect("owned overlay DNS")
-            .iter()
-            .filter_map(|(&address, names)| {
-                names.iter().any(|alias| alias == name).then_some(address)
-            })
-            .collect()
-    }
-}
+pub(super) use crate::overlay_dns::Zone;
 
 pub(crate) struct OverlayFabric {
     _namespace: File,
@@ -216,24 +180,4 @@ fn remote_flood(route: &mut Route, tunnel: u32, destination: Ipv4Addr) -> io::Re
         libc::NLM_F_CREATE as u16 | NLM_F_APPEND,
         &entry,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn overlay_zone_rejects_duplicate_address_and_keeps_its_original_aliases() {
-        let first = Zone::default();
-        let second = first.clone();
-        let one = Ipv4Addr::new(10, 246, 23, 3);
-        let two = Ipv4Addr::new(10, 246, 23, 4);
-        assert!(first.attach(one, vec!["tasks.owned".into()]));
-        assert!(!second.attach(one, vec!["alias".into()]));
-        assert!(second.resolve("alias").is_empty());
-        assert!(second.attach(two, vec!["tasks.owned".into()]));
-        assert_eq!(first.resolve("tasks.owned"), [one, two]);
-        first.detach(one);
-        assert_eq!(second.resolve("tasks.owned"), [two]);
-    }
 }

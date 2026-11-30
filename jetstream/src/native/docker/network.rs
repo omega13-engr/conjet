@@ -288,7 +288,6 @@ impl Attachment {
     pub(super) fn dns_names(&self) -> Vec<String> {
         let mut names = self.aliases.clone();
         if self.network.scope != BridgeScope::BuiltIn
-            && self.network.overlay.is_none()
             && conjet_launch_service::spec::valid_network_alias(&self.container_name)
             && !names
                 .iter()
@@ -547,6 +546,23 @@ mod tests {
             assert!(Attachment::new(&network, &json!({"Aliases":names}), "default").is_err());
         }
         assert!(Attachment::new(&network, &json!({"Aliases":["../outside"]}), "default").is_err());
+    }
+
+    #[test]
+    fn overlay_generated_names_do_not_replace_explicit_aliases() {
+        let mut network = Network::new(
+            &json!({"Name":"overlay-member","Internal":true}),
+            "a".repeat(64),
+            0,
+        )
+        .unwrap();
+        network.overlay = Some(12345);
+        let mut endpoint =
+            Attachment::new(&network, &json!({"Aliases":["explicit"]}), "old-name").unwrap();
+        assert_eq!(endpoint.dns_names(), ["explicit", "old-name"]);
+        endpoint.container_name = "new-name".into();
+        assert_eq!(endpoint.aliases, ["explicit"]);
+        assert_eq!(endpoint.dns_names(), ["explicit", "new-name"]);
     }
 
     #[test]

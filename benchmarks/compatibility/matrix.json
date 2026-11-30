@@ -2093,6 +2093,20 @@
       "timeout_seconds": 15,
       "status": "UNTESTED",
       "upstream_issues": []
+    },
+    {
+      "id": "FIX-002",
+      "group": "network",
+      "name": "overlay-endpoint-rename",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Rename an existing owned overlay endpoint without losing generated DNS, explicit aliases, endpoint address or live process; preserve state on conflict.",
+      "test_file": "cases/test_overlay_rename.py",
+      "test_name": "test_overlay_rename",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 15,
+      "status": "UNTESTED",
+      "upstream_issues": []
     }
   ]
 }
