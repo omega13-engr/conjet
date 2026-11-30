@@ -1091,14 +1091,27 @@ impl Rejected {
 
 struct ContainerImage {
     reference: String,
+    manifest: String,
     id: String,
 }
 
 impl ContainerImage {
-    fn new(image: &request::Image, index: Option<&str>) -> Self {
+    fn new(image: &request::Image, manifest: Option<&str>) -> Self {
+        let target = image
+            .reference
+            .rsplit_once('@')
+            .expect("immutable container image")
+            .1;
+        let manifest = manifest.unwrap_or(target);
+        let id = if target == manifest {
+            &image.config_digest
+        } else {
+            target
+        };
         Self {
             reference: image.reference.clone(),
-            id: index.unwrap_or(&image.config_digest).to_owned(),
+            manifest: manifest.to_owned(),
+            id: id.to_owned(),
         }
     }
 
@@ -1661,8 +1674,7 @@ impl Owner {
         }
         .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
         let spec = process(&image.metadata)?;
-        let target = (image.target() != image.manifest).then(|| image.target());
-        let container_image = ContainerImage::new(&image.metadata, target);
+        let container_image = ContainerImage::new(&image.metadata, Some(&image.manifest));
         if image.metadata.config_digest == self.image.config_digest {
             return Ok((self.resolve_account(spec)?, container_image));
         }
@@ -2803,7 +2815,14 @@ impl Owner {
             }
             Self::finish_image_summary(image);
             if options.modern && image["Descriptor"].is_null() {
-                let containers = Self::image_containers(&ledger, &image["Id"]);
+                let manifest = image["Manifests"][0]["ID"].as_str().unwrap_or_else(|| {
+                    self.image
+                        .reference
+                        .rsplit_once('@')
+                        .expect("immutable boot image")
+                        .1
+                });
+                let containers = Self::image_containers(&ledger, manifest);
                 image["Containers"] = json!(containers.len());
                 if options.manifests && image["Manifests"][0].is_object() {
                     image["Manifests"][0]["ImageData"]["Containers"] = if containers.is_empty() {
@@ -2818,11 +2837,11 @@ impl Owner {
         Ok(summaries)
     }
 
-    fn image_containers<'a>(ledger: &'a Ledger, config: &Value) -> Vec<&'a str> {
+    fn image_containers<'a>(ledger: &'a Ledger, manifest: &str) -> Vec<&'a str> {
         let mut containers: Vec<_> = ledger
             .active
             .iter()
-            .filter(|item| item.container.spec["image_digest"] == *config && !item.state().removed)
+            .filter(|item| item.container.image.manifest == manifest && !item.state().removed)
             .map(|item| item.container.id.as_str())
             .collect();
         containers.sort_unstable();
@@ -2851,7 +2870,7 @@ impl Owner {
             }
             let mut summary = if digest == selected {
                 let mut summary = entry.info["Manifests"][0].clone();
-                let ids = Self::image_containers(ledger, &entry.info["Id"]);
+                let ids = Self::image_containers(ledger, digest);
                 summary["ImageData"]["Containers"] = if ids.is_empty() {
                     Value::Null
                 } else {
@@ -2869,7 +2888,7 @@ impl Owner {
                     options.shared_size.then_some(&mut entry.content),
                 )?;
                 let mut summary = info["Manifests"][0].clone();
-                let ids = Self::image_containers(ledger, &json!(image.metadata.config_digest));
+                let ids = Self::image_containers(ledger, digest);
                 summary["ImageData"]["Containers"] = if ids.is_empty() {
                     Value::Null
                 } else {
@@ -2925,28 +2944,28 @@ impl Owner {
         }) {
             return Ok(Self::image_timestamp(&image["Created"]));
         }
-        if let Some(store) = store.filter(|_| reference.contains('@')) {
-            if let Ok(Some(image)) = Self::staged_image(store, ledger, reference) {
+        if let Some(store) = store {
+            let image = if let Some(prefix) = image::id_prefix(reference) {
+                Self::image_by_id(store, ledger, prefix)?
+            } else if reference.contains('@') {
+                Self::staged_image(store, ledger, reference).ok().flatten()
+            } else {
+                None
+            };
+            if let Some(image) = image {
                 let config = store.image_config(&image).map_err(|error| {
                     Rejected::internal(format!("read image creation time: {error}"))
                 })?;
                 return Ok(Self::image_timestamp(&config["created"]));
             }
-        }
-
-        let prefix = reference.strip_prefix("sha256:").unwrap_or(reference);
-        if !prefix.is_empty() {
-            let mut matches = images.iter().map(|entry| &entry.info).filter(|image| {
-                image["Descriptor"]["digest"]
+        } else if let Some(prefix) = image::id_prefix(reference) {
+            // A boot-only profile has no image store to resolve the boot ID.
+            if let Some(image) = images.iter().map(|entry| &entry.info).find(|image| {
+                image["Id"]
                     .as_str()
-                    .or_else(|| image["Id"].as_str())
                     .and_then(|id| id.strip_prefix("sha256:"))
                     .is_some_and(|id| id.starts_with(prefix))
-            });
-            if let Some(image) = matches.next() {
-                if matches.any(|other| other["Id"] != image["Id"]) {
-                    return Err(Rejected::bad("ambiguous Docker image ID prefix"));
-                }
+            }) {
                 return Ok(Self::image_timestamp(&image["Created"]));
             }
         }

@@ -737,6 +737,7 @@ mod tests {
                 spec: Value::Null,
                 image: super::super::ContainerImage {
                     reference: format!("{}@{image_id}", super::super::archive::LOCAL),
+                    manifest: image_id.clone(),
                     id: image_id,
                 },
                 volume: None,
