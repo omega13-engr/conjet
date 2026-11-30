@@ -427,20 +427,26 @@ def preparation_deadline(timeout, cleanup_reserve):
         raise ValueError('invalid preparation and cleanup budget')
     hard = time.monotonic() + timeout
     interrupted = False
+    cleaning = False
+
+    def enter_cleanup():
+        nonlocal cleaning
+        cleaning = True
+        signal.setitimer(signal.ITIMER_REAL, max(0.000001, hard - time.monotonic()))
 
     def expire(_signum, _frame):
         nonlocal interrupted
-        if interrupted:
+        if cleaning:
             raise CleanupDeadline('compatibility preparation cleanup deadline exceeded')
         interrupted = True
-        signal.setitimer(signal.ITIMER_REAL, max(0.000001, hard - time.monotonic()))
+        enter_cleanup()
         raise TimeoutError('compatibility preparation deadline exceeded')
 
     previous = signal.signal(signal.SIGALRM, expire)
     token = _case_deadline.set(hard)
     try:
         signal.setitimer(signal.ITIMER_REAL, max(0.000001, hard - cleanup_reserve - time.monotonic()))
-        yield
+        yield enter_cleanup
         if interrupted or time.monotonic() > hard:
             raise TimeoutError('compatibility preparation deadline exceeded')
     finally:

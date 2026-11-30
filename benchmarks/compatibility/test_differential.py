@@ -199,6 +199,12 @@ class LaneCaseTests(unittest.TestCase):
                     cleanup.append(run.remaining_case_timeout(1))
         self.assertGreater(cleanup[0], 0)
 
+    def test_entering_cleanup_replaces_the_work_alarm(self):
+        with run.preparation_deadline(0.5, cleanup_reserve=0.4) as enter_cleanup:
+            enter_cleanup()
+            time.sleep(0.15)
+            self.assertGreater(run.remaining_case_timeout(1), 0)
+
     def test_preparation_is_charged_against_case_budget(self):
         with patch.object(run.CaseSession, 'resources', side_effect=[(), ()]):
             row = run.execute_case(unittest.FunctionTestCase(lambda: time.sleep(1)),

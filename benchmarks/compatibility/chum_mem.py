@@ -67,9 +67,11 @@ def build_fresh(project: Path, docker, report, service=None):
             raise RuntimeError(f'fresh ChumMem store did not prove {image} absent')
     report['chum_mem_expected_images'] = images
     requested = (service,) if service else ('api', 'worker', 'web')
+    label = f'fresh-build-{service}' if service else 'fresh-build-services'
+    # One Compose graph can share the Rust stage and overlap independent work.
+    docker(label, *command, '--progress', 'plain', 'build', *requested,
+           updates=updates, timeout=265)
     for name in requested:
-        docker(f'fresh-build-{name}', *command, '--progress', 'plain', 'build', name,
-               updates=updates, timeout=265)
         result = docker(f'fresh-image-present-{name}', 'image', 'inspect', '--format', '{{.Id}}', f'chum-mem-{name}')
         image_id = result.stdout.strip()
         if len(image_id) != 71 or not image_id.startswith('sha256:'):

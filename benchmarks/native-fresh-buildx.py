@@ -93,7 +93,7 @@ def pull_boundary(path):
         return {'status': reply.status, 'body': reply.read(65536).decode()}
 
 
-def qualify(args, root, report, token_server=None):
+def qualify(args, root, report, token_server=None, work_deadline=None, enter_cleanup=None):
     app = root / 'Conjet.app'
     shutil.copytree(args.app, app, symlinks=True)
     tools = app / 'Contents/Resources/ConjetTools'
@@ -149,9 +149,15 @@ def qualify(args, root, report, token_server=None):
 
     command_logs = args.evidence.with_suffix('.logs')
     command_logs.mkdir(mode=0o700)
+    cleaning = False
 
     def call(label, argv, *, checked=True, timeout=180, updates=None):
         then = time.monotonic()
+        if work_deadline is not None and not cleaning:
+            available = work_deadline - then
+            if available <= 0:
+                raise TimeoutError(f'work deadline elapsed before {label}')
+            timeout = min(timeout, available)
         stdout_path = command_logs / f'{label}.stdout'
         stderr_path = command_logs / f'{label}.stderr'
         failure = None
@@ -664,56 +670,64 @@ def qualify(args, root, report, token_server=None):
             raise RuntimeError('direct build returned an unexpected image')
         report['passed'] = True
     finally:
-        ready_path = home / 'logs/native-boot.jsonl'
-        if ready_path.is_file() and 'case_abort_cleanup' not in report:
-            try:
-                ready = json.loads(ready_path.read_text().splitlines()[-1])
-                session = Path(ready['session'])
-                if session.parent != home / 'run' or LAUNCH['processes']().get(ready['pid']) != core:
-                    raise RuntimeError('diagnostic session ownership changed')
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-                    channel.settimeout(3)
-                    channel.connect(str(session / 'memory-control.sock'))
-                    if channel.getsockopt(0, 2) != ready['pid']:
-                        raise RuntimeError('diagnostic memory controller ownership changed')
-                    channel.sendall(b'{"command":"metrics"}\n')
-                    with channel.makefile('rb') as stream:
-                        report['final_memory_metrics'] = json.loads(stream.readline(65536))
-                call('final-native-status', [core, 'native', '--experimental', 'status', '--session', session], checked=False)
-            except (OSError, ValueError, KeyError, RuntimeError) as error:
-                report['diagnostic_error'] = str(error)
-        serial = next(iter(home.glob("run/cn-*/serial.log")), None)
-        if serial and serial.is_file():
-            with serial.open('rb') as stream:
-                stream.seek(max(0, serial.stat().st_size - 65536))
-                report['guest_serial_tail'] = stream.read(65536).decode(errors='replace')
+        cleaning = True
+        if enter_cleanup is not None:
+            enter_cleanup()
         try:
-            try:
-                if proc is not None:
-                    LAUNCH['stop_owned'](proc, control, tools, report)
-            finally:
-                LAUNCH['stop_owned'](None, control, core.parent, report)
-            leftovers = [path for path in LAUNCH['processes']().values() if path.is_relative_to(app)]
-            if leftovers or endpoint.is_socket() or control.is_socket():
-                raise RuntimeError(f'private runtime leaked processes or sockets: {leftovers}')
-            boot_log = home / 'logs/native-boot.jsonl'
-            if boot_log.is_file():
-                records = [json.loads(line) for line in boot_log.read_text().splitlines()]
-                shutdown = next((record for record in reversed(records)
-                                 if record.get('event') == 'shutdown'), {})
-                report['shutdown'] = shutdown
-                if shutdown.get('guest_cleanup') != 'complete' or shutdown.get('reclaim_failures') != 0:
-                    raise RuntimeError('Core did not verify a clean guest shutdown')
-            report['runtime_cleanup'] = not any(
-                key in report for key in ('forced_cleanup', 'graceful_stop_error'))
-            report['production_unchanged'] = production() == before
-            if not report['runtime_cleanup'] or not report['production_unchanged']:
-                raise RuntimeError('cleanup or production verification failed')
+            ready_path = home / 'logs/native-boot.jsonl'
+            if (ready_path.is_file() and 'case_abort_cleanup' not in report
+                    and remaining_case_timeout(40) >= 40):
+                try:
+                    ready = json.loads(ready_path.read_text().splitlines()[-1])
+                    session = Path(ready['session'])
+                    if session.parent != home / 'run' or LAUNCH['processes']().get(ready['pid']) != core:
+                        raise RuntimeError('diagnostic session ownership changed')
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                        channel.settimeout(3)
+                        channel.connect(str(session / 'memory-control.sock'))
+                        if channel.getsockopt(0, 2) != ready['pid']:
+                            raise RuntimeError('diagnostic memory controller ownership changed')
+                        channel.sendall(b'{"command":"metrics"}\n')
+                        with channel.makefile('rb') as stream:
+                            report['final_memory_metrics'] = json.loads(stream.readline(65536))
+                    call('final-native-status', [core, 'native', '--experimental', 'status', '--session', session], checked=False)
+                except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    report['diagnostic_error'] = str(error)
+            serial = next(iter(home.glob("run/cn-*/serial.log")), None)
+            if serial and serial.is_file():
+                with serial.open('rb') as stream:
+                    stream.seek(max(0, serial.stat().st_size - 65536))
+                    report['guest_serial_tail'] = stream.read(65536).decode(errors='replace')
         finally:
-            logs = home / 'logs'
-            report['runtime_logs'] = {file.name: file.read_text(errors='replace')[-20000:]
-                                      for file in [root / 'daemon.log', *logs.glob('native-*.log'), *logs.glob('native-*.jsonl')]
-                                      if file.is_file()}
+            try:
+                try:
+                    if proc is not None:
+                        LAUNCH['stop_owned'](proc, control, tools, report,
+                                            request_timeout=remaining_case_timeout(20),
+                                            wait_timeout=remaining_case_timeout(4))
+                finally:
+                    LAUNCH['stop_owned'](None, control, core.parent, report)
+                leftovers = [path for path in LAUNCH['processes']().values() if path.is_relative_to(app)]
+                if leftovers or endpoint.is_socket() or control.is_socket():
+                    raise RuntimeError(f'private runtime leaked processes or sockets: {leftovers}')
+                boot_log = home / 'logs/native-boot.jsonl'
+                if boot_log.is_file():
+                    records = [json.loads(line) for line in boot_log.read_text().splitlines()]
+                    shutdown = next((record for record in reversed(records)
+                                     if record.get('event') == 'shutdown'), {})
+                    report['shutdown'] = shutdown
+                    if shutdown.get('guest_cleanup') != 'complete' or shutdown.get('reclaim_failures') != 0:
+                        raise RuntimeError('Core did not verify a clean guest shutdown')
+                report['runtime_cleanup'] = not any(
+                    key in report for key in ('forced_cleanup', 'graceful_stop_error'))
+                report['production_unchanged'] = production() == before
+                if not report['runtime_cleanup'] or not report['production_unchanged']:
+                    raise RuntimeError('cleanup or production verification failed')
+            finally:
+                logs = home / 'logs'
+                report['runtime_logs'] = {file.name: file.read_text(errors='replace')[-20000:]
+                                          for file in [root / 'daemon.log', *logs.glob('native-*.log'), *logs.glob('native-*.jsonl')]
+                                          if file.is_file()}
 
 
 def main():
@@ -776,10 +790,15 @@ def main():
         with_registry = profile and any(case['id'] in {'DC-036', 'DC-091', 'DC-096', 'DC-097'} for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
         bounded_lane = args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project
-        with (preparation_deadline(300, cleanup_reserve=35) if bounded_lane else nullcontext()):
+        # Leave room for writing the receipt and removing the temporary profile.
+        wall_seconds, cleanup_reserve = 295, 35
+        started = chum_mem_started if chum_mem_started is not None else time.monotonic()
+        work_deadline = started + wall_seconds - cleanup_reserve if bounded_lane else None
+        deadline = preparation_deadline(wall_seconds, cleanup_reserve) if bounded_lane else nullcontext()
+        with deadline as enter_cleanup:
             with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
                   registry_context as token_server):
-                qualify(args, Path(root), report, token_server)
+                qualify(args, Path(root), report, token_server, work_deadline, enter_cleanup)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)
         report['passed'] = False
