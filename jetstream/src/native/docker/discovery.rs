@@ -131,6 +131,32 @@ pub(super) fn parse_filters(
     Ok(result)
 }
 
+pub(super) fn image_reference_match(pattern: &str, reference: &str) -> bool {
+    let pattern = super::image::Tags::familiar(pattern);
+    let reference = super::image::Tags::familiar(reference);
+    let matched = |reference: &str| {
+        let Ok(pattern) = std::ffi::CString::new(pattern) else {
+            return false;
+        };
+        let Ok(reference) = std::ffi::CString::new(reference) else {
+            return false;
+        };
+        unsafe { libc::fnmatch(pattern.as_ptr(), reference.as_ptr(), libc::FNM_PATHNAME) == 0 }
+    };
+    if matched(reference) {
+        return true;
+    }
+    let last = pattern.rsplit('/').next().unwrap_or_default();
+    if last.contains([':', '@']) {
+        return false;
+    }
+    let name = reference
+        .split_once('@')
+        .map(|(name, _)| name)
+        .or_else(|| reference.rsplit_once(':').map(|(name, _)| name));
+    name.is_some_and(matched)
+}
+
 pub(super) fn labels_match(filters: &[String], labels: &Value) -> bool {
     filters.iter().all(|filter| {
         let (key, expected) = filter

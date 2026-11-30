@@ -1157,12 +1157,52 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             if filters.is_empty() {
                 return Ok(Action::Reply(Reply::json(200, owner.list_images()?)));
             }
+            if filters
+                .keys()
+                .any(|filter| !matches!(filter.as_str(), "label" | "reference"))
+            {
+                return Err(Rejected::bad("unsupported Docker image list filter"));
+            }
             let reference = filters
                 .get("reference")
                 .filter(|names| filters.len() == 1 && names.len() == 1)
                 .map(|names| names[0].as_str())
-                .filter(|name| !name.contains(['*', '?', '[', ']', '\\']))
-                .ok_or_else(|| Rejected::bad("image listing requires one exact reference"))?;
+                .filter(|name| !name.contains(['*', '?', '[', ']', '\\']));
+            let Some(reference) = reference else {
+                let inventory = owner.list_images()?;
+                let labels = filters.get("label");
+                let references = filters.get("reference");
+                let mut matched = Vec::new();
+                for image in inventory.as_array().expect("image inventory") {
+                    let config_labels = &image["Config"]["Labels"];
+                    if labels.is_some_and(|filters| {
+                        !super::discovery::labels_match(filters, config_labels)
+                    }) {
+                        continue;
+                    }
+                    let mut filtered = image.clone();
+                    if let Some(patterns) = references {
+                        let mut count = 0;
+                        for field in ["RepoTags", "RepoDigests"] {
+                            let aliases = filtered[field].as_array_mut().expect("image aliases");
+                            aliases.retain(|alias| {
+                                alias.as_str().is_some_and(|alias| {
+                                    patterns.iter().any(|pattern| {
+                                        super::discovery::image_reference_match(pattern, alias)
+                                    })
+                                })
+                            });
+                            count += aliases.len();
+                        }
+                        if count == 0 {
+                            continue;
+                        }
+                    }
+                    filtered["Labels"] = config_labels.clone();
+                    matched.push(filtered);
+                }
+                return Ok(Action::Reply(Reply::json(200, json!(matched))));
+            };
             let images = match owner.inspect_image(reference) {
                 Ok(mut image) => {
                     let tag = super::image::Tags::key(reference);

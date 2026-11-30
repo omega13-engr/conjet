@@ -106,7 +106,7 @@ impl Tags {
         Ok(())
     }
 
-    fn familiar(reference: &str) -> &str {
+    pub(super) fn familiar(reference: &str) -> &str {
         let name = reference
             .strip_prefix("docker.io/")
             .or_else(|| reference.strip_prefix("index.docker.io/"))

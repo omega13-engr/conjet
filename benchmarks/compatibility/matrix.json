@@ -1225,6 +1225,20 @@
       "upstream_issues": []
     },
     {
+      "id": "DC-099",
+      "group": "compose",
+      "name": "compose-bridge-list",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "List only real Compose Bridge transformation images and verify alias, empty result, label, reference glob, and their intersection.",
+      "test_file": "cases/test_bridge_list.py",
+      "test_name": "test_transformation_filters",
+      "support_files": ["cases/image_archives.py", "cases/test_compose.py", "cases/support.py"],
+      "timeout_seconds": 90,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-073",
       "group": "compose",
       "name": "build-pull-policy",
