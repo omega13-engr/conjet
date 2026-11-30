@@ -180,12 +180,26 @@ class LaneCaseTests(unittest.TestCase):
         session = run.CaseSession(None)
         with (patch.object(run.subprocess, 'Popen') as spawn,
               patch.object(run.os, 'killpg') as kill_group):
-            child = spawn.return_value.__enter__.return_value
+            child = spawn.return_value
             child.pid = 75
             child.communicate.side_effect = subprocess.TimeoutExpired(['owned'], 1)
             with self.assertRaises(subprocess.TimeoutExpired):
                 session.run_host(['owned'], timeout=1)
             self.assertTrue(spawn.call_args.kwargs['start_new_session'])
+            kill_group.assert_called_once_with(75, signal.SIGKILL)
+            child.wait.assert_called_once()
+
+    def test_deadline_delivered_after_host_spawn_reaps_the_owned_process(self):
+        session = run.CaseSession(None)
+        with (patch.object(run.signal, 'pthread_sigmask',
+                           side_effect=[set(), TimeoutError('case deadline')]),
+              patch.object(run.subprocess, 'Popen') as spawn,
+              patch.object(run.os, 'killpg') as kill_group):
+            child = spawn.return_value
+            child.pid = 75
+            with self.assertRaisesRegex(TimeoutError, 'case deadline'):
+                session.run_host(['owned'], timeout=1)
+            child.communicate.assert_not_called()
             kill_group.assert_called_once_with(75, signal.SIGKILL)
             child.wait.assert_called_once()
 

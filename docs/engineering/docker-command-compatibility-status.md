@@ -9,7 +9,43 @@ Linux ARM64 Docker Engine 29.10.1. Historical results retain their original
 versions and case IDs. The runners require isolated sockets and verify
 production state and fixture cleanup.
 
-## Bounded cold paired qualification
+## Cold restart and process compatibility
+
+The cold launchers now run DC-109 against the same storage across a
+verified runtime restart. Conjet stops and starts its private VM through
+the daemon control socket and checks that the replacement Core process
+belongs to that daemon's session. The Docker lane stops the original
+dockerd gracefully, then checks the replacement guest PID, unchanged
+guest boot ID, read-only seed device, and a new SSH socket peer.
+
+| Case | Conjet seconds | Docker seconds | Outcome |
+| --- | ---: | ---: | --- |
+| DC-104 container PID, top and inspect aliases | 4.849 | 13.823 | Matched |
+| DC-106 guest CPU count and live affinity update | 5.853 | 13.403 | Matched |
+| DC-109 anonymous volume restart and persistence | 5.962 | 14.328 | Reference timed out |
+
+Conjet verified the original volume data and labels after one Core
+restart in DC-109. In the latest Docker attempt, the restart was
+requested at 10.467 seconds. The old daemon stopped at 11.571 seconds.
+The replacement missed the work cutoff before the fixture could check
+the persisted volumes. The outer cleanup stopped the replacement
+daemon, reaped the owned host processes, removed the private runtime
+directory and verified the production fingerprint. Booting the same
+Debian kernel directly through VZ took 13.751 seconds overall and also
+missed the fixture cutoff. That experimental boot path was removed.
+
+The evidence directory contains `cold-*-dc-104-paired-03.json`,
+`cold-*-dc-106-paired-03.json`, `cold-*-dc-109-paired-03.json`, and
+`cold-reference-dc109-direct-01.json`. The current
+`cold-paired-ledger-03.json` accepts eight matched cases, records 102
+incomplete cases, and records DC-055 as blocked on an independent LAN
+peer. No receipts were rejected. DC-043 matched on the focused reference
+replay after an earlier timeout. Both DC-044 reference replays timed out
+while cleaning up fixture resources. Its earlier match remains recorded
+in `cold-paired-ledger-02.json`. Started timeouts retain elapsed time,
+phase and runtime cleanup evidence alongside the unstarted cases.
+
+## Initial bounded cold paired qualification
 
 The new reference launcher starts a private Lima 2.3.0 VZ VM from a
 sparse disk verified against the pinned Debian 12 image. It starts

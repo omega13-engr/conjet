@@ -1,4 +1,4 @@
-"""Run one bounded API or volume case against the packaged native engine."""
+"""Run one bounded case against the packaged native engine."""
 
 from contextlib import suppress
 import json
@@ -16,11 +16,11 @@ from .identity import DockerConnection, SCRATCH, production_sockets, sha256
 from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
 
 
-# These contracts run in the main Python thread and create no host helpers.
-# Broader cases need a review of their process and runtime cleanup first.
+# Review fixture operations and teardown before adding cases to this lane.
 API_CASES = {'DC-001', 'DC-002', 'DC-003'}
-VOLUME_CASES = {'DC-043', 'DC-044', 'DC-108', 'DC-110'}
-NATIVE_CASES = API_CASES | VOLUME_CASES
+IMAGE_CASES = {'DC-043', 'DC-044', 'DC-104', 'DC-106', 'DC-108', 'DC-109', 'DC-110'}
+RESTART_CASE = 'DC-109'
+NATIVE_CASES = API_CASES | IMAGE_CASES
 
 
 def session_members(sessions):
@@ -89,82 +89,100 @@ def qualify(args, launch, production_snapshot):
     try:
         with preparation_deadline(CASE_WALL_SECONDS, cleanup_seconds, started=started) as enter_cleanup:
             before = production_snapshot()
-            with TemporaryDirectory(dir=SCRATCH, prefix='cq-') as temporary:
-                root = Path(temporary)
-                app = root / 'Conjet.app'
-                tools = app / 'Contents/Resources/ConjetTools'
-                daemon = tools / 'conjetd'
-                core = tools / 'ConjetCoreVMM/Conjet Core'
-                home = root / 'h'
-                config = root / 'docker'
-                plugins = config / 'cli-plugins'
-                tmp = root / 'tmp'
-                control = home / 'run/conjetd.sock'
-                endpoint = control.with_name('docker.sock')
-                process = None
-                try:
-                    work_phase = 'package setup'
-                    shutil.copytree(args.app, app, symlinks=True)
-                    for directory in (home, plugins, tmp):
-                        directory.mkdir(parents=True, mode=0o700)
-                    for key in ('buildx', 'compose'):
-                        (plugins / f'docker-{key}').symlink_to(getattr(args, key))
-                    report['app_executable_sha256'] = sha256(app / 'Contents/MacOS/Conjet')
-                    report['native_artifacts'] = {'NativeCore/Image': sha256(core.parent / 'NativeCore/Image')}
-                    report['sha256'] = {path.name: sha256(path) for path in
-                                        (core, core.with_name('conjet-launchd-linux-arm64'))}
-                    forbidden = production_sockets(args.docker)
-                    env = {'HOME': str(home), 'CONJET_HOME': str(home), 'DOCKER_CONFIG': str(config),
-                           'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
-                           'CONJET_DISABLE_MENU_BAR_APP': '1',
-                           'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
-                    work_phase = 'native daemon startup'
-                    # Retain the process handle before a cancellation can
-                    # unwind the spawn. The daemon uses signal-based shutdown
-                    # through its control socket and does not use SIGALRM.
-                    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            root = None
+            try:
+                with TemporaryDirectory(dir=SCRATCH, prefix='cq-') as temporary:
+                    root = Path(temporary)
+                    app = root / 'Conjet.app'
+                    tools = app / 'Contents/Resources/ConjetTools'
+                    daemon = tools / 'conjetd'
+                    core = tools / 'ConjetCoreVMM/Conjet Core'
+                    home = root / 'h'
+                    config = root / 'docker'
+                    plugins = config / 'cli-plugins'
+                    tmp = root / 'tmp'
+                    control = home / 'run/conjetd.sock'
+                    endpoint = control.with_name('docker.sock')
+                    process = None
                     try:
-                        with (root / 'daemon.log').open('w') as output:
-                            process = subprocess.Popen([daemon, '--serve'], env=env, stdout=output,
-                                                       stderr=output, start_new_session=True)
-                        report['started'] = True
-                        report['daemon_session_pid'] = process.pid
+                        work_phase = 'package setup'
+                        shutil.copytree(args.app, app, symlinks=True)
+                        for directory in (home, plugins, tmp):
+                            directory.mkdir(parents=True, mode=0o700)
+                        for key in ('buildx', 'compose'):
+                            (plugins / f'docker-{key}').symlink_to(getattr(args, key))
+                        report['app_executable_sha256'] = sha256(app / 'Contents/MacOS/Conjet')
+                        report['native_artifacts'] = {'NativeCore/Image': sha256(core.parent / 'NativeCore/Image')}
+                        report['sha256'] = {path.name: sha256(path) for path in
+                                            (core, core.with_name('conjet-launchd-linux-arm64'))}
+                        forbidden = production_sockets(args.docker)
+                        env = {'HOME': str(home), 'CONJET_HOME': str(home), 'DOCKER_CONFIG': str(config),
+                               'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
+                               'CONJET_DISABLE_MENU_BAR_APP': '1',
+                               'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
+                        work_phase = 'native daemon startup'
+                        # Retain the process handle before a cancellation can
+                        # unwind the spawn. The daemon uses signal-based shutdown
+                        # through its control socket and does not use SIGALRM.
+                        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                        try:
+                            with (root / 'daemon.log').open('w') as output:
+                                process = subprocess.Popen([daemon, '--serve'], env=env, stdout=output,
+                                                           stderr=output, start_new_session=True)
+                            report['started'] = True
+                            report['daemon_session_pid'] = process.pid
+                        finally:
+                            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                        while not control.is_socket():
+                            if process.poll() is not None:
+                                raise RuntimeError('private daemon exited before creating its control socket')
+                            time.sleep(0.01)
+
+                        def vm_request(command):
+                            timeout = min(remaining_case_timeout(15), work_end - time.monotonic())
+                            if timeout <= 0:
+                                raise TimeoutError('no time remains for the native VM operation')
+                            launch['daemon_request'](control, process.pid, command, timeout=timeout)
+
+                        def start_vm():
+                            vm_request('vm-start')
+                            with socket.socket(socket.AF_UNIX) as probe:
+                                probe.settimeout(remaining_case_timeout(1))
+                                probe.connect(str(endpoint))
+                                peer = probe.getsockopt(0, 2)
+                            if os.getsid(peer) != process.pid:
+                                raise RuntimeError('Docker endpoint is not owned by the private daemon session')
+                            return DockerConnection(endpoint, root, forbidden, peer)
+
+                        def restart_vm():
+                            vm_request('vm-stop')
+                            return start_vm()
+
+                        work_phase = 'native VM startup'
+                        connection = start_vm()
+                        report['identity'] = connection.capture(core)
+                        if report['identity']['version'].get('platform') != 'Conjet Native OCI':
+                            raise RuntimeError('expected the packaged native Docker engine')
+                        work_phase = 'API fixture'
+                        report['compatibility'] = record_lane(
+                            profile, connection, core, report['identity'], seed_alpine=profile in IMAGE_CASES,
+                            restart_engine=restart_vm if profile == RESTART_CASE else None,
+                            work_deadline=work_end,
+                        )
                     finally:
-                        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-                    while not control.is_socket():
-                        if process.poll() is not None:
-                            raise RuntimeError('private daemon exited before creating its control socket')
-                        time.sleep(0.01)
-                    work_phase = 'native VM startup'
-                    launch['daemon_request'](control, process.pid, 'vm-start',
-                                             timeout=max(0.000001, work_end - time.monotonic()))
-                    with socket.socket(socket.AF_UNIX) as probe:
-                        probe.settimeout(max(0.000001, work_end - time.monotonic()))
-                        probe.connect(str(endpoint))
-                        peer = probe.getsockopt(0, 2)
-                    if os.getsid(peer) != process.pid:
-                        raise RuntimeError('Docker endpoint is not owned by the private daemon session')
-                    connection = DockerConnection(endpoint, root, forbidden, peer)
-                    report['identity'] = connection.capture(core)
-                    if report['identity']['version'].get('platform') != 'Conjet Native OCI':
-                        raise RuntimeError('expected the packaged native Docker engine')
-                    work_phase = 'API fixture'
-                    report['compatibility'] = record_lane(profile, connection, core, report['identity'],
-                                                          seed_alpine=profile in VOLUME_CASES,
-                                                          work_deadline=work_end)
-                finally:
-                    enter_cleanup()
-                    if process is not None:
-                        stop_session(process, control, launch['daemon_request'], report)
-                        report['isolated_processes_gone'] = not any(
-                            path.is_relative_to(root) for path in launch['processes']().values())
-                        boot = home / 'logs/native-boot.jsonl'
-                        if boot.is_file():
-                            records = [json.loads(line) for line in boot.read_text().splitlines()]
-                            report['shutdown'] = next((row for row in reversed(records)
-                                                       if row.get('event') == 'shutdown'), {})
-            report['scratch_removed'] = not root.exists()
-            report['production_unchanged'] = production_snapshot() == before
+                        enter_cleanup()
+                        if process is not None:
+                            stop_session(process, control, launch['daemon_request'], report)
+                            report['isolated_processes_gone'] = not any(
+                                path.is_relative_to(root) for path in launch['processes']().values())
+                            boot = home / 'logs/native-boot.jsonl'
+                            if boot.is_file():
+                                records = [json.loads(line) for line in boot.read_text().splitlines()]
+                                report['shutdown'] = next((row for row in reversed(records)
+                                                           if row.get('event') == 'shutdown'), {})
+            finally:
+                report['scratch_removed'] = root is None or not root.exists()
+                report['production_unchanged'] = production_snapshot() == before
     except (Exception, CleanupDeadline, KeyboardInterrupt) as error:
         report['error'] = f'{type(error).__name__}: {error}'
         report['timed_out'] = isinstance(error, (TimeoutError, subprocess.TimeoutExpired, CleanupDeadline))

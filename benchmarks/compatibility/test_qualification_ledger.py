@@ -1,6 +1,8 @@
 """Check exact package case accounting and replay history."""
 
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -69,3 +71,28 @@ class QualificationLedgerTests(unittest.TestCase):
             result = ledger.record({}, [], {}, [Path('invalid')])
         self.assertEqual(result['cases']['DC-001']['status'], 'untested')
         self.assertEqual(len(result['rejected_receipts']), 1)
+
+    def test_timeout_records_an_incomplete_attempt_for_the_same_reference(self):
+        receipt = {
+            'engine': 'Docker', 'profile': 'DC-109', 'passed': False, 'started': True,
+            'timed_out': True, 'wall_budget_seconds': 15, 'elapsed_seconds': 14.3,
+            'timeout_phase': 'test', 'engine_sha256': 'pinned-engine', 'kernel_sha256': 'pinned-kernel',
+            'cleanup': {'vm_removed': True, 'children_reaped': True, 'production_unchanged': True},
+        }
+        with (TemporaryDirectory(dir=ledger.SCRATCH) as scratch,
+              patch.object(ledger, 'verify_comparison',
+                           return_value=self.comparison('DC-001', True))):
+            file = Path(scratch) / 'timeout.json'
+            file.write_text(json.dumps(receipt))
+            result = ledger.record({}, [Path('paired')], {}, timeouts=[file])
+            outcome = result['cases']['DC-109']
+            self.assertEqual(outcome['status'], 'incomplete')
+            self.assertEqual(outcome['attempts'][0]['status'], 'incomplete')
+            self.assertEqual(outcome['attempts'][0]['elapsed_seconds'], 14.3)
+            self.assertTrue(outcome['attempts'][0]['cleanup'])
+            self.assertEqual(result['expanded']['incomplete'], 1)
+            self.assertFalse(result['complete'])
+            file.write_text(json.dumps({**receipt, 'kernel_sha256': 'different-kernel'}))
+            rejected = ledger.record({}, [Path('paired')], {}, timeouts=[file])
+            self.assertEqual(rejected['cases']['DC-109']['status'], 'untested')
+            self.assertIn('different engine or package', rejected['rejected_receipts'][0]['error'])

@@ -17,7 +17,7 @@ import time
 
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
-from .native_cold import NATIVE_CASES, VOLUME_CASES, session_members
+from .native_cold import IMAGE_CASES, NATIVE_CASES, RESTART_CASE, session_members
 from .offline_alpine import archive_for, load_archive
 from .run import CaseSession, CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
 from .workloads import ensure_alpine
@@ -149,29 +149,43 @@ ssh:
 '''
 
 
-def remote_start():
-    # Recheck each executable on the read-only disk before starting Docker.
+def remote_start(*, restarting=False):
+    # Check each executable on the read-only disk before its initial use.
     checksums = '\n'.join(f'{digest}  {SEED_MOUNT}/{name}' for name, digest in SEED_BINARIES.items())
-    return f'''set -eu
-umask 077
-sudo -n mkdir -p {SEED_MOUNT}
+    if restarting:
+        prepare = f'''case "$(findmnt -rn -o OPTIONS --mountpoint {SEED_MOUNT})" in
+    ro|ro,*) ;;
+    *) exit 1 ;;
+esac
+'''
+    else:
+        prepare = f'''sudo -n mkdir -p {SEED_MOUNT}
 sudo -n mount -o ro,noload LABEL={SEED_LABEL} {SEED_MOUNT}
 cat <<'CHECKSUMS' | sha256sum -c --status
 {checksums}
 CHECKSUMS
 printf "seed-binaries-verified true\\n"
-group=$(id -gn)
+'''
+    hashes = '' if restarting else f'''
+    printf "kernel-sha256 %s\\n" "$(sha256sum "/boot/vmlinuz-$kernel" | cut -d " " -f 1)"
+    printf "engine-sha256 %s\\n" "$(sha256sum {SEED_MOUNT}/dockerd | cut -d " " -f 1)"'''
+    return f'''set -eu
+umask 077
+{prepare}group=$(id -gn)
 sudo -n env PATH={SEED_MOUNT}:/usr/sbin:/usr/bin:/sbin:/bin sh -eu -c '
     kernel=$(uname -r)
-    printf "kernel-release %s\\n" "$kernel"
-    printf "kernel-sha256 %s\\n" "$(sha256sum "/boot/vmlinuz-$kernel" | cut -d " " -f 1)"
-    printf "engine-sha256 %s\\n" "$(sha256sum {SEED_MOUNT}/dockerd | cut -d " " -f 1)"
+    printf "kernel-release %s\\n" "$kernel"{hashes}
+    printf "guest-boot-id %s\\n" "$(cat /proc/sys/kernel/random/boot_id)"
+    printf "seed-device %s\\n" "$(findmnt -rn -o MAJ:MIN --mountpoint {SEED_MOUNT})"
     dockerd --host unix://{DOCKER_SOCKET} --group "$1" \\
         --data-root /var/lib/conjet-reference/docker --exec-root /run/conjet-reference \\
         --pidfile {PID_FILE} >&2 &
     child=$!
     trap "kill -TERM $child 2>/dev/null || true; wait $child || true" EXIT HUP INT TERM
     while [ ! -S {DOCKER_SOCKET} ]; do kill -0 "$child"; sleep 0.025; done
+    test "$child" = "$(cat {PID_FILE})"
+    test "$(readlink "/proc/$child/exe")" = {SEED_MOUNT}/dockerd
+    printf "engine-pid %s\\n" "$child"
     printf "socket-owner %s\\n" "$(stat -c %u {DOCKER_SOCKET})"
     wait "$child"
 ' sh "$group"
@@ -310,12 +324,46 @@ def stage_instance(args, root, report):
     report['seed_sha256'] = sha256(seed)
 
 
-def verify_reference(report, client, proof):
+def start_reference_engine(owned, ssh_config, endpoint, proof, log, *, restarting=False):
+    with proof.open('x') as identity:
+        process = owned.spawn([
+            *ssh_arguments(ssh_config), '-T', '-L', f'{endpoint}:{DOCKER_SOCKET}',
+            'lima-r', remote_start(restarting=restarting),
+        ], stdin=subprocess.DEVNULL, stdout=identity, stderr=log)
+    # Keep the caller's handle before the potentially interruptible witness.
+    return process
+
+
+def engine_connection(engine, endpoint, owned, forbidden, proof, work_end):
+    wait_for(engine, lambda: endpoint.is_socket() and 'socket-owner ' in proof.read_text(), work_end)
+    return DockerConnection(endpoint, owned.root, forbidden, engine.pid)
+
+
+def verify_reference(report, client, proof, *, previous=None):
     fields = dict(line.split(' ', 1) for line in proof.splitlines() if ' ' in line)
-    report.update(engine_sha256=fields.get('engine-sha256'),
-                  kernel_release=fields.get('kernel-release'),
-                  kernel_sha256=fields.get('kernel-sha256'),
-                  rootful=fields.get('socket-owner') == '0')
+    pid = fields.get('engine-pid', '')
+    if not pid.isascii() or not pid.isdecimal() or int(pid) <= 1:
+        raise RuntimeError('reference proof does not identify the guest dockerd process')
+    boot_id = fields.get('guest-boot-id', '')
+    seed_device = fields.get('seed-device', '')
+    if (not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', boot_id)
+            or not re.fullmatch(r'[0-9]+:[0-9]+', seed_device)):
+        raise RuntimeError('reference proof does not identify the guest and read-only seed')
+    if previous is None:
+        if fields.get('seed-binaries-verified') != 'true':
+            raise RuntimeError('reference startup did not verify the read-only seed binaries')
+    else:
+        if boot_id != previous['guest_boot_id'] or seed_device != previous['seed_device']:
+            raise RuntimeError('reference engine restart changed the pinned VM or seed')
+        if int(pid) == previous['engine_pid']:
+            raise RuntimeError('reference restart reused the guest dockerd PID')
+    hashed = previous if previous is not None else {
+        'engine_sha256': fields.get('engine-sha256'),
+        'kernel_sha256': fields.get('kernel-sha256'),
+    }
+    report.update(engine_pid=int(pid), engine_sha256=hashed['engine_sha256'],
+                  kernel_sha256=hashed['kernel_sha256'], kernel_release=fields.get('kernel-release'),
+                  guest_boot_id=boot_id, seed_device=seed_device, rootful=fields.get('socket-owner') == '0')
     if (report['engine_sha256'] != ENGINE_SHA256 or report['kernel_release'] != KERNEL_RELEASE
             or report['kernel_sha256'] != KERNEL_SHA256 or not report['rootful']):
         raise RuntimeError('reference Docker or kernel provenance differs from the pinned lane')
@@ -327,18 +375,27 @@ def verify_reference(report, client, proof):
         raise RuntimeError('the reference API does not identify the pinned Linux ARM64 Docker Engine')
 
 
+def stop_engine(owned, engine, ssh_config, pid=None):
+    expected = f'test "$pid" = {pid} && ' if pid is not None else ''
+    command = (f'pid=$(sudo -n cat {PID_FILE}); '
+               'case "$pid" in (*[!0-9]*|""|0|1) exit 1;; esac; '
+               f'{expected}test "$(sudo -n readlink "/proc/$pid/exe")" = {SEED_MOUNT}/dockerd && '
+               'sudo -n kill -TERM "$pid"')
+    if engine.poll() is not None:
+        return False
+    if owned.run([*ssh_arguments(ssh_config), '-n', '-T', 'lima-r', command], 0.65):
+        return False
+    return engine.wait(timeout=remaining_case_timeout(1.5)) == 0
+
+
 def stop_reference(owned, host, engine, ssh_config, master, report):
     remembered = {}
     try:
         remembered = mux_processes(master)
-        if engine is not None and engine.poll() is None and report.get('rootful'):
-            command = (f'pid=$(sudo -n cat {PID_FILE}); '
-                       'case "$pid" in (*[!0-9]*|""|0|1) exit 1;; esac; '
-                       f'test "$(sudo -n readlink "/proc/$pid/exe")" = {SEED_MOUNT}/dockerd && '
-                       'sudo -n kill -TERM "$pid"')
+        if engine is not None:
             try:
-                if owned.run([*ssh_arguments(ssh_config), '-n', '-T', 'lima-r', command], 0.65) == 0:
-                    report['engine_stopped'] = engine.wait(timeout=remaining_case_timeout(1.45)) == 0
+                # In a failed startup, the shell still verifies the private PID file.
+                report['engine_stopped'] = stop_engine(owned, engine, ssh_config)
             except subprocess.TimeoutExpired:
                 report['engine_stopped'] = False
         if host is not None and host.poll() is None:
@@ -379,7 +436,7 @@ def qualify(args, production_snapshot):
             report['docker_archive_sha256'] = sha256(args.docker_archive)
             if report['lima_sha256'] != LIMA_SHA256 or report['docker_archive_sha256'] != ARCHIVE_SHA256:
                 raise RuntimeError('reference inputs do not match the pinned Lima and Docker artifacts')
-            alpine = args.profile in VOLUME_CASES
+            alpine = args.profile in IMAGE_CASES
             offline_archive = archive_for(args.alpine_layout) if alpine and args.alpine_layout else None
             before = production_snapshot()
             forbidden = production_sockets(Path('/opt/homebrew/bin/docker'))
@@ -409,17 +466,36 @@ def qualify(args, production_snapshot):
                         report['ssh_ready_seconds'] = time.monotonic() - started
                         phase = 'Docker archive and engine startup'
                         proof = root / 'identity'
-                        with (args.evidence.with_suffix('.dockerd.log').open('x') as log,
-                              proof.open('w') as identity):
-                            engine = owned.spawn([
-                                *ssh_arguments(ssh_config), '-T', '-L', f'{endpoint}:{DOCKER_SOCKET}',
-                                'lima-r', remote_start(),
-                            ], stdin=subprocess.DEVNULL, stdout=identity, stderr=log)
-                        wait_for(engine, lambda: (endpoint.is_socket()
-                                                 and 'socket-owner ' in proof.read_text()), work_end)
+                        engine_log = args.evidence.with_suffix('.dockerd.log')
+                        with engine_log.open('x') as log:
+                            engine = start_reference_engine(owned, ssh_config, endpoint, proof, log)
+                        client = engine_connection(engine, endpoint, owned, forbidden, proof, work_end)
                         report['docker_socket_ready_seconds'] = time.monotonic() - started
-                        client = DockerConnection(endpoint, root, forbidden, engine.pid)
                         verify_reference(report, client, proof.read_text())
+
+                        def restart_engine():
+                            nonlocal engine
+                            before_pid = report['engine_pid']
+                            report['restart_requested_seconds'] = time.monotonic() - started
+                            if not stop_engine(owned, engine, ssh_config, before_pid):
+                                raise RuntimeError('reference dockerd did not stop before restart')
+                            report['initial_engine_stopped_seconds'] = time.monotonic() - started
+                            if endpoint.is_socket():
+                                endpoint.unlink()
+                            replacement = root / 'identity-restart'
+                            with engine_log.open('a') as log:
+                                engine = start_reference_engine(
+                                    owned, ssh_config, endpoint, replacement, log, restarting=True,
+                                )
+                            connection = engine_connection(engine, endpoint, owned, forbidden,
+                                                           replacement, work_end)
+                            witness = {}
+                            verify_reference(witness, connection, replacement.read_text(), previous=report)
+                            report['replacement_ready_seconds'] = time.monotonic() - started
+                            report['engine_restart'] = {'before_pid': before_pid,
+                                                        'after_pid': witness['engine_pid']}
+                            return connection
+
                         if offline_archive is not None:
                             phase = 'offline Alpine load'
                             load_archive(client, offline_archive, max(0.001, work_end - time.monotonic()))
@@ -430,6 +506,7 @@ def qualify(args, production_snapshot):
                         phase = 'API fixture'
                         lane = record_lane(args.profile, client, SSH, report['identity'],
                                            seed_alpine=alpine and offline_archive is None,
+                                           restart_engine=restart_engine if args.profile == RESTART_CASE else None,
                                            work_deadline=work_end)
                         if offline_archive is not None:
                             lane['seeded_alpine'] = seeded

@@ -6,15 +6,17 @@
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
 The matrix tracks 88 baseline and 23 expanded cases. Historical
-results remain tied to their original packages. The resumed package
-paired ledger records seven passes and 104 incomplete cases.
+results remain tied to their original packages and harnesses.
+`cold-paired-ledger-03.json` records eight matched cases, 102 incomplete
+cases, and DC-055 blocked on an independent LAN peer.
 
 ## Current execution queue
 
 | Work | State | Completion evidence |
 | --- | --- | --- |
-| Cold launcher deadline | Seven cases matched both engines | Use the prepared reference disks for short cases. Extend bounded setup and cleanup to the remaining case families. |
-| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | DC-043, DC-044, DC-108 and DC-110 matched both engines | Qualify DC-109 across a verified runtime restart. |
+| Cold launcher deadline | Eight cases matched both engines in the current ledger | Use the prepared reference disks for short cases. Extend bounded setup and cleanup to the remaining case families. |
+| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | DC-043, DC-108 and DC-110 matched the current pair. DC-044 matched the earlier pair and timed out on replay. DC-109 passed on Conjet in 5.962 seconds with a new Core PID. | Docker cleared the first daemon but its replacement missed the fixture cutoff. Use `cold-reference-dc-109-paired-03.json` to isolate reference time before the next attempt. |
+| DC-104 PID and DC-106 CPU API | Matched both engines | The same package passed PID lifecycle, both inspect aliases, guest CPU count, highest-CPU selection and live affinity change. |
 | DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
 | Docker and Compose long non-TTY exec | Committed, runtime incomplete | Preserve the declared idle duration and verify exit status, output streams and disconnect. Qualify any shorter smoke case separately. |
 | Private-registry HTTPS Basic | Missing fixture | Use the existing HTTPS Basic handling in a paired login, helper and private-pull fixture. |
@@ -35,10 +37,10 @@ paired ledger records seven passes and 104 incomplete cases.
 - **Acceptance Criteria** DC-043, DC-044 and DC-108 through DC-110 match the reference without losing referenced or unrelated volumes.
 - **Problem and Evidence** Volume prune and the driver, dangling and name list filters were missing. A present empty exclusion set must exclude all selected volumes.
 - **Approach** Use the container ledger and serialize measured guest removal with mount ownership.
-- **Evidence** Nine focused discovery and volume tests passed. The cold launchers deferred paired runtime qualification.
+- **Evidence** Nine focused discovery and volume tests passed. DC-043, DC-044, DC-108 and DC-110 matched the pinned Docker reference. DC-109 verified native data and labels after one private VM restart.
 - **Source** `6e8ff92`, `test_volume_prune.py` and `test_volume_api_v157.py`.
 - **Review** Checked the pinned Moby filter and prune semantics and the optimized ARM64 guest build.
-- **Next Action** Qualify DC-043, DC-044 and DC-108 through DC-110 under a launcher that verifies the full deadline.
+- **Next Action** Recover sufficient cold reference time for the unchanged DC-109 fixture and clean runtime shutdown.
 
 ### Registry authentication
 
@@ -109,7 +111,8 @@ Next Action: Review the isolated increment and complete DC-BUILD-002 onward.
 
 ## DONE
 
-No expanded compatibility case is qualified yet.
+DC-104, DC-106, DC-108 and DC-110 have matching bounded cold receipts
+for the resumed package. See [Docker command compatibility status](docker-command-compatibility-status.md).
 
 ## BACKLOG
 

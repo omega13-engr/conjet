@@ -43,7 +43,44 @@ def read_deferral(file):
     return receipt
 
 
-def record(artifacts, receipts, blocked, deferrals=()):
+def read_timeout(file, artifacts, reference):
+    if file.resolve() != file or not file.is_relative_to(SCRATCH):
+        raise ValueError('use canonical ExternalSSD timeout paths')
+    receipt = json.loads(file.read_text())
+    elapsed = receipt.get('elapsed_seconds')
+    phase = receipt.get('timeout_phase')
+    if (receipt.get('passed') is not False or receipt.get('started') is not True
+            or receipt.get('timed_out') is not True
+            or receipt.get('wall_budget_seconds') != CASE_WALL_SECONDS
+            or type(elapsed) not in (int, float) or not 0 <= elapsed < float('inf')
+            or not isinstance(phase, str) or not phase.strip()):
+        raise ValueError('invalid started deadline timeout')
+    engine = receipt.get('engine')
+    if engine == 'Docker':
+        identity = {'engine': receipt.get('engine_sha256'), 'kernel': receipt.get('kernel_sha256')}
+        cleanup = all(receipt.get('cleanup', {}).get(key) is True
+                      for key in ('vm_removed', 'children_reaped', 'production_unchanged'))
+        expected = reference
+    elif engine == 'Conjet':
+        identity = {'app': receipt.get('app_executable_sha256'),
+                    'engine': receipt.get('sha256', {}).get('Conjet Core'),
+                    'guest': receipt.get('sha256', {}).get('conjet-launchd-linux-arm64'),
+                    'kernel': receipt.get('native_artifacts', {}).get('NativeCore/Image')}
+        cleanup = (receipt.get('runtime_cleanup') is True
+                   and receipt.get('production_unchanged') is True)
+        expected = artifacts
+    else:
+        raise ValueError('timeout names an unknown engine')
+    if identity != expected:
+        raise ValueError('timeout belongs to a different engine or package')
+    return receipt.get('profile'), {
+        'receipt': str(file), 'engine': engine, 'status': 'incomplete', 'timed_out': True,
+        'elapsed_seconds': elapsed, 'timeout_phase': phase, 'cleanup': cleanup,
+        'wall_budget_seconds': CASE_WALL_SECONDS,
+    }
+
+
+def record(artifacts, receipts, blocked, deferrals=(), timeouts=()):
     cases = {case['id']: {'name': case['name'], 'status': 'untested', 'attempts': []}
              for case in selection('all')}
     if not BASELINE <= cases.keys():
@@ -97,6 +134,19 @@ def record(artifacts, receipts, blocked, deferrals=()):
             if outcome['status'] != 'blocked':
                 outcome['status'] = 'incomplete'
 
+    for file in timeouts:
+        try:
+            identifier, timeout = read_timeout(file, artifacts, reference)
+            if identifier not in cases:
+                raise ValueError('a timed-out case is absent from the matrix')
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            rejected.append({'receipt': str(file), 'error': str(error)})
+            continue
+        outcome = cases[identifier]
+        outcome['attempts'].append(timeout)
+        if outcome['status'] == 'untested':
+            outcome['status'] = 'incomplete'
+
     def totals(keys):
         counts = dict.fromkeys(STATUSES, 0)
         for key in keys:
@@ -122,6 +172,8 @@ def main():
                         help='use in chronological order, retaining unsuccessful attempts')
     parser.add_argument('--deferral', type=Path, action='append', default=[],
                         help='record an unstarted case under the current deadline')
+    parser.add_argument('--timeout', type=Path, action='append', default=[],
+                        help='record a started cold lane that exceeded its remaining work budget')
     parser.add_argument('--blocked', action='append', default=[], metavar='CASE=REASON')
     args = parser.parse_args()
     for path in (args.app, args.evidence):
@@ -133,7 +185,7 @@ def main():
         if case in blocked or not reason.strip():
             parser.error('give each blocked case one reason')
         blocked[case] = reason
-    output = record(package_artifacts(args.app), args.comparison, blocked, args.deferral)
+    output = record(package_artifacts(args.app), args.comparison, blocked, args.deferral, args.timeout)
     os.umask(0o077)
     with args.evidence.open('x') as stream:
         json.dump(output, stream, indent=2)

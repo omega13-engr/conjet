@@ -8,11 +8,13 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from compatibility.identity import SCRATCH
 from compatibility.offline_alpine import MANIFEST_TYPE, archive_for
-from compatibility.reference_cold import boot_disk_digest, mux_processes
+from compatibility.reference_cold import (
+    ENGINE_SHA256, KERNEL_RELEASE, KERNEL_SHA256, boot_disk_digest, mux_processes, verify_reference,
+)
 
 
 class ReferenceColdTests(unittest.TestCase):
@@ -52,6 +54,31 @@ class ReferenceColdTests(unittest.TestCase):
             self.assertEqual(mux_processes(master), {10: (10, 'birth'), 20: (20, 'birth')})
         self.assertEqual([call.args[0] for call in identity.call_args_list], [10, 20, 40])
 
+
+    def test_restart_requires_new_dockerd_in_verified_guest_and_seed(self):
+        client = Mock()
+        client.capture.return_value = {'version': {
+            'Version': '29.10.1', 'ApiVersion': '1.57', 'Os': 'linux', 'Arch': 'arm64',
+            'KernelVersion': KERNEL_RELEASE, 'platform': 'Docker Engine - Community',
+        }}
+        startup = f'seed-binaries-verified true\nengine-sha256 {ENGINE_SHA256}\nkernel-sha256 {KERNEL_SHA256}'
+        boot_id = '00000000-aaaa-1111-bbbb-000000000000'
+        proof = f'guest-boot-id {boot_id}\nseed-device 1:2\nkernel-release {KERNEL_RELEASE}\nsocket-owner 0'
+        initial = {}
+        with self.assertRaisesRegex(RuntimeError, 'verify the read-only seed'):
+            verify_reference(initial, client, f'{proof}\nengine-pid 123')
+        verify_reference(initial, client, f'{startup}\n{proof}\nengine-pid 123')
+
+        replacement = {}
+        verify_reference(replacement, client, f'{proof}\nengine-pid 456', previous=initial)
+        for key in ('engine_sha256', 'kernel_sha256', 'guest_boot_id', 'seed_device'):
+            self.assertEqual(replacement[key], initial[key])
+        self.assertEqual(replacement['engine_pid'], 456)
+        with self.assertRaisesRegex(RuntimeError, 'reused the guest dockerd PID'):
+            verify_reference({}, client, f'{proof}\nengine-pid 123', previous=initial)
+        for changed in (proof.replace('1:2', '1:3'), proof.replace('aaaa', 'bbbb')):
+            with self.assertRaisesRegex(RuntimeError, 'changed the pinned VM or seed'):
+                verify_reference({}, client, f'{changed}\nengine-pid 456', previous=initial)
 
     def test_alpine_archive_preserves_digest_and_rejects_corrupt_blob(self):
         with TemporaryDirectory(dir=SCRATCH, prefix='cr-image-') as temporary:

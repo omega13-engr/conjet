@@ -232,18 +232,29 @@ class CaseSession:
     def run_host(self, arguments, *, timeout, input=None, **options):
         # CLI tools can start child processes. Own this command's process
         # group so canceling the request can reap both the CLI and plugins.
-        with subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              start_new_session=True, **options) as process:
+        process = None
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        try:
             try:
-                stdout, stderr = process.communicate(input=input, timeout=remaining_case_timeout(timeout))
-            except BaseException:
+                process = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           start_new_session=True, **options)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            stdout, stderr = process.communicate(input=input, timeout=remaining_case_timeout(timeout))
+        except BaseException:
+            if process is not None:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 process.wait(timeout=remaining_case_timeout(3))
-                raise
-            return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
+            raise
+        finally:
+            if process is not None:
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+        return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
 
     def request(self, method, path, body=None):
         payload = json.dumps(body).encode() if body is not None else None
@@ -462,7 +473,7 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
                  published_tcp=None, bind_stager=None, runtime_metrics=None, auth_registry=None,
                  lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None,
                  vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None,
-                 *, abort_lane=None, setup_seconds=0):
+                 *, abort_lane=None, setup_seconds=0, inventory_reserve=20):
     if not bounded_timeout(timeout):
         raise ValueError('case timeout must be positive and at most 300 seconds')
     if type(setup_seconds) not in (int, float) or not 0 <= setup_seconds < timeout:
@@ -474,7 +485,7 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
     # owner to stop the isolated engine if a fixture cannot release resources.
     abort_reserve = min(40, remaining / 5) if abort_lane is not None else 0
     cleanup_deadline = deadline - abort_reserve
-    work_deadline = cleanup_deadline - min(20, remaining / 5)
+    work_deadline = cleanup_deadline - min(inventory_reserve, remaining / 5)
     row = {'passed': False, 'cleanup': False, 'wall_budget_seconds': timeout}
     if setup_seconds:
         row['preparation_seconds'] = setup_seconds
@@ -645,7 +656,8 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
         row = execute_case(tests[key], connection, budget,
                            restart if restart_engine else None, engine_rss, published_tcp, bind_stager,
                            runtime_metrics, auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal, swarm_nodes, port_fixture,
-                           abort_lane=abort_lane, setup_seconds=setup.get(case['id'], 0))
+                           abort_lane=abort_lane, setup_seconds=setup.get(case['id'], 0),
+                           inventory_reserve=0.15 if work_deadline is not None else 20)
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False
