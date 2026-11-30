@@ -39,6 +39,8 @@ pub(super) struct Tags {
     managed_manifests: BTreeSet<String>,
     #[serde(default)]
     pull_origins: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retired: BTreeMap<String, String>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -70,7 +72,7 @@ impl Tags {
             result => result?,
         };
         let bytes = super::super::oci_stage::read_bounded(root, &path, MAX_TAG_SNAPSHOT)?;
-        let (entries, dangling, digests, mut managed_manifests, pull_origins) =
+        let (entries, dangling, digests, mut managed_manifests, pull_origins, retired) =
             match serde_json::from_slice(&bytes)? {
                 SavedTags::Current(tags) => (
                     tags.names,
@@ -78,6 +80,7 @@ impl Tags {
                     tags.digests,
                     tags.managed_manifests,
                     tags.pull_origins,
+                    tags.retired,
                 ),
                 SavedTags::Legacy(names) => {
                     // The legacy snapshot records when the names were already
@@ -99,6 +102,7 @@ impl Tags {
                         BTreeMap::new(),
                         BTreeMap::new(),
                         BTreeSet::new(),
+                        BTreeMap::new(),
                         BTreeMap::new(),
                     )
                 }
@@ -188,6 +192,14 @@ impl Tags {
         );
         tags.digests = digests;
         tags.managed_manifests = managed_manifests;
+        ensure!(
+            retired.len() <= super::registry::MAX_IMAGES + super::registry::MAX_INDEXES
+                && retired.iter().all(|(target, manifest)| {
+                    super::request::digest(target) && super::request::digest(manifest)
+                }),
+            "invalid retired image targets"
+        );
+        tags.retired = retired;
         Ok(tags)
     }
 
@@ -266,8 +278,11 @@ impl Tags {
         {
             return Ok(());
         }
-        if let Some(digest) = Self::local_digest(&record.target) {
-            self.dangling.remove(digest);
+        if let Some((_, digest)) = record.target.rsplit_once('@') {
+            self.retired.remove(digest);
+            if Self::local_digest(&record.target).is_some() {
+                self.dangling.remove(digest);
+            }
         }
         let recorded_by = record.recorded_by;
         if let Some(previous) = self.names.insert(name, record) {
@@ -356,6 +371,9 @@ impl Tags {
             },
         );
         self.managed_manifests.insert(manifest.to_owned());
+        if let Some((_, target)) = name.rsplit_once('@') {
+            self.retired.remove(target);
+        }
         Ok(true)
     }
 
@@ -424,6 +442,9 @@ impl Tags {
     }
 
     pub(super) fn record_untagged(&mut self, target: &str) {
+        if let Some(digest) = Self::local_digest(target) {
+            self.retired.remove(digest);
+        }
         self.record_dangling(target, from_system_time(SystemTime::now()));
     }
 
@@ -437,6 +458,29 @@ impl Tags {
 
     pub(super) fn dangling_since(&self, manifest: &str) -> Option<ImageTimestamp> {
         self.dangling.get(manifest).copied()
+    }
+
+    pub(super) fn retire(&mut self, target: &str, manifest: &str) {
+        self.dangling.remove(target);
+        self.retired.insert(target.to_owned(), manifest.to_owned());
+    }
+
+    pub(super) fn retired(&self, target: &str) -> Option<&str> {
+        self.retired.get(target).map(String::as_str)
+    }
+
+    pub(super) fn retired_targets(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.retired
+            .iter()
+            .map(|(target, manifest)| (target.as_str(), manifest.as_str()))
+    }
+
+    pub(super) fn is_retained_leaf(&self, digest: &str) -> bool {
+        self.retired.values().any(|leaf| leaf == digest)
+    }
+
+    pub(super) fn forget_retired(&mut self, target: &str) {
+        self.retired.remove(target);
     }
 
     pub(super) fn retain_stored_manifests(&mut self, root: &Path) {
@@ -455,6 +499,7 @@ impl Tags {
         self.digests.retain(|_, record| present(&record.manifest));
         self.managed_manifests.retain(|digest| present(digest));
         self.pull_origins.retain(|digest, _| present(digest));
+        self.retired.retain(|_, manifest| present(manifest));
     }
 
     pub(super) fn local_digest(target: &str) -> Option<&str> {
@@ -493,6 +538,27 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_index_keeps_its_leaf_identity_and_can_be_published_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let target = format!("sha256:{}", "a".repeat(64));
+        let manifest = format!("sha256:{}", "b".repeat(64));
+        let reference = format!("{}@{target}", super::super::archive::LOCAL);
+        let mut tags = Tags::default();
+        tags.record_untagged(&reference);
+        tags.retire(&target, &manifest);
+        assert!(tags.dangling_since(&target).is_none());
+        tags.save(&root).unwrap();
+
+        let mut restored = Tags::load(&root).unwrap();
+        assert_eq!(restored.retired(&target), Some(manifest.as_str()));
+        assert!(restored.is_retained_leaf(&manifest));
+        restored.insert("local", "again", reference).unwrap();
+        assert!(restored.retired(&target).is_none());
+        assert!(!restored.is_retained_leaf(&manifest));
+    }
 
     #[test]
     fn removed_digest_keeps_managed_content_and_rebases_retained_tags() {

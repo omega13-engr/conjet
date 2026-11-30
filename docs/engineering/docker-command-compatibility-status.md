@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 49 expanded
+through DC-110. The current matrix has 88 baseline and 50 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -46,6 +46,8 @@ DC-136 matched container image identity and inspection across restart
 after a previously unique short index ID became ambiguous.
 DC-137 matched forced tag and unowned index removal, including shared
 manifest retention and alias removal for a container-owned image.
+DC-138 matched forced deletion of an image held by a stopped container
+and verified that the container could still run after restart.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -59,11 +61,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-30.json` indexes the source
-receipts and budgets for all 137 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-31.json` indexes the source
+receipts and budgets for all 138 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 38 distinct matrix cases have a recorded
+Across package revisions, 39 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -547,12 +549,33 @@ the same Conjet app with the default deletion mode. Two image-tag
 tests and strict bundle signature verification passed. The executable
 SHA256 is `632fab60baa5ef0f227e3dc5e260eff400d6e2fa132a74bcc5f75d85adde6e75`.
 
-Forced ID deletion of an image held by a stopped container still needs
-private image retention and recovery. Qualified registry-digest
-removal and ancestor pruning also remain open. See
+Qualified registry-digest removal and ancestor pruning remain open. See
 `cold-compare-dc-137-force-image-44.json`,
 `cold-native-dc-132-force-image-regression-44.json` and
 `force-image-unit-44.json`.
+
+## Force deletion of an image held by a stopped container
+
+The previous app returned HTTP 409 when asked to force-delete an index
+held by an exited container. Conjet now removes the public image
+references and saves the index and selected manifest identities for the
+existing container. Recovery reopens its verified image by that saved
+identity. Collection runs when the last container releases the image
+and checks for other owners of the same content.
+
+DC-138 exercised the default conflict, forced deletion, public
+lookup and list after deletion, one verified restart, and successful
+execution of the existing container after restart. The repaired app
+passed in 5.436 seconds and Docker Engine 29.10.1 passed in 13.916,
+both with verified cleanup. DC-137 passed in 3.995 seconds on the
+same app. Two Rust tests and strict bundle signature verification
+passed. The executable SHA256 is
+`b8f9af530890670445133e9cb588d2d35e2949ac20408359e1a69765c859326e`.
+
+See `cold-compare-dc-138-retained-image-45.json`,
+`retained-image-unit-45.json` and `schema-inventory-25.json`.
+The forced removal conflict for an actively running container still
+needs a dedicated observed case.
 
 ## Health-check startup and history
 

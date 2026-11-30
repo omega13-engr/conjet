@@ -1496,6 +1496,17 @@ impl Owner {
                 anyhow::anyhow!("cannot restore native container {id}: {}", error.1)
             })?;
         }
+        {
+            let mut ledger = owner.ledger.lock().unwrap();
+            let targets: Vec<_> = ledger
+                .tags
+                .retired_targets()
+                .map(|(target, _)| target.to_owned())
+                .collect();
+            for target in targets {
+                owner.collect_retired_image(&mut ledger, &target);
+            }
+        }
         Ok(owner)
     }
 
@@ -1634,6 +1645,7 @@ impl Owner {
         &self,
         ledger: &Ledger,
         config: &Value,
+        restoring: bool,
     ) -> Result<(Value, ContainerImage), Rejected> {
         let requested = config["Image"]
             .as_str()
@@ -1666,8 +1678,17 @@ impl Owner {
             ));
         }
         let mut store = self.image_store(ledger)?;
+        let retained_manifest = reference
+            .rsplit_once('@')
+            .filter(|_| restoring)
+            .and_then(|(_, target)| ledger.tags.retired(target));
         let image = if let Some(prefix) = image::id_prefix(reference) {
             Self::image_by_id(&store, ledger, prefix)?
+        } else if let Some(manifest) = retained_manifest {
+            // Only a saved container may reopen its withdrawn image reference.
+            store
+                .get_manifest(reference, manifest)
+                .map_err(|error| Rejected::internal(format!("restore retained image: {error:#}")))?
         } else {
             Self::staged_image(&store, ledger, reference)
                 .map_err(|error| Rejected::bad(error.to_string()))?
@@ -2507,7 +2528,9 @@ impl Owner {
             );
         }
         for image in &staged {
-            if !indexed_leaves.contains(&image.manifest) {
+            if !indexed_leaves.contains(&image.manifest)
+                && !ledger.tags.is_retained_leaf(&image.manifest)
+            {
                 targets
                     .entry(image.manifest.clone())
                     .or_insert_with(|| (image.metadata.reference.clone(), image.manifest.clone()));
@@ -2546,6 +2569,17 @@ impl Owner {
         ledger: &Ledger,
         reference: &str,
     ) -> anyhow::Result<Option<registry::Image>> {
+        if let Some((_, target)) = reference.rsplit_once('@') {
+            let private_leaf = ledger.tags.is_retained_leaf(target)
+                && ledger.tags.dangling_since(target).is_none()
+                && !Self::named_image_references(ledger).any(|name| {
+                    name.rsplit_once('@')
+                        .is_some_and(|(_, digest)| digest == target)
+                });
+            if ledger.tags.retired(target).is_some() || private_leaf {
+                return Ok(None);
+            }
+        }
         if let Some(record) = ledger.tags.digest_record(reference) {
             return store.get_manifest(reference, &record.manifest);
         }
@@ -2663,6 +2697,12 @@ impl Owner {
                 for (name, _) in &digests {
                     let (_, target) = name.rsplit_once('@').expect("validated registry digest");
                     targets.entry(target).or_default().digests.push(*name);
+                }
+                if targets.is_empty()
+                    && ledger.tags.dangling_since(&image.manifest).is_none()
+                    && ledger.tags.is_retained_leaf(&image.manifest)
+                {
+                    continue;
                 }
                 if ledger.tags.manages_digest_names(&image.manifest) {
                     let archived = format!("{}@{}", archive::LOCAL, image.manifest);
@@ -3233,6 +3273,9 @@ impl Owner {
                 response.push(b'\n');
             }
             if archive.tags.is_empty() {
+                if tags.is_retained_leaf(archive.target()) {
+                    tags.record_untagged(&reference);
+                }
                 let label = if !archive.indexes.is_empty() {
                     tags.record_untagged(&reference);
                     "Loaded image ID"
@@ -3694,7 +3737,18 @@ impl Owner {
         if target == boot_target {
             return Err(Rejected(409, "image is referenced by the boot".into()));
         }
-        if Self::container_uses_image_target(ledger, &target) {
+        let retained = Self::container_uses_image_target(ledger, &target);
+        if retained
+            && (!force
+                || ledger.active.iter().any(|item| {
+                    if item.container.image.target() != target {
+                        return false;
+                    }
+                    let state = item.state();
+                    state.error.is_some()
+                        || matches!(state.status(), "running" | "paused" | "restarting")
+                }))
+        {
             return Err(Rejected(409, "image is referenced by a container".into()));
         }
         let aliases: Vec<_> = ledger
@@ -3719,41 +3773,9 @@ impl Owner {
             ));
         }
 
-        // The target can be removed while its materialized leaf is still in use.
-        let mut keep_leaf = false;
-        let named_targets = Self::named_image_references(ledger)
-            .chain(std::iter::once(self.image.reference.as_str()))
-            .map(|name| name.rsplit_once('@').expect("immutable image reference").1);
-        let container_targets = ledger
-            .active
-            .iter()
-            .map(|item| item.container.image.target());
-        for other in named_targets
-            .chain(ledger.tags.dangling_targets())
-            .chain(container_targets)
-            .filter(|other| *other != target)
-        {
-            if other == image.manifest
-                || registry::index_child(store.root(), other)
-                    .map_err(|error| {
-                        Rejected::internal(format!("resolve shared image content: {error:#}"))
-                    })?
-                    .is_some_and(|selected| selected == image.manifest)
-            {
-                keep_leaf = true;
-                break;
-            }
-        }
-
-        let physical = format!("{}@{}", archive::LOCAL, image.manifest);
-        if !keep_leaf {
-            if ledger.active.is_empty() {
-                self.with_guest(|peer| store.remove(peer, image))?;
-            } else {
-                let mut peer = self.scoped_peer()?;
-                store.remove(&mut peer, image).map_err(Rejected::guest)?;
-            }
-            ledger.transient_build_archives.remove(&physical);
+        let manifest = image.manifest.clone();
+        if !retained && !self.image_leaf_is_shared(ledger, &store, &target, &manifest)? {
+            self.remove_image_leaf(ledger, &mut store, image)?;
         }
 
         let mut tags = ledger.tags.clone();
@@ -3767,6 +3789,9 @@ impl Owner {
             deleted.push(json!({"Untagged":name}));
         }
         tags.remove_untagged(&target);
+        if retained {
+            tags.retire(&target, &manifest);
+        }
         if let Err(error) = self.publish_tags(ledger, tags) {
             ledger.poisoned = true;
             return Err(error);
@@ -3775,13 +3800,96 @@ impl Owner {
             ledger.registry_images.remove(&name);
         }
 
-        if indexed {
+        if indexed && !retained {
             store
                 .remove_index(&target)
                 .map_err(|error| Rejected::internal(format!("remove image index: {error:#}")))?;
         }
         deleted.push(json!({"Deleted":target}));
         Ok(json!(deleted))
+    }
+
+    fn image_leaf_is_shared(
+        &self,
+        ledger: &Ledger,
+        store: &registry::Store,
+        target: &str,
+        manifest: &str,
+    ) -> Result<bool, Rejected> {
+        let named_targets = Self::named_image_references(ledger)
+            .chain(std::iter::once(self.image.reference.as_str()))
+            .map(|name| name.rsplit_once('@').expect("immutable image reference").1);
+        for other in named_targets
+            .chain(ledger.tags.dangling_targets())
+            .chain(
+                ledger
+                    .active
+                    .iter()
+                    .map(|item| item.container.image.target()),
+            )
+            .chain(ledger.tags.retired_targets().map(|(target, _)| target))
+            .filter(|other| *other != target)
+        {
+            if other == manifest
+                || registry::index_child(store.root(), other)
+                    .map_err(|error| {
+                        Rejected::internal(format!("resolve shared image content: {error:#}"))
+                    })?
+                    .is_some_and(|selected| selected == manifest)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn remove_image_leaf(
+        &self,
+        ledger: &mut Ledger,
+        store: &mut registry::Store,
+        image: registry::Image,
+    ) -> Result<(), Rejected> {
+        let physical = format!("{}@{}", archive::LOCAL, image.manifest);
+        if ledger.active.is_empty() {
+            self.with_guest(|peer| store.remove(peer, image))?;
+        } else {
+            let mut peer = self.scoped_peer()?;
+            store.remove(&mut peer, image).map_err(Rejected::guest)?;
+        }
+        ledger.transient_build_archives.remove(&physical);
+        Ok(())
+    }
+
+    fn collect_retired_image(&self, ledger: &mut Ledger, target: &str) {
+        let Some(manifest) = ledger.tags.retired(target).map(str::to_owned) else {
+            return;
+        };
+        if Self::container_uses_image_target(ledger, target) {
+            return;
+        }
+        let logged = (|| {
+            let mut store = self.image_store(ledger)?;
+            let failed = |error| Rejected::internal(format!("{error:#}"));
+            let reference = format!("{}@{manifest}", archive::LOCAL);
+            if !self.image_leaf_is_shared(ledger, &store, target, &manifest)? {
+                if let Some(image) = store.get_manifest(&reference, &manifest).map_err(failed)? {
+                    self.remove_image_leaf(ledger, &mut store, image)?;
+                }
+            }
+            if target != manifest
+                && registry::index_child(store.root(), target)
+                    .map_err(failed)?
+                    .is_some()
+            {
+                store.remove_index(target).map_err(failed)?;
+            }
+            let mut tags = ledger.tags.clone();
+            tags.forget_retired(target);
+            self.publish_tags(ledger, tags)
+        })();
+        if let Err(error) = logged {
+            eprintln!("retired image cleanup for {target}: {}", error.1);
+        }
     }
 
     fn event(&self, ledger: &mut Ledger, action: &str, item: &Item, terminal: Option<&Terminal>) {
@@ -4035,9 +4143,9 @@ impl Owner {
                         .expect("Docker config")
                         .remove("ExposedPorts");
                 }
-                self.process(&ledger, &process)?
+                self.process(&ledger, &process, restored.is_some())?
             } else {
-                self.process(&ledger, &config)?
+                self.process(&ledger, &config, restored.is_some())?
             };
         let volume = if let Some(expected) = worker_config {
             if spec["image_digest"] != expected || spec["uid"] != 0 || spec["gid"] != 0 {
@@ -5157,7 +5265,12 @@ impl Owner {
             }
         }
         item.changed.notify_all();
-        state.restarting
+        let (restarting, removed) = (state.restarting, state.removed);
+        drop(state);
+        if removed {
+            self.collect_retired_image(&mut ledger, item.container.image.target());
+        }
+        restarting
     }
 
     fn run_admitted(&self, item: &Item, generation: u64, spec: &Value) -> anyhow::Result<Terminal> {
@@ -5334,6 +5447,8 @@ impl Owner {
             if !state.started || state.terminal.is_some() {
                 self.remove_saved_container(&mut ledger, &item.container.id)?;
                 self.retire(&mut ledger, item, &mut state);
+                drop(state);
+                self.collect_retired_image(&mut ledger, item.container.image.target());
                 return Ok(());
             }
             if !force {

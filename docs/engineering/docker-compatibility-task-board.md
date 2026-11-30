@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 49 expanded cases. Historical
+The matrix tracks 88 baseline and 50 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Thirty-eight distinct cases
+The older package receipts match 110 cases. Thirty-nine distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -31,7 +31,8 @@ DC-135 passed on Conjet. The paired result failed because Docker Engine
 could load the nested index but could not save it.
 DC-136 matched after one restart on the container metadata app.
 DC-137 matched forced tag and unowned index removal.
-`compatibility-receipt-reconciliation-30.json` records the source
+DC-138 matched force deletion and restart recovery for a stopped container.
+`compatibility-receipt-reconciliation-31.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -69,6 +70,7 @@ packages and case budgets.
 | Invalid image-load platform response | DC-130 passed on the repaired Conjet app | The malformed platform upload received HTTP 400. Focused checks confirmed bounded body handling and early rejection for large and `100-continue` requests. |
 | Container recovery by short index ID | DC-136 matched both engines | The container kept its image ID, original request and creation time after a restart with a colliding index. Deletion of the pinned index returned 409. |
 | Forced tag and unowned index removal | DC-137 matched both engines | A named alias preserves other owners. Forced ID removal deletes all aliases of the unused index and retains shared content for its sibling. |
+| Forced index removal while a container is stopped | DC-138 matched both engines | The image disappeared from lookup and list. The existing container kept its identity and ran after the engine restarted. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -376,7 +378,20 @@ packages and case budgets.
 - **Evidence** DC-137 matched in 4.503 seconds on Conjet and 12.790 on Docker. DC-132 passed in 3.686 seconds. Both focused Rust tests and bundle signature validation passed.
 - **Receipts** `cold-compare-dc-137-force-image-44.json` and `force-image-unit-44.json`.
 - **Review** Checked exact index ownership, shared manifests, alias-specific and all-alias responses, and the default conflict.
-- **Next action** Qualify forced ID removal for running and stopped containers, including retained content across restart.
+- **Next action** Verify the hard conflict for forced ID removal while the container is running.
+
+### Forced index deletion and stopped-container recovery
+
+- **Title** Force-delete an index that a stopped container owns.
+- **Description** Withdraw its public references and preserve the existing container's verified content across engine restart.
+- **Dependencies** Persistent image metadata, container recovery and ownership-aware cleanup.
+- **Acceptance criteria** Default deletion conflicts. Force deletion hides the image while the existing container preserves its ID and runs after restart.
+- **Failure** The previous app returned HTTP 409 for both deletion modes.
+- **Implementation** Record the removed index and manifest in the atomic image snapshot. Restore the pinned identity for saved containers and collect the content after the last owner releases it.
+- **Evidence** DC-138 passed in 5.436 seconds on Conjet and 13.916 on Docker. DC-137 passed in 3.995 seconds. Two focused Rust checks and strict bundle signature verification passed.
+- **Receipts** `cold-compare-dc-138-retained-image-45.json` and `retained-image-unit-45.json`.
+- **Review** Checked visibility by ID and qualified reference, startup recovery, shared manifest ownership and collection after container removal.
+- **Next action** Qualify the running-container conflict, qualified digest removal and ancestor pruning.
 
 ### Prioritized operation inventory
 

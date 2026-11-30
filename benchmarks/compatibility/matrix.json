@@ -10,6 +10,21 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-138",
+      "group": "images",
+      "name": "force-delete-index-held-by-stopped-container",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "An exited container protects its index from default deletion. Force deletion by ID removes public tag and ID lookup. The existing container keeps the original image identity and can run again after one engine restart.",
+      "test_file": "cases/test_retained_image_removal.py",
+      "test_name": "test_forced_removal_keeps_stopped_container_runnable",
+      "required_restarts": 1,
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/guest_probe.py", "fixtures/dc023-uname.S", "cases/test_index_archive_load.py", "cases/test_registry_index_summary.py", "cases/test_registry_login.py", "cases/test_exec_cli.py", "cases/registry_auth_fixture.py", "cases/registry_push_fixture.py", "cases/registry_tls_certs.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-137",
       "group": "images",
       "name": "force-image-removal-by-tag-and-unowned-index-id",
