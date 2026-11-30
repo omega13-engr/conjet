@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-114",
+      "group": "images",
+      "name": "private-registry-https-separate-token-authority",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Authenticate through a private HTTPS registry that issues a Bearer challenge for a distinct HTTPS token service. The separate service receives credentials, the registry receives the resulting Bearer token, and the matching helper entry enables pull by digest until logout.",
+      "test_file": "cases/test_registry_login.py",
+      "test_name": "test_private_registry_https_separate_token_authority",
+      "required_restarts": 1,
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/registry_auth_fixture.py", "cases/registry_tls_certs.py", "cases/test_exec_cli.py", "registry_tls_lane.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-113",
       "group": "images",
       "name": "private-registry-https-basic-login",

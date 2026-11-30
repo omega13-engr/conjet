@@ -1372,8 +1372,11 @@ impl Store {
                         .challenge
                         .as_deref()
                         .ok_or(registry_auth::Unauthorized)?;
+                    let token_authority = trust.token_authority(authority);
                     let header = match registry_auth::Challenge::parse_https(
-                        challenge, authority, repository,
+                        challenge,
+                        token_authority,
+                        repository,
                     )
                     .map_err(|_| registry_auth::Unauthorized)?
                     {
@@ -1382,7 +1385,7 @@ impl Store {
                             let basic = auth.credentials.basic_header()?;
                             let mut raw = Vec::new();
                             let token_response = trust.get(
-                                authority,
+                                token_authority,
                                 &request_target,
                                 Some(&basic),
                                 false,

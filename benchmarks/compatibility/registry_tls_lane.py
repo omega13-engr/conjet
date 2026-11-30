@@ -32,14 +32,19 @@ def publish_endpoints(root):
 
 
 @contextmanager
-def auth_endpoints(root, image, *, redirect_tokens=None, basic=False, certificates=None):
+def auth_endpoints(root, image, *, redirect_tokens=None, basic=False, separate_issuer=False,
+                   certificates=None):
     config, layers = image
     if certificates is None:
         certificates = registry_tls_certs.chains(root)
-    with (certificates as (context, trusted, unrelated),
-          registry_auth_fixture.reserve_registry() as listener,
-          registry_auth_fixture.token_registry(listener, config, layers, tls_context=context,
-                                               redirect_tokens=redirect_tokens, basic=basic) as registry):
+    with ExitStack() as services:
+        context, trusted, unrelated = services.enter_context(certificates)
+        listener = services.enter_context(registry_auth_fixture.reserve_registry())
+        token_listener = (services.enter_context(registry_auth_fixture.reserve_registry())
+                          if separate_issuer else None)
+        registry = services.enter_context(registry_auth_fixture.token_registry(
+            listener, config, layers, tls_context=context, redirect_tokens=redirect_tokens,
+            basic=basic, token_listener=token_listener))
         yield (registry, None), trusted, unrelated, None
 
 
@@ -82,7 +87,7 @@ def write_private(path, contents):
         file.write(contents)
 
 
-def native_fixture(home, report, *, basic=False):
+def native_fixture(home, report, *, basic=False, separate_issuer=False):
     @contextmanager
     def provision(session, image, *, publish=False, auth=False):
         region = session.connection.root
@@ -94,13 +99,15 @@ def native_fixture(home, report, *, basic=False):
             raise RuntimeError('registry trust requires the identified native endpoint')
         managed = []
         direct = publish or auth
-        redirects = Event() if auth and not basic else None
-        services = auth_endpoints(region, image, redirect_tokens=redirects, basic=basic) if auth else (
-            publish_endpoints(region) if publish else endpoints(region, image))
+        redirects = Event() if auth and not (basic or separate_issuer) else None
+        services = (auth_endpoints(region, image, redirect_tokens=redirects, basic=basic,
+                                   separate_issuer=separate_issuer) if auth else (
+            publish_endpoints(region) if publish else endpoints(region, image)))
         with services as (witness, trusted, unrelated, proxy):
             registry, _ = witness
             with ExitStack() as changes:
-                authorities = (registry.authority,) if direct else registry.routes
+                authorities = ((registry.authority, registry.token_authority) if separate_issuer
+                               else (registry.authority,) if direct else registry.routes)
                 certificates = {authority: unrelated if not direct and authority == registry.blind else trusted
                                 for authority in authorities}
                 for source in sorted(set(certificates.values())):
@@ -112,10 +119,13 @@ def native_fixture(home, report, *, basic=False):
                 data = {'authorities': {authority: f'owned-registry-{source.name}'
                                         for authority, source in certificates.items()},
                         'proxy': f'127.0.0.1:{proxy}' if proxy else None}
+                if separate_issuer:
+                    data['token_authorities'] = {registry.authority: registry.token_authority}
                 write_private(policy, json.dumps(data).encode())
                 managed.append(policy)
                 changes.callback(policy.unlink)
-                with activated(session, changes, lambda: None, restart_after_cleanup=not basic):
+                with activated(session, changes, lambda: None,
+                               restart_after_cleanup=not (basic or separate_issuer)):
                     if redirects is not None:
                         verify_token_redirect(session, registry, redirects)
                     yield registry if auth else (registry, trusted, unrelated) if publish else witness

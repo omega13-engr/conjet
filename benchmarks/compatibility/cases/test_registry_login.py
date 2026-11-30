@@ -84,7 +84,10 @@ class CompatibilityTests(unittest.TestCase):
     def test_private_registry_https_basic_login(self):
         self.check_login(tls=True, basic=True)
 
-    def check_login(self, *, tls, basic=False):
+    def test_private_registry_https_separate_token_authority(self):
+        self.check_login(tls=True, separate_issuer=True)
+
+    def check_login(self, *, tls, basic=False, separate_issuer=False):
         session = self.compatibility
         docker, expected = CLIENTS['docker']
         with Path(docker).open('rb') as executable:
@@ -114,7 +117,7 @@ class CompatibilityTests(unittest.TestCase):
                 address = registry.authority
                 tag = f'{address}/fixture/token:local'
                 immutable = f'{address}/fixture/token@{registry.manifest_digest}'
-                pull_ref = immutable if basic else tag
+                pull_ref = immutable if basic or separate_issuer else tag
                 credential = state / 'credentials'
                 wrong = secrets.token_urlsafe(24)
                 passwords = (*registry.forbidden, wrong)
@@ -199,12 +202,18 @@ class CompatibilityTests(unittest.TestCase):
                     if basic:
                         self.assertIn('basic_challenged', registry.measurements)
                         self.assertNotIn('issued_live', registry.measurements)
+                    if separate_issuer:
+                        self.assertIsNotNone(registry.token_authority)
+                        self.assertNotEqual(registry.token_authority, registry.authority)
+                        self.assertIn('separate_authority_issued_token', registry.measurements)
+                        self.assertNotIn('registry_received_password', registry.measurements)
                 finally:
                     clean(tag)
                     clean(immutable)
         session.record({
             **({'trusted_https': True} if tls else {}),
             **({'basic_challenge_verified': True} if basic else {}),
+            **({'separate_token_authority_verified': True} if separate_issuer else {}),
             'engine_auth_verified': True, 'invalid_credentials_rejected': True,
             'helper_stored_login': True,
             'helper_enabled_private_pull': True, 'logout_erased_login': True,

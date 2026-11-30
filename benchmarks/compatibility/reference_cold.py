@@ -18,7 +18,9 @@ import time
 from .cases import registry_tls_certs
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
-from .native_cold import API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASE, session_members
+from .native_cold import (
+    API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASE, TLS_ISSUER_CASE, session_members,
+)
 from .offline_alpine import archive_for, load_archive
 from .registry_tls_lane import activated, auth_endpoints
 from .run import CaseSession, CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
@@ -376,32 +378,40 @@ def engine_connection(engine, endpoint, owned, forbidden, proof, work_end):
     return DockerConnection(endpoint, owned.root, forbidden, engine.pid)
 
 
-def reference_auth_fixture(owned, ssh_config, work_end, report, log_path, *, basic=False, certificates=None):
+def reference_auth_fixture(owned, ssh_config, work_end, report, log_path, *, basic=False,
+                           separate_issuer=False, certificates=None):
     @contextmanager
     def provision(session, image, *, auth=False):
         if (not auth or session.connection.root != owned.root
                 or session.connection.server_version['platform'] != 'Docker Engine - Community'):
             raise RuntimeError('registry auth requires the verified private reference')
-        with auth_endpoints(owned.root, image, basic=basic, certificates=certificates) as (
-                (registry, _), trusted, _, _):
-            match = re.fullmatch(r'127\.0\.0\.1:([0-9]{4,5})', registry.authority)
-            if match is None or not 1024 <= int(match[1]) <= 65535:
-                raise RuntimeError('invalid reference registry relay authority')
-            port = int(match[1])
+        with auth_endpoints(owned.root, image, basic=basic, separate_issuer=separate_issuer,
+                            certificates=certificates) as ((registry, _), trusted, _, _):
+            authorities = ((registry.authority, registry.token_authority) if separate_issuer
+                           else (registry.authority,))
+            forwards = []
+            for authority in authorities:
+                match = re.fullmatch(r'127\.0\.0\.1:([0-9]{4,5})', authority)
+                if match is None or not 1024 <= int(match[1]) <= 65535:
+                    raise RuntimeError('invalid reference registry relay authority')
+                forwards.extend(('-R', f'{authority}:{authority}'))
             certificate = trusted.read_bytes()
-            directory = '/etc/docker/certs.d/' + registry.authority
+            directories = ' '.join('/etc/docker/certs.d/' + authority for authority in authorities)
+            files = ' '.join('/etc/docker/certs.d/' + authority + '/ca.crt' for authority in authorities)
             command = f'''set -eu
-sudo -n test ! -e {directory}
-sudo -n install -d -m 0755 {directory}
+for directory in {directories}; do sudo -n test ! -e "$directory"; done
 cleanup() {{
-    sudo -n rm -- {directory}/ca.crt
-    sudo -n rmdir -- {directory}
-    sudo -n test ! -e {directory}
+    sudo -n rm -- {files}
+    sudo -n rmdir -- {directories}
+    for directory in {directories}; do sudo -n test ! -e "$directory"; done
     printf 'trust-removed\\n'
 }}
 trap cleanup EXIT
-head -c {len(certificate)} | sudo -n tee {directory}/ca.crt >/dev/null
-printf '%s  %s\\n' {hashlib.sha256(certificate).hexdigest()} {directory}/ca.crt | sha256sum -c --status
+sudo -n install -d -m 0755 {directories}
+head -c {len(certificate)} | sudo -n tee {files} >/dev/null
+for file in {files}; do
+    printf '%s  %s\\n' {hashlib.sha256(certificate).hexdigest()} "$file" | sha256sum -c --status
+done
 printf 'trust-ready\\n'
 cat >/dev/null
 '''
@@ -409,8 +419,7 @@ cat >/dev/null
             with ExitStack() as changes:
                 with proof.open('x') as identity, log_path.open('x') as log:
                     relay = owned.spawn([
-                        *ssh_arguments(ssh_config), '-o', 'LogLevel=DEBUG1', '-T', '-R',
-                        f'127.0.0.1:{port}:127.0.0.1:{port}', 'lima-r', command,
+                        *ssh_arguments(ssh_config), '-o', 'LogLevel=DEBUG1', '-T', *forwards, 'lima-r', command,
                     ], stdin=subprocess.PIPE, stdout=identity, stderr=log)
 
                 def stop_relay():
@@ -427,12 +436,14 @@ cat >/dev/null
                 relay.stdin.write(certificate)
                 relay.stdin.flush()
                 wait_for(relay, lambda: ('trust-ready' in proof.read_text().splitlines()
-                                         and b'remote forward success for:' in log_path.read_bytes()), work_end)
+                                         and log_path.read_bytes().count(b'remote forward success for:')
+                                         == len(authorities)), work_end)
                 report['auth_trust_verified'] = True
-                with activated(session, changes, lambda: None, restart_after_cleanup=not basic):
+                with activated(session, changes, lambda: None,
+                               restart_after_cleanup=not (basic or separate_issuer)):
                     yield registry
         report['auth_tls_fixture'] = {
-            'authorities': 1, 'reference_ca_files_removed': True,
+            'authorities': len(authorities), 'reference_ca_files_removed': True,
             'reverse_relay_reaped': True, 'host_servers_reaped': True,
         }
     return provision
@@ -650,6 +661,7 @@ def qualify(args, production_snapshot):
                         auth_fixture = (reference_auth_fixture(owned, ssh_config, work_end, report,
                                                               args.evidence.with_suffix('.ssh.log'),
                                                               basic=args.profile == TLS_BASIC_CASE,
+                                                              separate_issuer=args.profile == TLS_ISSUER_CASE,
                                                               certificates=certificates)
                                         if registry_only else None)
                         lane = record_lane(args.profile, client, SSH, report['identity'],

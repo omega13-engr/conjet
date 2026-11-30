@@ -1,5 +1,5 @@
 """An owned Distribution fixture for disposable Basic and Bearer credentials."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 import base64
 import hashlib
@@ -37,6 +37,7 @@ class Client:
     measurements: list
     forbidden: tuple[str, ...]
     manifest_digest: str
+    token_authority: str | None = None
 
 
 @contextmanager
@@ -49,12 +50,30 @@ def reserve_registry():
 
 
 @contextmanager
+def serve(server, handler):
+    server.RequestHandlerClass = handler
+    try:
+        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1})
+        server.server_activate()
+        worker.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+    finally:
+        server.server_close()
+
+
+@contextmanager
 def token_registry(server, config, layers, *, advertised_port=None, manifest_gate=None,
-                   tls_context=None, redirect_tokens=None, basic=False):
+                   tls_context=None, redirect_tokens=None, basic=False, token_listener=None):
     repository = 'fixture/token'
     assert len(config) < 65536 and 0 < len(layers) <= 4
     assert all(0 < len(layer) < 16 * 1024 * 1024 for layer in layers)
     authority = f'127.0.0.1:{advertised_port or server.server_port}'
+    token_authority = f'127.0.0.1:{token_listener.server_port}' if token_listener else authority
     scheme = 'https' if tls_context is not None else 'http'
     service = authority if tls_context is not None else 'owned-conjet-fixture'
     accepted_scope = f'repository:{repository}:pull'
@@ -67,9 +86,11 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
 
     if basic and (tls_context is None or redirect_tokens is not None):
         raise ValueError('the Basic fixture requires TLS and has no token redirect')
+    if token_listener is not None and (basic or tls_context is None or token_listener is server):
+        raise ValueError('the separate token fixture requires distinct HTTPS Bearer endpoints')
     authorization = basic_header(good) if basic else 'Bearer ' + accepted
     challenge = ('Basic realm="owned-compat-fixture"' if basic else
-                 f'Bearer realm="{scheme}://{authority}/token",service="{service}",scope="{accepted_scope}"')
+                 f'Bearer realm="{scheme}://{token_authority}/token",service="{service}",scope="{accepted_scope}"')
     denied_body = (b'{"errors":[{"code":"UNAUTHORIZED","message":"fixture credentials rejected"}]}'
                    if basic else b'{"errors":[{"code":"UNAUTHORIZED","message":"fixture token rejected"}]}')
     measurements = []
@@ -130,7 +151,7 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
             self.route()
 
         def do_POST(self):
-            if basic:
+            if basic or (token_listener is not None and self.server is not token_listener):
                 self.reply(405)
                 return
             if self.path == '/redirected-token':
@@ -166,10 +187,12 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
             if hmac.compare_digest(auth, basic_header(good)):
                 if redirect_tokens is not None and redirect_tokens.is_set():
                     measurements.append('token_redirect_offered')
-                    self.reply(307, fields=(('Location', f'{scheme}://{authority}/redirected-token'),))
+                    self.reply(307, fields=(('Location', f'{scheme}://{token_authority}/redirected-token'),))
                     return
                 token, lifetime = accepted, 300
                 measurements.append('issued_live')
+                if token_listener is not None:
+                    measurements.append('separate_authority_issued_token')
             elif hmac.compare_digest(auth, basic_header(expired)):
                 token, lifetime = expired_token, 1
                 measurements.append('issued_expired')
@@ -188,13 +211,20 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
                 self.reply(400)
                 return
             auth = self.headers.get('Authorization', '')
-            if not basic and parsed.path == '/redirected-token':
+            token_route = not basic and (token_listener is None or self.server is token_listener)
+            if token_route and parsed.path == '/redirected-token':
                 measurements.append('token_redirect_followed')
                 self.reply(409)
                 return
-            if not basic and parsed.path == '/token':
+            if token_route and parsed.path == '/token':
                 self.issue_token(parse_qs(parsed.query, max_num_fields=12), auth)
                 return
+            if token_listener is not None:
+                if self.server is token_listener:
+                    self.reply(404)
+                    return
+                if auth.startswith('Basic '):
+                    measurements.append('registry_received_password')
             if parsed.path != '/v2/' and not parsed.path.startswith(prefix + '/'):
                 self.reply(404)
                 return
@@ -223,17 +253,10 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
             else:
                 self.reply(404)
 
-    server.RequestHandlerClass = Handler
-    try:
-        listener = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1})
-        server.server_activate()
-        listener.start()
-        try:
-            yield Client(authority, username, good, expired, measurements,
-                         (good, expired, accepted, expired_token), manifest_hash)
-        finally:
-            server.shutdown()
-            listener.join(timeout=5)
-            assert not listener.is_alive()
-    finally:
-        server.server_close()
+    with ExitStack() as listeners:
+        listeners.enter_context(serve(server, Handler))
+        if token_listener is not None:
+            listeners.enter_context(serve(token_listener, Handler))
+        yield Client(authority, username, good, expired, measurements,
+                     (good, expired, accepted, expired_token), manifest_hash,
+                     token_authority if token_listener is not None else None)

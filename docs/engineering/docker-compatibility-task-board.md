@@ -5,14 +5,14 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 25 expanded cases. Historical
+The matrix tracks 88 baseline and 26 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Fifteen distinct cases
+The older package receipts match 110 cases. Sixteen distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
-DC-111 through DC-113 matched both
-engines on the optimized app from `4fbf1db`.
-`compatibility-receipt-reconciliation-05.json` records the source
+DC-111 through DC-113 matched both engines on the optimized app from
+`4fbf1db`. DC-114 matched on the separate-issuer app.
+`compatibility-receipt-reconciliation-06.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -26,7 +26,8 @@ packages and case budgets.
 | Docker and Compose long non-TTY exec | DC-016 exposed and then verified a fix for canceled non-TTY execs after client close. Both engines matched framing, concurrent EOF, output draining and exit status. | Retain historical client and long-duration evidence. The changed stream path has bounded packaged coverage. |
 | Private-registry HTTPS Basic | DC-113 matched both engines | Both engines verified valid and invalid login, helper storage, trusted HTTPS digest pull, logout, pull denial and cleanup. |
 | Private-registry same-origin HTTPS Bearer | DC-111 matched both engines | Both engines passed the login and helper flow with two verified restarts and scoped trust removal. Conjet rejected the offered token redirect before contacting its target. |
-| HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
+| HTTPS external token authority | DC-114 matched both engines | The configured token service received credentials, the registry received its Bearer token, and helper-backed digest pull worked until logout. |
+| Identity-token refresh | Unsupported | Verify issuance and refresh through the approved token authority against the pinned Docker reference. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Container rename API | DC-103 matched for name validation, live implicit bridge DNS, rename event identity, and bounded event history. DC-112 matched for live rename with explicit bridge aliases. | Cover overlay endpoint rename and retain aliases in older records that lack provenance. |
@@ -50,16 +51,16 @@ packages and case budgets.
 
 ### Registry authentication
 
-- **Title** Same-origin HTTPS Bearer login and pull
-- **Description** Exchange credentials only at the selected HTTPS origin and request only repository pull scope.
-- **Is blocked by task** External token authorities and refresh require separately verified trust and interoperability.
+- **Title** Scoped HTTPS registry login and pull
+- **Description** Exchange credentials at the registry or its configured HTTPS issuer and request only repository pull scope.
+- **Is blocked by task** Identity-token refresh requires separately verified issuance, storage and exchange.
 - **Acceptance Criteria** Both engines pass trusted TLS login, helper-backed pull, logout and credential failure handling.
 - **Problem and Evidence** An approved private HTTPS registry that challenged for Bearer authentication failed before its token exchange.
-- **Approach** Validate the challenge, remove cross-origin mirror challenges and prohibit token redirects.
-- **Evidence** DC-111 matched in 7.859 seconds on Conjet and 13.432 on Docker, including two restarts and the Conjet redirect check. DC-113 matched at 6.416 seconds on Conjet and 13.561 on Docker with scoped trust and verified cleanup.
-- **Source** `d4784d3`, `b817dd5`, DC-036 through DC-038 and DC-107.
+- **Approach** Validate the challenge against the per-registry issuer, keep blob mirror requests separate and prohibit token redirects.
+- **Evidence** DC-111 matched in 7.859 seconds on Conjet and 13.432 on Docker. DC-113 matched in 6.416 and 13.561 seconds. DC-114 matched in 6.663 and 13.915 seconds, including both TLS server and runtime cleanup.
+- **Source** `d4784d3`, `b817dd5`, DC-036 through DC-038, DC-107, DC-111, DC-113 and DC-114.
 - **Review** Verified exact authority, pull-only normalization, error handling and secret delivery through a pipe.
-- **Next Action** Specify and qualify the external authority and refresh contracts.
+- **Next Action** Implement and qualify the identity-token refresh contract.
 
 ### Attached exec
 

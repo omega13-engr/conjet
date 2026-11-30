@@ -19,6 +19,8 @@ const CA_LIMIT: u64 = 64 * 1024;
 #[serde(deny_unknown_fields)]
 struct RegistryTrust {
     authorities: BTreeMap<String, String>,
+    #[serde(default)]
+    token_authorities: BTreeMap<String, String>,
     proxy: Option<SocketAddrV4>,
 }
 
@@ -63,6 +65,7 @@ const ACCEPT: &str = concat!(
 
 pub struct Trust {
     authorities: BTreeMap<String, Vec<u8>>,
+    token_authorities: BTreeMap<String, String>,
     proxy: Option<SocketAddrV4>,
 }
 
@@ -162,11 +165,12 @@ impl Trust {
             );
             authorities.insert(authority, certificate);
         }
-        Self::new(authorities, config.proxy)
+        Self::new(authorities, config.token_authorities, config.proxy)
     }
 
     fn new(
         authorities: BTreeMap<String, Vec<u8>>,
+        token_authorities: BTreeMap<String, String>,
         proxy: Option<SocketAddrV4>,
     ) -> anyhow::Result<Self> {
         ensure!(
@@ -175,14 +179,30 @@ impl Trust {
             "invalid registry trust authorities"
         );
         ensure!(
+            token_authorities.iter().all(|(registry, issuer)| {
+                authorities.contains_key(registry) && authorities.contains_key(issuer)
+            }),
+            "registry token authority requires two approved HTTPS authorities"
+        );
+        ensure!(
             proxy.is_none_or(|proxy| proxy.ip().is_loopback() && proxy.port() != 0),
             "invalid approved registry proxy"
         );
-        Ok(Self { authorities, proxy })
+        Ok(Self {
+            authorities,
+            token_authorities,
+            proxy,
+        })
     }
 
     pub fn allows(&self, origin: &str) -> bool {
         self.authorities.contains_key(origin)
+    }
+
+    pub fn token_authority<'a>(&'a self, registry: &'a str) -> &'a str {
+        self.token_authorities
+            .get(registry)
+            .map_or(registry, String::as_str)
     }
 
     pub fn get(
@@ -456,6 +476,34 @@ mod tests {
         write("registry.pem");
         std::fs::write(&ca, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
         assert!(Trust::load(&profile, &config).is_err());
+    }
+
+    #[test]
+    fn only_an_explicit_registry_mapping_can_select_a_separate_token_authority() {
+        let registry = "registry.example.test:5443";
+        let issuer = "auth.example.test:7443";
+        let mirror = "mirror.example.test:6443";
+        let authorities = BTreeMap::from([
+            (registry.into(), vec![]),
+            (issuer.into(), vec![]),
+            (mirror.into(), vec![]),
+        ]);
+        let default = Trust::new(authorities.clone(), BTreeMap::new(), None).unwrap();
+        assert_eq!(default.token_authority(registry), registry);
+
+        let routing = BTreeMap::from([(registry.into(), issuer.into())]);
+        let trust = Trust::new(authorities.clone(), routing, None).unwrap();
+        assert_eq!(trust.token_authority(registry), issuer);
+        assert_eq!(trust.token_authority(mirror), mirror);
+
+        for (from, to) in [
+            ("unknown.example.test:5443", issuer),
+            (registry, "auth.example.test"),
+            (registry, "auth.example.test:7444"),
+        ] {
+            let routing = BTreeMap::from([(from.into(), to.into())]);
+            assert!(Trust::new(authorities.clone(), routing, None).is_err());
+        }
     }
 
     #[test]

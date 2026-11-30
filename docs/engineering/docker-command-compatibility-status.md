@@ -15,11 +15,12 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 25 expanded
+through DC-110. The current matrix has 88 baseline and 26 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
-with explicit aliases, and HTTPS Basic login with helper-backed digest pull. The
-historical results retain their package hashes,
+with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
+DC-114 matched for a separate HTTPS token service on the new issuer bundle.
+The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
 DC-056 and DC-105 runs.
@@ -32,23 +33,23 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-05.json` indexes the source
-receipts and budgets for all 113 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-06.json` indexes the source
+receipts and budgets for all 114 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 15 distinct matrix cases have a recorded
+Across package revisions, 16 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
 | --- | --- |
-| Confirmed implementation gaps | Overlay endpoint rename remains unsupported. Legacy retained configurations without alias provenance preserve their recorded aliases. The HTTPS credential flow limits token exchange to the registry origin. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
+| Confirmed implementation gaps | Overlay endpoint rename remains unsupported. Legacy retained configurations without alias provenance preserve their recorded aliases. Identity-token refresh remains unsupported. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
 | Changed volume behavior | DC-043, DC-044 and DC-108 through DC-110 have bounded matches. Recheck only the operation touched by a subsequent volume change. |
-| HTTPS registry authentication | DC-113 matched for Basic login, credential-helper storage, digest pull, logout and unauthorized pull denial. DC-111 matched for same-origin Bearer login and helper pull with scoped trust and two restarts on each engine. The Conjet lane also rejected the offered token redirect. |
+| HTTPS registry authentication | DC-113 matched for Basic login and helper-backed digest pull. DC-111 matched for same-origin Bearer login and helper pull with scoped trust and two restarts on each engine. DC-114 matched for a distinct token service with explicit per-registry authorization. The new bundle also passed the Conjet DC-111 redirect regression. |
 | Changed attached non-TTY exec | The expanded DC-016 exposed exit 125 on disconnect. The repaired app matched the Docker reference for concurrent attachment, stdin EOF, intact framing, post-disconnect output and terminal status. DC-089 retains historical client evidence and DC-105 retains its historical 35-second PTY result. |
 | Changed rename events | DC-103 matched renamed entity IDs, previous names, filtered historical replay, and rejection of a reversed time window. |
 | Changed explicit bridge aliases | DC-112 matched through two live renames. Two declared aliases remained reachable, including one equal to the original container name. Only the generated name followed the second rename. The address and process start time stayed stable. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
-| Untested or unmapped contracts | External token authority and refresh, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,550 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
+| Untested or unmapped contracts | Identity-token refresh, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,550 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
 
 ## HTTPS registry qualification
@@ -73,6 +74,22 @@ fixture and runtime cleanup. The Conjet lane also verified that
 the offered token redirect never reached its destination. See
 `cold-compare-dc-111-bearer-boot-trust-20.json`. The earlier
 Docker timeout remains in the reconciliation.
+
+DC-114 used two distinct HTTPS listeners. Conjet requires a per-registry
+issuer mapping between two authorities in the private trust profile. The
+fixture verified that the issuer received credentials and the registry
+received the resulting Bearer token. It checked helper storage,
+digest pull, logout, denied pull, and both authorities' cleanup.
+The comparison took 6.663 seconds on Conjet and 13.915 seconds on Docker.
+See `cold-compare-dc-114-https-issuer-21.json`. The optimized Conjet app
+SHA256 is `e8916f35ebc21b7cc2a969dd8e7bd86a3cb72c74541a5e32c44b19e93bcb356c`.
+It passed strict signing verification and the DC-111 candidate regression
+in 6.868 seconds. Nine registry unit cases passed independently, with the
+slowest taking 0.014 seconds. See `registry-token-authority-unit-21.json`
+and `cold-native-dc-111-https-issuer-regression-21.json`.
+Clippy reported the existing 13 PSCI and HVF FFI errors. See
+`registry-token-authority-clippy-21.log`.
+[Docker Registry authentication](https://docs.docker.com/reference/api/registry/auth/)
 
 ## Cold restart and process compatibility
 
