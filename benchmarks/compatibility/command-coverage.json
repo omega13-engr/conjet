@@ -202,5 +202,287 @@
     "owner": "Compose client, Conjet Engine and host bind filesystem",
     "prerequisite": "Pinned Compose, official transformer and owned mounted workspace",
     "assertion": "Convert without prompts while preserving a running sibling."
+  },
+  "docker --config": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Use the fixture configuration and remove its only added context."
+  },
+  "docker --context": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Inspect the seeded volume through the explicitly selected endpoint after a restart."
+  },
+  "context create": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Create a named context whose engine endpoint is the owned Unix socket."
+  },
+  "context create --docker": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Set the endpoint to the exact owned Unix socket."
+  },
+  "context inspect": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Confirm the stored Docker host survives an engine restart."
+  },
+  "context inspect --format": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Print the exact stored Unix socket host via the Go template."
+  },
+  "context show": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Check default, selected, and post-removal context names."
+  },
+  "context use": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Select the private context and explicitly return to default."
+  },
+  "context ls": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Verify only the default context remains after the fixture context is removed."
+  },
+  "context ls --format": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "List exact names to verify no fixture context remains."
+  },
+  "context rm": {
+    "case": "DC-078",
+    "owner": "Docker CLI context store and Conjet socket",
+    "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
+    "assertion": "Remove the owned context and verify it disappears from the store."
+  },
+  "compose --profile": {
+    "case": "DC-067",
+    "owner": "Compose client model resolution",
+    "prerequisite": "Pinned Compose and an isolated project and environment tree",
+    "assertion": "Activate the debug service while preserving the base services."
+  },
+  "compose --file": {
+    "case": "DC-067",
+    "owner": "Compose client model resolution",
+    "prerequisite": "Pinned Compose and an isolated project and environment tree",
+    "assertion": "Combine the base and override files and resolve their relative paths."
+  },
+  "compose --env-file": {
+    "case": "DC-067",
+    "owner": "Compose client model resolution",
+    "prerequisite": "Pinned Compose and an isolated project and environment tree",
+    "assertion": "Apply the supplied interpolation and reject the missing required value without it."
+  },
+  "compose config": {
+    "case": "DC-067",
+    "owner": "Compose client model resolution",
+    "prerequisite": "Pinned Compose and an isolated project and environment tree",
+    "assertion": "Render the merged model and verify includes, environment and path resolution."
+  },
+  "compose config --profiles": {
+    "case": "DC-067",
+    "owner": "Compose client model resolution",
+    "prerequisite": "Pinned Compose and an isolated project and environment tree",
+    "assertion": "Return the exact declared debug profile."
+  },
+  "compose config --format": {
+    "case": "DC-067",
+    "owner": "Compose client model resolution",
+    "prerequisite": "Pinned Compose and an isolated project and environment tree",
+    "assertion": "Render JSON for structured comparison with the expected service model."
+  },
+  "compose --project-name": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Operate on the expected project-scoped containers and named volume."
+  },
+  "compose up": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Create and reconcile the project while preserving its named-volume contents."
+  },
+  "compose up --detach": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Return with the owned replicas running and independently inspectable."
+  },
+  "compose up --scale": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Scale from two replicas to one and verify the retained identity and volume."
+  },
+  "compose up --wait": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Verify the new and recreated services are running after Compose returns."
+  },
+  "compose up --wait-timeout": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Start the replicas using the fixture readiness deadline."
+  },
+  "compose up --force-recreate": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Replace the worker identity while preserving its volume marker."
+  },
+  "compose up --remove-orphans": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Remove a verified orphan during project reconciliation."
+  },
+  "compose restart": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Restart the worker without changing its identity or losing volume data."
+  },
+  "compose restart --timeout": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Use the zero-second stop timeout and verify the updated start time."
+  },
+  "compose down": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Remove project containers and verify the named volume remains by default."
+  },
+  "compose down --volumes": {
+    "case": "DC-071",
+    "owner": "Compose client and Conjet service lifecycle",
+    "prerequisite": "Pinned Compose, a two-replica service and an owned named volume",
+    "assertion": "Remove the owned volume after observing its retained marker."
+  },
+  "buildx create": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Create a named disposable builder and verify it runs the selected BuildKit image."
+  },
+  "buildx create --name": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Use the owned builder name in build and cleanup commands."
+  },
+  "buildx create --driver": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Bootstrap the docker-container driver and verify its identity."
+  },
+  "buildx create --driver-opt": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Start the worker from the exact pinned image reference."
+  },
+  "buildx inspect": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Read the real builder driver name and running status."
+  },
+  "buildx inspect --bootstrap": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Start the worker before requiring its running state."
+  },
+  "buildx rm": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Remove the builder worker and its backing cache volume."
+  },
+  "buildx build": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Build the annotated Dockerfile cases and verify positive output and negative diagnostics."
+  },
+  "buildx build --builder": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Run builds using the specifically named builder."
+  },
+  "buildx build --file": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Execute selected Dockerfiles from their explicit fixture paths."
+  },
+  "buildx build --platform": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Run the fixture builds using Linux ARM64."
+  },
+  "buildx build --target": {
+    "case": "DC-060",
+    "owner": "Buildx and BuildKit Dockerfile execution",
+    "prerequisite": "Pinned Docker and Buildx, ARM64 and a disposable docker-container builder",
+    "assertion": "Select the runtime stage and load its resulting image."
+  },
+  "buildx build --secret": {
+    "case": "DC-062",
+    "owner": "Buildx and BuildKit session",
+    "prerequisite": "Disposable secret and SSH agent limited to the isolated build",
+    "assertion": "Read the requested secret inside the build and verify it stays out of exported layers."
+  },
+  "buildx build --ssh": {
+    "case": "DC-062",
+    "owner": "Buildx and BuildKit session",
+    "prerequisite": "Disposable secret and SSH agent limited to the isolated build",
+    "assertion": "Verify the disposable agent identity in the build without exporting its key."
+  },
+  "buildx build --no-cache": {
+    "case": "DC-062",
+    "owner": "Buildx and BuildKit session",
+    "prerequisite": "Disposable secret and SSH agent limited to the isolated build",
+    "assertion": "Run the secret and agent checks in a fresh solve."
+  },
+  "buildx build --output": {
+    "case": "DC-064",
+    "owner": "Buildx exporters and Conjet image store",
+    "prerequisite": "Pinned Docker and Buildx with private artifact output paths",
+    "assertion": "Verify local and OCI artifacts and push a checked image to the owned registry."
+  },
+  "buildx build --load": {
+    "case": "DC-064",
+    "owner": "Buildx exporters and Conjet image store",
+    "prerequisite": "Pinned Docker and Buildx with private artifact output paths",
+    "assertion": "Inspect and run the image directly after load."
+  },
+  "buildx build --tag": {
+    "case": "DC-064",
+    "owner": "Buildx exporters and Conjet image store",
+    "prerequisite": "Pinned Docker and Buildx with private artifact output paths",
+    "assertion": "Resolve the explicitly tagged loaded image."
   }
 }
