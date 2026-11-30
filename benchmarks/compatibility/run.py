@@ -266,12 +266,14 @@ class CaseSession:
         with channel as stream:
             yield stream
 
-    def auth_registry_fixture(self, config, layers):
+    def auth_registry_fixture(self, config, layers, *, manifest_gate=None):
         if self._auth_registry is None:
             raise RuntimeError('launcher did not reserve a private registry')
         self.connection.connect()
         self.connection.close()
-        return self._auth_registry(config, layers)
+        if manifest_gate is None:
+            return self._auth_registry(config, layers)
+        return self._auth_registry(config, layers, manifest_gate=manifest_gate)
 
     def bind_fixture_root(self):
         root = self.connection.root

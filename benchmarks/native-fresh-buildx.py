@@ -706,7 +706,7 @@ def main():
             with preparation_deadline(240, cleanup_reserve=35):
                 rehearse(args.upgrade_baseline, args.app, args.docker, LAUNCH, peer_pid, production, report)
             report['case_setup_seconds'] = {'DC-079': time.monotonic() - started}
-        with_registry = profile and any(case['id'] == 'DC-036' for case in selection(profile))
+        with_registry = profile and any(case['id'] in {'DC-036', 'DC-091'} for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
         with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
               registry_context as token_server):

@@ -739,6 +739,7 @@ impl Reply {
 enum Action {
     Reply(Reply),
     Build(File, super::build_api::Options),
+    Pull(String),
     Archive(File),
     WorkloadArchive(String, Option<File>),
     Wait(Arc<Item>, String, u64),
@@ -1253,12 +1254,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                         format!("{from}{separator}{tag}")
                     },
                 );
-            let mut reply = Reply::json(
-                200,
-                owner.pull_image(&reference, request.registry_auth.as_ref())?,
-            );
-            reply.data.push(b'\n');
-            reply
+            return Ok(Action::Pull(reference));
         }
         ("DELETE", _) if path.starts_with("/images/") => {
             if query
@@ -2018,6 +2014,25 @@ pub(super) fn serve(
                 };
                 reply.send(&mut stream, false, true)?;
                 break;
+            }
+            Ok(Action::Pull(reference)) => {
+                let cancelled = || client_disconnected(&stream);
+                let result =
+                    owner.pull_image(&reference, request.registry_auth.as_ref(), cancelled);
+                if cancelled() {
+                    break;
+                }
+                let reply = match result {
+                    Ok(progress) => {
+                        let mut reply = Reply::json(200, progress);
+                        reply.data.push(b'\n');
+                        reply
+                    }
+                    Err(Rejected(status, message)) => {
+                        Reply::json(status, json!({"message": message}))
+                    }
+                };
+                reply.send(&mut stream, false, close)?;
             }
             Ok(Action::Archive(mut spool)) => {
                 header(

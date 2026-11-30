@@ -534,6 +534,34 @@
       ]
     },
     {
+      "id": "DC-090",
+      "group": "registry",
+      "name": "pull-during-live-postgres",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Pull a previously absent Docker Hub ARM64 image while a PostgreSQL connection stays live. Verify the same backend, unchanged container identity, persisted data and fresh image execution.",
+      "test_file": "cases/test_pull_live.py",
+      "test_name": "test_active_postgres",
+      "support_files": ["cases/image_archives.py"],
+      "timeout_seconds": 260,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
+      "id": "DC-091",
+      "group": "registry",
+      "name": "cancel-and-retry-pull",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Cancel an official Docker CLI pull while the owned registry holds the manifest. Verify the tag stays absent, the sibling workload remains usable and a retry stages a runnable image.",
+      "test_file": "cases/test_pull_cancel.py",
+      "test_name": "test_cancel_before_manifest_publication",
+      "support_files": ["cases/image_archives.py", "cases/registry_auth_fixture.py", "cases/support.py", "cases/test_exec_cli.py"],
+      "timeout_seconds": 120,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-036",
       "group": "images",
       "name": "auth-null-fields",

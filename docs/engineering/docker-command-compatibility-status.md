@@ -21,7 +21,7 @@ production state and fixture cleanup.
 | Order | Contract | Status |
 | --- | --- | --- |
 | 01 | Interactive Docker and Compose exec | Reference matched for the bounded DC-089 fixture. Docker and Compose passed input, initial dimensions, resize, Ctrl-C, exit status, and disconnect. Compose also passed non-TTY stdin EOF and split output. DC-016 wire TTY and split output passed. Sessions longer than the existing 30-second stream budget remain unqualified. |
-| 02 | Pull a previously absent image while PostgreSQL remains active | Untested in the paired lane. The historical audit reported the candidate requires an idle guest. |
+| 02 | Pull a previously absent image while PostgreSQL remains active | Reference matched. DC-090 held the same PostgreSQL backend and ran the newly pulled image. DC-091 canceled at a held registry response, verified no tag and retried while a sibling service ran. |
 | 03 | Compose watch sync to a missing destination | Untested in the paired lane. The historical audit reported failure when the destination was absent. |
 | 04 | Docker and Compose container top | Untested in the paired lane. The historical audit reported an unsupported container operation. |
 | 05 | Write and cancel a container filesystem export | Untested in the paired lane. The historical audit reported an unsupported container operation. |
@@ -56,3 +56,11 @@ A fixture, help response, or historical receipt alone does not qualify a row.
 - `dc016-comparison.json` passed on the same optimized app and reference.
 - Both launchers verified isolated runtime teardown and unchanged production
   fingerprints. Earlier failed attempts remain in the receipt directory.
+
+- `dc090-candidate-baseline.json` reproduced the idle-guest rejection with
+  PostgreSQL running and an open database connection.
+- `dc090-comparison-01.json` passed. Candidate and reference fixture times were
+  37.05 and 22.71 seconds. The database backend and container identity held
+  and the previously absent image ran.
+- `dc091-comparison-01.json` passed on the same app. Both engines left the
+  tag absent after cancellation and ran the image after retry.

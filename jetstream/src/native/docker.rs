@@ -2415,18 +2415,24 @@ impl Owner {
         &self,
         reference: &str,
         credentials: Option<&registry_auth::Credentials>,
+        cancelled: impl Fn() -> bool,
     ) -> Result<Value, Rejected> {
+        let connected = || {
+            if cancelled() {
+                Err(Rejected(409, "native image pull disconnected".into()))
+            } else {
+                Ok(())
+            }
+        };
+        connected()?;
         let mut ledger = self.ledger.lock().unwrap();
         let owned = Self::owned_registry(&ledger).is_some_and(|address| {
             reference
                 .split_once('/')
                 .is_some_and(|(authority, _)| authority == address.to_string())
         });
-        if (!ledger.active.is_empty() && !owned) || ledger.poisoned || ledger.closing {
-            return Err(Rejected(
-                409,
-                "native guest must be idle to pull an image".into(),
-            ));
+        if ledger.poisoned || ledger.closing {
+            return Err(Rejected(409, "native image store is unresolved".into()));
         }
         let credentials = credentials.filter(|value| !value.is_anonymous());
         if self.boot_reference(reference) {
@@ -2468,27 +2474,31 @@ impl Owner {
                 Rejected::internal(format!("{error:#}"))
             }
         })?;
-        let install = if owned {
-            self.scoped_peer().and_then(|mut peer| {
-                store
-                    .ensure_guest(&mut peer, &image)
-                    .map_err(Rejected::guest)
-            })
-        } else {
-            // This pull owns an idle guest. Host-staged images keep their identity
-            // and can reinstall their guest roots on demand after an eviction.
-            self.with_guest(|peer| {
-                let install = store.ensure_guest(peer, &image);
-                if install.as_ref().is_err_and(|error| {
+        connected()?;
+        // A running service can own a pooled channel and keeps its guest root.
+        // A scoped channel can install new images without disturbing either.
+        let active = ledger
+            .active
+            .iter()
+            .filter_map(|item| item.container.spec["image_digest"].as_str())
+            .collect();
+        let install = self.scoped_peer().and_then(|mut peer| {
+            let install = store.ensure_guest(&mut peer, &image);
+            if !owned
+                && install.as_ref().is_err_and(|error| {
                     matches!(error.downcast_ref::<WireError>(),
-                        Some(WireError::PeerError(code)) if code == "capacity")
-                }) {
-                    store.evict_idle_guest_roots(peer, &BTreeSet::new())?;
-                    return store.ensure_guest(peer, &image);
-                }
-                install
-            })
-        };
+                    Some(WireError::PeerError(code)) if code == "capacity")
+                })
+            {
+                store
+                    .evict_idle_guest_roots(&mut peer, &active)
+                    .map_err(Rejected::guest)?;
+                return store
+                    .ensure_guest(&mut peer, &image)
+                    .map_err(Rejected::guest);
+            }
+            install.map_err(Rejected::guest)
+        });
         if matches!(&install, Err(Rejected(INSUFFICIENT_STORAGE, _))) {
             // ENOSPC confirms the guest did not publish the image. A lost
             // response can have a different outcome, so keep it reconcilable.
@@ -2502,6 +2512,7 @@ impl Owner {
             );
         }
         install?;
+        connected()?;
         if let Some(reference) = tagged {
             tags.insert(
                 &reference.name,

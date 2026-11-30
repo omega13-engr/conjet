@@ -43,7 +43,7 @@ def reserve_registry():
 
 
 @contextmanager
-def token_registry(server, config, layers, *, advertised_port=None):
+def token_registry(server, config, layers, *, advertised_port=None, manifest_gate=None):
     repository = 'fixture/token'
     assert len(config) < 65536 and 0 < len(layers) <= 4
     assert all(0 < len(layer) < 16 * 1024 * 1024 for layer in layers)
@@ -84,7 +84,7 @@ def token_registry(server, config, layers, *, advertised_port=None):
                     self.close_connection = True
                     return
                 super().handle_one_request()
-            except TimeoutError:
+            except (TimeoutError, BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
 
         def log_message(self, *_):
@@ -177,6 +177,8 @@ def token_registry(server, config, layers, *, advertised_port=None):
             if parsed.path == '/v2/':
                 self.reply(200, b'{}')
             elif parsed.path in (prefix + '/manifests/local', prefix + '/manifests/' + manifest_hash):
+                if manifest_gate is not None and self.command == 'GET':
+                    manifest_gate()
                 self.reply(200, manifest, document, (('Docker-Content-Digest', manifest_hash),))
             elif parsed.path.startswith(prefix + '/blobs/'):
                 key = parsed.path.removeprefix(prefix + '/blobs/')

@@ -282,7 +282,7 @@ ssh:
                     })
 
             @contextmanager
-            def auth_registry(config, layers):
+            def auth_registry(config, layers, *, manifest_gate=None):
                 with (reserve_registry() as server,
                       tempfile.TemporaryDirectory(dir=root, prefix='registry-') as owned):
                     logfile = Path(owned) / 'ssh.log'
@@ -304,7 +304,8 @@ ssh:
                             port = allocated_port()
                             if port is None or not 1024 <= port <= 65535:
                                 raise RuntimeError('reference registry relay returned an invalid port')
-                            with token_registry(server, config, layers, advertised_port=port) as registry:
+                            with token_registry(server, config, layers, advertised_port=port,
+                                                manifest_gate=manifest_gate) as registry:
                                 yield registry
                         finally:
                             terminate(forward)
