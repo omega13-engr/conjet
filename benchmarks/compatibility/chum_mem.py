@@ -350,8 +350,6 @@ def exercise(project: Path, docker, report, *, probe_shell=None, capture_dashboa
         if probe_shell is not None:
             probe_shell(command, settings)
             observations["interactive_exec"] = True
-        if capture_dashboard is not None:
-            capture_dashboard()
         compose("services-stop", "down", "--timeout", "5")
         compose(
             "services-recreate",
@@ -366,6 +364,8 @@ def exercise(project: Path, docker, report, *, probe_shell=None, capture_dashboa
         )
         verify_session()
         observations["session_survived_recreation"] = True
+        if capture_dashboard is not None:
+            capture_dashboard()
 
     except Exception:
         compose("service-errors", "logs", "--no-color", "--tail", "60", checked=False)

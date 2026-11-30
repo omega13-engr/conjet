@@ -36,9 +36,9 @@ production state and fixture cleanup.
 
 | Contract | Status |
 | --- | --- |
-| All 88 baseline cases | In progress on the signed Bridge-convert package. Baseline matches obtained on earlier package revisions are identified in their receipts. |
-| Expanded CLI, API, Compose and Buildx cases | Untested as a complete paired suite. |
-| ChumMem from an empty store | Timed out in the first API build, after verifying that all four service images were absent. The cold worker and web builds, startup, interactive exec, and persistence checks are open. The historical audit used preloaded images during service startup. |
+| All 88 baseline cases | Bridge-convert package sweep recorded 79 matches, four failed cases and five partial cases. Retesting the affected contracts on the BuildKit-fixed package is underway. |
+| Expanded CLI, API, Compose and Buildx cases | The Bridge-convert sweep recorded ten matches, two registry harness failures, and the blocked trusted HTTPS case across the 13 expanded fixtures. The full operation inventories are still incomplete. |
+| ChumMem from an empty store | Partial. The web image built from an empty store on the BuildKit-fixed package. The first full attempt timed out building the API. The standalone API and worker builds, stack startup, interactive exec, and persistence remain open. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
 | Optimized app and DMG structure | Staged locally with ad-hoc signatures and verified. The read-only mounted app passed strict signature verification and the test image was detached. |
@@ -134,7 +134,7 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   host-owned inputs to the matching workload UID and supported nested output
   directories. The candidate and reference took 13.52 and 9.78 seconds.
 
-- `command-inventory-04.json`, `schema-inventory-04.json` and
+- `command-inventory-04.json`, `schema-inventory-05.json` and
   `protocol-inventory-01.json` list the frozen operation mappings and
   uncovered rows.
 - `chum-mem-cold-01.json` records the source snapshot, four absent images,
@@ -158,6 +158,25 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   only on the reference.
 - The BuildKit fix limits private names to the generated worker and cache
   formats and keeps the persistent default cache out of volume listings.
-  Checks on the next optimized package remain open.
+  All seven Buildx cases matched on that package in
+  `final-v2-build-01-comparison.json`.
+- `final-v2-registry-01-comparison.json` passed DC-036 and DC-096 after the
+  harness fix. DC-097 then failed before the interruption witness, and
+  DC-039 through DC-042 could no longer export the boot image. Removing a
+  same-manifest registry alias had deleted the boot image's stored record.
+  The next package preserves the stored manifest while the boot image or
+  another alias owns it.
+- `final-v3-registry-01-comparison.json` matched all 12 cases on that package.
+  The interruption witness, retry, and later boot-image archive checks passed.
+  `final-v3-build-01-comparison.json` matched all seven Buildx cases on the
+  same package.
+- `chum-mem-cold-web-01.json` records the standalone cold web build at
+  130.80 seconds including cleanup, and records its built image digest.
+- `final-swarm-01-comparison.json` records four matching Swarm cases.
+  In DC-084, the candidate passed and the reference timed out on a
+  recovery membership read while one manager was still reported down.
+  Setup and cleanup remained bounded. Quorum recovery remains open.
+- `bridge-convert-ledger-03.json` lists every baseline and expanded case
+  on that package and retains the earlier DC-032 result at 2 GiB.
 - Default Clippy reported 13 errors in unchanged PSCI and HVF FFI files.
   Rust formatting passed using the edition configured for each crate.
