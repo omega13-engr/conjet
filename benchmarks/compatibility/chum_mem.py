@@ -49,7 +49,7 @@ def stage_source(project: Path, destination: Path, report):
             raise RuntimeError(f'ChumMem source snapshot missing {required}')
 
 
-def build_fresh(project: Path, docker, report, service=None):
+def build_fresh(project: Path, docker, report, services=None):
     command = ('compose', '--env-file', '/dev/null', '--project-name', 'chum-mem',
                '--file', project / 'docker-compose.yml')
     updates = {'POSTGRES_PASSWORD': 'isolated-build-placeholder',
@@ -66,20 +66,28 @@ def build_fresh(project: Path, docker, report, service=None):
         ):
             raise RuntimeError(f'fresh ChumMem store did not prove {image} absent')
     report['chum_mem_expected_images'] = images
-    requested = (service,) if service else ('api', 'worker', 'web')
-    label = f'fresh-build-{service}' if service else 'fresh-build-services'
-    # One Compose graph can share the Rust stage and overlap independent work.
-    docker(label, *command, '--progress', 'plain', 'build', *requested,
-           updates=updates, timeout=265)
+    requested = services or ('api', 'worker', 'web')
+    if services:
+        for name in requested:
+            docker(f'fresh-build-{name}', *command, '--progress', 'plain', 'build', name,
+                   updates=updates, timeout=265)
+    else:
+        docker('fresh-build-services', *command, '--progress', 'plain', 'build', *requested,
+               updates=updates, timeout=265)
     for name in requested:
         result = docker(f'fresh-image-present-{name}', 'image', 'inspect', '--format', '{{.Id}}', f'chum-mem-{name}')
         image_id = result.stdout.strip()
         if len(image_id) != 71 or not image_id.startswith('sha256:'):
             raise RuntimeError(f'built ChumMem {name} image did not report a content digest')
         report.setdefault('chum_mem_built_images', {})[name] = image_id
-    if service is None:
-        docker('fresh-pull-dependencies', *command, 'pull', '--ignore-buildable',
-               updates=updates, timeout=100)
+    if not services:
+        pull_dependencies(project, docker)
+
+
+def pull_dependencies(project: Path, docker):
+    docker('fresh-pull-dependencies', 'compose', '--env-file', '/dev/null',
+           '--project-name', 'chum-mem', '--file', project / 'docker-compose.yml',
+           'pull', '--ignore-buildable', timeout=100)
 
 
 def exercise(project: Path, docker, report, *, probe_shell=None, capture_dashboard=None):

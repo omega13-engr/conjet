@@ -169,7 +169,7 @@ PostgreSQL `psql` client on PATH and a new evidence path under ExternalSSD.
 python3 -B benchmarks/native-fresh-buildx.py \
   --chum-mem-project "$chum_mem_checkout" \
   --app "$app" --docker "$docker" --buildx "$buildx" --compose "$compose" \
-  --memory-mib 4096 --evidence "$receipt"
+  --cpus 4 --memory-mib 4096 --evidence "$receipt"
 ```
 
 The launcher snapshots the required build context, excludes local credential
@@ -177,12 +177,23 @@ files, verifies that all four service images are absent, builds the three
 application images, and pulls the database image. The Compose stack uses
 fresh volumes, disposable credentials and a read-only bind of the staged
 migrations. An explicit `--service-images` archive runs the preloaded-image
-variant. The two runs provide different startup evidence. A single
-`--chum-mem-build-service api|worker|web` exercises that cold build within the
-same case limit and records its image digest.
+variant. The two runs provide different startup evidence.
+
+When source builds and runtime checks need separate cases, use the same app,
+clients, CPU count, memory and source checkout for each invocation. Use
+`--chum-mem-build-service api --chum-mem-build-service worker
+--export-chum-mem-images` for the shared Rust build stage, and
+`--chum-mem-build-service web --export-chum-mem-images` for the web image.
+Each launches a fresh engine and writes an image archive beside its receipt.
+
+For a separate runtime case, pass both receipt paths using
+`--chum-mem-service-receipt` twice. The launcher checks the source and
+package hashes, archive checksums, successful cleanup, and loaded image
+IDs before pulling PostgreSQL and starting the stack. Record the
+end-to-end cold attempt and the separate cases independently.
 
 The fixture exercises dashboard and API HTTP, PostgreSQL over its published port,
 a session write, background processing, MCP retrieval and a Compose teardown and
-recreation with retained volume data. The cold case also exercises interactive
+recreation with retained volume data. The cold and verified source-image cases also exercise interactive
 exec and takes a dashboard screenshot. The fixture removes the test stack,
 volumes and runtime after collecting observations.

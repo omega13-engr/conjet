@@ -93,6 +93,42 @@ def pull_boundary(path):
         return {'status': reply.status, 'body': reply.read(65536).decode()}
 
 
+def load_chum_mem_services(receipts, docker, report):
+    expected = {'api', 'worker', 'web'}
+    images = {}
+    archives = []
+    for path in receipts:
+        archive = path.with_suffix('.images.tar')
+        if any(not candidate.is_relative_to(SCRATCH) or not candidate.is_file()
+               or candidate.resolve(strict=True) != candidate for candidate in (path, archive)):
+            raise RuntimeError('ChumMem image receipts and archives must be canonical ExternalSSD files')
+        built = json.loads(path.read_text())
+        fields = ('chum_mem_source', 'sha256', 'app_version',
+                  'configured_cpu_count', 'configured_memory_mib')
+        found = built.get('chum_mem_built_images', {})
+        if (not all(built.get(key) is True for key in ('passed', 'runtime_cleanup', 'production_unchanged'))
+                or built.get('timed_out')
+                or not 0 < built.get('elapsed_seconds', 0) <= 300
+                or any(built.get(field) != report[field] for field in fields)
+                or not isinstance(found, dict) or not found
+                or found.keys() - expected or found.keys() & images.keys()
+                or digest(archive) != built.get('chum_mem_archive_sha256')):
+            raise RuntimeError(f'ChumMem source-build receipt does not match this integration run: {path.name}')
+        archives.append(archive)
+        images.update(found)
+    if images.keys() != expected:
+        raise RuntimeError('ChumMem integration requires source-built API, worker and web images')
+    for index, archive in enumerate(archives):
+        docker(f'load-source-built-images-{index}', 'image', 'load', '-i', archive, timeout=45)
+    for name, image in images.items():
+        found = docker(f'loaded-source-image-{name}', 'image', 'inspect',
+                       '--format', '{{.Id}}', f'chum-mem-{name}').stdout.strip()
+        if found != image:
+            raise RuntimeError(f'loaded ChumMem {name} does not match its source-build image digest')
+    report['chum_mem_loaded_images'] = images
+    report['chum_mem_build_receipts'] = {str(path): digest(path) for path in receipts}
+
+
 def qualify(args, root, report, token_server=None, work_deadline=None, enter_cleanup=None):
     app = root / 'Conjet.app'
     shutil.copytree(args.app, app, symlinks=True)
@@ -262,7 +298,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
         docker('buildx-version', 'buildx', 'version')
         docker('compose-version', 'compose', 'version')
         if chum_mem_project:
-            from compatibility.chum_mem import build_fresh, exercise
+            from compatibility.chum_mem import build_fresh, exercise, pull_dependencies
             from compatibility.terminal import terminal
 
             def probe_shell(command, settings):
@@ -294,11 +330,21 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                     raise RuntimeError('ChumMem dashboard screenshot was not produced')
                 report['chum_mem_dashboard_screenshot'] = str(screenshot)
 
-            if args.service_images:
+            if args.chum_mem_service_receipt:
+                load_chum_mem_services(args.chum_mem_service_receipt, docker, report)
+                pull_dependencies(chum_mem_project, docker)
+            elif args.service_images:
                 docker('load-services', 'load', '-i', args.service_images)
             else:
                 build_fresh(chum_mem_project, docker, report, args.chum_mem_build_service)
             if args.chum_mem_build_service:
+                if args.export_chum_mem_images:
+                    archive = root / 'source-built-images.tar'
+                    tags = [f'chum-mem-{name}' for name in report['chum_mem_built_images']]
+                    docker('save-source-built-images', 'image', 'save', '-o', archive, *tags, timeout=45)
+                    checksum = digest(archive)
+                    os.link(archive, args.evidence.with_suffix('.images.tar'))
+                    report['chum_mem_archive_sha256'] = checksum
                 report['passed'] = True
                 return
             exercise(chum_mem_project, docker, report,
@@ -752,8 +798,12 @@ def main():
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument('--service-images', type=lambda path: Path(path).resolve(strict=True),
                         help='Docker archive of the four application images for --chum-mem-project')
-    parser.add_argument('--chum-mem-build-service', choices=('api', 'worker', 'web'),
-                        help='exercise one independently cold service build without booting the stack')
+    parser.add_argument('--chum-mem-build-service', choices=('api', 'worker', 'web'), action='append',
+                        help='build the selected service from cold source without starting the stack')
+    parser.add_argument('--export-chum-mem-images', action='store_true',
+                        help='retain a Docker archive alongside a source-build receipt')
+    parser.add_argument('--chum-mem-service-receipt', type=Path, action='append',
+                        help='load source-built services from a successful receipt and its adjacent archive')
     mode.add_argument('--runtime-only', action='store_true')
     mode.add_argument('--relay-only', action='store_true')
     mode.add_argument('--postgres-only', action='store_true')
@@ -764,8 +814,15 @@ def main():
     args = parser.parse_args()
     if args.service_images and not args.chum_mem_project:
         parser.error('--service-images requires --chum-mem-project')
-    if args.chum_mem_build_service and (not args.chum_mem_project or args.service_images):
-        parser.error('--chum-mem-build-service requires a source-only --chum-mem-project run')
+    if args.chum_mem_build_service:
+        if not args.chum_mem_project or args.service_images or args.chum_mem_service_receipt:
+            parser.error('--chum-mem-build-service requires a source-only --chum-mem-project run')
+        if len(set(args.chum_mem_build_service)) != len(args.chum_mem_build_service):
+            parser.error('--chum-mem-build-service requires distinct services')
+    if args.export_chum_mem_images and not args.chum_mem_build_service:
+        parser.error('--export-chum-mem-images requires --chum-mem-build-service')
+    if args.chum_mem_service_receipt and (not args.chum_mem_project or args.service_images):
+        parser.error('--chum-mem-service-receipt replaces --service-images in a ChumMem integration run')
     if args.upgrade_baseline and not args.compatibility_profile:
         parser.error('--upgrade-baseline requires a compatibility profile containing DC-079')
     args.evidence = args.evidence.resolve()
