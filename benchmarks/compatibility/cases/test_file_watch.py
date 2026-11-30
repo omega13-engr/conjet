@@ -50,7 +50,8 @@ class CompatibilityTests(unittest.TestCase):
                 replacement.replace(watched)
                 events = wait_file('old-events', 2.5)
                 mask, parent = map(int, events.split())
-                session.record({'old_file_mask': mask, 'parent_control_mask': parent})
+                observation = {'old_file_mask': mask, 'parent_control_mask': parent}
+                self.addCleanup(session.record, observation)
                 self.assertNotEqual(mask & (0x400 | 0x800 | 0x8000), 0, events)
                 wait_file('reattached', 1)
                 watched.write_bytes(b'third')
@@ -61,4 +62,4 @@ class CompatibilityTests(unittest.TestCase):
                 status, raw = session.request('POST', path + '/wait?condition=not-running')
                 self.assertEqual(status, 200, raw)
                 self.assertEqual(json.loads(raw)['StatusCode'], 0)
-                session.record({'reattached_write': True, 'current_content': content})
+                observation.update({'reattached_write': True, 'current_content': content})
