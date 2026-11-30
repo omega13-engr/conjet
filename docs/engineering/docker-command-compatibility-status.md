@@ -16,10 +16,9 @@ production state and fixture cleanup.
 
 Six older ledgers contain paired matches for every case from DC-001
 through DC-110. The current matrix has 88 baseline and 25 expanded
-cases. DC-111 is the same-origin HTTPS Bearer login case. Its packaged
-Conjet lane passed and its Docker lane timed out. DC-112 covers live
-rename with explicit bridge aliases and matched both engines. DC-113
-matched both engines for HTTPS Basic login and helper-backed digest pull. The
+cases. DC-111, DC-112 and DC-113 matched on an optimized app from
+`4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
+with explicit aliases, and HTTPS Basic login with helper-backed digest pull. The
 historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -33,18 +32,18 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-04.json` indexes the source
+`compatibility-receipt-reconciliation-05.json` indexes the source
 receipts and budgets for all 113 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 14 distinct matrix cases have a recorded
+Across package revisions, 15 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
 | --- | --- |
 | Confirmed implementation gaps | Overlay endpoint rename remains unsupported. Legacy retained configurations without alias provenance preserve their recorded aliases. The HTTPS credential flow limits token exchange to the registry origin. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
 | Changed volume behavior | DC-043, DC-044 and DC-108 through DC-110 have bounded matches. Recheck only the operation touched by a subsequent volume change. |
-| HTTPS registry authentication | DC-113 matched for Basic login, credential-helper storage, digest pull, logout and unauthorized pull denial. The DC-111 Bearer regression passed on the same package in 7.450 seconds with both restarts and redirect rejection. The earlier Docker Bearer attempt removed scoped trust and timed out during its second restart. |
+| HTTPS registry authentication | DC-113 matched for Basic login, credential-helper storage, digest pull, logout and unauthorized pull denial. DC-111 matched for same-origin Bearer login and helper pull with scoped trust and two restarts on each engine. The Conjet lane also rejected the offered token redirect. |
 | Changed attached non-TTY exec | The expanded DC-016 exposed exit 125 on disconnect. The repaired app matched the Docker reference for concurrent attachment, stdin EOF, intact framing, post-disconnect output and terminal status. DC-089 retains historical client evidence and DC-105 retains its historical 35-second PTY result. |
 | Changed rename events | DC-103 matched renamed entity IDs, previous names, filtered historical replay, and rejection of a reversed time window. |
 | Changed explicit bridge aliases | DC-112 matched through two live renames. Two declared aliases remained reachable, including one equal to the original container name. Only the generated name followed the second rename. The address and process start time stayed stable. |
@@ -63,9 +62,17 @@ login, erased the helper entry on logout, and denied a later pull.
 The fixture also checked helper write failure and credential
 redaction. Its scoped trust and servers were removed during
 teardown. The full cases took 6.416 seconds on Conjet and 13.561 on
-Docker. See `cold-compare-dc-113-https-basic-19.json`.
-The same app passed the shared-fixture Bearer regression in 7.450
-seconds. See `cold-native-dc-111-bearer-regression-19.json`.
+Docker. See `cold-compare-dc-113-https-basic-19.json`. This
+comparison used the fixture from `56b867a`.
+
+DC-111 matched on the same app in 7.859 seconds and Docker in
+13.432 seconds. The reference prepares the temporary certificate
+chain while the disposable VM boots. Both engines performed the
+two verified replacements, removed scoped trust, and passed
+fixture and runtime cleanup. The Conjet lane also verified that
+the offered token redirect never reached its destination. See
+`cold-compare-dc-111-bearer-boot-trust-20.json`. The earlier
+Docker timeout remains in the reconciliation.
 
 ## Cold restart and process compatibility
 

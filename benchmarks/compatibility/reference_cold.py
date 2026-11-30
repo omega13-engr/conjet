@@ -1,6 +1,6 @@
 """Bounded single-case Docker reference using a private foreground Lima VM."""
 
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import ctypes
 import errno
 import hashlib
@@ -15,6 +15,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 import time
 
+from .cases import registry_tls_certs
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
 from .native_cold import API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASE, session_members
@@ -375,13 +376,14 @@ def engine_connection(engine, endpoint, owned, forbidden, proof, work_end):
     return DockerConnection(endpoint, owned.root, forbidden, engine.pid)
 
 
-def reference_auth_fixture(owned, ssh_config, work_end, report, log_path, *, basic=False):
+def reference_auth_fixture(owned, ssh_config, work_end, report, log_path, *, basic=False, certificates=None):
     @contextmanager
     def provision(session, image, *, auth=False):
         if (not auth or session.connection.root != owned.root
                 or session.connection.server_version['platform'] != 'Docker Engine - Community'):
             raise RuntimeError('registry auth requires the verified private reference')
-        with auth_endpoints(owned.root, image, basic=basic) as ((registry, _), trusted, _, _):
+        with auth_endpoints(owned.root, image, basic=basic, certificates=certificates) as (
+                (registry, _), trusted, _, _):
             match = re.fullmatch(r'127\.0\.0\.1:([0-9]{4,5})', registry.authority)
             if match is None or not 1024 <= int(match[1]) <= 65535:
                 raise RuntimeError('invalid reference registry relay authority')
@@ -566,12 +568,19 @@ def qualify(args, production_snapshot):
                     owned = OwnedProcesses(root, env)
                     host = engine = backend = None
                     backend_pid = None
+                    early_trust = ExitStack()
+                    certificates = None
                     try:
                         phase = 'Lima boot and SSH'
                         report['lima_start_seconds'] = time.monotonic() - started
                         with args.evidence.with_suffix('.lima.log').open('x') as log:
                             host = owned.spawn([lima, '--tty=false', 'start', '--foreground', '--timeout',
                                                 '11s', 'r'], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                        if registry_only and args.profile != TLS_BASIC_CASE:
+                            phase = 'registry certificate preparation'
+                            certificates = nullcontext(early_trust.enter_context(registry_tls_certs.chains(root)))
+                            report['registry_certificates_ready_seconds'] = time.monotonic() - started
+                        phase = 'Lima boot and SSH'
                         wait_for_ssh(owned, host, ssh_config, work_end)
                         report['started'] = True
                         report['ssh_ready_seconds'] = time.monotonic() - started
@@ -640,7 +649,8 @@ def qualify(args, production_snapshot):
                         phase = 'API fixture'
                         auth_fixture = (reference_auth_fixture(owned, ssh_config, work_end, report,
                                                               args.evidence.with_suffix('.ssh.log'),
-                                                              basic=args.profile == TLS_BASIC_CASE)
+                                                              basic=args.profile == TLS_BASIC_CASE,
+                                                              certificates=certificates)
                                         if registry_only else None)
                         lane = record_lane(args.profile, client, SSH, report['identity'],
                                            seed_alpine=alpine and offline_archive is None,
@@ -660,8 +670,11 @@ def qualify(args, production_snapshot):
                         proof = root / 'identity'
                         if proof.is_file():
                             report['guest_startup'] = proof.read_text().splitlines()
-                        stop_reference(owned, host, engine, backend, ssh_config, master, report)
-                        cleanup['children_reaped'] = True
+                        try:
+                            early_trust.close()
+                        finally:
+                            stop_reference(owned, host, engine, backend, ssh_config, master, report)
+                            cleanup['children_reaped'] = True
             finally:
                 cleanup['vm_removed'] = root is None or not root.exists()
                 cleanup['production_unchanged'] = production_snapshot() == before

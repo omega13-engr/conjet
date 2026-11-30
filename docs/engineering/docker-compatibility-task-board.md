@@ -7,12 +7,12 @@ Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
 The matrix tracks 88 baseline and 25 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Fourteen distinct cases
+The older package receipts match 110 cases. Fifteen distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
-DC-111 remains incomplete as a pair. DC-112 and DC-113 matched both
+DC-111 through DC-113 matched both
 engines on the optimized app from `4fbf1db`.
-`compatibility-receipt-reconciliation-04.json` records the source
+`compatibility-receipt-reconciliation-05.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -25,7 +25,7 @@ packages and case budgets.
 | DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
 | Docker and Compose long non-TTY exec | DC-016 exposed and then verified a fix for canceled non-TTY execs after client close. Both engines matched framing, concurrent EOF, output draining and exit status. | Retain historical client and long-duration evidence. The changed stream path has bounded packaged coverage. |
 | Private-registry HTTPS Basic | DC-113 matched both engines | Both engines verified valid and invalid login, helper storage, trusted HTTPS digest pull, logout, pull denial and cleanup. |
-| Private-registry same-origin HTTPS Bearer | Packaged Conjet repeated DC-111 with both restarts and rejected the offered token redirect before contacting its target. The earlier Docker restart case timed out after removing its scoped CA. | Retain the Docker timeout and the candidate redirect receipt. |
+| Private-registry same-origin HTTPS Bearer | DC-111 matched both engines | Both engines passed the login and helper flow with two verified restarts and scoped trust removal. Conjet rejected the offered token redirect before contacting its target. |
 | HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
@@ -52,14 +52,14 @@ packages and case budgets.
 
 - **Title** Same-origin HTTPS Bearer login and pull
 - **Description** Exchange credentials only at the selected HTTPS origin and request only repository pull scope.
-- **Is blocked by task** Cold launcher deadline for DC-111. External token authorities and refresh require separately verified trust and interoperability.
+- **Is blocked by task** External token authorities and refresh require separately verified trust and interoperability.
 - **Acceptance Criteria** Both engines pass trusted TLS login, helper-backed pull, logout and credential failure handling.
 - **Problem and Evidence** An approved private HTTPS registry that challenged for Bearer authentication failed before its token exchange.
 - **Approach** Validate the challenge, remove cross-origin mirror challenges and prohibit token redirects.
-- **Evidence** Packaged Conjet passed DC-111 in 7.450 seconds, including both restarts and redirect rejection. DC-113 matched at 6.416 seconds on Conjet and 13.561 on Docker with scoped trust and verified cleanup.
+- **Evidence** DC-111 matched in 7.859 seconds on Conjet and 13.432 on Docker, including two restarts and the Conjet redirect check. DC-113 matched at 6.416 seconds on Conjet and 13.561 on Docker with scoped trust and verified cleanup.
 - **Source** `d4784d3`, `b817dd5`, DC-036 through DC-038 and DC-107.
 - **Review** Verified exact authority, pull-only normalization, error handling and secret delivery through a pipe.
-- **Next Action** Complete the two-restart Docker Bearer comparison within the deadline and qualify the separate external authority and refresh contracts.
+- **Next Action** Specify and qualify the external authority and refresh contracts.
 
 ### Attached exec
 

@@ -32,9 +32,11 @@ def publish_endpoints(root):
 
 
 @contextmanager
-def auth_endpoints(root, image, *, redirect_tokens=None, basic=False):
+def auth_endpoints(root, image, *, redirect_tokens=None, basic=False, certificates=None):
     config, layers = image
-    with (registry_tls_certs.chains(root) as (context, trusted, unrelated),
+    if certificates is None:
+        certificates = registry_tls_certs.chains(root)
+    with (certificates as (context, trusted, unrelated),
           registry_auth_fixture.reserve_registry() as listener,
           registry_auth_fixture.token_registry(listener, config, layers, tls_context=context,
                                                redirect_tokens=redirect_tokens, basic=basic) as registry):
