@@ -24,7 +24,7 @@
     "/paths/~1_ping/head": ["DC-001"],
     "/paths/~1_ping/head/responses/200": ["DC-001"],
     "/paths/~1version/get": ["DC-001"],
-    "/paths/~1info/get": ["DC-013", "DC-086", "DC-088"],
+    "/paths/~1info/get": ["DC-013", "DC-086", "DC-088", "DC-106"],
     "/paths/~1info/get/responses/200": ["DC-013", "DC-086", "DC-088"],
     "/paths/~1commit/post": ["DC-095"],
     "/paths/~1containers~1create/post": ["DC-006", "DC-007", "DC-012"],
@@ -117,6 +117,7 @@
     "/paths/~1images~1{name}~1push/post/parameters/1": ["DC-096"]
   },
   "engine_fields": {
+    "/SystemInfo/properties/NCPU": ["DC-106"],
     "/ContainerState/properties/Pid": ["DC-104"],
     "/EndpointIPAMConfig/properties/IPv4Address": ["DC-058"],
     "/EndpointIPAMConfig/properties/IPv6Address": ["DC-058"],

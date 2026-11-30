@@ -39,6 +39,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--profile', type=profile_argument, metavar='PROFILE_OR_CASES')
     mode.add_argument('--direct-egress-ip', type=public_ipv4)
+    parser.add_argument("--cpus", type=int, default=2, choices=range(1, 5))
     args = parser.parse_args()
     for path in (args.disk, args.docker_archive, args.evidence):
         if path.resolve() != path or not path.is_relative_to(SCRATCH):
@@ -117,7 +118,7 @@ portForwards:
 arch: aarch64
 vmType: vz
 plain: {'false' if bridge_binds is not None else 'true'}
-cpus: 2
+cpus: {args.cpus}
 memory: 4GiB
 disk: 16GiB
 {mounts}

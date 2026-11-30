@@ -120,17 +120,18 @@ public final class VirtualMachineController {
             throw ConjetError.unavailable("The previous native Docker session did not fully drain")
         }
         let native = ConjetConfig.nativeDockerDefault
-        guard ["aarch64", "arm64"].contains(config.architecture), config.effectiveVMCPUs == native.vmCPUs,
+        guard ["aarch64", "arm64"].contains(config.architecture),
               (512...8192).contains(config.effectiveMemoryMiB), config.diskGiB == native.diskGiB,
               config.diskImagePath == nil, config.kernelImagePath == nil else {
-            throw ConjetError.invalidArgument("Native Docker requires ARM64, 2 vCPUs, 512–8192 MiB, a 16 GiB disk, and packaged boot assets")
+            throw ConjetError.invalidArgument("Native Docker requires ARM64, 512–8192 MiB, a 16 GiB disk, and packaged boot assets")
         }
         guard !config.enableRemovableHostMounts else {
             throw ConjetError.invalidArgument("Native Docker host mounts use the profile's private bind directory")
         }
         setProgress(state: .starting, phase: "native-boot", message: "Starting native Docker", resetEvents: true)
         let run = try ManagedNativeDocker(paths: store.paths, enableHostMounts: config.enableHostMounts,
-                                          memoryMiB: config.effectiveMemoryMiB, networkBindPolicy: config.networkBindPolicy)
+                                          cpuCount: config.effectiveVMCPUs, memoryMiB: config.effectiveMemoryMiB,
+                                          networkBindPolicy: config.networkBindPolicy)
         nativeRun = run
         do {
             try run.start()

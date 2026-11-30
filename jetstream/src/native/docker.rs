@@ -1331,6 +1331,7 @@ fn registered_network_addresses(
 }
 
 struct Owner {
+    vcpu_count: u8,
     memory_bytes: u64,
     image: request::Image,
     mapped_ids: bool,
@@ -1378,6 +1379,7 @@ impl Owner {
             .transpose()?
             .unwrap_or_default();
         let owner = Self {
+            vcpu_count: native.identity.vcpu_count,
             memory_bytes: native.identity.memory_mib * 1024 * 1024,
             image,
             mapped_ids: native.mapped_ids,

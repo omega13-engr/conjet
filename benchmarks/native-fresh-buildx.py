@@ -132,12 +132,13 @@ def qualify(args, root, report, token_server=None):
         configure_pressure(env)
     ports_selected = args.compatibility_profile and any(
         case['id'] == 'DC-055' for case in selection(args.compatibility_profile))
-    if args.memory_mib != 2048 or ports_selected:
+    if args.cpus != 2 or args.memory_mib != 2048 or ports_selected:
         (home / 'config.toml').write_text(
-            f'[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\ndisk_gib = 16\ncpus = 2\nmemory_mib = {args.memory_mib}\nbackend = "hvf-experimental"\n')
+            f'[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\ndisk_gib = 16\ncpus = {args.cpus}\nmemory_mib = {args.memory_mib}\nbackend = "hvf-experimental"\n')
     if ports_selected:
         with (home / 'config.toml').open('a') as configuration:
             configuration.write('\n[network]\nbind_policy = "docker-strict"\n')
+    report['configured_cpu_count'] = args.cpus
     report['configured_memory_mib'] = args.memory_mib
     report['endpoint'] = host
     report['app_version'] = plistlib.loads(
@@ -248,9 +249,10 @@ def qualify(args, root, report, token_server=None):
         server = docker('docker-version', 'version', '--format', '{{json .}}')
         if 'Conjet Native OCI' not in server.stdout:
             raise RuntimeError('expected the packaged Native Docker engine')
-        capacity = docker('configured-capacity', 'info', '--format', '{{.MemTotal}}')
-        if int(capacity.stdout.strip()) != args.memory_mib * 1024 * 1024:
-            raise RuntimeError('Docker API reports a different guest memory ceiling')
+        capacity = docker('configured-capacity', 'info', '--format', '{{.NCPU}} {{.MemTotal}}')
+        reported = tuple(map(int, capacity.stdout.split()))
+        if reported != (args.cpus, args.memory_mib * 1024 * 1024):
+            raise RuntimeError(f'Docker API reports different guest capacity: {reported}')
         docker('buildx-version', 'buildx', 'version')
         docker('compose-version', 'compose', 'version')
         if chum_mem_project:
@@ -721,6 +723,7 @@ def main():
     parser.add_argument('--evidence', required=True, type=Path)
     for key in ('docker', 'buildx', 'compose'):
         parser.add_argument(f'--{key}', required=True, type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument('--cpus', type=int, default=2, choices=range(1, 5))
     parser.add_argument('--memory-mib', type=int, default=2048, choices=range(512, 8193))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--expect-baseline', action='store_true')

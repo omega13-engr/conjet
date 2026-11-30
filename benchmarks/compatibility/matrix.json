@@ -95,6 +95,20 @@
       "upstream_issues": []
     },
     {
+      "id": "DC-106",
+      "group": "api",
+      "name": "reported-cpu-count",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "The Engine API CPU count equals the count of online CPUs visible to an isolated Linux container.",
+      "test_file": "cases/test_api.py",
+      "test_name": "test_reported_cpu_count",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 90,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-006",
       "group": "api",
       "name": "inspect-recreate",

@@ -891,7 +891,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             }
             let mut info = json!({
                 "SystemTime":super::events::daemon_time()?,
-                "OSType":"linux","Architecture":"aarch64","NCPU":super::super::session::NATIVE_VCPU_COUNT,"MemTotal":owner.memory_bytes,
+                "OSType":"linux","Architecture":"aarch64","NCPU":owner.vcpu_count,"MemTotal":owner.memory_bytes,
                 "Containers":containers.len(),"ContainersRunning":running,
                 "ContainersPaused":paused,"ContainersStopped":stopped,"Driver":BACKEND,
                 "ExperimentalBuild":false,

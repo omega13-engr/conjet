@@ -9,6 +9,7 @@ final class ManagedNativeDocker {
     private let assets: URL
     private let root: URL
     private let state: URL
+    private let cpuCount: Int
     private let memoryMiB: Int
     private let enableHostMounts: Bool
     private let networkBindPolicy: ConjetNetworkBindPolicy
@@ -17,10 +18,12 @@ final class ManagedNativeDocker {
     private var endpoint: ConjetCoreRustVMMRun?
     private var session: URL?
 
-    init(paths: ConjetPaths, enableHostMounts: Bool, memoryMiB: Int, networkBindPolicy: ConjetNetworkBindPolicy) throws {
+    init(paths: ConjetPaths, enableHostMounts: Bool, cpuCount: Int, memoryMiB: Int,
+         networkBindPolicy: ConjetNetworkBindPolicy) throws {
         guard let executable = ConjetCoreRustVMMTool.packagedNative() else {
             throw ConjetError.unavailable("The packaged Conjet Core VMM for Native Docker is missing")
         }
+        self.cpuCount = try Self.validateCPUCount(cpuCount)
         self.memoryMiB = try Self.validateMemoryMiB(memoryMiB)
         self.paths = paths
         self.executable = executable
@@ -34,6 +37,13 @@ final class ManagedNativeDocker {
               root.appendingPathComponent("cn-XXXXXX/memory-control.sock").path.utf8CString.count <= 104 else {
             throw ConjetError.unavailable("The profile path is too long for native Docker sockets")
         }
+    }
+
+    static func validateCPUCount(_ value: Int) throws -> Int {
+        guard (1...4).contains(value) else {
+            throw ConjetError.invalidArgument("Native Docker requires 1–4 vCPUs")
+        }
+        return value
     }
 
     static func validateMemoryMiB(_ value: Int) throws -> Int {
@@ -105,7 +115,7 @@ final class ManagedNativeDocker {
         let readyLog = paths.logsDirectory.appendingPathComponent("native-boot.jsonl")
         let boot = try process([
             "docker-boot", "--scratch", root.path,
-            "--memory-mib", String(memoryMiB),
+            "--cpus", String(cpuCount), "--memory-mib", String(memoryMiB),
             "--kernel", kernel.path, "--kernel-sha512", String(kernelSHA),
             "--oci-package", staged.appendingPathComponent("package.json").path,
             "--sha256", record.package_sha256,

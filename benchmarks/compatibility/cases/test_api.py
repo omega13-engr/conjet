@@ -17,6 +17,24 @@ from support import API, alpine, container, exec_command
 
 
 class CompatibilityTests(unittest.TestCase):
+    def test_reported_cpu_count(self):
+        session = self.compatibility
+        status, raw = session.request('GET', API + '/info')
+        self.assertEqual(status, 200, raw)
+        count = json.loads(raw)['NCPU']
+        self.assertIs(type(count), int)
+        self.assertGreater(count, 0)
+        name = 'conjet-cpu-count-' + uuid.uuid4().hex[:12]
+        with alpine(self, session) as image, container(self, session, name, {
+            'Image': image, 'Cmd': ['/bin/sleep', '45'],
+            'HostConfig': {'NetworkMode': 'none'},
+        }) as (path, _):
+            self.assertEqual(session.request('POST', path + '/start')[0], 204)
+            result = exec_command(self, session, path,
+                                  ['/bin/busybox', 'grep', '-c', '^processor', '/proc/cpuinfo'])
+            self.assertEqual(result, (0, f'{count}\n'.encode(), b''))
+        session.record({'engine_cpu_count': count, 'guest_count_matches': True})
+
     def test_version_negotiation(self):
         'DC-001: Negotiate supported API versions; reject unsupported versions without mutation.'
         session = self.compatibility
