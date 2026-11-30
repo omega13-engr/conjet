@@ -1,0 +1,47 @@
+# Docker command compatibility work
+
+The isolated worktree starts at `dea320c`. The target clients are Docker
+29.10.1, Compose 5.8.1, and Buildx 0.39.1. The reference lane uses rootful
+Linux ARM64 Docker Engine 29.10.1. Historical results retain their original
+versions and case IDs. The runners require isolated sockets and verify
+production state and fixture cleanup.
+
+## Inventory
+
+| Surface | Status |
+| --- | --- |
+| CLI commands and flags | Frozen help paths and flags. Mapped six exec rows. Unmapped and blocked rows remain visible in the coverage receipt. |
+| Engine API 1.44 and 1.57 | Pinned specifications verified. Operation and field mappings are incomplete. |
+| Compose schema | Compose 5.8.1 pins compose-go 2.17.0. Field mappings are incomplete. |
+| BuildKit session and OCI registry | Untested as full inventories. |
+| Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
+
+## Audited gaps
+
+| Order | Contract | Status |
+| --- | --- | --- |
+| 01 | Interactive Docker and Compose exec | In progress. Paired fixture DC-089 covers input, resize, Ctrl-C, non-TTY stdin EOF and disconnect lifecycle. The reference leaves a started exec running after a killed client, and the fixture verifies its subsequent completion and exit. |
+| 02 | Pull a previously absent image while PostgreSQL remains active | Untested in the paired lane. The historical audit reported the candidate requires an idle guest. |
+| 03 | Compose watch sync to a missing destination | Untested in the paired lane. The historical audit reported failure when the destination was absent. |
+| 04 | Docker and Compose container top | Untested in the paired lane. The historical audit reported an unsupported container operation. |
+| 05 | Write and cancel a container filesystem export | Untested in the paired lane. The historical audit reported an unsupported container operation. |
+| 06 | Commit a running container and run the new image | Untested in the paired lane. The historical audit reported an unsupported Engine API operation. |
+| 07 | Registry push with opaque upload IDs | Untested in the paired lane. The historical audit reported an upload ID rejection. |
+| 08 | Compose publish over trusted HTTPS | Untested in the paired lane. The historical HTTP-only fixture was inconclusive. |
+| 09 | Bridge transformation listing | Untested in the paired lane. The historical audit reported an image-filter rejection. |
+| 10 | Bridge transformation creation from a mutable tag | Untested in the paired lane. The historical audit reported that a pinned digest was required. |
+| 11 | Bridge convert with a service, volume and active sibling | Untested in the paired lane. The historical audit reported that the guest had to be idle. |
+
+## Optimized package qualification
+
+| Contract | Status |
+| --- | --- |
+| All 88 baseline cases | Untested on the new package. |
+| Expanded CLI, API, Compose and Buildx cases | Untested as a complete paired suite. |
+| ChumMem from an empty store | Untested on the new package. The historical audit used preloaded images during service startup. |
+| ARTEX Compose build | Untested on the new package. |
+| Core dynamic-memory growth, reclaim and data integrity | Untested on the new package. |
+
+Local receipts for this work are under
+`/Volumes/ExternalSSD/dev_workspace/tmp/conjet-command-compat-receipts`.
+A fixture, help response, or historical receipt alone does not qualify a row.

@@ -14,8 +14,8 @@
       "url": "https://raw.githubusercontent.com/compose-spec/compose-go/v2.17.0/schema/compose-spec.json",
       "sha256": "49eb9a1e1de41315949f302f8e6221bb42acd6038977f7c0974e38596ec4cdf6",
       "version": "2.17.0",
-      "compose_version": "5.8.0",
-      "compose_module_pin": "https://raw.githubusercontent.com/docker/compose/v5.8.0/go.mod"
+      "compose_version": "5.8.1",
+      "compose_module_pin": "https://raw.githubusercontent.com/docker/compose/v5.8.1/go.mod"
     }
   },
   "engine_operations": {
@@ -39,10 +39,10 @@
     "/paths/~1containers~1{id}~1resize/post": ["DC-016"],
     "/paths/~1containers~1{id}~1archive/get": ["DC-045"],
     "/paths/~1containers~1{id}~1archive/put": ["DC-045"],
-    "/paths/~1containers~1{id}~1exec/post": ["DC-004"],
-    "/paths/~1exec~1{id}~1start/post": ["DC-004"],
-    "/paths/~1exec~1{id}~1json/get": ["DC-004"],
-    "/paths/~1exec~1{id}~1resize/post": ["DC-016"],
+    "/paths/~1containers~1{id}~1exec/post": ["DC-004", "DC-089"],
+    "/paths/~1exec~1{id}~1start/post": ["DC-004", "DC-089"],
+    "/paths/~1exec~1{id}~1json/get": ["DC-004", "DC-089"],
+    "/paths/~1exec~1{id}~1resize/post": ["DC-016", "DC-089"],
     "/paths/~1images~1create/post": ["DC-035", "DC-036", "DC-037", "DC-041"],
     "/paths/~1images~1{name}~1json/get": ["DC-008", "DC-039"],
     "/paths/~1images~1{name}~1push/post": ["DC-038"],

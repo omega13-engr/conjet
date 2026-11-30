@@ -25,7 +25,7 @@ from compatibility.published_ports import reference_ports
 from compatibility.reference_memory import resident_bytes
 from compatibility.reference_swarm import Nodes
 from compatibility.registry_tls_lane import reference_fixture as tls_fixture
-from compatibility.run import record_lane, remaining_case_timeout
+from compatibility.run import profile_choices, record_lane, remaining_case_timeout
 from compatibility.vpn_proxy import reference_fixture as vpn_proxy_fixture
 
 
@@ -36,7 +36,7 @@ def main():
     parser.add_argument('--docker-archive', required=True, type=Path)
     parser.add_argument('--evidence', required=True, type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--profile', choices=('single-host', 'swarm', 'advanced', 'all'))
+    mode.add_argument('--profile', choices=profile_choices(), metavar='PROFILE_OR_CASE')
     mode.add_argument('--direct-egress-ip', type=public_ipv4)
     args = parser.parse_args()
     for path in (args.disk, args.docker_archive, args.evidence):

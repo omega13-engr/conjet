@@ -1,0 +1,38 @@
+{
+  "exec": {
+    "case": "DC-089",
+    "owner": "Conjet Engine and guest PTY",
+    "prerequisite": "Pinned macOS clients, Linux ARM64 engine, Alpine, and a local pseudo-terminal",
+    "assertion": "Run official Docker exec, send terminal input, resize, interrupt, and verify exit and disconnect lifecycle."
+  },
+  "exec --interactive": {
+    "case": "DC-089",
+    "owner": "Conjet Engine and guest PTY",
+    "prerequisite": "Pinned macOS clients, Linux ARM64 engine, Alpine, and a local pseudo-terminal",
+    "assertion": "Forward terminal input to the guest and read it back before foreground command exit."
+  },
+  "exec --tty": {
+    "case": "DC-089",
+    "owner": "Conjet Engine and guest PTY",
+    "prerequisite": "Pinned macOS clients, Linux ARM64 engine, Alpine, and a local pseudo-terminal",
+    "assertion": "Allocate a terminal and observe initial size, resize, and the Ctrl-C exit status."
+  },
+  "compose exec": {
+    "case": "DC-089",
+    "owner": "Conjet Engine and guest PTY",
+    "prerequisite": "Pinned macOS clients, Linux ARM64 engine, Alpine, and a local pseudo-terminal",
+    "assertion": "Run default interactive exec and exec -T. Verify guest terminal behavior and distinct pipe output."
+  },
+  "compose exec --no-tty": {
+    "case": "DC-089",
+    "owner": "Conjet Engine and guest PTY",
+    "prerequisite": "Pinned macOS clients, Linux ARM64 engine, Alpine, and a local pseudo-terminal",
+    "assertion": "Read piped input through EOF and capture the exact separate stdout and stderr bytes."
+  },
+  "container exec": {
+    "case": "DC-089",
+    "owner": "Conjet Engine and guest PTY",
+    "prerequisite": "Pinned macOS clients, Linux ARM64 engine, Alpine, and a local pseudo-terminal",
+    "assertion": "Smoke-test the canonical container exec entry point against the same live service."
+  }
+}

@@ -101,7 +101,11 @@ def qualified(result, expected):
 def selection(profile):
     matrix = json.loads(MATRIX.read_text())
     validate(matrix)
-    return [case for case in matrix['cases'] if profile == 'all' or case['profile'] == profile]
+    return [case for case in matrix['cases'] if profile == 'all' or profile in (case['profile'], case['id'])]
+
+
+def profile_choices():
+    return ('single-host', 'swarm', 'advanced', 'all', *(case['id'] for case in selection('all')))
 
 
 def load_tests():
@@ -208,13 +212,13 @@ class CaseSession:
         if time.monotonic() > local:
             raise TimeoutError('compatibility operation deadline exceeded')
 
-    def run_host(self, arguments, *, timeout, **options):
+    def run_host(self, arguments, *, timeout, input=None, **options):
         # CLI tools can start child processes. Own this command's process
         # group so canceling the request can reap both the CLI and plugins.
         with subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True, **options) as process:
             try:
-                stdout, stderr = process.communicate(timeout=remaining_case_timeout(timeout))
+                stdout, stderr = process.communicate(input=input, timeout=remaining_case_timeout(timeout))
             except BaseException:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
@@ -702,7 +706,7 @@ def compare(profile, candidate, reference):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='validate inventory only; no compatibility claim')
-    parser.add_argument('--profile', choices=('single-host', 'swarm', 'advanced', 'all'))
+    parser.add_argument('--profile', choices=profile_choices(), metavar='PROFILE_OR_CASE')
     parser.add_argument('--candidate', type=Path)
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--evidence', type=Path)

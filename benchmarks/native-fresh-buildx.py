@@ -31,7 +31,7 @@ from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.release_rehearsal import rehearse, verify_native_witness
-from compatibility.run import preparation_deadline, record_lane, remaining_case_timeout, selection
+from compatibility.run import preparation_deadline, profile_choices, record_lane, remaining_case_timeout, selection
 from compatibility.vpn_proxy import native_fixture as vpn_proxy_fixture
 
 HERE = Path(__file__).resolve().parent
@@ -670,7 +670,7 @@ def main():
     mode.add_argument('--build-network', action='store_true')
     mode.add_argument('--cache-exec', action='store_true')
     mode.add_argument('--build-cache', action='store_true')
-    mode.add_argument('--compatibility-profile', choices=('single-host', 'swarm', 'advanced', 'all'))
+    mode.add_argument('--compatibility-profile', choices=profile_choices(), metavar='PROFILE_OR_CASE')
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))

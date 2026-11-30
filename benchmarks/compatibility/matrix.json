@@ -5,7 +5,7 @@
   "baseline_clients": {
     "docker": "29.10.1",
     "buildx": "0.39.1",
-    "compose": "5.8.0"
+    "compose": "5.8.1"
   },
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
@@ -239,6 +239,20 @@
       "test_file": "cases/test_interactive.py",
       "test_name": "test_tty_resize",
       "support_files": ["cases/support.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
+      "id": "DC-089",
+      "group": "interactive",
+      "name": "official-cli-interactive-exec",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Official Docker and Compose exec preserve PTY input, initial size, resize, Ctrl-C, exit status and disconnect cleanup. Compose exec -T preserves stdin EOF and distinct stdout and stderr.",
+      "test_file": "cases/test_exec_cli.py",
+      "test_name": "test_official_clients",
+      "support_files": ["cases/support.py"],
+      "timeout_seconds": 120,
       "status": "UNTESTED",
       "upstream_issues": []
     },

@@ -84,12 +84,12 @@ class CompatibilityTests(unittest.TestCase):
                     (['buildx', '--help'], 'Usage:'),
                     (['buildx', 'version'], 'v0.39.1'),
                     (['compose', '--help'], 'Usage:'),
-                    (['compose', 'version', '--short'], '5.8.0')):
+                    (['compose', 'version', '--short'], '5.8.1')):
                 call([*command, *arguments], expected)
             self.assertEqual(private_files(), before)
 
         session.record({'help_and_version_returned': True, 'private_profile_files_unchanged': True,
-                        'pinned_clients': {'docker': '29.10.1', 'buildx': '0.39.1', 'compose': '5.8.0'}})
+                        'pinned_clients': {'docker': '29.10.1', 'buildx': '0.39.1', 'compose': '5.8.1'}})
 
     def test_socket_coexistence(self):
         'DC-078: Explicit test context remains isolated; startup and stop do not replace production socket or selected context.'

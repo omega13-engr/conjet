@@ -25,7 +25,7 @@ from test_build import scratch_shell
 DOCKER = Path('/opt/homebrew/bin/docker')
 COMPOSE = Path('/opt/homebrew/lib/docker/cli-plugins/docker-compose')
 DOCKER_SHA256 = 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077'
-COMPOSE_SHA256 = '429abdc8a6c39bb9cdf218203cae37414a38525c70dd7b0bd8c57ead5b552184'
+COMPOSE_SHA256 = 'ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559'
 
 
 def pinned_compose(test, connection):

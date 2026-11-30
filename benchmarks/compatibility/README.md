@@ -3,14 +3,16 @@
 See the [plan](../../docs/engineering/docker-compatibility-matrix-plan.md) and
 [task board](../../docs/engineering/docker-compatibility-task-board.md).
 
-`matrix.json` maps 88 initially UNTESTED contracts to real Python test methods.
-Methods deliberately fail until implemented; they are not compatibility evidence.
+`matrix.json` keeps the original 88 case IDs and maps additional contracts to
+Python fixtures. An executable mapping alone does not qualify a contract.
 `run.py --check` validates the mapping without accessing an engine.
 
 Run the lanes serially. The reference launcher takes the pinned aarch64 Debian
 12 cloud disk and Docker 29.10.1 Linux aarch64 archive. The candidate launcher
 takes the signed app and explicit Docker, Buildx and Compose executables.
-Use new receipt paths under ExternalSSD.
+Use new receipt paths under ExternalSSD. Each launcher and the comparison
+accept an individual case ID in the profile argument, such as `DC-089`,
+for a focused runtime check.
 
 ```sh
 python3 -B benchmarks/compatibility-reference.py --disk "$reference_disk" \
@@ -36,6 +38,20 @@ lanes the same current public IPv4 address for `example.com`. The diagnostic
 runs the same pinned Alpine image on `bridge` and `none`. It records DNS
 resolution and direct HTTP by address separately, with an in-container exit
 marker for each observation. Its receipt does not qualify TLS or proxy behavior.
+
+The frozen macOS command inventory records installed client hashes, the
+documented command paths and discovered options. Download the Docker CLI
+reference to ExternalSSD, then check for inventory drift and missing case
+mappings with these independent commands.
+
+```sh
+python3 -B benchmarks/compatibility/command_inventory.py --reference-html "$cli_reference" --check
+python3 -B benchmarks/compatibility/command_inventory.py --check-coverage "$coverage_receipt"
+```
+
+The mapping check reports incomplete coverage while a discovered command or
+option is unmapped or blocked. Mapped rows still require matching runtime
+receipts before they qualify.
 
 The pinned Engine and Compose schema sources are in `schema-sources.json`.
 Download those files to a private scratch directory and pass that directory to
