@@ -669,14 +669,7 @@ impl SharedLinks {
                 "invalid peer interface",
             ));
         }
-        if !(1..=2).contains(&aliases.len())
-            || aliases.iter().enumerate().any(|(index, alias)| {
-                !bridge_dns::valid_name(alias)
-                    || aliases[..index]
-                        .iter()
-                        .any(|earlier| earlier.eq_ignore_ascii_case(alias))
-            })
-        {
+        if !crate::spec::valid_network_aliases(aliases) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid bridge alias",
@@ -1117,16 +1110,12 @@ impl NetworkOwner {
         Ok(())
     }
 
-    pub(crate) fn rename_implicit_aliases(
-        networks: &[&Self],
+    pub(crate) fn replace_aliases(
+        changes: &[(&Self, &[String], &[String])],
         owner: [u8; 16],
-        old_name: &str,
-        new_name: &str,
     ) -> io::Result<()> {
-        let old = old_name.to_ascii_lowercase();
-        let new = new_name.to_ascii_lowercase();
-        let mut verified = Vec::with_capacity(networks.len());
-        for network in networks {
+        let mut verified = Vec::with_capacity(changes.len());
+        for (network, expected, names) in changes {
             let slot = network
                 .workloads
                 .iter()
@@ -1135,24 +1124,37 @@ impl NetworkOwner {
             let links = network.links.lock().expect("private bridge registry");
             let port = links.ports[slot].as_ref().ok_or(io::ErrorKind::NotFound)?;
             if links.overlay_dns.is_some()
-                || port.alias_project.is_some()
-                || port.aliases.as_slice() != std::slice::from_ref(&old)
+                || port.aliases.len() != expected.len()
+                || port
+                    .aliases
+                    .iter()
+                    .zip(*expected)
+                    .any(|(current, old)| !current.eq_ignore_ascii_case(old))
             {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             if links.ports.iter().enumerate().any(|(index, other)| {
                 index != slot
-                    && other
-                        .as_ref()
-                        .is_some_and(|other| other.aliases.contains(&new))
+                    && other.as_ref().is_some_and(|other| {
+                        crate::spec::network_aliases_conflict(
+                            &other.aliases,
+                            other.alias_project.as_deref(),
+                            names,
+                            port.alias_project.as_deref(),
+                        )
+                    })
             }) {
                 return Err(io::ErrorKind::AddrInUse.into());
             }
-            verified.push((links, slot));
+            verified.push((
+                links,
+                slot,
+                names.iter().map(|name| name.to_ascii_lowercase()).collect(),
+            ));
         }
         // Keep the DNS tables locked until all ports have passed validation.
-        for (links, slot) in &mut verified {
-            links.ports[*slot].as_mut().expect("verified port").aliases[0].clone_from(&new);
+        for (mut links, slot, names) in verified {
+            links.ports[slot].as_mut().expect("verified port").aliases = names;
         }
         Ok(())
     }

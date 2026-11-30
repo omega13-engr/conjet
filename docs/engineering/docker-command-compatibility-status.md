@@ -15,10 +15,11 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 23 expanded
-cases. The change from 110 to 111 is DC-111, the same-origin HTTPS
-Bearer login case. Its packaged Conjet lane passed and its Docker
-lane timed out. The historical results retain their package hashes,
+through DC-110. The current matrix has 88 baseline and 24 expanded
+cases. DC-111 is the same-origin HTTPS Bearer login case. Its packaged
+Conjet lane passed and its Docker lane timed out. DC-112 covers live
+rename with explicit bridge aliases and matched both engines. The
+historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
 DC-056 and DC-105 runs.
@@ -31,22 +32,23 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-02.json` indexes the source
-receipts and budgets for all 111 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-03.json` indexes the source
+receipts and budgets for all 112 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 12 distinct matrix cases have a recorded
+Across package revisions, 13 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
 | --- | --- |
-| Confirmed implementation gaps | Rename on bridges with explicit aliases or overlay endpoints remains unsupported. Legacy retained configurations that stored generated names as explicit aliases preserve those aliases. The HTTPS credential flow limits token exchange to the registry origin. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
+| Confirmed implementation gaps | Overlay endpoint rename remains unsupported. Legacy retained configurations without alias provenance preserve their recorded aliases. The HTTPS credential flow limits token exchange to the registry origin. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
 | Changed volume behavior | DC-043, DC-044 and DC-108 through DC-110 have bounded matches. Recheck only the operation touched by a subsequent volume change. |
 | Changed HTTPS auth behavior | DC-111 passed on packaged Conjet in 8.002 seconds, including rejection of an offered same-origin HTTPS token redirect before contacting its target. The reference validated and removed scoped trust, then missed the cutoff during its second restart. |
 | Changed attached non-TTY exec | The expanded DC-016 exposed exit 125 on disconnect. The repaired app matched the Docker reference for concurrent attachment, stdin EOF, intact framing, post-disconnect output and terminal status. DC-089 retains historical client evidence and DC-105 retains its historical 35-second PTY result. |
 | Changed rename events | DC-103 matched renamed entity IDs, previous names, filtered historical replay, and rejection of a reversed time window. |
+| Changed explicit bridge aliases | DC-112 matched through two live renames. Two declared aliases remained reachable, including one equal to the original container name. Only the generated name followed the second rename. The address and process start time stayed stable. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
-| Untested or unmapped contracts | Combined HTTPS Basic login and helper pull, external token authority and refresh, bridge rename with explicit aliases, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,550 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
+| Untested or unmapped contracts | Combined HTTPS Basic login and helper pull, external token authority and refresh, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,550 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
 
 ## Cold restart and process compatibility
@@ -902,9 +904,22 @@ The optimized app SHA256 is
 `4c04cb73af1fa26435fb5d375e9a0ee885842b1d3db539ca3fc75aa23c536c23`.
 See `cold-native-dc-103-bridge-dns-14.json` and
 `cold-compare-dc-103-bridge-dns-fixed-15.json`. The current fix
-covers implicit names on ordinary bridges. Explicit aliases,
-older records with ambiguous alias provenance, and overlay
-attachments need separate compatibility coverage.
+covers implicit names on ordinary bridges.
+
+DC-112 extends live rename to user-defined bridge attachments with
+explicit aliases. The host derives the generated name from the
+container record, preserves the configured aliases across restarts,
+and sends each bridge's expected and replacement DNS records to the
+guest. The guest validates every affected bridge before publishing
+the replacement. Conjet matched Docker in 4.841 and 13.718 seconds
+respectively, including verified setup and cleanup. The same package
+passed the existing DC-103 candidate regression in 5.041 seconds.
+Four bridge configuration unit tests passed, including the persisted
+name round trip. The optimized app SHA256 is
+`a285a834bed761215516a5325abde0ccf518b641471551d3759b1110335a8b80`.
+See `cold-compare-dc-112-explicit-alias-18.json` and
+`cold-native-dc-103-alias-regression-18.json`.
+[Docker endpoint rename implementation](https://github.com/moby/moby/blob/54cd494/daemon/rename.go)
 
 The rename event probe found that Conjet omitted `oldName`, returned
 an empty stream for past windows, and accepted a reversed time

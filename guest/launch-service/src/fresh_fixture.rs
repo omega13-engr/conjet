@@ -290,16 +290,22 @@ enum NetworkOperation {
         #[serde(default)]
         scope: Option<BridgeScope>,
     },
-    RenameImplicitAliases {
+    ReplaceAliases {
         handle: Handle,
-        scopes: Vec<BridgeScope>,
-        old_name: String,
-        new_name: String,
+        changes: Vec<AliasChange>,
     },
     Remove {
         #[serde(default)]
         scope: Option<BridgeScope>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AliasChange {
+    scope: BridgeScope,
+    expected: Vec<String>,
+    names: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -2660,20 +2666,15 @@ impl FreshFixture {
                 }
                 return Ok((Kind::Network, json!({"removed":true})));
             }
-            NetworkOperation::RenameImplicitAliases {
-                handle,
-                scopes,
-                old_name,
-                new_name,
-            } => {
+            NetworkOperation::ReplaceAliases { handle, changes } => {
                 if handle.boot_id != boot
-                    || !crate::spec::valid_network_alias(&old_name)
-                    || !crate::spec::valid_network_alias(&new_name)
-                    || !(1..=BridgeScope::SUBNET_COUNT as usize).contains(&scopes.len())
-                    || scopes.iter().enumerate().any(|(index, scope)| {
-                        scopes[..index]
-                            .iter()
-                            .any(|old| old.subnet() == scope.subnet())
+                    || !(1..=BridgeScope::SUBNET_COUNT as usize).contains(&changes.len())
+                    || changes.iter().enumerate().any(|(index, change)| {
+                        !crate::spec::valid_network_aliases(&change.names)
+                            || !crate::spec::valid_network_aliases(&change.expected)
+                            || changes[..index]
+                                .iter()
+                                .any(|old| old.scope.subnet() == change.scope.subnet())
                     })
                 {
                     return Err(("unsupported_option", "invalid private bridge alias rename"));
@@ -2690,34 +2691,40 @@ impl FreshFixture {
                         "not_running",
                         "rename requires the current live network workload",
                     ))?;
-                let mut owners = Vec::with_capacity(scopes.len());
-                for scope in &scopes {
-                    if !record.networks.iter().any(|entry| {
-                        entry.scope == *scope
-                            && entry.alias_project.is_none()
-                            && entry.aliases.as_slice() == std::slice::from_ref(&old_name)
-                    }) {
-                        return Err(("not_found", "expected private bridge alias is absent"));
+                let mut updates = Vec::with_capacity(changes.len());
+                for change in &changes {
+                    let scope = change.scope;
+                    let endpoint = record
+                        .networks
+                        .iter()
+                        .find(|entry| entry.scope == scope && entry.aliases == change.expected)
+                        .ok_or(("not_found", "expected private bridge aliases are absent"))?;
+                    // The first two Compose names carry the service sharing identity.
+                    if endpoint.alias_project.is_some()
+                        && change.names.get(..2) != endpoint.aliases.get(..2)
+                    {
+                        return Err(("unsupported_option", "cannot change shared service aliases"));
                     }
                     let owner = networks
                         .get(scope.subnet() as usize)
                         .and_then(Option::as_ref)
-                        .filter(|owner| owner.scope() == *scope)
+                        .filter(|owner| owner.scope() == scope)
                         .ok_or(("not_found", "expected private bridge is absent"))?;
-                    owners.push(owner);
+                    updates.push((owner, change.expected.as_slice(), change.names.as_slice()));
                 }
                 let id = crate::handshake::unhex::<16>(&handle.workload_id)
                     .map_err(|_| ("malformed", "invalid workload ID"))?;
-                crate::bridge_fixture::NetworkOwner::rename_implicit_aliases(
-                    &owners, id, &old_name, &new_name,
-                )
-                .map_err(|error| match error.kind() {
-                    io::ErrorKind::AddrInUse => ("busy", "private bridge alias is occupied"),
-                    _ => ("not_found", "expected private bridge endpoint is absent"),
-                })?;
+                crate::bridge_fixture::NetworkOwner::replace_aliases(&updates, id).map_err(
+                    |error| match error.kind() {
+                        io::ErrorKind::AddrInUse => ("busy", "private bridge alias is occupied"),
+                        _ => ("not_found", "expected private bridge endpoint is absent"),
+                    },
+                )?;
                 for endpoint in &mut record.networks {
-                    if scopes.contains(&endpoint.scope) {
-                        endpoint.aliases[0].clone_from(&new_name);
+                    if let Some(change) =
+                        changes.iter().find(|change| change.scope == endpoint.scope)
+                    {
+                        endpoint.aliases.clone_from(&change.names);
                     }
                 }
                 record.revision += 1;

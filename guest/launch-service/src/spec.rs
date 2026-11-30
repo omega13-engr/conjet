@@ -146,6 +146,8 @@ pub struct LaunchSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secondary_network_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tertiary_network_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_alias_project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge_ipam: Option<crate::bridge_ipam::BridgeIpam>,
@@ -639,18 +641,22 @@ pub struct BridgeAttachment {
 impl BridgeAttachment {
     pub(crate) fn aliases_valid(&self) -> bool {
         self.ipam.is_none_or(|ipam| self.scope.permits_ipam(ipam))
-            && (1..=2).contains(&self.aliases.len())
-            && self.aliases.iter().enumerate().all(|(index, alias)| {
-                valid_network_alias(alias)
-                    && self.aliases[..index]
-                        .iter()
-                        .all(|earlier| !earlier.eq_ignore_ascii_case(alias))
-            })
+            && valid_network_aliases(&self.aliases)
             && self.alias_project.as_ref().is_none_or(|project| {
-                matches!(self.aliases.as_slice(), [primary, alias]
+                matches!(self.aliases.as_slice(), [primary, alias, ..]
                     if self.scope != BridgeScope::BuiltIn && valid_service_alias(project, primary, alias))
             })
     }
+}
+
+pub(crate) fn valid_network_aliases(names: &[String]) -> bool {
+    (1..=3).contains(&names.len())
+        && names.iter().enumerate().all(|(index, alias)| {
+            valid_network_alias(alias)
+                && names[..index]
+                    .iter()
+                    .all(|earlier| !earlier.eq_ignore_ascii_case(alias))
+        })
 }
 
 pub fn valid_network_alias(alias: &str) -> bool {
@@ -931,6 +937,7 @@ impl LaunchSpec {
         self.network_alias
             .iter()
             .chain(&self.secondary_network_alias)
+            .chain(&self.tertiary_network_alias)
     }
 
     pub fn validate(&self) -> Result<[u8; 32], SpecError> {
@@ -1215,6 +1222,15 @@ impl LaunchSpec {
                     .as_ref()
                     .is_none_or(|first| first.eq_ignore_ascii_case(second))
             })
+            || spec.tertiary_network_alias.as_ref().is_some_and(|third| {
+                spec.network_alias
+                    .as_ref()
+                    .is_none_or(|first| first.eq_ignore_ascii_case(third))
+                    || spec
+                        .secondary_network_alias
+                        .as_ref()
+                        .is_none_or(|second| second.eq_ignore_ascii_case(third))
+            })
             || spec.network_alias_project.as_ref().is_some_and(|project| {
                 spec.bridge_scope() == Some(BridgeScope::BuiltIn)
                     || !spec
@@ -1361,6 +1377,7 @@ mod tests {
                 network: "none".into(),
                 network_alias: None,
                 secondary_network_alias: None,
+                tertiary_network_alias: None,
                 network_alias_project: None,
                 bridge_ipam: None,
                 additional_networks: Vec::new(),

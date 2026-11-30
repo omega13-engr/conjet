@@ -1674,6 +1674,7 @@ impl Owner {
         attachment: &network::Attachment,
         replacing: Option<&str>,
     ) -> Result<(), Rejected> {
+        let names = attachment.dns_names();
         if ledger.active.iter().any(|item| {
             if replacing == Some(item.container.id.as_str()) {
                 return false;
@@ -1681,9 +1682,9 @@ impl Owner {
             item.state().networks.iter().any(|entry| {
                 entry.network.id == attachment.network.id
                     && conjet_launch_service::spec::network_aliases_conflict(
-                        &entry.aliases,
+                        &entry.dns_names(),
                         entry.alias_project.as_deref(),
-                        &attachment.aliases,
+                        &names,
                         attachment.alias_project.as_deref(),
                     )
             })
@@ -2217,7 +2218,7 @@ impl Owner {
             let operation = attachment.as_ref().map_or_else(
                 || json!({"action":"disconnect","handle":handle,"scope":network.scope}),
                 |entry| {
-                    json!({"action":"connect","handle":handle,"aliases":entry.aliases,
+                    json!({"action":"connect","handle":handle,"aliases":entry.dns_names(),
                               "alias_project":entry.alias_project,"scope":entry.network.scope, "ipam":entry.ipam})
                 },
             );
@@ -3880,18 +3881,21 @@ impl Owner {
                 "container name is occupied or unresolved".into(),
             ));
         }
-        let renamed_networks = if state.replacement_name.is_none() && !state.networks.is_empty() {
-            if !conjet_launch_service::spec::valid_network_alias(name) {
+        let renamed_networks = if !state.networks.is_empty() {
+            if state.replacement_name.is_none()
+                && !conjet_launch_service::spec::valid_network_alias(name)
+            {
                 return Err(Rejected::bad("invalid private DNS name"));
             }
             let mut networks = state.networks.clone();
             for attachment in &mut networks {
-                if !attachment.implicit_name_alias || attachment.network.overlay.is_some() {
-                    return Err(Rejected::bad(
-                        "rename requires bridge attachments with implicit names",
-                    ));
+                if attachment.network.overlay.is_some() {
+                    return Err(Rejected::bad("overlay endpoint rename is unsupported"));
                 }
-                attachment.aliases[0] = name.to_owned();
+                attachment.container_name = name.to_owned();
+                if attachment.implicit_name_alias {
+                    attachment.aliases[0] = name.to_owned();
+                }
                 Self::check_network_aliases(&ledger, attachment, Some(&item.container.id))?;
             }
             Some(networks)
@@ -3915,16 +3919,15 @@ impl Owner {
         } else {
             None
         };
-        let scopes: Vec<_> = state
-            .networks
-            .iter()
-            .map(|attachment| attachment.network.scope)
-            .collect();
-        let update_live_aliases = |from: &str, to: &str| -> Result<(), Rejected> {
+        let update_live_aliases = |from: &[network::Attachment],
+                                   to: &[network::Attachment]|
+         -> Result<(), Rejected> {
             if let Some(handle) = live_handle {
+                let changes: Vec<_> = from.iter().zip(to).map(|(before, after)| json!({
+                    "scope":before.network.scope, "expected":before.dns_names(), "names":after.dns_names(),
+                })).collect();
                 let reply = self.exchange_network(json!({
-                    "action": "rename_implicit_aliases", "handle": handle, "scopes": scopes,
-                    "old_name": from, "new_name": to,
+                    "action": "replace_aliases", "handle": handle, "changes": changes,
                 }))?;
                 if reply["renamed"] != true {
                     return Err(Rejected::internal(
@@ -3934,7 +3937,8 @@ impl Owner {
             }
             Ok(())
         };
-        if let Err(error) = update_live_aliases(&old_name, name) {
+        let updated = renamed_networks.as_deref().unwrap_or(&state.networks);
+        if let Err(error) = update_live_aliases(&state.networks, updated) {
             if error.0 >= 500 {
                 ledger.poisoned = true;
             }
@@ -3952,7 +3956,7 @@ impl Owner {
                 network::record_attachments(&mut record.config, networks);
             }
             if let Err(error) = self.publish_containers(&mut ledger, records) {
-                let guest_reverted = update_live_aliases(name, &old_name).is_ok();
+                let guest_reverted = update_live_aliases(updated, &state.networks).is_ok();
                 let storage_reverted = self.publish_containers(&mut ledger, previous).is_ok();
                 ledger.poisoned |= !guest_reverted || !storage_reverted;
                 return Err(error);
@@ -4059,13 +4063,11 @@ impl Owner {
         let mut spec = item.container.spec.clone();
         if let Some((attachment, additional)) = state.networks.split_first() {
             spec["network"] = json!(attachment.network.scope.wire_mode());
-            spec["network_alias"] = json!(attachment.aliases[0]);
-            if let Some(alias) = attachment.aliases.get(1) {
-                spec["secondary_network_alias"] = json!(alias);
-            }
-            if let Some(project) = &attachment.alias_project {
-                spec["network_alias_project"] = json!(project);
-            }
+            let names = attachment.dns_names();
+            spec["network_alias"] = json!(names[0]);
+            spec["secondary_network_alias"] = json!(names.get(1));
+            spec["tertiary_network_alias"] = json!(names.get(2));
+            spec["network_alias_project"] = json!(attachment.alias_project);
             if let Some(ipam) = attachment.ipam {
                 spec["bridge_ipam"] = json!(ipam);
             }

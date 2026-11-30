@@ -37,6 +37,7 @@ pub(super) struct Attachment {
     pub network: Network,
     pub aliases: Vec<String>,
     pub implicit_name_alias: bool,
+    pub container_name: String,
     pub alias_project: Option<String>,
     pub ipam: Option<BridgeIpam>,
 }
@@ -263,6 +264,7 @@ impl Attachment {
             network: network.clone(),
             aliases,
             implicit_name_alias,
+            container_name: default.to_owned(),
             alias_project: None,
             ipam,
         })
@@ -283,10 +285,24 @@ impl Attachment {
                "GlobalIPv6PrefixLen":ipv6.map_or(0, |_| PrivateIpv6::PREFIX)})
     }
 
+    pub(super) fn dns_names(&self) -> Vec<String> {
+        let mut names = self.aliases.clone();
+        if self.network.scope != BridgeScope::BuiltIn
+            && self.network.overlay.is_none()
+            && conjet_launch_service::spec::valid_network_alias(&self.container_name)
+            && !names
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(&self.container_name))
+        {
+            names.push(self.container_name.clone());
+        }
+        names
+    }
+
     pub(super) fn guest(&self) -> BridgeAttachment {
         BridgeAttachment {
             scope: self.network.scope,
-            aliases: self.aliases.clone(),
+            aliases: self.dns_names(),
             alias_project: self.alias_project.clone(),
             ipam: self.ipam,
         }
@@ -561,6 +577,14 @@ mod tests {
             .unwrap();
             assert_eq!(restored.implicit_name_alias, implicit);
             assert_eq!(restored.aliases, [expected]);
+            assert_eq!(
+                restored.dns_names(),
+                if implicit {
+                    vec!["new-name"]
+                } else {
+                    vec!["old-name", "new-name"]
+                },
+            );
         }
     }
 

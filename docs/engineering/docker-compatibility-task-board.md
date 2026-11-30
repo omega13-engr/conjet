@@ -5,12 +5,12 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 23 expanded cases. Historical
+The matrix tracks 88 baseline and 24 expanded cases. Historical
 results remain tied to their original packages and harnesses.
 The historical receipt union matches 110 cases. The current app has
 11 bounded pairs across harness revisions. `cold-paired-ledger-03.json`
-is the latest consolidated snapshot. DC-111 adds the 111th case and
-remains incomplete as a pair. The receipt reconciliation lists the
+is the latest consolidated snapshot. DC-111 remains incomplete as a
+pair and DC-112 matched both engines. The receipt reconciliation lists the
 source packages and the exact budgets for each case.
 
 ## Current execution queue
@@ -27,7 +27,7 @@ source packages and the exact budgets for each case.
 | HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
-| Container rename API | DC-103 matched for name validation, live implicit bridge DNS, rename event identity, and bounded event history. | Cover explicit aliases, legacy alias provenance and overlay rename. |
+| Container rename API | DC-103 matched for name validation, live implicit bridge DNS, rename event identity, and bounded event history. DC-112 matched for live rename with explicit bridge aliases. | Cover overlay endpoint rename and retain aliases in older records that lack provenance. |
 | Remaining CLI, Engine, Compose, Buildx and protocol rows | Open | Triage each frozen row by confirmed defect, missing fixture, missing mapping or prerequisite. Retain an operation identifier and evidence for each disposition. |
 | Final optimized package, ChumMem, ARTEX and Core memory | Open | Reconcile the full baseline and expanded denominator on one exact bundle. Retain the long-duration, external and project blockers with their receipts. |
 
@@ -78,7 +78,7 @@ source packages and the exact budgets for each case.
 | --- | --- |
 | Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
 | Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. Map additional advertised flags before adding equivalent fixtures. |
-| DNS, published ports and service networking | DC-051 through DC-059 already cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. Bridge-attached rename requires an implementation and an alias update fixture beyond DC-103. |
+| DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
 | Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
 | Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |
 | CLI plugins and API rows | The current command, schema and protocol receipts enumerate each unmapped, blocked or mapped row. Positive managed-plugin coverage needs an isolated plugin with a real volume data path. Optional plugins need pinned executables and applicable service access. |

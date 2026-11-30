@@ -723,6 +723,7 @@ fn execute(
         network: "none".into(),
         network_alias: None,
         secondary_network_alias: None,
+        tertiary_network_alias: None,
         network_alias_project: None,
         bridge_ipam: None,
         additional_networks: Vec::new(),

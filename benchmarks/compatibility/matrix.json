@@ -10,6 +10,19 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-112",
+      "group": "network",
+      "name": "rename-with-explicit-bridge-aliases",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Renaming a running container on a user-defined bridge moves the generated DNS name, retains both explicit aliases including an alias equal to the original name, and preserves container identity and address.",
+      "test_file": "cases/test_rename_aliases.py",
+      "test_name": "test_rename_preserves_explicit_aliases",
+      "support_files": ["cases/support.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-111",
       "group": "images",
       "name": "private-registry-https-login",
