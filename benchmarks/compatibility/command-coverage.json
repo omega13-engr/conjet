@@ -616,5 +616,59 @@
     "owner": "Buildx exporters and Conjet image store",
     "prerequisite": "Pinned Docker and Buildx with private artifact output paths",
     "assertion": "Resolve the explicitly tagged loaded image."
+  },
+  "docker --host": {
+    "case": "DC-089",
+    "owner": "Docker CLI and verified engine socket",
+    "prerequisite": "Pinned Docker CLI and disposable Unix endpoint",
+    "assertion": "Select the private Unix socket explicitly for version and interactive exec, checking socket identity before the commands."
+  },
+  "version": {
+    "case": "DC-089",
+    "owner": "Docker CLI and Engine API",
+    "prerequisite": "Pinned Docker CLI and identified endpoint",
+    "assertion": "Return the negotiated client and reported server API version through the verified engine."
+  },
+  "version --format": {
+    "case": "DC-089",
+    "owner": "Docker CLI",
+    "prerequisite": "Pinned Docker CLI and identified endpoint",
+    "assertion": "Render the client and server API versions on one line using the supplied Go template."
+  },
+  "volume inspect": {
+    "case": "DC-102",
+    "owner": "Docker CLI and Engine volume state",
+    "prerequisite": "Imported disposable context and labeled volume",
+    "assertion": "Return the exact volume name and labels through the endpoint selected by the imported context."
+  },
+  "tag": {
+    "case": "DC-096",
+    "owner": "Docker CLI and native image store",
+    "prerequisite": "Pinned Docker CLI, local image and owned registry",
+    "assertion": "Create a registry-qualified local alias that can be pushed and retrieved with identical layer digests."
+  },
+  "image inspect": {
+    "case": "DC-096",
+    "owner": "Docker CLI and native image store",
+    "prerequisite": "Image pulled from the owned registry by digest",
+    "assertion": "Return RepoDigests with the exact reference pulled through the registry fixture."
+  },
+  "run": {
+    "case": "DC-096",
+    "owner": "Docker CLI and guest workload",
+    "prerequisite": "Image pulled from the owned registry by digest",
+    "assertion": "Run the digest-qualified image and return the exact guest output marker."
+  },
+  "run --rm": {
+    "case": "DC-096",
+    "owner": "Docker CLI and guest workload",
+    "prerequisite": "Image pulled from the owned registry by digest",
+    "assertion": "Remove the short-lived container after the output marker, restoring the case container inventory."
+  },
+  "compose stop": {
+    "case": "DC-072",
+    "owner": "Compose client and guest lifecycle",
+    "prerequisite": "Running Compose project with a pre-stop hook",
+    "assertion": "Run the pre-stop hook and observe the service exit cleanly."
   }
 }
