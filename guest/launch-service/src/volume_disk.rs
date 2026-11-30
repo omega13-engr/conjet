@@ -83,6 +83,7 @@ pub fn valid_name(name: &str) -> bool {
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub(crate) mod guest {
+    use std::collections::HashSet;
     use std::ffi::CStr;
     use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
     use std::io;
@@ -403,6 +404,37 @@ pub(crate) mod guest {
         inspect(name)?;
         fs::remove_dir_all(Path::new(VOLUMES).join(name))?;
         File::open(VOLUMES)?.sync_all()
+    }
+
+    pub(crate) fn remove_measured(name: &str, expires: Instant) -> io::Result<u64> {
+        inspect(name)?;
+        let root = Path::new(VOLUMES).join(name);
+        let mut directories = vec![fs::read_dir(&root)?];
+        let mut links = HashSet::new();
+        let mut size = 0u64;
+        while let Some(directory) = directories.last_mut() {
+            if Instant::now() >= expires {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let Some(entry) = directory.next().transpose()? else {
+                directories.pop();
+                continue;
+            };
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.is_dir() {
+                directories.push(fs::read_dir(entry.path())?);
+            } else if metadata.nlink() <= 1 || links.insert((metadata.dev(), metadata.ino())) {
+                size = size
+                    .checked_add(metadata.len())
+                    .ok_or(io::ErrorKind::InvalidData)?;
+            }
+        }
+        if Instant::now() >= expires {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        fs::remove_dir_all(root)?;
+        File::open(VOLUMES)?.sync_all()?;
+        Ok(size)
     }
 
     #[derive(Serialize)]

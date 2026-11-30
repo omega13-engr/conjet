@@ -399,6 +399,8 @@ enum VolumeOperation {
     },
     Remove {
         name: String,
+        #[serde(default)]
+        measure: bool,
     },
     RemoveLayer {
         id: String,
@@ -406,7 +408,7 @@ enum VolumeOperation {
 }
 
 impl VolumeOperation {
-    fn execute(self) -> Reply {
+    fn execute(self, expires: Instant) -> Reply {
         use crate::volume_disk::guest as volumes;
         if !volumes::available() {
             return Err(("unsupported_option", "native volume disk is not configured"));
@@ -430,7 +432,17 @@ impl VolumeOperation {
             }
             Self::Create { name, labels } => json!(volumes::create(&name, &labels).map_err(error)?),
             Self::Inspect { name } => json!(volumes::inspect(&name).map_err(error)?),
-            Self::Remove { name } => {
+            Self::Remove {
+                name,
+                measure: true,
+            } => {
+                let bytes = volumes::remove_measured(&name, expires).map_err(error)?;
+                json!({"removed": true, "bytes": bytes})
+            }
+            Self::Remove {
+                name,
+                measure: false,
+            } => {
                 volumes::remove(&name).map_err(error)?;
                 json!({"removed": true})
             }
@@ -3645,7 +3657,7 @@ impl FreshFixture {
                 if guard.closing || Instant::now() >= expires {
                     return Err(("busy", "native volume registry is draining"));
                 }
-                if let VolumeOperation::Remove { name } = &request.operation
+                if let VolumeOperation::Remove { name, .. } = &request.operation
                     && guard.active().any(|record| {
                         record
                             .volume
@@ -3656,7 +3668,7 @@ impl FreshFixture {
                     return Err(("in_use", "native volume is owned by a workload"));
                 }
                 // Keep the request serialized with shutdown through its last fsync.
-                request.operation.execute()
+                request.operation.execute(expires)
             }
             Kind::BuildSnapshot if self.oci && self.core_admission => {
                 let request: BuildSnapshotRequest = parse(frame)?;

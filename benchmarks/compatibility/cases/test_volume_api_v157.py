@@ -37,6 +37,16 @@ class CompatibilityTests(unittest.TestCase):
             self.assertIsNotNone(datetime.fromisoformat(data['CreatedAt']).utcoffset())
             return data['CreatedAt']
 
+        def list_volumes(api, filters, expected):
+            query = urlencode({'filters': json.dumps({**label_filter, **filters})})
+            endpoint = api + '/volumes?' + query
+            if expected is None:
+                self.assertTrue(request('GET', endpoint, 400)['message'])
+            else:
+                volumes = request('GET', endpoint, 200)['Volumes']
+                self.assertCountEqual([volume['Name'] for volume in volumes], expected)
+
+        label_filter = {'label': [f'{key}={value}' for key, value in labels.items()]}
         try:
             self.assertTrue(request('GET', target, 404)['message'])
             created = request('POST', VOLUMES + '/create', 201,
@@ -44,11 +54,19 @@ class CompatibilityTests(unittest.TestCase):
             created_at = inspect(created)
             self.assertEqual(inspect(request('GET', target, 200)), created_at)
             self.assertEqual(inspect(request('GET', API + '/volumes/' + name, 200)), created_at)
-            filters = urlencode({'filters': json.dumps({'label': [f'{key}={value}' for key, value in labels.items()]})})
+            filters = urlencode({'filters': json.dumps(label_filter)})
             filtered = request('GET', VOLUMES + '?' + filters, 200)
             volume, = filtered['Volumes']
             self.assertEqual(inspect(volume), created_at)
             self.assertIsNone(filtered['Warnings'])
+            for api in (API, '/v' + VERSION):
+                list_volumes(api, {'name': [name], 'driver': ['local']}, [name])
+                list_volumes(api, {'name': [f'volume-{suffix[:6]}[0-9a-f]{{6}}$', '['],
+                                   'dangling': ['true']}, [name])
+                list_volumes(api, {'name': ['[']}, [])
+                list_volumes(api, {'driver': ['conjet-missing-' + suffix]}, [])
+                list_volumes(api, {'dangling': ['false']}, [])
+                list_volumes(api, {'dangling': ['true', 'false']}, None)
 
             commands = {'Image': None, 'Cmd': ['/bin/sleep', '45'],
                         'HostConfig': {'NetworkMode': 'none', 'Mounts': [
@@ -65,6 +83,11 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertEqual(exec_command(self, session, path, [
                         '/bin/cat', '/proof/evidence',
                     ]), (0, b'shared-volume', b''))
+                    request('POST', path + '/stop?t=0', 204)
+                    self.assertEqual(request('GET', path + '/json', 200)['State']['Status'], 'exited')
+                    for api in (API, '/v' + VERSION):
+                        list_volumes(api, {'dangling': ['false']}, [name])
+                        list_volumes(api, {'dangling': ['true']}, [])
             request('DELETE', target, 204)
             self.assertTrue(request('GET', target, 404)['message'])
             self.assertTrue(request('DELETE', target, 404)['message'])
@@ -76,5 +99,6 @@ class CompatibilityTests(unittest.TestCase):
         session.record({
             'engine_api_version': VERSION, 'named_local_volume_created': True,
             'label_filter_and_inspect_match': True, 'visible_to_legacy_api': True,
+            'volume_list_filters_checked_on_1_44_and_1_57': True,
             'force_protects_live_volume_data': True, 'delete_and_missing_statuses_match': True,
         })

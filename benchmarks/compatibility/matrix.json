@@ -10,6 +10,21 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-110",
+      "group": "storage",
+      "name": "scoped-volume-prune",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.57",
+      "acceptance": "Prune only unreferenced local volumes matching the requested label scope. Default to anonymous volumes, honor all, keep referenced volumes, and report reclaimed bytes.",
+      "test_file": "cases/test_volume_prune.py",
+      "test_name": "test_volume_prune",
+      "timeout_seconds": 150,
+      "support_files": ["cases/support.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-109",
       "group": "storage",
       "name": "anonymous-volume-metadata",
@@ -32,7 +47,7 @@
       "profile": "single-host",
       "level": "conformance",
       "engine_api": "1.57",
-      "acceptance": "Explicit Engine API 1.57 creates, lists, inspects and deletes a labeled local volume. The common API sees it, and forced removal preserves the referenced volume and its data.",
+      "acceptance": "Explicit Engine API 1.57 creates, lists, inspects and deletes a labeled local volume. Both 1.44 and 1.57 match label, driver, exact and pattern name, and dangling filters, including a stopped-container reference and conflicting booleans. Forced removal preserves the referenced volume and its data.",
       "test_file": "cases/test_volume_api_v157.py",
       "test_name": "test_local_volume_lifecycle_v157",
       "timeout_seconds": 110,

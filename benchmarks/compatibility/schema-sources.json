@@ -245,6 +245,11 @@
       "/paths/~1images~1create/post/parameters/8": ["DC-090", "DC-091"]
     },
     "engine-1.57.yaml": {
+      "/paths/~1volumes~1prune/post": ["DC-110"],
+      "/paths/~1volumes~1prune/post/parameters/0": ["DC-110"],
+      "/paths/~1volumes~1prune/post/responses/200": ["DC-110"],
+      "/paths/~1volumes~1prune/post/responses/200/content/application~1json/schema/properties/VolumesDeleted": ["DC-110"],
+      "/paths/~1volumes~1prune/post/responses/200/content/application~1json/schema/properties/SpaceReclaimed": ["DC-110"],
       "/paths/~1volumes/get": ["DC-108"],
       "/paths/~1volumes/get/parameters/0": ["DC-108", "DC-109"],
       "/paths/~1volumes/get/responses/200": ["DC-108"],

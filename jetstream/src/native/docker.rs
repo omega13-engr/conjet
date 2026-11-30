@@ -1277,6 +1277,17 @@ struct Ledger {
     networks: Vec<network::Network>,
 }
 
+impl Ledger {
+    fn references_volume(&self, name: &str) -> bool {
+        self.active.iter().any(|item| {
+            item.container
+                .volume
+                .as_ref()
+                .is_some_and(|volume| volume.name == name)
+        })
+    }
+}
+
 fn checked_network_address(
     assigned: conjet_launch_service::bridge_ipam::AssignedAddresses,
     endpoint: &network::Attachment,
@@ -1342,6 +1353,7 @@ struct Owner {
     mapped_ids: bool,
     native: Mutex<Native>,
     ledger: Mutex<Ledger>,
+    volume_prune: Mutex<()>,
     store: Option<Mutex<registry::Store>>,
     archive_root: Option<PathBuf>,
     retain_containers: bool,
@@ -1404,6 +1416,7 @@ impl Owner {
                 ..Ledger::default()
             }),
             store: store.map(Mutex::new),
+            volume_prune: Mutex::new(()),
             exec_peer: Mutex::new(None),
             event_changed: Condvar::new(),
         };
@@ -3440,19 +3453,27 @@ impl Owner {
     }
 
     fn remove_volume(&self, name: &str) -> Result<(), Rejected> {
-        let ledger = self.ledger.lock().unwrap();
-        if ledger.active.iter().any(|item| {
-            item.container
-                .volume
-                .as_ref()
-                .is_some_and(|volume| volume.name == name)
-        }) {
+        self.remove_volume_storage(&self.ledger.lock().unwrap(), name, false)
+            .map(|_| ())
+    }
+
+    fn remove_volume_storage(
+        &self,
+        ledger: &Ledger,
+        name: &str,
+        measure: bool,
+    ) -> Result<u64, Rejected> {
+        if ledger.references_volume(name) {
             return Err(Rejected(
                 409,
                 "native volume is referenced by a container".into(),
             ));
         }
-        volume::ask(self, "remove", Some(name)).map(|_| ())
+        if measure {
+            volume::remove_measured(self, name)
+        } else {
+            volume::ask(self, "remove", Some(name)).map(|_| 0)
+        }
     }
 
     fn lookup(&self, id: &str) -> Result<Arc<Item>, Rejected> {

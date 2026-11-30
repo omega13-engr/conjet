@@ -230,6 +230,23 @@ mod tests {
     }
 
     #[test]
+    fn prune_filters_default_to_anonymous_and_validate_all() {
+        let parse = |value: Value| prune_filters(Some(&value.to_string()));
+        let filters = parse(json!({
+            "all": [], "label": ["project=fixture"], "label!": ["keep"],
+        }))
+        .unwrap();
+        assert_eq!(filters.included, ["project=fixture", ANONYMOUS_LABEL]);
+        assert_eq!(filters.excluded.unwrap(), ["keep"]);
+        let all = parse(json!({"all": ["true", "true"]})).unwrap();
+        assert!(all.matches(&json!({})));
+        let excluded = parse(json!({"all": ["true"], "label!": []})).unwrap();
+        assert!(!excluded.matches(&json!({})));
+        assert!(parse(json!({"all": ["true", "false"]})).is_err());
+        assert!(parse(json!({"name": ["unrecognized"]})).is_err());
+    }
+
+    #[test]
     fn volume_description_matches_nullable_fields_and_formats_creation_time() {
         let info = json!({
             "labels": {"project": "fixture"},
@@ -341,6 +358,14 @@ fn guest_path(name: &str) -> String {
 }
 
 pub(super) fn list(owner: &Owner, filters: &super::discovery::Filters) -> Result<Value, Rejected> {
+    list_with_ledger(owner, filters, &owner.ledger.lock().unwrap())
+}
+
+fn list_with_ledger(
+    owner: &Owner,
+    filters: &super::discovery::Filters,
+    ledger: &Ledger,
+) -> Result<Value, Rejected> {
     let names = exchange(owner, json!({"action":"list","details":true}))?;
     let volumes = names["volumes"]
         .as_array()
@@ -356,11 +381,98 @@ pub(super) fn list(owner: &Owner, filters: &super::discovery::Filters) -> Result
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .filter(|(name, info)| {
-            !super::build_api::private_cache_name(name) && filters.matches(name, &info["labels"])
+            !super::build_api::private_cache_name(name)
+                && filters.matches_volume(name, &info["labels"], ledger.references_volume(name))
         })
         .map(|(name, info)| describe(name, info))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({"Volumes":volumes,"Warnings":null}))
+}
+
+struct PruneFilters {
+    included: Vec<String>,
+    excluded: Option<Vec<String>>,
+}
+
+impl PruneFilters {
+    fn matches(&self, labels: &Value) -> bool {
+        use super::discovery::labels_match;
+
+        labels_match(&self.included, labels)
+            && !self
+                .excluded
+                .as_ref()
+                .is_some_and(|filters| labels_match(filters, labels))
+    }
+}
+
+fn prune_filters(encoded: Option<&String>) -> Result<PruneFilters, Rejected> {
+    let mut filters = super::discovery::parse_filters(encoded)?;
+    let mut all_values = filters.remove("all").unwrap_or_default();
+    all_values.sort_unstable();
+    all_values.dedup();
+    let all = match all_values.as_slice() {
+        [] => false,
+        [value] => match value.as_str() {
+            "1" | "t" | "T" | "true" | "TRUE" | "True" => true,
+            "0" | "f" | "F" | "false" | "FALSE" | "False" => false,
+            _ => return Err(Rejected::bad("invalid volume prune all filter")),
+        },
+        _ => return Err(Rejected::bad("invalid volume prune all filter")),
+    };
+    let mut labels = filters.remove("label").unwrap_or_default();
+    if !all {
+        labels.push(ANONYMOUS_LABEL.into());
+    }
+    let excluded = filters.remove("label!");
+    if !filters.is_empty() {
+        return Err(Rejected::bad("unsupported volume prune filter"));
+    }
+    Ok(PruneFilters {
+        included: labels,
+        excluded,
+    })
+}
+
+pub(super) fn prune(owner: &Owner, encoded: Option<&String>) -> Result<Value, Rejected> {
+    let _prune = owner
+        .volume_prune
+        .try_lock()
+        .map_err(|_| Rejected(409, "a volume prune operation is already running".into()))?;
+    let filters = prune_filters(encoded)?;
+
+    // Serialize selection and deletion with public volume operations and mounts.
+    let ledger = owner.ledger.lock().unwrap();
+    let listed = list_with_ledger(owner, &super::discovery::Filters::default(), &ledger)?;
+    let mut deleted = Vec::new();
+    let mut bytes = 0u64;
+    for volume in listed["Volumes"].as_array().expect("native volume list") {
+        if !filters.matches(&volume["Labels"]) {
+            continue;
+        }
+        let name = volume["Name"]
+            .as_str()
+            .expect("validated native volume name");
+        match owner.remove_volume_storage(&ledger, name, true) {
+            Ok(reclaimed) => {
+                bytes = bytes
+                    .checked_add(reclaimed)
+                    .ok_or_else(|| Rejected::internal("native volume size overflow"))?;
+                deleted.push(name);
+            }
+            Err(Rejected(404 | 409, _)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(json!({"VolumesDeleted": deleted, "SpaceReclaimed": bytes}))
+}
+
+pub(super) fn remove_measured(owner: &Owner, name: &str) -> Result<u64, Rejected> {
+    let result = exchange(owner, json!({"action":"remove","name":name,"measure":true}))?;
+    result["bytes"]
+        .as_u64()
+        .filter(|_| result["removed"] == true)
+        .ok_or_else(|| Rejected::internal("native volume removal size was not confirmed"))
 }
 
 pub(super) fn create(owner: &Owner, body: &Value) -> Result<Value, Rejected> {
@@ -394,6 +506,7 @@ pub(super) fn create(owner: &Owner, body: &Value) -> Result<Value, Rejected> {
     if anonymous {
         labels.insert(ANONYMOUS_LABEL.into(), String::new());
     }
+    let _ledger = owner.ledger.lock().unwrap();
     describe(&name, &create_with_labels(owner, &name, &labels)?)
 }
 

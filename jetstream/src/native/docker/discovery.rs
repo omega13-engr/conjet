@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use regex::Regex;
 use serde_json::Value;
 
 use super::Rejected;
@@ -10,6 +11,9 @@ pub(super) struct Filters {
     labels: Vec<String>,
     statuses: Vec<String>,
     ids: Vec<String>,
+    volume_drivers: Vec<String>,
+    volume_name_patterns: Vec<Regex>,
+    dangling: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,8 +40,35 @@ impl Filters {
         let mut result = Self::default();
         for (key, values) in parse_filters(encoded)? {
             match key.as_str() {
-                "name" => result.names = values,
+                "name" => {
+                    if scope == Scope::Volumes {
+                        result.volume_name_patterns = values
+                            .iter()
+                            .filter_map(|name| {
+                                regex::RegexBuilder::new(name)
+                                    .size_limit(1 << 20)
+                                    .build()
+                                    .ok()
+                            })
+                            .collect();
+                    }
+                    result.names = values;
+                }
+
                 "label" => result.labels = values,
+                "driver" if scope == Scope::Volumes => result.volume_drivers = values,
+                "dangling" if scope == Scope::Volumes => {
+                    let yes = values
+                        .iter()
+                        .any(|value| matches!(value.as_str(), "1" | "true"));
+                    let no = values
+                        .iter()
+                        .any(|value| matches!(value.as_str(), "0" | "false"));
+                    if yes == no {
+                        return Err(Rejected::bad("invalid Docker volume dangling filter"));
+                    }
+                    result.dangling = Some(yes);
+                }
                 "id" if scope == Scope::Networks => result.ids = values,
                 "status" if scope == Scope::Containers => {
                     if values.iter().any(|status| {
@@ -77,6 +108,19 @@ impl Filters {
     pub(super) fn matches_network(&self, name: &str, id: &str, labels: &Value) -> bool {
         (self.ids.is_empty() || self.ids.iter().any(|filter| id.starts_with(filter)))
             && self.matches(name, labels)
+    }
+
+    pub(super) fn matches_volume(&self, name: &str, labels: &Value, referenced: bool) -> bool {
+        (self.volume_drivers.is_empty()
+            || self.volume_drivers.iter().any(|driver| driver == "local"))
+            && self.dangling.is_none_or(|dangling| dangling != referenced)
+            && (self.names.is_empty()
+                || self.names.iter().any(|value| value == name)
+                || self
+                    .volume_name_patterns
+                    .iter()
+                    .any(|pattern| pattern.is_match(name)))
+            && labels_match(&self.labels, labels)
     }
 
     pub(super) fn matches(&self, name: &str, labels: &Value) -> bool {
@@ -173,6 +217,41 @@ pub(super) fn labels_match(filters: &[String], labels: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn local_volume_driver_and_reference_filters_compose_with_labels() {
+        let parse = |value: Value| Filters::parse(Some(&value.to_string()));
+        let labels = json!({"fixture":"yes"});
+        let dangling = parse(
+            json!({"driver":["elsewhere","local"],"dangling":["1","true"],
+                                    "label":["fixture=yes"]}),
+        )
+        .unwrap();
+        assert!(dangling.matches_volume("volume", &labels, false));
+        assert!(!dangling.matches_volume("volume", &labels, true));
+        assert!(!dangling.matches_volume("volume", &json!({}), false));
+        let referenced = parse(json!({"dangling":{"false":true}})).unwrap();
+        assert!(referenced.matches_volume("volume", &labels, true));
+        assert!(!referenced.matches_volume("volume", &labels, false));
+        let foreign = parse(json!({"driver":["foreign"]})).unwrap();
+        assert!(!foreign.matches_volume("volume", &labels, true));
+        for values in [json!([]), json!(["maybe"]), json!(["1", "false"])] {
+            assert!(parse(json!({"dangling":values})).is_err());
+        }
+    }
+
+    #[test]
+    fn volume_names_accept_exact_values_and_unanchored_patterns() {
+        let parse = |value: Value| Filters::parse(Some(&value.to_string())).unwrap();
+        let labels = json!({});
+        let pattern = parse(json!({"name":["^fixture-[a-z]+$", "middle", "["]}));
+        assert!(pattern.matches_volume("fixture-one", &labels, false));
+        assert!(pattern.matches_volume("in-middle-of-name", &labels, false));
+        assert!(!pattern.matches_volume("fixture-one-2", &labels, false));
+        let exact = parse(json!({"name":["literal.1", "["]}));
+        assert!(exact.matches_volume("literal.1", &labels, false));
+        assert!(!exact.matches_volume("other", &labels, false));
+    }
 
     #[test]
     fn exact_labels_and_names_are_project_scoped() {

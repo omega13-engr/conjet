@@ -219,7 +219,6 @@ mod framing_tests {
         for start in [
             "POST /v1.57/session",
             "PUT /v1.57/volumes/local",
-            "POST /v1.57/volumes/prune",
             "GET /v1.57/containers/json",
             "GET /v1.999/volumes",
         ] {
@@ -470,7 +469,7 @@ fn route_start(method: &str, path: &str) -> Result<usize> {
 
 fn supports_v157(method: &str, path: &str) -> bool {
     match (method, path) {
-        ("GET", "/volumes") | ("POST", "/volumes/create") => true,
+        ("GET", "/volumes") | ("POST", "/volumes/create" | "/volumes/prune") => true,
         ("GET" | "DELETE", _) => path
             .strip_prefix("/volumes/")
             .is_some_and(|name| !name.is_empty() && !name.contains('/')),
@@ -1127,6 +1126,9 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             let body = serde_json::from_slice(&request.body)
                 .map_err(|_| Rejected::bad("invalid Docker volume request"))?;
             Reply::json(201, super::volume::create(owner, &body)?)
+        }
+        ("POST", "/volumes/prune") if query.keys().all(|key| key == "filters") => {
+            Reply::json(200, super::volume::prune(owner, query.get("filters"))?)
         }
         (_, _) if path.starts_with("/volumes/") => {
             let name = decode(&path["/volumes/".len()..])?;
