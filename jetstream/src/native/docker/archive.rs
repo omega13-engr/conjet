@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{
-    public_registry::{self, DOCKER_LIST, DOCKER_MANIFEST, IMAGE_INDEX, IMAGE_MANIFEST},
+    public_registry::{DOCKER_LIST, DOCKER_MANIFEST, IMAGE_INDEX, IMAGE_MANIFEST},
     registry::Store,
 };
 use crate::native::oci_stage;
@@ -25,6 +25,8 @@ pub(super) const LIMIT: usize = 4 * 1024 * 1024 * 1024;
 pub(super) const LOCAL: &str = "conjet.local/archive";
 pub(super) const MAX_IMAGES: usize = 8;
 const MAX_MEMBERS: usize = MAX_IMAGES * (4 * oci_stage::LAYERS_LIMIT + 16);
+pub(super) const MAX_INDEX_CHAIN: usize = 8;
+const MAX_INDEX_VISITS: usize = 32;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -65,16 +67,16 @@ impl Blob<'_> {
 
 pub(super) struct Import<'a> {
     pub(super) manifest: String,
-    pub(super) index: Option<(String, Vec<u8>)>,
+    pub(super) indexes: Vec<IndexBlob>,
     pub(super) blobs: BTreeMap<String, Blob<'a>>,
     pub(super) tags: Vec<String>,
 }
 
 impl Import<'_> {
     pub(super) fn target(&self) -> &str {
-        self.index
-            .as_ref()
-            .map_or(&self.manifest, |(digest, _)| digest)
+        self.indexes
+            .first()
+            .map_or(&self.manifest, |index| &index.digest)
     }
 
     pub(super) fn reference(&self) -> String {
@@ -153,10 +155,12 @@ pub(super) fn require_platforms(
             "requested platform(s) ({}) not found in archive",
             platform_list(platforms)
         );
-        if let Some((_, bytes)) = &image.index {
-            let index: OciIndex = serde_json::from_slice(bytes)?;
+        for blob in &image.indexes {
+            let index: OciIndex = serde_json::from_slice(&blob.bytes)?;
             for child in index.manifests {
-                if child.digest != image.manifest {
+                if child.digest != image.manifest
+                    && !image.indexes.iter().any(|blob| blob.digest == child.digest)
+                {
                     if let Some(platform) = child.platform {
                         ensure!(
                             !platforms
@@ -186,7 +190,7 @@ pub(super) fn matches_platform(
     Ok(platforms.iter().any(|platform| platform.matches(&actual)))
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     format!("sha256:{}", hex(&Sha256::digest(bytes)))
 }
 
@@ -325,13 +329,126 @@ struct OciIndex {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OciTarget {
+pub(super) struct OciTarget {
     media_type: String,
-    digest: String,
+    pub(super) digest: String,
     size: u64,
     #[serde(default)]
     annotations: BTreeMap<String, String>,
     platform: Option<Platform>,
+}
+
+pub(super) struct IndexBlob {
+    pub(super) digest: String,
+    pub(super) bytes: Vec<u8>,
+}
+
+impl IndexBlob {
+    pub(super) fn descriptors(&self) -> anyhow::Result<(&'static str, Vec<Value>)> {
+        index_descriptors(&self.bytes)
+    }
+}
+
+fn index_descriptors(bytes: &[u8]) -> anyhow::Result<(&'static str, Vec<Value>)> {
+    let mut document: Value = serde_json::from_slice(bytes)?;
+    ensure!(
+        document["schemaVersion"] == 2,
+        "invalid OCI image index schema"
+    );
+    let media = match document.get("mediaType") {
+        None => IMAGE_INDEX,
+        Some(media) if media == IMAGE_INDEX => IMAGE_INDEX,
+        Some(media) if media == DOCKER_LIST => DOCKER_LIST,
+        _ => anyhow::bail!("invalid OCI image index media type"),
+    };
+    let Value::Array(children) = document["manifests"].take() else {
+        anyhow::bail!("OCI image index lacks manifest descriptors");
+    };
+    Ok((media, children))
+}
+
+pub(super) fn resolve_index(
+    root: IndexBlob,
+    mut read_child: impl FnMut(&str) -> anyhow::Result<Option<Vec<u8>>>,
+) -> anyhow::Result<(OciTarget, Vec<IndexBlob>)> {
+    ensure!(
+        root.bytes.len() <= oci_stage::METADATA_LIMIT,
+        "OCI image index exceeds its metadata bound"
+    );
+    ensure!(
+        digest(&root.bytes) == root.digest,
+        "OCI image index digest mismatch"
+    );
+    let mut chain = Vec::new();
+    let mut visits = MAX_INDEX_VISITS;
+    let manifest = select_index_manifest(&root, &mut read_child, &mut chain, 1, &mut visits)?
+        .context("OCI index lacks an available Linux ARM64 manifest descriptor")?;
+    chain.push(root);
+    chain.reverse();
+    Ok((manifest, chain))
+}
+
+fn select_index_manifest(
+    index: &IndexBlob,
+    read_child: &mut impl FnMut(&str) -> anyhow::Result<Option<Vec<u8>>>,
+    chain: &mut Vec<IndexBlob>,
+    depth: usize,
+    visits: &mut usize,
+) -> anyhow::Result<Option<OciTarget>> {
+    ensure!(
+        depth <= MAX_INDEX_CHAIN && *visits != 0,
+        "OCI image index nesting exceeds its bound"
+    );
+    *visits -= 1;
+    let (_, children) = index.descriptors()?;
+    for child in children {
+        let platform = &child["platform"];
+        let arm64 = platform["os"] == "linux"
+            && platform["architecture"] == "arm64"
+            && (platform["variant"].is_null() || platform["variant"] == "v8");
+        match child["mediaType"].as_str() {
+            Some(IMAGE_MANIFEST | DOCKER_MANIFEST) if arm64 => {
+                let target: OciTarget = serde_json::from_value(child)?;
+                ensure!(
+                    super::request::digest(&target.digest)
+                        && (1..=oci_stage::METADATA_LIMIT as u64).contains(&target.size),
+                    "invalid OCI image manifest descriptor"
+                );
+                return Ok(Some(target));
+            }
+            Some(IMAGE_INDEX | DOCKER_LIST) if arm64 || platform.is_null() => {
+                let target: OciTarget = serde_json::from_value(child)?;
+                ensure!(
+                    super::request::digest(&target.digest)
+                        && (1..=oci_stage::METADATA_LIMIT as u64).contains(&target.size),
+                    "invalid nested OCI image index descriptor"
+                );
+                let Some(bytes) = read_child(&target.digest)? else {
+                    continue;
+                };
+                ensure!(
+                    bytes.len() as u64 == target.size && digest(&bytes) == target.digest,
+                    "nested OCI image index descriptor size or digest differs"
+                );
+                let child = IndexBlob {
+                    digest: target.digest,
+                    bytes,
+                };
+                ensure!(
+                    child.descriptors()?.0 == target.media_type,
+                    "nested OCI image index media type differs"
+                );
+                if let Some(manifest) =
+                    select_index_manifest(&child, read_child, chain, depth + 1, visits)?
+                {
+                    chain.push(child);
+                    return Ok(Some(manifest));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 fn metadata_blob(
@@ -426,19 +543,46 @@ fn read_oci_target<'a>(
     target: &OciTarget,
 ) -> anyhow::Result<Import<'a>> {
     let root = metadata_blob(file, parts, &target.digest, target.size)?;
-    let selected = public_registry::resolve_manifest(&root)?;
-    let (index, manifest) = match target.media_type.as_str() {
-        IMAGE_INDEX | DOCKER_LIST if selected.index_digest.is_some() => {
-            let bytes = metadata_blob(file, parts, &selected.digest, selected.size as u64)?;
-            (Some((target.digest.clone(), root)), bytes)
+    let (manifest_digest, media_type, bytes, indexes) = match target.media_type.as_str() {
+        IMAGE_INDEX | DOCKER_LIST => {
+            ensure!(
+                index_descriptors(&root)?.0 == target.media_type,
+                "OCI archive target media type differs from its content"
+            );
+            let (selected, indexes) = resolve_index(
+                IndexBlob {
+                    digest: target.digest.clone(),
+                    bytes: root,
+                },
+                |digest| {
+                    parts
+                        .get(&blob_path(digest)?)
+                        .map(|extent| read_metadata(file, extent.clone()))
+                        .transpose()
+                },
+            )?;
+            let bytes = metadata_blob(file, parts, &selected.digest, selected.size)?;
+            (selected.digest, selected.media_type, bytes, indexes)
         }
-        IMAGE_MANIFEST | DOCKER_MANIFEST if selected.index_digest.is_none() => (None, root),
-        _ => anyhow::bail!("OCI archive target media type differs from its content"),
+        IMAGE_MANIFEST | DOCKER_MANIFEST => (
+            target.digest.clone(),
+            target.media_type.clone(),
+            root,
+            Vec::new(),
+        ),
+        _ => anyhow::bail!("invalid OCI archive target media type"),
     };
-    let image = oci_stage::parse_manifest(&manifest)?;
+    let image = oci_stage::parse_manifest(&bytes)?;
+    ensure!(
+        image
+            .media_type
+            .as_deref()
+            .is_none_or(|media| media == media_type),
+        "OCI archive manifest media type differs from its content"
+    );
     let config = metadata_blob(file, parts, &image.config.digest, image.config.size as u64)?;
     let mut blobs = BTreeMap::from([
-        (selected.digest.clone(), Blob::Inline(manifest)),
+        (manifest_digest.clone(), Blob::Inline(bytes)),
         (image.config.digest, Blob::Inline(config)),
     ]);
     for layer in image.layers {
@@ -466,8 +610,8 @@ fn read_oci_target<'a>(
         blobs.insert(layer.digest, blob);
     }
     Ok(Import {
-        manifest: selected.digest,
-        index,
+        manifest: manifest_digest,
+        indexes,
         blobs,
         tags: Vec::new(),
     })
@@ -559,7 +703,7 @@ fn read_record<'a>(
     blobs.insert(manifest.clone(), Blob::Inline(oci));
     Ok(Import {
         manifest,
-        index: None,
+        indexes: Vec::new(),
         blobs,
         tags: record.repo_tags.unwrap_or_default(),
     })
@@ -732,13 +876,15 @@ pub(super) fn export(
             let media = image.media_type.as_deref().unwrap_or(DOCKER_MANIFEST);
             json!({"mediaType":media, "digest":target, "size":bytes.len()})
         } else {
-            let index = store.verified_index(&target, &manifest)?;
-            let path = blob_path(&target)?;
-            if written.insert(path.clone()) {
-                append(&path, index.len() as u64, &mut index.as_slice())?;
+            let indexes = store.verified_indexes(&target, &manifest)?;
+            for index in &indexes {
+                let path = blob_path(&index.digest)?;
+                if written.insert(path.clone()) {
+                    append(&path, index.bytes.len() as u64, &mut index.bytes.as_slice())?;
+                }
             }
-            let document: Value = serde_json::from_slice(&index)?;
-            json!({"mediaType":document["mediaType"], "digest":target, "size":index.len()})
+            let root = &indexes[0];
+            json!({"mediaType":root.descriptors()?.0, "digest":target, "size":root.bytes.len()})
         };
         if tags.is_empty() {
             descriptors.push(descriptor);
@@ -809,6 +955,38 @@ pub(super) fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_index_checks_child_size_and_digest() {
+        let child = serde_json::to_vec(&json!({
+            "schemaVersion":2, "mediaType":IMAGE_INDEX, "manifests":[{
+                "mediaType":IMAGE_MANIFEST, "digest":digest(b"manifest"), "size":8,
+                "platform":{"os":"linux","architecture":"arm64"}}],
+        }))
+        .unwrap();
+        for (size, expected) in [
+            (child.len() + 1, digest(&child)),
+            (child.len(), digest(b"wrong")),
+        ] {
+            let bytes = serde_json::to_vec(&json!({
+                "schemaVersion":2, "mediaType":IMAGE_INDEX, "manifests":[{
+                    "mediaType":IMAGE_INDEX, "digest":expected, "size":size}],
+            }))
+            .unwrap();
+            let result = resolve_index(
+                IndexBlob {
+                    digest: digest(&bytes),
+                    bytes,
+                },
+                |_| Ok(Some(child.clone())),
+            );
+            assert!(result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("size or digest differs"));
+        }
+    }
 
     #[test]
     fn oci_archive_checks_descriptors_and_layers_before_import() {

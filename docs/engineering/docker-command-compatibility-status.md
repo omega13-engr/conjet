@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 46 expanded
+through DC-110. The current matrix has 88 baseline and 47 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -40,6 +40,8 @@ DC-131 matched full and short image IDs for untagged OCI indexes.
 DC-132 matched container creation and shared image removal by ID.
 DC-133 matched legacy image listing for distinct OCI index targets.
 DC-134 matched manifest-based container counts and ambiguous image-time anchors.
+DC-135 passed on Conjet for nested OCI archive operations. Docker Engine
+returned HTTP 500 on save, leaving the paired result failed.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -53,7 +55,7 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-26.json` indexes the source
+`compatibility-receipt-reconciliation-27.json` indexes the source
 receipts and budgets for all 134 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
@@ -165,7 +167,7 @@ shared among the selected targets. `identity` requires `manifests`, and local im
 without provenance omit identity metadata. DC-123 and DC-126 qualify
 positive pull identity for verified HTTPS digest and tag pulls. DC-127
 qualifies index summaries with one available and one unavailable child.
-Build and signature identity and nested index projections remain open.
+Build and signature identity and nested registry index projections remain open.
 [Docker 1.57 image list](https://docs.docker.com/reference/api/engine/version/v1.57/)
 [Moby option handling](https://github.com/moby/moby/blob/54cd494/daemon/server/router/image/image_routes.go)
 
@@ -362,7 +364,7 @@ See `cold-compare-dc-130-platform-36.json` for the headless API evidence.
 `schema-inventory-18.json` records 16 passed and three partial API 1.57
 rows on this package. Clippy reports the 13 existing PSCI and HVF FFI
 errors in `image-platform-clippy-36.log`. Archive selection across several
-locally materialized architectures and nested indexes still need coverage.
+locally materialized architectures and nested platform selection still need coverage.
 
 ## Image IDs and untagged indexes
 
@@ -457,6 +459,35 @@ See `cold-compare-dc-134-index-identity-40.json` for both API versions.
 package. The comparison also records the API 1.44 time-filter subcases.
 Clippy reports the 13 existing PSCI and HVF FFI errors in
 `image-index-identity-clippy-40.log`.
+
+## Nested OCI archive indexes
+
+The previous app rejected a nested archive whose root index had no
+direct ARM64 manifest. Conjet now follows the selected Linux ARM64
+descriptor chain, verifies the intervening index digests and sizes, and
+writes that chain as one store entry. Inspect and history keep the root
+ID. API 1.57 summaries show descendant manifests, and save copies the
+original index bytes into the OCI archive. [OCI image index specification](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-index.md)
+
+DC-135 passed on the signed Conjet app in 4.655 seconds. The previous
+app returned HTTP 400 during load in 3.763 seconds. Docker Engine 29.10.1
+passed the load, inspect, history and list assertions, then returned
+HTTP 500 with `invalid checksum digest format` on save in 12.674 seconds.
+Both lanes verified cleanup. The comparison stays failed, and the count
+of paired 15-second cases stays at 36.
+
+The same app passed the flat archive case DC-129 in 3.825 seconds.
+DC-130 reached the invalid platform-load request and hit a broken pipe
+while still writing the upload, in 4.008 seconds with cleanup. That
+failure is tracked separately from its earlier verified pair. Four
+focused Rust checks covered digest and size verification, flat proof
+recovery, nested proof recovery and existing archive validation.
+
+The executable SHA256 is
+`8a1e8f68e3a86c4a4a94ad5e1831c5a82cc8e76c58cfad53fb4e76df023f6938`.
+See `cold-compare-dc-135-nested-index-41.json` and
+`nested-index-unit-final-41.json`. Nested registry pulls and staging
+more than one manifest per index remain open.
 
 ## Health-check startup and history
 

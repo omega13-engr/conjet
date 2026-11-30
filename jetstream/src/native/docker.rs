@@ -3233,7 +3233,7 @@ impl Owner {
                 response.push(b'\n');
             }
             if archive.tags.is_empty() {
-                let label = if archive.index.is_some() {
+                let label = if !archive.indexes.is_empty() {
                     tags.record_untagged(&reference);
                     "Loaded image ID"
                 } else {

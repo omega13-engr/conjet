@@ -5,7 +5,7 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 46 expanded cases. Historical
+The matrix tracks 88 baseline and 47 expanded cases. Historical
 results remain tied to their original packages and harnesses.
 The older package receipts match 110 cases. Thirty-six distinct cases
 have a paired 15-second result across package revisions.
@@ -27,7 +27,9 @@ DC-131 matched on the image-ID app.
 DC-132 matched on the image-ID lifecycle app.
 DC-133 matched on the legacy index-list app.
 DC-134 matched on the image index identity app.
-`compatibility-receipt-reconciliation-26.json` records the source
+DC-135 passed on Conjet. The paired result failed because Docker Engine
+could load the nested index but could not save it.
+`compatibility-receipt-reconciliation-27.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -61,6 +63,8 @@ packages and case budgets.
 | Container creation and default removal by image ID | DC-132 matched both engines | Creating by a short ID pins the index. Removing a sibling index preserves the shared manifest. An in-use target remains protected. |
 | Legacy OCI index listing | DC-133 matched both engines on API 1.44 | Two targets sharing one staged child remain separate and retain their tags, dangling state and shared size through filters. |
 | Container counts and time-filter ambiguity | DC-134 matched both engines | Container counts track the selected manifest. API 1.44 rejects ambiguous time-filter IDs and resolves full IDs. |
+| Nested OCI image archive | DC-135 passed on Conjet. Docker Engine returned HTTP 500 on save. | Keep the failed comparison and the native round-trip receipt. Nested registry pull has separate acceptance. |
+| Invalid image-load platform response | DC-130 regression exposed a broken pipe during upload | Verify the client receives HTTP 400 after a bounded rejection of the request body. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -318,12 +322,25 @@ packages and case budgets.
 - **Review** Checked persistent reference reconstruction, shared-manifest behavior, config identity fallback and exact ID lookup.
 - **Next action** Qualify nested index traversal and restart recovery for containers created by short ID.
 
+### Nested OCI image archive
+
+- **Title** Load and save OCI archives containing a nested index.
+- **Description** Preserve the selected index chain across image metadata, export and recovery.
+- **Dependencies** A verified Linux ARM64 leaf, existing OCI archive bounds and the pinned reference engine.
+- **Acceptance criteria** Preserve root identity, list the descendant manifests, keep their availability, and save and reload the original index bytes.
+- **Failure** The previous app returned HTTP 400 because the root lacked a direct ARM64 manifest.
+- **Implementation** Verify the selected descriptor chain and publish it atomically. Reuse it for listing, history and export.
+- **Evidence** DC-135 passed on Conjet in 4.655 seconds. Docker Engine passed the metadata assertions and failed on save in 12.674 seconds. DC-129 passed in 3.825 seconds. Four focused Rust checks and bundle signature validation passed.
+- **Receipts** `cold-compare-dc-135-nested-index-41.json` and `nested-index-unit-final-41.json`.
+- **Review** Checked root and child digest binding, cache accounting, old flat proofs, cleanup and exact archive bytes.
+- **Next action** Resolve the invalid platform request response failure found by DC-130. Qualify registry traversal separately.
+
 ### Prioritized operation inventory
 
 | Family | Existing assertions and open work |
 | --- | --- |
 | Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
-| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS discovery, provenance, restarts and alias removal. DC-127 covers index and child summaries and shared sizes. DC-128 covers indexed history and exports. DC-129 covers compressed OCI load and named index round-trip. DC-130 covers explicit API 1.57 platform options for history, save and load with one staged platform. DC-131 covers untagged indexes and inspect, history, tag and save by ID. DC-132 covers container creation and non-forced shared index removal by ID. DC-133 covers legacy OCI index listing and filters. DC-134 covers manifest-based counts and ambiguous time-filter IDs. Build and signature provenance, nested indexes, selection across staged platforms and forced image removal are open. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS discovery, provenance, restarts and alias removal. DC-127 covers index and child summaries and shared sizes. DC-128 covers indexed history and exports. DC-129 covers compressed OCI load and named index round-trip. DC-130 covers explicit API 1.57 platform options for history, save and load with one staged platform. DC-131 covers untagged indexes and inspect, history, tag and save by ID. DC-132 covers container creation and non-forced shared index removal by ID. DC-133 covers legacy OCI index listing and filters. DC-134 covers manifest-based counts and ambiguous time-filter IDs. DC-135 covers the native nested OCI archive round trip. Build and signature provenance, nested registry indexes, selection across staged platforms and forced image removal are open. |
 | DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
 | Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
 | Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |

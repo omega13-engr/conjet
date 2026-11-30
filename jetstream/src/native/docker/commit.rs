@@ -295,7 +295,7 @@ fn package<'a>(
     Ok((
         archive::Import {
             manifest,
-            index: None,
+            indexes: Vec::new(),
             blobs,
             tags: Vec::new(),
         },

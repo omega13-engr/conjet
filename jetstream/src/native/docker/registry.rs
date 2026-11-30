@@ -30,6 +30,9 @@ const MAX_HEADERS: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
 const METADATA: usize = oci_stage::METADATA_LIMIT;
 const LAYERS: usize = oci_stage::LAYER_BUDGET;
+const INDEX_CHAIN_HEADER: &[u8] = b"conjet-native-index-chain-1\n";
+const INDEX_PROOF_LIMIT: usize =
+    INDEX_CHAIN_HEADER.len() + archive::MAX_INDEX_CHAIN * (4 + METADATA);
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 struct NotFound(&'static str);
@@ -130,17 +133,63 @@ fn suffix(digest: &str) -> anyhow::Result<&str> {
 }
 
 pub(super) fn index_child(root: &Path, digest: &str) -> anyhow::Result<Option<String>> {
+    Ok(read_index_proof(root, digest)?.map(|(manifest, _)| manifest))
+}
+
+fn read_index_proof(
+    root: &Path,
+    digest: &str,
+) -> anyhow::Result<Option<(String, Vec<archive::IndexBlob>)>> {
     let proof = root.join("indexes").join(suffix(digest)?);
     if !proof.try_exists()? {
         return Ok(None);
     }
-    let bytes = oci_stage::read_bounded(root, &proof, METADATA)?;
-    let selected = public_registry::verified_manifest(&bytes, digest)?;
+    let bytes = oci_stage::read_bounded(root, &proof, INDEX_PROOF_LIMIT)?;
+    let mut children = BTreeMap::new();
+    let root = if let Some(mut chain) = bytes.strip_prefix(INDEX_CHAIN_HEADER) {
+        let root = read_proof_member(&mut chain)?.to_vec();
+        while !chain.is_empty() {
+            let blob = read_proof_member(&mut chain)?;
+            ensure!(
+                children.len() < archive::MAX_INDEX_CHAIN - 1
+                    && children
+                        .insert(archive::digest(blob), blob.to_vec())
+                        .is_none(),
+                "invalid nested OCI index proof chain"
+            );
+        }
+        root
+    } else {
+        bytes
+    };
+    let (manifest, chain) = archive::resolve_index(
+        archive::IndexBlob {
+            digest: digest.to_owned(),
+            bytes: root,
+        },
+        |digest| Ok(children.remove(digest)),
+    )?;
     ensure!(
-        selected.index_digest.is_some(),
-        "cached proof is not an image index"
+        children.is_empty(),
+        "OCI index proof has unrelated nested indexes"
     );
-    Ok(Some(selected.digest))
+    Ok(Some((manifest.digest, chain)))
+}
+
+fn read_proof_member<'a>(chain: &mut &'a [u8]) -> anyhow::Result<&'a [u8]> {
+    let (length, rest) = chain
+        .split_at_checked(4)
+        .context("missing OCI index proof length")?;
+    let length = u32::from_be_bytes(length.try_into()?) as usize;
+    ensure!(
+        (1..=METADATA).contains(&length),
+        "invalid OCI index proof length"
+    );
+    let (blob, next) = rest
+        .split_at_checked(length)
+        .context("truncated OCI index proof")?;
+    *chain = next;
+    Ok(blob)
 }
 
 fn package_encoding(receipt: &Value) -> anyhow::Result<PackageEncoding> {
@@ -432,9 +481,9 @@ impl Store {
             }
             let digest = format!("sha256:{name}");
             suffix(&digest)?;
-            let bytes = oci_stage::read_bounded(&self.root, &entry.path(), METADATA)?;
-            let child = public_registry::verified_manifest(&bytes, &digest)?;
-            if !self.path(&child.digest)?.try_exists()? {
+            let child =
+                index_child(&self.root, &digest)?.context("missing recovered index proof")?;
+            if !self.path(&child)?.try_exists()? {
                 fs::remove_file(entry.path())?;
             }
         }
@@ -467,7 +516,7 @@ impl Store {
         for entry in self.root.join("indexes").read_dir()? {
             let metadata = entry?.metadata()?;
             ensure!(
-                metadata.is_file() && metadata.len() <= METADATA as u64,
+                metadata.is_file() && metadata.len() <= INDEX_PROOF_LIMIT as u64,
                 "invalid index proof cache entry"
             );
             bytes = bytes.saturating_add(metadata.len());
@@ -573,15 +622,18 @@ impl Store {
         }))
     }
 
-    pub(super) fn verified_index(&self, target: &str, manifest: &str) -> anyhow::Result<Vec<u8>> {
-        let proof = self.root.join("indexes").join(suffix(target)?);
-        let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
-        let selected = public_registry::verified_manifest(&bytes, target)?;
+    pub(super) fn verified_indexes(
+        &self,
+        target: &str,
+        manifest: &str,
+    ) -> anyhow::Result<Vec<archive::IndexBlob>> {
+        let (selected, indexes) =
+            read_index_proof(&self.root, target)?.context("missing OCI index proof")?;
         ensure!(
-            selected.index_digest.as_deref() == Some(target) && selected.digest == manifest,
+            selected == manifest,
             "image index proof differs from staged manifest"
         );
-        Ok(bytes)
+        Ok(indexes)
     }
 
     pub(super) fn index_descriptors(
@@ -589,25 +641,32 @@ impl Store {
         target: &str,
         manifest: &str,
     ) -> anyhow::Result<(Value, Vec<Value>)> {
-        let bytes = self.verified_index(target, manifest)?;
-        let document: Value = serde_json::from_slice(&bytes)?;
-        let descriptor =
-            json!({"mediaType":document["mediaType"], "digest":target, "size":bytes.len()});
+        let indexes = self.verified_indexes(target, manifest)?;
+        let root = &indexes[0];
+        let (media, mut pending) = root.descriptors()?;
+        let descriptor = json!({"mediaType":media, "digest":target, "size":root.bytes.len()});
+        let mut nested: BTreeMap<_, _> = indexes[1..]
+            .iter()
+            .map(|blob| (blob.digest.as_str(), blob))
+            .collect();
         let mut manifests = Vec::new();
-        for child in document["manifests"]
-            .as_array()
-            .context("image index lacks descriptors")?
-        {
-            if matches!(
-                child["mediaType"].as_str(),
-                Some(IMAGE_MANIFEST | DOCKER_MANIFEST)
-            ) {
-                ensure!(
-                    child["digest"].as_str().is_some_and(request::digest)
-                        && child["size"].as_u64().is_some_and(|size| size > 0),
-                    "invalid manifest descriptor in image index"
-                );
-                manifests.push(child.clone());
+        pending.reverse();
+        while let Some(child) = pending.pop() {
+            match child["mediaType"].as_str() {
+                Some(IMAGE_MANIFEST | DOCKER_MANIFEST) => {
+                    ensure!(
+                        child["digest"].as_str().is_some_and(request::digest)
+                            && child["size"].as_u64().is_some_and(|size| size > 0),
+                        "invalid manifest descriptor in image index"
+                    );
+                    manifests.push(child);
+                }
+                Some(IMAGE_INDEX | DOCKER_LIST) => {
+                    if let Some(blob) = child["digest"].as_str().and_then(|id| nested.remove(id)) {
+                        pending.extend(blob.descriptors()?.1.into_iter().rev());
+                    }
+                }
+                _ => {}
             }
         }
         Ok((descriptor, manifests))
@@ -757,9 +816,9 @@ impl Store {
                     created.extend(blobs);
                     manifests.push(image.manifest.clone());
                 }
-                if let Some((target, bytes)) = image.index {
+                if !image.indexes.is_empty() {
                     if let Some(proof) =
-                        self.publish_archive_index(&target, &image.manifest, &bytes)?
+                        self.publish_archive_index(&image.manifest, &image.indexes)?
                     {
                         created.push(proof);
                         File::open(self.root.join("indexes"))?.sync_all()?;
@@ -783,22 +842,37 @@ impl Store {
 
     fn publish_archive_index(
         &self,
-        target: &str,
         manifest: &str,
-        bytes: &[u8],
+        chain: &[archive::IndexBlob],
     ) -> anyhow::Result<Option<PathBuf>> {
         let indexes = self.root.join("indexes");
+        let root = &chain[0];
+        let target = &root.digest;
         let proof = indexes.join(suffix(target)?);
         if proof.try_exists()? {
-            self.verified_index(target, manifest)?;
+            self.verified_indexes(target, manifest)?;
             return Ok(None);
         }
+        // Flat proofs retain their raw format. Publish the whole nested chain
+        // atomically so recovery never observes a partially written path.
+        let bytes = if chain.len() == 1 {
+            Cow::Borrowed(root.bytes.as_slice())
+        } else {
+            let mut bytes = INDEX_CHAIN_HEADER.to_vec();
+            for blob in chain {
+                bytes.extend_from_slice(&(blob.bytes.len() as u32).to_be_bytes());
+                bytes.extend_from_slice(&blob.bytes);
+            }
+            Cow::Owned(bytes)
+        };
         ensure!(
-            indexes.read_dir()?.count() < MAX_INDEXES && self.free_bytes()? >= bytes.len() as u64,
+            bytes.len() <= INDEX_PROOF_LIMIT
+                && indexes.read_dir()?.count() < MAX_INDEXES
+                && self.free_bytes()? >= bytes.len() as u64,
             "native archive index cache capacity exceeded"
         );
         let mut pending = tempfile::NamedTempFile::new_in(indexes)?;
-        pending.write_all(bytes)?;
+        pending.write_all(&bytes)?;
         pending.as_file().sync_all()?;
         pending.persist_noclobber(&proof)?;
         Ok(Some(proof))
@@ -2027,7 +2101,15 @@ mod tests {
 
     #[test]
     fn index_identity_survives_reopen_and_rejects_changed_proof() {
-        use sha2::{Digest, Sha256};
+        check_index_recovery(false);
+    }
+
+    #[test]
+    fn nested_index_identity_survives_reopen_and_rejects_changed_proof() {
+        check_index_recovery(true);
+    }
+
+    fn check_index_recovery(nested: bool) {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -2045,12 +2127,22 @@ mod tests {
         let store = open();
         let child = format!("sha256:{}", "b".repeat(64));
         let config = format!("sha256:{}", "c".repeat(64));
-        let index = serde_json::to_vec(&serde_json::json!({"schemaVersion":2,
+        let inner = serde_json::to_vec(&serde_json::json!({"schemaVersion":2,
             "mediaType":"application/vnd.oci.image.index.v1+json", "manifests":[{
                 "mediaType":"application/vnd.oci.image.manifest.v1+json", "digest":child,"size":512,
                 "platform":{"os":"linux","architecture":"arm64"}}]}))
         .unwrap();
-        let pinned = format!("sha256:{:x}", Sha256::digest(&index));
+        let index = if nested {
+            serde_json::to_vec(
+                &json!({"schemaVersion":2, "mediaType":IMAGE_INDEX, "manifests":[{
+                "mediaType":IMAGE_INDEX, "digest":archive::digest(&inner), "size":inner.len(),
+                "platform":{"os":"linux","architecture":"arm64"}}]}),
+            )
+            .unwrap()
+        } else {
+            inner.clone()
+        };
+        let pinned = archive::digest(&index);
         let path = store.path(&child).unwrap();
         fs::create_dir(&path).unwrap();
         fs::write(
@@ -2062,7 +2154,25 @@ mod tests {
         )
         .unwrap();
         let proof = root.join("indexes").join(suffix(&pinned).unwrap());
-        fs::write(&proof, &index).unwrap();
+        if nested {
+            fs::write(path.join(package_name(PackageEncoding::Json)), b"fixture").unwrap();
+            let chain = [
+                archive::IndexBlob {
+                    digest: pinned.clone(),
+                    bytes: index.clone(),
+                },
+                archive::IndexBlob {
+                    digest: archive::digest(&inner),
+                    bytes: inner.clone(),
+                },
+            ];
+            assert_eq!(
+                store.publish_archive_index(&child, &chain).unwrap(),
+                Some(proof.clone())
+            );
+        } else {
+            fs::write(&proof, &index).unwrap();
+        }
         let reference = format!("postgres:16-alpine@{pinned}");
         let check = |store: &Store| {
             let image = store.get(&reference).unwrap().unwrap();
@@ -2073,6 +2183,9 @@ mod tests {
             assert_eq!(descriptor["digest"], pinned);
             assert_eq!(descriptor["size"], index.len());
             assert_eq!(summaries[0]["digest"], child);
+            let chain = store.verified_indexes(&pinned, &child).unwrap();
+            assert_eq!(chain.len(), if nested { 2 } else { 1 });
+            assert_eq!(chain.last().unwrap().bytes, inner);
             assert!(store.index_descriptors(&pinned, &config).is_err());
             assert!(store.uses_manifest(&reference, &child).unwrap());
             assert!(store
@@ -2088,7 +2201,13 @@ mod tests {
         drop(store);
         let store = open();
         check(&store);
-        fs::write(&proof, [index.as_slice(), b" "].concat()).unwrap();
+        let mut changed = fs::read(&proof).unwrap();
+        if nested {
+            *changed.last_mut().unwrap() = b' ';
+        } else {
+            changed.push(b' ');
+        }
+        fs::write(&proof, changed).unwrap();
         assert!(store.uses_manifest(&reference, &child).is_err());
         assert!(store.get_manifest(&reference, &child).is_err());
         assert!(store.index_descriptors(&pinned, &child).is_err());
@@ -2097,7 +2216,11 @@ mod tests {
             .err()
             .unwrap()
             .to_string()
-            .contains("digest mismatch"));
+            .contains(if nested {
+                "lacks an available"
+            } else {
+                "digest mismatch"
+            }));
     }
 
     #[test]
