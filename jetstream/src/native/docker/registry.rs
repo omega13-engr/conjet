@@ -89,6 +89,7 @@ struct Download<'a> {
     deadline: Instant,
     token: Option<public_registry::Token>,
     local: Option<LocalAuth<'a>>,
+    hub: Option<&'a registry_auth::Credentials>,
 }
 
 struct LocalAuth<'a> {
@@ -1180,7 +1181,8 @@ impl Store {
             return self.prepare_digest(&reference, name, download);
         }
         let repository = &tagged.repository;
-        let token = public_registry::Token::acquire(repository, download.deadline)?;
+        let token =
+            public_registry::Token::acquire_scoped(repository, download.hub, download.deadline)?;
         let resolved = token.resolve(repository, tagged.tag, download.deadline)?;
         if repository.as_ref() == "moby/buildkit" && tagged.tag == "buildx-stable-1" {
             ensure!(
@@ -1248,9 +1250,38 @@ impl Store {
         &self,
         credentials: &registry_auth::Credentials,
     ) -> Result<String, Rejected> {
+        self.authenticate_using(credentials, |credentials| {
+            public_registry::Token::authenticate(
+                credentials,
+                Instant::now() + Duration::from_secs(15),
+            )
+        })
+    }
+
+    fn authenticate_using(
+        &self,
+        credentials: &registry_auth::Credentials,
+        hub_exchange: impl FnOnce(&registry_auth::Credentials) -> anyhow::Result<()>,
+    ) -> Result<String, Rejected> {
         let address = credentials
             .server_address()
-            .ok_or_else(|| Rejected::bad("an approved private registry address is required"))?;
+            .unwrap_or("https://index.docker.io/v1/");
+        if registry_auth::is_hub_address(address) {
+            if !self.public.enabled() {
+                return Err(Rejected::bad("public registry authentication is disabled"));
+            }
+            credentials
+                .validate_hub_origin()
+                .map_err(|_| Rejected::bad("invalid Docker Hub credentials"))?;
+            hub_exchange(credentials).map_err(|error| {
+                if error.is::<registry_auth::Unauthorized>() {
+                    Rejected(401, "registry authentication failed".into())
+                } else {
+                    Rejected::internal("Docker Hub login could not be completed")
+                }
+            })?;
+            return Ok(String::new());
+        }
         let authority = address
             .strip_prefix("https://")
             .or_else(|| address.strip_prefix("http://"))
@@ -1304,8 +1335,9 @@ impl Store {
             let mut access = self.download(target.origin, credentials)?;
             access.deadline = Instant::now() + Duration::from_secs(15);
             if matches!(target.origin, Origin::Public) {
-                access.token = Some(public_registry::Token::acquire(
+                access.token = Some(public_registry::Token::acquire_scoped(
                     &target.repository,
+                    access.hub,
                     access.deadline,
                 )?);
             }
@@ -1400,7 +1432,19 @@ impl Store {
         origin: Origin<'_>,
         credentials: Option<&'a registry_auth::Credentials>,
     ) -> anyhow::Result<Download<'a>> {
-        let local = if let Some(credentials) = credentials {
+        let hub = if matches!(origin, Origin::Public) {
+            credentials
+        } else {
+            None
+        };
+        if let Some(credentials) = hub {
+            ensure!(
+                self.public.enabled(),
+                "public registry authentication is disabled"
+            );
+            credentials.validate_hub_origin()?;
+        }
+        let local = if let Some(credentials) = credentials.filter(|_| hub.is_none()) {
             match origin {
                 Origin::Loopback(address) => credentials.validate_origin(address)?,
                 Origin::Tls(authority) => credentials.validate_tls_origin(authority)?,
@@ -1427,6 +1471,7 @@ impl Store {
             deadline: Instant::now() + Duration::from_secs(seconds),
             token: None,
             local,
+            hub,
         })
     }
 
@@ -1538,8 +1583,9 @@ impl Store {
         let size = match name.origin {
             Origin::Public => {
                 if download.token.is_none() {
-                    download.token = Some(public_registry::Token::acquire(
+                    download.token = Some(public_registry::Token::acquire_scoped(
                         &name.repository,
+                        download.hub,
                         download.deadline,
                     )?);
                 }
@@ -2067,6 +2113,52 @@ fn local_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hub_login_routes_credentials_and_preserves_failures() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store =
+            Store::open(root.clone(), root.parent().unwrap(), None, true, &json!({})).unwrap();
+        let credentials = registry_auth::Credentials::from_json(
+            br#"{"username":"synthetic-user","password":"synthetic-token","serveraddress":"https://index.docker.io/v1/"}"#,
+        ).unwrap();
+        assert_eq!(
+            store.authenticate_using(&credentials, |_| Ok(())).unwrap(),
+            ""
+        );
+        let error = store
+            .authenticate_using(&credentials, |_| Err(registry_auth::Unauthorized.into()))
+            .unwrap_err();
+        assert_eq!(error.0, 401);
+        let error = store
+            .authenticate_using(&credentials, |_| anyhow::bail!("synthetic-secret"))
+            .unwrap_err();
+        assert_eq!(error.0, 500);
+        assert!(!error.1.contains("synthetic-secret"));
+        let download = store.download(Origin::Public, Some(&credentials)).unwrap();
+        assert!(download.hub.is_some());
+        assert!(download.local.is_none());
+        let wrong = registry_auth::Credentials::from_json(br#"{"username":"u","password":"p","serveraddress":"https://index.docker.io.evil/v1/"}"#).unwrap();
+        assert!(store
+            .authenticate_using(&wrong, |_| panic!("untrusted origin reached Hub"))
+            .is_err());
+        assert!(store.download(Origin::Public, Some(&wrong)).is_err());
+        drop(store);
+        let disabled = Store::open(
+            root.clone(),
+            root.parent().unwrap(),
+            None,
+            false,
+            &json!({}),
+        )
+        .unwrap();
+        assert!(disabled
+            .authenticate_using(&credentials, |_| panic!("disabled Hub exchange"))
+            .is_err());
+    }
 
     #[test]
     fn tagged_pulls_distinguish_trusted_hub_and_allowlisted_loopback() {

@@ -11,6 +11,21 @@ use serde::Deserialize;
 #[error("registry authentication failed")]
 pub(super) struct Unauthorized;
 
+pub(super) fn is_hub_address(address: &str) -> bool {
+    let address = address.strip_suffix('/').unwrap_or(address);
+    matches!(
+        address,
+        "docker.io"
+            | "index.docker.io"
+            | "registry-1.docker.io"
+            | "https://docker.io"
+            | "https://index.docker.io"
+            | "https://registry-1.docker.io"
+            | "https://index.docker.io/v1"
+            | "https://registry-1.docker.io/v2"
+    )
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Credentials {
@@ -146,6 +161,19 @@ impl Credentials {
             "Basic {}",
             STANDARD.encode(format!("{name}:{password}"))
         ))
+    }
+
+    pub(super) fn validate_hub_origin(&self) -> anyhow::Result<()> {
+        ensure!(
+            self.server_address().is_none_or(is_hub_address),
+            "registry credentials are for another origin"
+        );
+        ensure!(
+            self.identity_token().is_none() && self.bearer_header().is_none(),
+            "Docker Hub login requires username and access-token credentials"
+        );
+        self.basic_header()?;
+        Ok(())
     }
 
     pub(super) fn bearer_header(&self) -> Option<String> {

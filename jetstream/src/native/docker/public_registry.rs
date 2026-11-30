@@ -1,4 +1,4 @@
-//! Bounded anonymous pulls from the explicitly enabled Docker Hub source.
+//! Bounded anonymous and authenticated pulls from the explicitly enabled Docker Hub source.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -209,15 +209,58 @@ pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> 
 pub(super) struct Token(String);
 
 impl Token {
+    pub(super) fn acquire_scoped(
+        repository: &str,
+        credentials: Option<&super::registry_auth::Credentials>,
+        deadline: Instant,
+    ) -> anyhow::Result<Self> {
+        match credentials {
+            None => Self::acquire(repository, deadline),
+            Some(credentials) => Self::account_token(Some(repository), credentials, deadline),
+        }
+    }
+
+    pub(super) fn authenticate(
+        credentials: &super::registry_auth::Credentials,
+        deadline: Instant,
+    ) -> anyhow::Result<()> {
+        let token = Self::account_token(None, credentials, deadline)?;
+        hub_exchange(
+            HubRequest::RegistryCheck,
+            &format!("Bearer {}", token.0),
+            deadline,
+        )?;
+        Ok(())
+    }
+
+    fn account_token(
+        repository: Option<&str>,
+        credentials: &super::registry_auth::Credentials,
+        deadline: Instant,
+    ) -> anyhow::Result<Self> {
+        credentials.validate_hub_origin()?;
+        let body = hub_exchange(
+            HubRequest::Token(repository),
+            &credentials.basic_header()?,
+            deadline,
+        )?;
+        Self::decode_token(&body)
+    }
+
     pub(super) fn acquire(repository: &str, deadline: Instant) -> anyhow::Result<Self> {
         let url = format!(
             "https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repository}:pull"
         );
         let mut body = Vec::new();
         get(&url, None, 65_536, deadline, &mut body).context("request Docker Hub pull token")?;
-        let entry: Value = serde_json::from_slice(&body)?;
+        Self::decode_token(&body)
+    }
+
+    fn decode_token(body: &[u8]) -> anyhow::Result<Self> {
+        let entry: Value = serde_json::from_slice(body)?;
         let token = entry["token"]
             .as_str()
+            .or_else(|| entry["access_token"].as_str())
             .context("public registry response lacks a token")?;
         ensure!(
             !token.is_empty()
@@ -267,6 +310,113 @@ impl Token {
         )
         .with_context(|| format!("fetch Docker Hub {repository}/{kind}/{digest}"))
     }
+}
+
+enum HubRequest<'a> {
+    Token(Option<&'a str>),
+    RegistryCheck,
+}
+
+fn hub_command(request: HubRequest<'_>, deadline: Instant) -> anyhow::Result<Command> {
+    super::registry::remaining(deadline)?;
+    let url = match request {
+        HubRequest::RegistryCheck => "https://registry-1.docker.io/v2/".to_owned(),
+        HubRequest::Token(repository) => {
+            let mut url = "https://auth.docker.io/token?service=registry.docker.io".to_owned();
+            if let Some(repository) = repository {
+                ensure!(
+                    named(repository)?.as_ref() == repository,
+                    "invalid canonical Hub repository"
+                );
+                url.push_str(&format!("&scope=repository:{repository}:pull"));
+            }
+            url
+        }
+    };
+    let mut command = Command::new("/usr/bin/curl");
+    command
+        .env_clear()
+        .args([
+            "--disable",
+            "--silent",
+            "--proto",
+            "=https",
+            "--max-redirs",
+            "0",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            &format!(
+                "{:.3}",
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_secs_f64()
+                    .max(0.001)
+            ),
+            "--max-filesize",
+            "65536",
+            "--header",
+            "@-",
+            "--write-out",
+            "\n%{http_code}",
+        ])
+        .arg(url)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // No redirect following, user curl config, ambient proxy or command-line
+    // credentials. Only the fixed Hub issuer receives the Basic header.
+    Ok(command)
+}
+
+fn hub_response(mut bytes: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+    let boundary = bytes
+        .len()
+        .checked_sub(4)
+        .context("missing Hub HTTP status")?;
+    ensure!(bytes[boundary] == b'\n', "invalid Hub HTTP status");
+    match &bytes[boundary + 1..] {
+        b"200" => {}
+        b"401" | b"403" => return Err(super::registry_auth::Unauthorized.into()),
+        _ => anyhow::bail!("Docker Hub authentication exchange failed"),
+    }
+    bytes.truncate(boundary);
+    Ok(bytes)
+}
+
+fn hub_exchange(
+    request: HubRequest<'_>,
+    authorization: &str,
+    deadline: Instant,
+) -> anyhow::Result<Vec<u8>> {
+    let mut child = hub_command(request, deadline)?.spawn()?;
+    let result = (|| {
+        writeln!(
+            child.stdin.take().expect("piped Hub header"),
+            "Authorization: {authorization}"
+        )?;
+        let mut bytes = Vec::new();
+        child
+            .stdout
+            .take()
+            .expect("piped Hub body")
+            .take(65541)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= 65540,
+            "Hub authentication response exceeds its bound"
+        );
+        ensure!(
+            child.wait()?.success(),
+            "Hub authentication transport failed"
+        );
+        hub_response(bytes)
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
 }
 
 fn get(
@@ -361,6 +511,43 @@ fn attempt(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hub_exchange_is_fixed_origin_bounded_and_does_not_follow_redirects() {
+        use super::*;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for (request, url) in [
+            (
+                HubRequest::Token(None),
+                "https://auth.docker.io/token?service=registry.docker.io",
+            ),
+            (
+                HubRequest::RegistryCheck,
+                "https://registry-1.docker.io/v2/",
+            ),
+        ] {
+            let command = hub_command(request, deadline).unwrap();
+            let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+            assert_eq!(args.last(), Some(&url));
+            assert!(!args.contains(&"--location"));
+            assert!(args.windows(2).any(|a| a == ["--header", "@-"]));
+        }
+        assert!(hub_command(HubRequest::Token(Some("user/image&scope=evil")), deadline).is_err());
+        assert_eq!(hub_response(b"{}\n200".to_vec()).unwrap(), b"{}");
+        for status in ["401", "403"] {
+            assert!(hub_response(format!("secret\n{status}").into_bytes())
+                .unwrap_err()
+                .is::<super::super::registry_auth::Unauthorized>());
+        }
+        for status in ["302", "500"] {
+            assert!(!hub_response(format!("secret\n{status}").into_bytes())
+                .unwrap_err()
+                .to_string()
+                .contains("secret"));
+        }
+        assert!(Token::decode_token(br#"{"access_token":"valid.token-1"}"#).is_ok());
+        assert!(Token::decode_token(br#"{"token":"bad\nheader"}"#).is_err());
+    }
+
     use super::*;
 
     #[test]
