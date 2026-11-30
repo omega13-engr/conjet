@@ -9,10 +9,11 @@ use std::path::Path;
 use anyhow::{ensure, Context};
 use conjet_launch_service::handshake::{hex, unhex};
 use flate2::read::MultiGzDecoder;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::{public_registry::DOCKER_MANIFEST, registry::Store};
 use crate::native::oci_stage;
 
 // Archive payloads are spooled to private files, not retained in RAM.
@@ -355,8 +356,13 @@ pub(super) fn image_timestamp(value: &str) -> anyhow::Result<ImageTimestamp> {
     Ok((unsafe { libc::timegm(&mut time) } - offset, nanos))
 }
 
-pub(super) fn history(root: &Path, manifest: &str, tags: &[String]) -> anyhow::Result<Value> {
-    let manifest = oci_stage::read_manifest(root, manifest)?;
+pub(super) fn history(
+    root: &Path,
+    target: &str,
+    selected: &str,
+    tags: &[String],
+) -> anyhow::Result<Value> {
+    let manifest = oci_stage::read_manifest(root, selected)?;
     let bytes = oci_stage::blob(root, &manifest.config.digest, oci_stage::METADATA_LIMIT)?;
     let config: Value = serde_json::from_slice(&bytes)?;
     let history = serde_json::from_value::<Option<Vec<HistoryStep>>>(config["history"].clone())?
@@ -385,7 +391,11 @@ pub(super) fn history(root: &Path, manifest: &str, tags: &[String]) -> anyhow::R
     }
     records.reverse();
     if let Some(record) = records.first_mut() {
-        record["Id"] = json!(manifest.config.digest);
+        record["Id"] = if target == selected {
+            json!(manifest.config.digest)
+        } else {
+            json!(target)
+        };
         if !tags.is_empty() {
             record["Tags"] = json!(tags);
         }
@@ -393,11 +403,28 @@ pub(super) fn history(root: &Path, manifest: &str, tags: &[String]) -> anyhow::R
     Ok(json!(records))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ExportRecord {
+    config: String,
+    repo_tags: BTreeSet<String>,
+    layers: Vec<String>,
+}
+
+fn blob_path(digest: &str) -> anyhow::Result<String> {
+    let suffix = digest
+        .strip_prefix("sha256:")
+        .context("missing image blob digest")?;
+    unhex::<32>(suffix)?;
+    Ok(format!("blobs/sha256/{suffix}"))
+}
+
 pub(super) fn export(
-    root: &Path,
-    targets: BTreeMap<&str, BTreeSet<String>>,
-    mut budget: u64,
+    store: &Store,
+    targets: BTreeMap<(&str, String), BTreeSet<String>>,
 ) -> anyhow::Result<File> {
+    let root = store.root();
+    let mut budget = store.archive_layer_limit();
     let spool = tempfile::tempfile_in(root)?;
     let mut tar = tar::Builder::new(spool);
     let mut bytes = 0;
@@ -414,28 +441,51 @@ pub(super) fn export(
         tar.append_data(&mut header, name, data.take(size))?;
         Ok(())
     };
-    let mut records = Vec::with_capacity(targets.len());
+    let mut records = BTreeMap::new();
+    let mut descriptors = Vec::new();
     let mut written = BTreeSet::new();
-    for (manifest, tags) in targets {
-        let image = oci_stage::read_manifest(root, manifest)?;
-        let config = image
-            .config
-            .digest
-            .strip_prefix("sha256:")
-            .context("invalid config digest")?;
-        let config = format!("{config}.json");
+    for ((target, manifest), tags) in targets {
+        let bytes = oci_stage::blob(root, &manifest, oci_stage::METADATA_LIMIT)?;
+        let image = oci_stage::parse_manifest(&bytes)?;
+        let path = blob_path(&manifest)?;
+        if written.insert(path.clone()) {
+            append(&path, bytes.len() as u64, &mut bytes.as_slice())?;
+        }
+
+        let descriptor = if target == manifest {
+            let media = image.media_type.as_deref().unwrap_or(DOCKER_MANIFEST);
+            json!({"mediaType":media, "digest":target, "size":bytes.len()})
+        } else {
+            let index = store.verified_index(target, &manifest)?;
+            let path = blob_path(target)?;
+            if written.insert(path.clone()) {
+                append(&path, index.len() as u64, &mut index.as_slice())?;
+            }
+            let document: Value = serde_json::from_slice(&index)?;
+            json!({"mediaType":document["mediaType"], "digest":target, "size":index.len()})
+        };
+        if tags.is_empty() {
+            descriptors.push(descriptor);
+        } else {
+            for tag in &tags {
+                let mut named = descriptor.clone();
+                let (_, version) = tag.rsplit_once(':').context("invalid image archive tag")?;
+                named["annotations"] = json!({
+                    "io.containerd.image.name": tag,
+                    "org.opencontainers.image.ref.name": version,
+                });
+                descriptors.push(named);
+            }
+        }
+
+        let config = blob_path(&image.config.digest)?;
         if written.insert(config.clone()) {
             let data = oci_stage::blob(root, &image.config.digest, oci_stage::METADATA_LIMIT)?;
             append(&config, data.len() as u64, &mut data.as_slice())?;
         }
         let mut layers = Vec::with_capacity(image.layers.len());
         for layer in image.layers {
-            let expected = layer
-                .digest
-                .strip_prefix("sha256:")
-                .context("missing layer digest")?;
-            unhex::<32>(expected)?;
-            let path = format!("blobs/sha256/{expected}");
+            let path = blob_path(&layer.digest)?;
             if written.insert(path.clone()) {
                 let size = layer.size as u64;
                 budget = budget
@@ -443,16 +493,28 @@ pub(super) fn export(
                     .context("Docker export exceeds its layer budget")?;
                 let mut source = oci_stage::open_bounded(root, &root.join(&path), size)?;
                 ensure!(
-                    oci_stage::digest_file(&mut source, size)? == expected,
+                    oci_stage::digest_file(&mut source, size)? == &layer.digest["sha256:".len()..],
                     "stored layer digest changed"
                 );
                 append(&path, size, &mut source)?;
             }
             layers.push(path);
         }
-        records.push(json!({"Config":config,"RepoTags":tags,"Layers":layers}));
+        records
+            .entry(manifest)
+            .or_insert_with(|| ExportRecord {
+                config,
+                repo_tags: BTreeSet::new(),
+                layers,
+            })
+            .repo_tags
+            .extend(tags);
     }
-    let metadata = serde_json::to_vec(&records)?;
+    let layout = br#"{"imageLayoutVersion":"1.0.0"}"#;
+    append("oci-layout", layout.len() as u64, &mut layout.as_slice())?;
+    let index = serde_json::to_vec(&json!({"schemaVersion":2, "manifests":descriptors}))?;
+    append("index.json", index.len() as u64, &mut index.as_slice())?;
+    let metadata = serde_json::to_vec(&records.into_values().collect::<Vec<_>>())?;
     append(
         "manifest.json",
         metadata.len() as u64,

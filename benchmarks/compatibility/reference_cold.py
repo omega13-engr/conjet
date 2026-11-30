@@ -20,7 +20,7 @@ from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
 from .native_cold import (
     API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASES, TLS_ISSUER_CASES,
-    TLS_INDEX_CASE, TLS_REFRESH_CASE, session_members,
+    TLS_INDEX_CASES, TLS_REFRESH_CASE, session_members,
 )
 from .offline_alpine import archive_for, load_archive
 from .registry_tls_lane import activated, auth_endpoints, index_endpoints
@@ -667,7 +667,7 @@ def qualify(args, production_snapshot):
                                                               separate_issuer=args.profile in TLS_ISSUER_CASES,
                                                               identity_refresh=args.profile == TLS_REFRESH_CASE,
                                                               certificates=certificates,
-                                                              index=args.profile == TLS_INDEX_CASE)
+                                                              index=args.profile in TLS_INDEX_CASES)
                                         if registry_only else None)
                         lane = record_lane(args.profile, client, SSH, report['identity'],
                                            seed_alpine=alpine and offline_archive is None,

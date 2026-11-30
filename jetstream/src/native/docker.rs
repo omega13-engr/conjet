@@ -3127,25 +3127,26 @@ impl Owner {
         store: &registry::Store,
         ledger: &Ledger,
         reference: &'a str,
-    ) -> Result<&'a str, Rejected> {
+    ) -> Result<(&'a str, String), Rejected> {
         if self.boot_reference(reference) {
-            Ok(&self.image.reference)
-        } else if Self::staged_image(store, ledger, reference)
+            let manifest = store
+                .manifest_for_reference(&self.image.reference)
+                .map_err(|error| Rejected::internal(format!("read boot manifest: {error:#}")))?;
+            return Ok((&self.image.reference, manifest.into_owned()));
+        }
+        Self::staged_image(store, ledger, reference)
             .ok()
             .flatten()
-            .is_some()
-        {
-            Ok(reference)
-        } else {
-            Err(Rejected(404, "image is not staged".into()))
-        }
+            .map(|image| (reference, image.manifest))
+            .ok_or_else(|| Rejected(404, "image is not staged".into()))
     }
 
     fn image_history(&self, name: &str) -> Result<Value, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let store = self.image_store(&ledger)?;
-        let canonical = self.archived_image(&store, &ledger, ledger.tags.resolve(name))?;
-        let manifest = canonical
+        let (canonical, manifest) =
+            self.archived_image(&store, &ledger, ledger.tags.resolve(name))?;
+        let target = canonical
             .rsplit_once('@')
             .expect("immutable image reference")
             .1;
@@ -3154,29 +3155,29 @@ impl Owner {
             .names_for(canonical)
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        archive::history(store.root(), manifest, &tags)
+        archive::history(store.root(), target, &manifest, &tags)
             .map_err(|error| Rejected::internal(format!("image history unavailable: {error:#}")))
     }
 
     fn save_archives(&self, names: &[String]) -> Result<fs::File, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let store = self.image_store(&ledger)?;
-        let mut targets = BTreeMap::<&str, BTreeSet<String>>::new();
+        let mut targets = BTreeMap::<(&str, String), BTreeSet<String>>::new();
         for name in names {
             let reference = ledger.tags.resolve(name);
-            let canonical = self.archived_image(&store, &ledger, reference)?;
-            let manifest = canonical
+            let (canonical, manifest) = self.archived_image(&store, &ledger, reference)?;
+            let target = canonical
                 .rsplit_once('@')
                 .expect("immutable image reference")
                 .1;
-            let tags = targets.entry(manifest).or_default();
+            let tags = targets.entry((target, manifest)).or_default();
             if name == reference {
                 tags.extend(ledger.tags.names_for(canonical).map(str::to_owned));
             } else {
                 tags.insert(image::Tags::key(name).into_owned());
             }
         }
-        archive::export(store.root(), targets, store.archive_layer_limit())
+        archive::export(&store, targets)
             .map_err(|error| Rejected(404, format!("image archive source unavailable: {error:#}")))
     }
 

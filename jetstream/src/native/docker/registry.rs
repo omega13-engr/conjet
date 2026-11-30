@@ -554,11 +554,7 @@ impl Store {
         }))
     }
 
-    pub(super) fn index_descriptors(
-        &self,
-        target: &str,
-        manifest: &str,
-    ) -> anyhow::Result<(Value, Vec<Value>)> {
+    pub(super) fn verified_index(&self, target: &str, manifest: &str) -> anyhow::Result<Vec<u8>> {
         let proof = self.root.join("indexes").join(suffix(target)?);
         let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
         let selected = public_registry::verified_manifest(&bytes, target)?;
@@ -566,6 +562,15 @@ impl Store {
             selected.index_digest.as_deref() == Some(target) && selected.digest == manifest,
             "image index proof differs from staged manifest"
         );
+        Ok(bytes)
+    }
+
+    pub(super) fn index_descriptors(
+        &self,
+        target: &str,
+        manifest: &str,
+    ) -> anyhow::Result<(Value, Vec<Value>)> {
+        let bytes = self.verified_index(target, manifest)?;
         let document: Value = serde_json::from_slice(&bytes)?;
         let descriptor =
             json!({"mediaType":document["mediaType"], "digest":target, "size":bytes.len()});

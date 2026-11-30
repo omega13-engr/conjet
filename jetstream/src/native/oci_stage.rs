@@ -45,6 +45,8 @@ pub(super) struct Descriptor {
 
 #[derive(Deserialize)]
 pub(super) struct Manifest {
+    #[serde(rename = "mediaType")]
+    pub(super) media_type: Option<String>,
     #[serde(rename = "schemaVersion")]
     schema_version: u32,
     pub(super) config: Descriptor,
@@ -496,8 +498,11 @@ fn process_metadata(config: &Value) -> anyhow::Result<Value> {
 }
 
 pub(super) fn read_manifest(layout: &Path, manifest_digest: &str) -> anyhow::Result<Manifest> {
-    let manifest: Manifest =
-        serde_json::from_slice(&blob(layout, manifest_digest, METADATA_LIMIT)?)?;
+    parse_manifest(&blob(layout, manifest_digest, METADATA_LIMIT)?)
+}
+
+pub(super) fn parse_manifest(bytes: &[u8]) -> anyhow::Result<Manifest> {
+    let manifest: Manifest = serde_json::from_slice(bytes)?;
     ensure!(
         manifest.schema_version == 2
             && (1..=LAYERS_LIMIT).contains(&manifest.layers.len())

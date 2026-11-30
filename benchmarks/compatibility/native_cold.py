@@ -26,9 +26,9 @@ RESTART_CASE = 'DC-109'
 TLS_BASIC_CASE = 'DC-113'
 TLS_BASIC_CASES = {TLS_BASIC_CASE, 'DC-123', 'DC-124', 'DC-125', 'DC-126'}
 TLS_REFRESH_CASE = 'DC-115'
-TLS_INDEX_CASE = 'DC-127'
+TLS_INDEX_CASES = {'DC-127', 'DC-128'}
 TLS_ISSUER_CASES = {'DC-114', TLS_REFRESH_CASE}
-TLS_AUTH_CASES = {'DC-111', TLS_INDEX_CASE} | TLS_BASIC_CASES | TLS_ISSUER_CASES
+TLS_AUTH_CASES = {'DC-111'} | TLS_INDEX_CASES | TLS_BASIC_CASES | TLS_ISSUER_CASES
 NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES
 RESTART_CASES = {RESTART_CASE} | TLS_AUTH_CASES
 
@@ -181,7 +181,7 @@ def qualify(args, launch, production_snapshot):
                             tls_registry=(tls_fixture(home, report, basic=profile in TLS_BASIC_CASES,
                                                       separate_issuer=profile in TLS_ISSUER_CASES,
                                                       identity_refresh=profile == TLS_REFRESH_CASE,
-                                                      index=profile == TLS_INDEX_CASE)
+                                                      index=profile in TLS_INDEX_CASES)
                                           if profile in TLS_AUTH_CASES else None),
                             work_deadline=work_end,
                         )
