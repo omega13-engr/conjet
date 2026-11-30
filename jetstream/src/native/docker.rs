@@ -1695,7 +1695,10 @@ impl Owner {
         }
         .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
         let spec = process(&image.metadata)?;
-        let container_image = ContainerImage::new(&image.metadata, Some(&image.manifest));
+        let mut container_image = ContainerImage::new(&image.metadata, Some(&image.manifest));
+        if ledger.tags.parent(container_image.target()).is_some() {
+            container_image.id = container_image.target().to_owned();
+        }
         if image.metadata.config_digest == self.image.config_digest {
             return Ok((self.resolve_account(spec)?, container_image));
         }
@@ -2616,6 +2619,10 @@ impl Owner {
         store
             .add_image_metadata(image, &mut info, content)
             .map_err(|error| Rejected::internal(format!("read image metadata: {error}")))?;
+        if let Some(parent) = ledger.tags.parent(image.target()) {
+            info["Id"] = json!(image.target());
+            info["Parent"] = json!(parent);
+        }
         Ok(info)
     }
 
@@ -3569,7 +3576,7 @@ impl Owner {
         }))
     }
 
-    fn remove_image(&self, reference: &str, force: bool) -> Result<Value, Rejected> {
+    fn remove_image(&self, reference: &str, force: bool, prune: bool) -> Result<Value, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
         if ledger.poisoned || ledger.closing {
             return Err(Rejected(409, "native OCI state is unresolved".into()));
@@ -3577,10 +3584,11 @@ impl Owner {
         let reference_target = ledger.tags.resolve(reference).to_owned();
         let mut tags = ledger.tags.clone();
         if let Some(tag) = tags.remove(reference) {
-            if force && !self.boot_reference(&reference_target) {
-                let (_, target) = reference_target
-                    .rsplit_once('@')
-                    .expect("immutable image tag");
+            let (_, target) = reference_target
+                .rsplit_once('@')
+                .expect("immutable image tag");
+            let committed = ledger.tags.parent(target).is_some();
+            if (force || committed) && !self.boot_reference(&reference_target) {
                 let has_other_name = tags.references_manifest(&reference_target)
                     || tags
                         .digest_references()
@@ -3589,9 +3597,14 @@ impl Owner {
                             name.rsplit_once('@')
                                 .is_some_and(|(_, digest)| digest == target)
                         });
-                if !has_other_name && !Self::container_uses_image_target(&ledger, target) {
-                    let id = image::id_prefix(target).expect("validated image digest");
-                    return self.remove_image_by_id(&mut ledger, id, true);
+                if !has_other_name {
+                    if !Self::container_uses_image_target(&ledger, target) {
+                        let id = image::id_prefix(target).expect("validated image digest");
+                        return self.remove_image_by_id(&mut ledger, id, force, prune);
+                    }
+                    if !force {
+                        return Err(Rejected(409, "image is referenced by a container".into()));
+                    }
                 }
             }
             let mut response = vec![json!({"Untagged":tag})];
@@ -3612,7 +3625,7 @@ impl Owner {
             return Err(Rejected(409, "image is referenced by the boot".into()));
         }
         if let Some(prefix) = image::id_prefix(reference) {
-            return self.remove_image_by_id(&mut ledger, prefix, force);
+            return self.remove_image_by_id(&mut ledger, prefix, force, prune);
         }
         let mut registered = ledger
             .registry_images
@@ -3642,7 +3655,12 @@ impl Owner {
             .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
         if force && (recorded || owned.is_some()) {
             drop(store);
-            return self.force_remove_registry_digest(&mut ledger, registry_name, image.target());
+            return self.force_remove_registry_digest(
+                &mut ledger,
+                registry_name,
+                image.target(),
+                prune,
+            );
         }
         let uses_manifest = |name| {
             store
@@ -3688,6 +3706,7 @@ impl Owner {
             return Err(Rejected(409, "image is referenced by a container".into()));
         }
         let config = image.metadata.config_digest.clone();
+        let parent = ledger.tags.parent(image.target()).map(str::to_owned);
         let target = image.metadata.reference.clone();
         let had_origin = tags.pull_origins(&image.manifest).next().is_some();
         if owned.is_some() || !ledger.active.is_empty() {
@@ -3711,7 +3730,12 @@ impl Owner {
             }
         }
         ledger.transient_build_archives.remove(&target);
-        Ok(json!([{"Untagged":reference},{"Deleted":config}]))
+        drop(store);
+        let mut response = vec![json!({"Untagged":reference}), json!({"Deleted":config})];
+        if prune {
+            self.prune_image_parents(&mut ledger, parent, &mut response);
+        }
+        Ok(json!(response))
     }
 
     fn force_remove_registry_digest(
@@ -3719,6 +3743,7 @@ impl Owner {
         ledger: &mut Ledger,
         reference: &str,
         target: &str,
+        prune: bool,
     ) -> Result<Value, Rejected> {
         let (repository, _) = reference.rsplit_once('@').expect("qualified image digest");
         let repository = image::Tags::familiar(repository);
@@ -3751,7 +3776,7 @@ impl Owner {
             .is_some_and(|(_, digest)| digest == target);
         if !has_other_name && !container_owned && !boot {
             let id = image::id_prefix(target).expect("validated image digest");
-            return self.remove_image_by_id(ledger, id, true);
+            return self.remove_image_by_id(ledger, id, true, prune);
         }
 
         let mut tags = ledger.tags.clone();
@@ -3785,7 +3810,48 @@ impl Owner {
         ledger: &mut Ledger,
         prefix: &str,
         force: bool,
+        prune: bool,
     ) -> Result<Value, Rejected> {
+        let (mut deleted, parent) = self.remove_image_id(ledger, prefix, force, false)?;
+        if prune {
+            self.prune_image_parents(ledger, parent, &mut deleted);
+        }
+        Ok(json!(deleted))
+    }
+
+    fn prune_image_parents(
+        &self,
+        ledger: &mut Ledger,
+        mut parent: Option<String>,
+        deleted: &mut Vec<Value>,
+    ) {
+        let mut visited = BTreeSet::new();
+        while let Some(target) = parent {
+            if !visited.insert(target.clone()) || ledger.tags.retired(&target).is_some() {
+                break;
+            }
+            let prefix = image::id_prefix(&target).expect("validated image parent digest");
+            match self.remove_image_id(ledger, prefix, false, true) {
+                Ok((records, ancestor)) => {
+                    deleted.extend(records);
+                    parent = ancestor;
+                }
+                Err(Rejected(404 | 409, _)) => break,
+                Err(error) => {
+                    eprintln!("image parent cleanup for {target}: {}", error.1);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn remove_image_id(
+        &self,
+        ledger: &mut Ledger,
+        prefix: &str,
+        force: bool,
+        dangling_only: bool,
+    ) -> Result<(Vec<Value>, Option<String>), Rejected> {
         let mut store = self.image_store(ledger)?;
         let image = Self::image_by_id(&store, ledger, prefix)?
             .ok_or_else(|| Rejected(404, "image is not staged".into()))?;
@@ -3845,6 +3911,16 @@ impl Owner {
             })
             .map(str::to_owned)
             .collect();
+        if dangling_only
+            && (target.strip_prefix("sha256:") != Some(prefix)
+                || !aliases.is_empty()
+                || !registry_names.is_empty())
+        {
+            return Err(Rejected(
+                409,
+                "ancestor still has an image reference".into(),
+            ));
+        }
         if !force && aliases.len() + registry_names.len() > 1 {
             return Err(Rejected(
                 409,
@@ -3853,6 +3929,7 @@ impl Owner {
         }
 
         let manifest = image.manifest.clone();
+        let parent = ledger.tags.parent(&target).map(str::to_owned);
         if !retained && !self.image_leaf_is_shared(ledger, &store, &target, &manifest)? {
             self.remove_image_leaf(ledger, &mut store, image)?;
         }
@@ -3885,7 +3962,7 @@ impl Owner {
                 .map_err(|error| Rejected::internal(format!("remove image index: {error:#}")))?;
         }
         deleted.push(json!({"Deleted":target}));
-        Ok(json!(deleted))
+        Ok((deleted, parent))
     }
 
     fn image_leaf_is_shared(

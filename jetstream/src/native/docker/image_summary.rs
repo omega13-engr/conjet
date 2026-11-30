@@ -53,6 +53,9 @@ pub(super) fn render(mut images: Vec<Entry>, options: Options) -> Vec<Value> {
             if options.modern || image["Descriptor"].is_object() {
                 project(&image, options)
             } else {
+                if let Some(parent) = image.as_object_mut().and_then(|info| info.remove("Parent")) {
+                    image["ParentId"] = parent;
+                }
                 image
             }
         })
@@ -90,7 +93,9 @@ fn project(image: &Value, options: Options) -> Value {
             .collect(),
     };
     let mut summary = json!({
-        "Id": index.get("digest").unwrap_or(&image["Id"]), "ParentId": "", "Created": image["Created"],
+        "Id": index.get("digest").unwrap_or(&image["Id"]),
+        "ParentId": if index.is_object() { "" } else { image["Parent"].as_str().unwrap_or("") },
+        "Created": image["Created"],
         "RepoTags": image["RepoTags"], "RepoDigests": repo_digests,
         "Size": image["Size"].as_u64().unwrap_or(0),
         "SharedSize": image["SharedSize"].as_i64().unwrap_or(-1),

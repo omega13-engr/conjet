@@ -41,6 +41,8 @@ pub(super) struct Tags {
     pull_origins: BTreeMap<String, BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     retired: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    parents: BTreeMap<String, String>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -72,7 +74,7 @@ impl Tags {
             result => result?,
         };
         let bytes = super::super::oci_stage::read_bounded(root, &path, MAX_TAG_SNAPSHOT)?;
-        let (entries, dangling, digests, mut managed_manifests, pull_origins, retired) =
+        let (entries, dangling, digests, mut managed_manifests, pull_origins, retired, parents) =
             match serde_json::from_slice(&bytes)? {
                 SavedTags::Current(tags) => (
                     tags.names,
@@ -81,6 +83,7 @@ impl Tags {
                     tags.managed_manifests,
                     tags.pull_origins,
                     tags.retired,
+                    tags.parents,
                 ),
                 SavedTags::Legacy(names) => {
                     // The legacy snapshot records when the names were already
@@ -102,6 +105,7 @@ impl Tags {
                         BTreeMap::new(),
                         BTreeMap::new(),
                         BTreeSet::new(),
+                        BTreeMap::new(),
                         BTreeMap::new(),
                         BTreeMap::new(),
                     )
@@ -200,6 +204,16 @@ impl Tags {
             "invalid retired image targets"
         );
         tags.retired = retired;
+        ensure!(
+            parents.len() <= super::registry::MAX_IMAGES
+                && parents.iter().all(|(child, parent)| {
+                    child != parent
+                        && super::request::digest(child)
+                        && super::request::digest(parent)
+                }),
+            "invalid saved image parents"
+        );
+        tags.parents = parents;
         Ok(tags)
     }
 
@@ -461,6 +475,14 @@ impl Tags {
         self.dangling.get(manifest).copied()
     }
 
+    pub(super) fn record_parent(&mut self, child: &str, parent: &str) {
+        self.parents.insert(child.to_owned(), parent.to_owned());
+    }
+
+    pub(super) fn parent(&self, target: &str) -> Option<&str> {
+        self.parents.get(target).map(String::as_str)
+    }
+
     pub(super) fn retire(&mut self, target: &str, manifest: &str) {
         self.dangling.remove(target);
         self.retired.insert(target.to_owned(), manifest.to_owned());
@@ -501,6 +523,7 @@ impl Tags {
         self.managed_manifests.retain(|digest| present(digest));
         self.pull_origins.retain(|digest, _| present(digest));
         self.retired.retain(|_, manifest| present(manifest));
+        self.parents.retain(|child, _| present(child));
     }
 
     pub(super) fn local_digest(target: &str) -> Option<&str> {
@@ -539,6 +562,26 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn committed_parent_survives_reopen_and_is_pruned_with_the_child_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let child = format!("sha256:{}", "a".repeat(64));
+        let parent = format!("sha256:{}", "b".repeat(64));
+        let child_data = root.join("images").join(&child["sha256:".len()..]);
+        std::fs::create_dir_all(&child_data).unwrap();
+        let mut tags = Tags::default();
+        tags.record_parent(&child, &parent);
+        tags.save(&root).unwrap();
+
+        let mut restored = Tags::load(&root).unwrap();
+        restored.retain_stored_manifests(&root);
+        assert_eq!(restored.parent(&child), Some(parent.as_str()));
+        std::fs::remove_dir(child_data).unwrap();
+        restored.retain_stored_manifests(&root);
+        assert!(restored.parent(&child).is_none());
+    }
 
     #[test]
     fn removing_registry_digest_preserves_the_index_target_of_other_tags() {

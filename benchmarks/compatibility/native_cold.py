@@ -18,7 +18,7 @@ from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_c
 
 
 # Review fixture operations and teardown before adding cases to this lane.
-API_CASES = {'DC-001', 'DC-002', 'DC-003', 'DC-129', 'DC-130', 'DC-131', 'DC-132', 'DC-133', 'DC-134', 'DC-135', 'DC-136', 'DC-137', 'DC-138', 'DC-139'}
+API_CASES = {'DC-001', 'DC-002', 'DC-003', 'DC-129', 'DC-130', 'DC-131', 'DC-132', 'DC-133', 'DC-134', 'DC-135', 'DC-136', 'DC-137', 'DC-138', 'DC-139', 'DC-141'}
 IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108',
                'DC-109', 'DC-110', 'DC-112', 'DC-116', 'DC-117', 'DC-118', 'DC-119', 'DC-120', 'DC-121', 'DC-122'}
 NATIVE_IMAGE_CASES = IMAGE_CASES | {'DC-068'}

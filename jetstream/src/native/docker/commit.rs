@@ -93,17 +93,13 @@ impl Owner {
             return Err(Rejected(409, "native image store is unresolved".into()));
         }
         let store = self.image_store(&ledger)?;
-        let base_digest = item.container.spec["image_digest"]
-            .as_str()
-            .unwrap_or_default();
+        let parent = &item.container.image;
         let base = store
-            .list(&ledger.registry_images)
+            .get_manifest(&parent.reference, &parent.manifest)
             .map_err(|error| Rejected::internal(error.to_string()))?
-            .into_iter()
-            .find(|image| image.metadata.config_digest == base_digest)
             .ok_or_else(|| Rejected(404, "container base image is not staged".into()))?;
         let created = events::daemon_time()?;
-        let (import, id) = package(
+        let import = package(
             store.root(),
             &base.manifest,
             &layer,
@@ -118,8 +114,12 @@ impl Owner {
         // Merge against the latest tags in case another operation published an
         // unrelated image while this snapshot was being transferred.
         tags.clone_from(&ledger.tags);
+        let id = import.manifest.clone();
+        tags.record_parent(&id, parent.target());
         if let Some(repository) = options.repository {
             tags.insert(repository, options.tag, import.reference())?;
+        } else {
+            tags.record_untagged(&import.reference());
         }
         store.import(vec![import]).map_err(|error| {
             Rejected::internal(format!("install container commit image: {error:#}"))
@@ -228,7 +228,7 @@ fn package<'a>(
     config: Value,
     options: &Options<'_>,
     created: &str,
-) -> anyhow::Result<(archive::Import<'a>, String)> {
+) -> anyhow::Result<archive::Import<'a>> {
     let description = oci_stage::read_manifest(root, base)?;
     let mut manifest: Value =
         serde_json::from_slice(&oci_stage::blob(root, base, oci_stage::METADATA_LIMIT)?)?;
@@ -292,13 +292,10 @@ fn package<'a>(
             },
         ),
     ]);
-    Ok((
-        archive::Import {
-            manifest,
-            indexes: Vec::new(),
-            blobs,
-            tags: Vec::new(),
-        },
-        id,
-    ))
+    Ok(archive::Import {
+        manifest,
+        indexes: Vec::new(),
+        blobs,
+        tags: Vec::new(),
+    })
 }

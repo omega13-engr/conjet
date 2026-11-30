@@ -1586,6 +1586,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 owner.remove_image(
                     &decode(&path["/images/".len()..])?,
                     parse_boolean(query.get("force"))?,
+                    !parse_boolean(query.get("noprune"))?,
                 )?,
             )
         }

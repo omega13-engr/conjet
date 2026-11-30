@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 52 expanded cases. Historical
+The matrix tracks 88 baseline and 53 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Forty-one distinct cases
+The older package receipts match 110 cases. Forty-two distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -34,7 +34,8 @@ DC-137 matched forced tag and unowned index removal.
 DC-138 matched force deletion and restart recovery for a stopped container.
 DC-139 matched the conflict and preservation checks for a running container.
 DC-140 matched forced deletion by authenticated repository digest.
-`compatibility-receipt-reconciliation-33.json` records the source
+DC-141 matched deletion of untagged image ancestors and `noprune`.
+`compatibility-receipt-reconciliation-34.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -75,6 +76,7 @@ packages and case budgets.
 | Forced index removal while a container is stopped | DC-138 matched both engines | The image disappeared from lookup and list. The existing container kept its identity and ran after the engine restarted. |
 | Forced index removal while a container is running | DC-139 matched both engines | HTTP 409 identifies the running container conflict. The tag and index stay visible, and the same container still accepts exec. |
 | Forced removal by qualified registry digest | DC-140 matched both engines | Same-repository tags at the selected target are removed. Other repositories and different targets stay available. |
+| Commit ancestry and deletion | DC-141 matched both engines | Default deletion prunes the untagged parent. `noprune` preserves it, and the tagged base stays available. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -421,7 +423,20 @@ packages and case budgets.
 - **Evidence** DC-140 matched in 6.075 seconds on Conjet and 12.437 on Docker. DC-124 passed in 6.194 seconds. Both focused Rust checks and strict bundle signature verification passed.
 - **Receipts** `cold-compare-dc-140-force-qualified-digest-47.json` and `force-qualified-digest-unit-47.json`.
 - **Review** Checked the repository boundary, immutable target scope, alias rebasing, and publication before removal of in-memory registry records.
-- **Next action** Verify ancestor pruning and `noprune`.
+- **Next action** Verify platform-qualified image deletion.
+
+### Commit ancestry and image deletion
+
+- **Title** Prune untagged ancestors by default and preserve them on request.
+- **Description** Track the exact parent of locally committed images and use it during image deletion.
+- **Dependencies** Commit snapshots, immutable image storage and shared-content ownership.
+- **Acceptance criteria** Inspect reports the committed target and its parent. Default deletion removes the untagged parent, and `noprune` preserves it.
+- **Failure** Conjet could issue the archive request before guest startup completed. Its deletion path also had no stored commit ancestry.
+- **Implementation** Wait for guest archive readiness, persist parent links with tag metadata, and follow eligible parent records after deletion.
+- **Evidence** DC-141 matched in 5.457 seconds on Conjet and 12.797 on Docker. DC-140 passed in 5.502 seconds. Two metadata tests and strict bundle signature verification passed.
+- **Receipts** `cold-compare-dc-141-ancestor-prune-48.json` and `ancestor-prune-unit-48.json`.
+- **Review** Checked exact image target selection, bounded ancestry, tag and container ownership, and metadata reload.
+- **Next action** Verify image removal with explicit platform selectors.
 
 ### Prioritized operation inventory
 

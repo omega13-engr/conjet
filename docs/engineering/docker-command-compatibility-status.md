@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 52 expanded
+through DC-110. The current matrix has 88 baseline and 53 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -52,6 +52,8 @@ DC-139 matched the hard conflict for force-deleting a running
 container's image, including successful exec after the refusal.
 DC-140 matched forced deletion of an authenticated repository digest
 and the tags in that repository for the exact image target.
+DC-141 matched pruning of untagged commit ancestors and the
+`noprune` override.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -65,11 +67,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-33.json` indexes the source
-receipts and budgets for all 140 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-34.json` indexes the source
+receipts and budgets for all 141 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 41 distinct matrix cases have a recorded
+Across package revisions, 42 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -553,7 +555,7 @@ the same Conjet app with the default deletion mode. Two image-tag
 tests and strict bundle signature verification passed. The executable
 SHA256 is `632fab60baa5ef0f227e3dc5e260eff400d6e2fa132a74bcc5f75d85adde6e75`.
 
-Ancestor pruning remains open. See
+See
 `cold-compare-dc-137-force-image-44.json`,
 `cold-native-dc-132-force-image-regression-44.json` and
 `force-image-unit-44.json`.
@@ -615,6 +617,24 @@ signature verification passed. The executable SHA256 is
 `a20805c1f423c7c461a52d6db8d2a53ced436979626d2e87dcd4a3ec621290ad`.
 See `cold-compare-dc-140-force-qualified-digest-47.json`,
 `force-qualified-digest-unit-47.json` and `schema-inventory-27.json`.
+
+## Commit ancestry and image deletion
+
+Commits now record the exact parent target and return the committed
+manifest digest. Image inspect exposes the saved parent. Default deletion
+walks the untagged parent chain and stops at named or container-owned
+images. `noprune=true` preserves the ancestors. Archive operations
+wait for the guest to report readiness, which fixes the immediate
+start-then-commit race in the baseline case.
+[Pinned Docker Engine image builder](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_builder.go)
+
+DC-141 matched in 5.457 seconds on Conjet and 12.797 on Docker Engine
+29.10.1 with verified cleanup. DC-140 passed in 5.502 seconds on the
+same app. Two metadata tests and strict bundle signature verification
+passed. The executable SHA256 is
+`97c5a27f69f60db817db7ff47e5870799ba5b0977be0d4e7d7c606ba9676a6d2`.
+See `cold-compare-dc-141-ancestor-prune-48.json`,
+`ancestor-prune-unit-48.json` and `schema-inventory-28.json`.
 
 ## Health-check startup and history
 

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{client, events, Item, Owner, Rejected, CHUNK};
+use super::{client, events, ExecStartup, Item, Lifecycle, Owner, Rejected, CHUNK};
 
 pub(super) const UPLOAD_LIMIT: usize = COPY_LIMIT as usize + 64 * 1024;
 
@@ -850,17 +850,21 @@ pub(super) fn validate_initial_launch(
 }
 
 pub(super) fn archive_handle(item: &Item) -> Result<Value, Rejected> {
+    let unavailable = |state: &Lifecycle| {
+        !state.started || state.removed || state.terminal.is_some() || state.error.is_some()
+    };
+    {
+        let mut state = item.state();
+        // Admission can report the handle before the guest exposes the root.
+        if !unavailable(&state) && state.exec_startup == ExecStartup::Unobserved {
+            state.exec_startup = ExecStartup::Awaiting;
+        }
+    }
     let state = item.wait_for(
-        |state| {
-            !state.started
-                || state.native_handle.is_some()
-                || state.removed
-                || state.terminal.is_some()
-                || state.error.is_some()
-        },
+        |state| unavailable(state) || state.exec_startup == ExecStartup::Ready,
         2,
     )?;
-    if !state.started || state.removed || state.terminal.is_some() || state.error.is_some() {
+    if unavailable(&state) {
         return Err(Rejected(
             409,
             "archive requires a running native workload".into(),
