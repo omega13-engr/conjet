@@ -10,8 +10,8 @@ production state and fixture cleanup.
 
 | Surface | Status |
 | --- | --- |
-| CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 84 mapped rows, 1,978 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
-| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,623 of 1,774 rows unmapped. API 1.57 has 1,852 of 2,003 rows unmapped. |
+| CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 86 mapped rows, 1,976 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
+| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,620 of 1,774 rows unmapped. API 1.57 has 1,849 of 2,003 rows unmapped. |
 | Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 348 of 402 rows unmapped. |
 | BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Nine entries have mapped fixtures. The other 28 are open. |
 | Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
@@ -145,6 +145,36 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   mount at an explicit ExternalSSD mountpoint. `dmg-attachment-02.log`
   records successful verification at the macOS-managed read-only mount
   and confirms that no device for the image remained attached.
+
+## Container rename
+
+DC-103 exercises both official CLI entry points with `--network none`.
+The original candidate returned HTTP 400 for an occupied destination.
+The same request returned HTTP 409 on the reference. The earlier API
+mapping for rename named DC-012, which tests concurrent container creation.
+
+The rename handler now updates the existing container record under the
+lifecycle and name locks. Private BuildKit workers and Compose replacement
+names keep their existing ownership constraints. Ordinary rename for
+containers with bridge attachments remains open. `docker inspect` also
+omits `.State.Pid` on Conjet. The first patched attempt captured that
+difference in `dc103-regression-candidate.json`.
+
+`dc103-process-comparison-02.json` matched DC-103, concurrent name
+ownership (DC-012), and Compose recreation (DC-071) on the optimized
+app from `0d2bc3c`. DC-103 verified the same PID 1 start ticks across
+rename, inspected the unchanged container ID, reused the old name, and
+renamed the stopped container through the grouped command. It took 0.75
+seconds on Conjet and 0.79 seconds on reference. Both launchers verified
+cleanup and unchanged production identities. The terminal and API
+receipts capture the changed behavior directly.
+
+`dc103-package-command-coverage.json` ties 14 command rows to the new
+package and these three cases. The prior package's full baseline and
+expanded results remain in its own ledger.
+
+`command-inventory-06.json` and `schema-inventory-07.json` record the
+updated mappings and their incomplete coverage gates.
 
 ## Package sweep findings
 

@@ -53,11 +53,19 @@ class CompatibilityTests(unittest.TestCase):
                 self.assertEqual((info['Name'], info['Id']), ('/' + name, identifier))
                 return info['State']
 
+            def process_start(name):
+                stat = cli('exec', name, '/bin/cat', '/proc/1/stat')
+                process, tail = stat.rsplit(b') ', 1)
+                self.assertEqual(process, b'1 (sleep')
+                start_ticks = tail.split()[19]  # Field 22, counting PID and comm.
+                self.assertRegex(start_ticks, rb'^[1-9][0-9]*$')
+                return start_ticks
+
             try:
                 subject = create(initial)
                 other = create(sibling)
                 self.assertEqual(session.request('POST', containers + subject + '/start')[0], 204)
-                self.assertEqual(cli('exec', initial, '/bin/sh', '-c', 'test -r /proc/1/stat'), b'')
+                process_started = process_start(initial)
                 before = inspect(initial, subject)
                 self.assertTrue(before['Running'])
 
@@ -71,7 +79,7 @@ class CompatibilityTests(unittest.TestCase):
                 after = inspect(running, subject)
                 self.assertTrue(after['Running'])
                 self.assertEqual(after['StartedAt'], before['StartedAt'])
-                self.assertEqual(after['Pid'], before['Pid'])
+                self.assertEqual(process_start(running), process_started)
                 self.assertEqual(session.request('GET', containers + initial + '/json')[0], 404)
                 self.assertEqual(cli('exec', running, '/bin/echo', 'still-running'), b'still-running\n')
                 self.assertNotEqual(create(initial), subject)
