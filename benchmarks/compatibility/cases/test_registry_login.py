@@ -81,7 +81,10 @@ class CompatibilityTests(unittest.TestCase):
     def test_private_registry_https_login(self):
         self.check_login(tls=True)
 
-    def check_login(self, *, tls):
+    def test_private_registry_https_basic_login(self):
+        self.check_login(tls=True, basic=True)
+
+    def check_login(self, *, tls, basic=False):
         session = self.compatibility
         docker, expected = CLIENTS['docker']
         with Path(docker).open('rb') as executable:
@@ -111,6 +114,7 @@ class CompatibilityTests(unittest.TestCase):
                 address = registry.authority
                 tag = f'{address}/fixture/token:local'
                 immutable = f'{address}/fixture/token@{registry.manifest_digest}'
+                pull_ref = immutable if basic else tag
                 credential = state / 'credentials'
                 wrong = secrets.token_urlsafe(24)
                 passwords = (*registry.forbidden, wrong)
@@ -149,9 +153,10 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertEqual(json.loads(response)['Status'], 'Login Succeeded')
                     self.assertFalse(credential.exists(), 'Engine wrote to the CLI credential helper')
 
+                    begin = len(registry.measurements)
                     invalid = login(wrong)
                     self.assertNotEqual(invalid.returncode, 0)
-                    self.assertIn('denied_basic', registry.measurements,
+                    self.assertIn('denied_basic', registry.measurements[begin:],
                                   invalid.stderr.decode(errors='replace')[:512])
                     self.assertFalse(credential.exists())
                     begin = len(registry.measurements)
@@ -168,8 +173,9 @@ class CompatibilityTests(unittest.TestCase):
                     events = state / 'helper-events'
                     self.assertIn('store', events.read_text().splitlines())
 
-                    self.assertEqual(cli('pull', tag).returncode, 0, 'stored credentials did not enable pull')
-                    details = image_archives.inspect(self, session, tag)
+                    pulled = cli('pull', pull_ref)
+                    self.assertEqual(pulled.returncode, 0, pulled.stderr.decode(errors='replace')[:512])
+                    details = image_archives.inspect(self, session, pull_ref)
                     self.assertIn(immutable, details['RepoDigests'])
                     self.assertIn('get', events.read_text().splitlines())
                     clean(tag)
@@ -178,8 +184,8 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertEqual(cli('logout', address).returncode, 0, 'logout failed')
                     self.assertIn('erase', events.read_text().splitlines())
                     self.assertFalse(credential.exists(), 'logout did not erase the stored credential')
-                    self.assertNotEqual(cli('pull', tag).returncode, 0, 'pull succeeded after logout')
-                    path = API + '/images/' + quote(tag, safe='') + '/json'
+                    self.assertNotEqual(cli('pull', pull_ref).returncode, 0, 'pull succeeded after logout')
+                    path = API + '/images/' + quote(pull_ref, safe='') + '/json'
                     self.assertEqual(session.request('GET', path)[0], 404)
 
                     (state / 'reject-store').touch()
@@ -190,11 +196,15 @@ class CompatibilityTests(unittest.TestCase):
                     settings = (state / 'config.json').read_bytes()
                     self.assertFalse(any(secret in settings for secret in forbidden),
                                      'Docker persisted a fixture credential in config.json')
+                    if basic:
+                        self.assertIn('basic_challenged', registry.measurements)
+                        self.assertNotIn('issued_live', registry.measurements)
                 finally:
                     clean(tag)
                     clean(immutable)
         session.record({
             **({'trusted_https': True} if tls else {}),
+            **({'basic_challenge_verified': True} if basic else {}),
             'engine_auth_verified': True, 'invalid_credentials_rejected': True,
             'helper_stored_login': True,
             'helper_enabled_private_pull': True, 'logout_erased_login': True,

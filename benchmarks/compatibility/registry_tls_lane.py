@@ -32,12 +32,12 @@ def publish_endpoints(root):
 
 
 @contextmanager
-def auth_endpoints(root, image, *, redirect_tokens=None):
+def auth_endpoints(root, image, *, redirect_tokens=None, basic=False):
     config, layers = image
     with (registry_tls_certs.chains(root) as (context, trusted, unrelated),
           registry_auth_fixture.reserve_registry() as listener,
           registry_auth_fixture.token_registry(listener, config, layers, tls_context=context,
-                                               redirect_tokens=redirect_tokens) as registry):
+                                               redirect_tokens=redirect_tokens, basic=basic) as registry):
         yield (registry, None), trusted, unrelated, None
 
 
@@ -59,7 +59,7 @@ def verify_token_redirect(session, registry, redirect_tokens):
 
 
 @contextmanager
-def activated(session, changes, disable):
+def activated(session, changes, disable, *, restart_after_cleanup=True):
     started = False
     try:
         session.restart_engine()
@@ -70,7 +70,7 @@ def activated(session, changes, disable):
             disable()
             changes.close()
         finally:
-            if started:
+            if started and restart_after_cleanup:
                 session.restart_engine()
 
 
@@ -80,7 +80,7 @@ def write_private(path, contents):
         file.write(contents)
 
 
-def native_fixture(home, report):
+def native_fixture(home, report, *, basic=False):
     @contextmanager
     def provision(session, image, *, publish=False, auth=False):
         region = session.connection.root
@@ -92,8 +92,8 @@ def native_fixture(home, report):
             raise RuntimeError('registry trust requires the identified native endpoint')
         managed = []
         direct = publish or auth
-        redirects = Event() if auth else None
-        services = auth_endpoints(region, image, redirect_tokens=redirects) if auth else (
+        redirects = Event() if auth and not basic else None
+        services = auth_endpoints(region, image, redirect_tokens=redirects, basic=basic) if auth else (
             publish_endpoints(region) if publish else endpoints(region, image))
         with services as (witness, trusted, unrelated, proxy):
             registry, _ = witness
@@ -113,7 +113,7 @@ def native_fixture(home, report):
                 write_private(policy, json.dumps(data).encode())
                 managed.append(policy)
                 changes.callback(policy.unlink)
-                with activated(session, changes, lambda: None):
+                with activated(session, changes, lambda: None, restart_after_cleanup=not basic):
                     if redirects is not None:
                         verify_token_redirect(session, registry, redirects)
                     yield registry if auth else (registry, trusted, unrelated) if publish else witness
@@ -122,7 +122,7 @@ def native_fixture(home, report):
         report['auth_tls_fixture' if auth else 'publish_tls_fixture' if publish else 'tls_fixture'] = {
             'authorities': len(authorities), 'profile_configuration_removed': True,
                                  'host_servers_reaped': True}
-        if auth:
+        if redirects is not None:
             report['auth_tls_fixture']['token_redirect_rejected'] = True
     return provision
 

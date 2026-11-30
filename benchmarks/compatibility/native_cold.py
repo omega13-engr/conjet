@@ -21,8 +21,10 @@ from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_c
 API_CASES = {'DC-001', 'DC-002', 'DC-003'}
 IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108', 'DC-109', 'DC-110', 'DC-112'}
 RESTART_CASE = 'DC-109'
-TLS_AUTH_CASE = 'DC-111'
-NATIVE_CASES = API_CASES | IMAGE_CASES | {TLS_AUTH_CASE}
+TLS_BASIC_CASE = 'DC-113'
+TLS_AUTH_CASES = {'DC-111', TLS_BASIC_CASE}
+NATIVE_CASES = API_CASES | IMAGE_CASES | TLS_AUTH_CASES
+RESTART_CASES = {RESTART_CASE} | TLS_AUTH_CASES
 
 
 def session_members(sessions):
@@ -169,8 +171,9 @@ def qualify(args, launch, production_snapshot):
                         report['compatibility'] = record_lane(
                             profile, connection, core, report['identity'],
                             seed_alpine=profile in IMAGE_CASES,
-                            restart_engine=restart_vm if profile in (RESTART_CASE, TLS_AUTH_CASE) else None,
-                            tls_registry=tls_fixture(home, report) if profile == TLS_AUTH_CASE else None,
+                            restart_engine=restart_vm if profile in RESTART_CASES else None,
+                            tls_registry=(tls_fixture(home, report, basic=profile == TLS_BASIC_CASE)
+                                          if profile in TLS_AUTH_CASES else None),
                             work_deadline=work_end,
                         )
                     finally:

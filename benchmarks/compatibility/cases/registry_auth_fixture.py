@@ -1,4 +1,4 @@
-"""An owned Distribution HTTP fixture for opaque, disposable token tests."""
+"""An owned Distribution fixture for disposable Basic and Bearer credentials."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 import base64
@@ -50,7 +50,7 @@ def reserve_registry():
 
 @contextmanager
 def token_registry(server, config, layers, *, advertised_port=None, manifest_gate=None,
-                   tls_context=None, redirect_tokens=None):
+                   tls_context=None, redirect_tokens=None, basic=False):
     repository = 'fixture/token'
     assert len(config) < 65536 and 0 < len(layers) <= 4
     assert all(0 < len(layer) < 16 * 1024 * 1024 for layer in layers)
@@ -61,6 +61,17 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
     username = 'private-fixture'
     good, expired = (secrets.token_urlsafe(24) for _ in range(2))
     accepted, expired_token = (secrets.token_urlsafe(32) for _ in range(2))
+
+    def basic_header(password):
+        return 'Basic ' + base64.b64encode((username + ':' + password).encode()).decode()
+
+    if basic and (tls_context is None or redirect_tokens is not None):
+        raise ValueError('the Basic fixture requires TLS and has no token redirect')
+    authorization = basic_header(good) if basic else 'Bearer ' + accepted
+    challenge = ('Basic realm="owned-compat-fixture"' if basic else
+                 f'Bearer realm="{scheme}://{authority}/token",service="{service}",scope="{accepted_scope}"')
+    denied_body = (b'{"errors":[{"code":"UNAUTHORIZED","message":"fixture credentials rejected"}]}'
+                   if basic else b'{"errors":[{"code":"UNAUTHORIZED","message":"fixture token rejected"}]}')
     measurements = []
     prefix = '/v2/' + repository
     entries = {}
@@ -119,6 +130,9 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
             self.route()
 
         def do_POST(self):
+            if basic:
+                self.reply(405)
+                return
             if self.path == '/redirected-token':
                 measurements.append('token_redirect_followed')
                 self.reply(409)
@@ -149,17 +163,14 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
                 self.reply(400)
                 return
 
-            def basic(password):
-                return 'Basic ' + base64.b64encode((username + ':' + password).encode()).decode()
-
-            if hmac.compare_digest(auth, basic(good)):
+            if hmac.compare_digest(auth, basic_header(good)):
                 if redirect_tokens is not None and redirect_tokens.is_set():
                     measurements.append('token_redirect_offered')
                     self.reply(307, fields=(('Location', f'{scheme}://{authority}/redirected-token'),))
                     return
                 token, lifetime = accepted, 300
                 measurements.append('issued_live')
-            elif hmac.compare_digest(auth, basic(expired)):
+            elif hmac.compare_digest(auth, basic_header(expired)):
                 token, lifetime = expired_token, 1
                 measurements.append('issued_expired')
             else:
@@ -177,23 +188,24 @@ def token_registry(server, config, layers, *, advertised_port=None, manifest_gat
                 self.reply(400)
                 return
             auth = self.headers.get('Authorization', '')
-            if parsed.path == '/redirected-token':
+            if not basic and parsed.path == '/redirected-token':
                 measurements.append('token_redirect_followed')
                 self.reply(409)
                 return
-            if parsed.path == '/token':
+            if not basic and parsed.path == '/token':
                 self.issue_token(parse_qs(parsed.query, max_num_fields=12), auth)
                 return
             if parsed.path != '/v2/' and not parsed.path.startswith(prefix + '/'):
                 self.reply(404)
                 return
-            if not hmac.compare_digest(auth, 'Bearer ' + accepted):
+            if not hmac.compare_digest(auth, authorization):
                 if hmac.compare_digest(auth, 'Bearer ' + expired_token):
                     measurements.append('denied_expired')
-                challenge = (f'Bearer realm="{scheme}://{authority}/token",service="{service}",'
-                             f'scope="{accepted_scope}"')
-                self.reply(401, b'{"errors":[{"code":"UNAUTHORIZED","message":"fixture token rejected"}]}',
-                           fields=(('WWW-Authenticate', challenge),))
+                if basic:
+                    measurements.append('basic_challenged')
+                    if auth:
+                        measurements.append('denied_basic')
+                self.reply(401, denied_body, fields=(('WWW-Authenticate', challenge),))
                 return
             measurements.append('accepted_live')
             if parsed.path == '/v2/':

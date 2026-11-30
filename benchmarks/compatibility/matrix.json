@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-113",
+      "group": "images",
+      "name": "private-registry-https-basic-login",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Log in through a scoped HTTPS registry using a Basic challenge, store credentials in a helper, and pull the private image by digest. Reject invalid credentials, clear the helper on logout, and deny a subsequent private pull.",
+      "test_file": "cases/test_registry_login.py",
+      "test_name": "test_private_registry_https_basic_login",
+      "required_restarts": 1,
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/registry_auth_fixture.py", "cases/registry_tls_certs.py", "cases/test_exec_cli.py", "registry_tls_lane.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-112",
       "group": "network",
       "name": "rename-with-explicit-bridge-aliases",

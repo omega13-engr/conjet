@@ -17,7 +17,7 @@ import time
 
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
-from .native_cold import API_CASES, IMAGE_CASES, RESTART_CASE, TLS_AUTH_CASE, session_members
+from .native_cold import API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASE, session_members
 from .offline_alpine import archive_for, load_archive
 from .registry_tls_lane import activated, auth_endpoints
 from .run import CaseSession, CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
@@ -37,8 +37,7 @@ DOCKER_SOCKET = '/run/conjet-docker.sock'
 PID_FILE = '/run/conjet-reference-dockerd.pid'
 CONTAINERD_PID = '/run/conjet-reference-containerd.pid'
 CONTAINERD_SOCKET = '/run/conjet-reference-containerd/containerd.sock'
-REFERENCE_CASES = API_CASES | IMAGE_CASES | {TLS_AUTH_CASE}
-RESTART_CASES = {RESTART_CASE, TLS_AUTH_CASE}
+REFERENCE_CASES = API_CASES | IMAGE_CASES | TLS_AUTH_CASES
 SEED_LABEL = 'CJREFDOCKER'
 SEED_MOUNT = '/mnt/lima-engine'
 SEED_BINARIES = {
@@ -376,13 +375,13 @@ def engine_connection(engine, endpoint, owned, forbidden, proof, work_end):
     return DockerConnection(endpoint, owned.root, forbidden, engine.pid)
 
 
-def reference_auth_fixture(owned, ssh_config, work_end, report, log_path):
+def reference_auth_fixture(owned, ssh_config, work_end, report, log_path, *, basic=False):
     @contextmanager
     def provision(session, image, *, auth=False):
         if (not auth or session.connection.root != owned.root
                 or session.connection.server_version['platform'] != 'Docker Engine - Community'):
             raise RuntimeError('registry auth requires the verified private reference')
-        with auth_endpoints(owned.root, image) as ((registry, _), trusted, _, _):
+        with auth_endpoints(owned.root, image, basic=basic) as ((registry, _), trusted, _, _):
             match = re.fullmatch(r'127\.0\.0\.1:([0-9]{4,5})', registry.authority)
             if match is None or not 1024 <= int(match[1]) <= 65535:
                 raise RuntimeError('invalid reference registry relay authority')
@@ -428,7 +427,7 @@ cat >/dev/null
                 wait_for(relay, lambda: ('trust-ready' in proof.read_text().splitlines()
                                          and b'remote forward success for:' in log_path.read_bytes()), work_end)
                 report['auth_trust_verified'] = True
-                with activated(session, changes, lambda: None):
+                with activated(session, changes, lambda: None, restart_after_cleanup=not basic):
                     yield registry
         report['auth_tls_fixture'] = {
             'authorities': 1, 'reference_ca_files_removed': True,
@@ -530,7 +529,7 @@ def run_case(args, production_snapshot):
 def qualify(args, production_snapshot):
     started = time.monotonic()
     separate_containerd = args.profile in RESTART_CASES
-    registry_only = args.profile == TLS_AUTH_CASE
+    registry_only = args.profile in TLS_AUTH_CASES
     # With a separately supervised containerd, dockerd can stop without the
     # extra wait for its managed containerd to shut down.
     cleanup_seconds = 1.75 if separate_containerd else 2.7
@@ -640,7 +639,8 @@ def qualify(args, production_snapshot):
                                 'ready_seconds': time.monotonic() - started}
                         phase = 'API fixture'
                         auth_fixture = (reference_auth_fixture(owned, ssh_config, work_end, report,
-                                                              args.evidence.with_suffix('.ssh.log'))
+                                                              args.evidence.with_suffix('.ssh.log'),
+                                                              basic=args.profile == TLS_BASIC_CASE)
                                         if registry_only else None)
                         lane = record_lane(args.profile, client, SSH, report['identity'],
                                            seed_alpine=alpine and offline_archive is None,
