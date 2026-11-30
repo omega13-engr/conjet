@@ -2,7 +2,7 @@
 
 import unittest
 
-from schema_inventory import coverage, inventory
+from schema_inventory import coverage, inventory, runtime_coverage
 
 
 class SchemaInventoryTests(unittest.TestCase):
@@ -102,6 +102,24 @@ class SchemaInventoryTests(unittest.TestCase):
         self.assertEqual((query['name'], query['in'], query['schema']['default']), ('force', 'query', False))
         body = rows[prefix + '/put/requestBody']
         self.assertEqual((body['required'], body['content_types']), (True, ['application/json']))
+
+
+    def test_runtime_coverage_keeps_receipts_and_unfinished_rows(self):
+        rows = {
+            'pass': {'planned_cases': ['one']},
+            'partial': {'planned_cases': ['one', 'three']},
+            'fail': {'planned_cases': ['one', 'two']},
+            'untested': {'planned_cases': ['three']},
+            'unmapped': {'planned_cases': []},
+            'exclusion': {'planned_cases': [], 'platform_exclusion': 'Windows only'},
+        }
+        results = {'one': {'status': 'passed', 'latest_receipt': 'pass.json'},
+                   'two': {'status': 'failed', 'latest_receipt': 'fail.json'}}
+        counts = runtime_coverage(rows, results)
+        self.assertEqual(counts, dict.fromkeys(
+            ('passed', 'failed', 'partial', 'untested', 'unmapped', 'out_of_scope'), 1))
+        self.assertEqual(rows['fail']['case_results']['two']['latest_receipt'], 'fail.json')
+        self.assertEqual(rows['partial']['case_results']['three']['status'], 'untested')
 
 
 if __name__ == '__main__':

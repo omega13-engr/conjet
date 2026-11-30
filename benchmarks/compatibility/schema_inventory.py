@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 from urllib.parse import unquote
 
+from command_inventory import runtime_results
 from identity import SCRATCH, sha256
 from run import HERE, selection
 
@@ -15,6 +16,9 @@ PROPERTIES = {'properties', 'patternProperties'}
 SCHEMA_MAPS = {'additionalProperties', 'unevaluatedProperties'}
 EXAMPLE_KEYS = {'example', 'examples', 'default', 'enum', 'const'}
 ENGINE_DEFINITIONS = {'engine-1.44.yaml': '/definitions', 'engine-1.57.yaml': '/components/schemas'}
+# Engine fixtures on this compatibility runner exercise the 1.44 contract.
+# Publishing the reference's maximum API version does not test that version.
+EXECUTED_ENGINE_API = '1.44'
 
 
 def pointer(parent, token):
@@ -184,6 +188,32 @@ def coverage(document, rows):
             'unmapped_with_operation': sum('related_operations' in row for row in uncovered)}
 
 
+def runtime_coverage(rows, results):
+    counts = dict.fromkeys(('passed', 'failed', 'partial', 'untested', 'unmapped', 'out_of_scope'), 0)
+    for row in rows.values():
+        planned = row['planned_cases']
+        if row.get('platform_exclusion'):
+            status = 'out_of_scope'
+        elif not planned:
+            status = 'unmapped'
+        else:
+            case_results = {case: results.get(case, {'status': 'untested', 'latest_receipt': None})
+                     for case in planned}
+            row['case_results'] = case_results
+            observed = {result['status'] for result in case_results.values()}
+            if 'failed' in observed:
+                status = 'failed'
+            elif observed == {'passed'}:
+                status = 'passed'
+            elif 'passed' in observed:
+                status = 'partial'
+            else:
+                status = 'untested'
+        row['status'] = status
+        counts[status] += 1
+    return counts
+
+
 def load_schema(path, source):
     if sha256(path) != source['sha256']:
         raise ValueError(f'schema hash mismatch: {path}')
@@ -220,8 +250,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inputs', type=Path, required=True)
     parser.add_argument('--evidence', type=Path, required=True)
+    parser.add_argument('--app', type=Path, help='exact optimized package for runtime verification')
+    parser.add_argument('--comparison', type=Path, action='append', default=[],
+                        help='paired receipt in chronological order')
     args = parser.parse_args()
-    for path in (args.inputs, args.evidence):
+    if bool(args.app) != bool(args.comparison):
+        parser.error('runtime coverage requires an app and its comparison receipts')
+    paths = [args.inputs, args.evidence, *args.comparison]
+    if args.app:
+        paths.append(args.app)
+    for path in paths:
         if path.resolve() != path or not path.is_relative_to(SCRATCH):
             parser.error('use canonical ExternalSSD paths')
     manifest = HERE / 'schema-sources.json'
@@ -231,20 +269,30 @@ def main():
     os.umask(0o077)
     with args.evidence.open('x') as stream:
         try:
+            if args.app:
+                artifacts, results = runtime_results(args.app, args.comparison)
+                receipt['candidate_artifacts'] = artifacts
+                receipt['runtime_complete'] = False
             for name, source in spec['sources'].items():
                 document = load_schema(args.inputs / name, source)
                 rows = inventory(document, mappings_for(spec, name), case_ids, exclusions_for(spec, name))
-                receipt['schemas'][name] = {
-                    'source': source, 'entries': rows,
-                    **coverage(document, rows),
-                }
+                report = {'source': source, 'entries': rows, **coverage(document, rows)}
+                if args.app:
+                    matching = name not in ENGINE_DEFINITIONS or source['version'] == EXECUTED_ENGINE_API
+                    report['runtime_counts'] = runtime_coverage(rows, results if matching else {})
+                receipt['schemas'][name] = report
             receipt['complete'] = all(source['entries'] and not source['unmapped']
                                       for source in receipt['schemas'].values())
+            if args.app:
+                receipt['runtime_complete'] = receipt['complete'] and all(
+                    not counts['failed'] and not counts['partial'] and not counts['untested']
+                    for counts in (report['runtime_counts'] for report in receipt['schemas'].values())
+                )
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             receipt['error'] = str(error)
         json.dump(receipt, stream, indent=2)
         stream.write('\n')
-    return 0 if receipt['complete'] else 1
+    return 0 if receipt.get('runtime_complete', receipt['complete']) else 1
 
 
 if __name__ == '__main__':

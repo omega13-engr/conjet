@@ -105,6 +105,12 @@ headers. The receipt lists the operations that use each inline or referenced
 field so shared fields can be mapped to the correct tests. These associations
 do not satisfy any coverage gate by themselves.
 
+Pass `--app` and its chronological `--comparison` receipts for runtime
+coverage. Each mapped row records the result and latest receipt for its
+cases. A row passes when all mapped cases pass. The current engine
+fixtures exercise API 1.44, so the runtime report leaves the 1.57 rows
+untested until suitable fixtures exist.
+
 Run with `PYTHONDONTWRITEBYTECODE=1`; keep generated artifacts on ExternalSSD.
 Never run runtime fixtures against a default or production Docker endpoint.
 
