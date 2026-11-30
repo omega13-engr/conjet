@@ -51,13 +51,13 @@ plugin operations open.
 
 | Contract | Status |
 | --- | --- |
-| All 88 baseline cases | All 88 reference matched on the optimized app from `880de9b`. An earlier run also matched 88 on `afdb55c`. Each ledger preserves its own failed attempts and focused replays. |
-| Expanded CLI, API, Compose and Buildx cases | Seventeen of 18 matched on `880de9b`. DC-098 matched in a focused run on the newer optimized bundle. The full operation inventories and a new combined sweep remain open. |
-| ChumMem from an empty store | Cold source builds and stack checks passed as separate bounded cases on one optimized app at four vCPUs and 4 GiB. The runtime loaded the verified build outputs, pulled PostgreSQL, and exercised ports, worker completion, interactive exec, Codex JSONL import, and persistence across a native VM restart and Compose recreation. The single-window cold build-through-startup attempt remains failed. |
+| All 88 baseline cases | 87 of 88 reference matched on the optimized app from `af48682`. DC-055 remains failed. All 88 matched on both `880de9b` and `afdb55c`. Each ledger preserves its own failed attempts and focused replays. |
+| Expanded CLI, API, Compose and Buildx cases | All 18 registered cases matched on the optimized bundle from `af48682`, including DC-098. The full operation inventories remain open. |
+| ChumMem from an empty store | Cold source builds and stack checks passed as separate bounded cases on optimized apps from `880de9b` and `af48682` at four vCPUs and 4 GiB. The runtime loaded the verified build outputs, pulled PostgreSQL, and exercised ports, worker completion, interactive exec, Codex JSONL import, and persistence across a native VM restart and Compose recreation. The single-window cold build-through-startup attempt remains failed. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
 | Optimized app and DMG structure | Staged locally with ad-hoc signatures and verified. The read-only mounted app passed strict signature verification and the test image was detached. |
-| Existing performance baselines | Open. The native paired benchmark uses a Kiri launcher that stores settings and logs outside ExternalSSD. The per-case runtime measurements remain in their compatibility receipts. |
+| Existing performance baselines | The frozen native-versus-Kiri lifecycle row completed five pairs and 40,000 measured operations. Other changed hot-path workloads, equivalent Kiri guest teardown, energy, and second-host qualification remain open. |
 
 Local receipts for this work are under
 `/Volumes/ExternalSSD/dev_workspace/tmp/conjet-command-compat-receipts`.
@@ -246,13 +246,91 @@ registry and Bridge cases on the newer bundle. The package ledger
 `distribution-qualification-ledger.json` records two baseline and six
 expanded matches. `schema-inventory-13.json` adds five tested Engine
 API 1.44 mappings. The earlier 88-case sweep and ChumMem receipts
-belong to `880de9b`. The newer app needs its own full matrix and
-workload qualification.
+belong to `880de9b`. The newer app's matrix is recorded below.
 
 `distribution-dmg-structure.json` records strict signature verification
 of the read-only mounted app, six matching binary and kernel digests,
 and detachment. The DMG SHA256 is
 `c27341339f3fca9fbb689f2b382cae22a58a4e9b4b2854b5e0d93203cdfa693d`.
+
+## Parallel functional qualification
+
+`package-af48682-sweep/parallel-overlap.json` records overlapping Docker
+reference intervals and two simultaneous Conjet runtimes. Buildx and
+Compose used one two-worker batch. The SDK ecosystem and advanced cases
+used a second batch. Each worker kept its own home, Docker configuration,
+socket, app, and guest disk. Both workers took the full production
+fingerprint before entering runtime setup and after both had verified
+their own teardown. Core memory, upgrade, CPU capacity, multi-node
+Swarm, and the published-port replay used solo sessions.
+
+The first network sweep and its solo replay both timed out during the
+TCP echo in DC-055 while Docker passed. The reference Compose Watch
+attempt missed an exited hook on the first read. The solo replay
+matched, including the failed hook's exit status and cleanup.
+
+Two further DC-055 candidate attempts retained all original assertions.
+Both loopback echoes passed. The LAN client connected to the host's own
+LAN address but received no echo. During that timeout the Conjet
+listener was present, the caller was established, and the guest had
+no established TCP socket for the probe. A standalone host TCP echo
+with no Conjet VM independently timed out at the LAN address while
+loopback accepted and echoed the payload. These results leave the
+failure's cause unresolved and DC-055 failed.
+`diagnostic-DC-055-02-candidate.json` and
+`host-lan-echo-control.json` retain the observations.
+
+`package-af48682-sweep/qualification-ledger.json` verified 21 paired
+receipts and records 87 baseline and 18 expanded matches. All three
+Core memory cases matched, including the fixed 150-second stability
+observation. The ledger retains the single baseline failure.
+`command-coverage.json` credits 112 exact CLI rows, with 1,950
+unmapped and 208 optional rows blocked. `schema-runtime-coverage.json`
+credits 203 Engine API 1.44 rows and records three DC-055 failures for
+that version. It credits 46 Compose schema rows. There is no qualifying
+Conjet runtime receipt for Engine API 1.57.
+
+## Remaining qualification
+
+| Work item | Evidence or dependency |
+| --- | --- |
+| DC-055 interfaces and published TCP | The host-only LAN control also fails. Keep the baseline row and its three API mappings failed until a rerun verifies both address paths. |
+| Unmapped CLI, API 1.44, and Compose schema rows | Match additional fixtures to exact inventory rows. The current receipts retain 1,950 CLI, 1,564 API 1.44, and 355 Compose schema rows without mappings. |
+| Engine API 1.57 | The current endpoint accepts 1.44. Establish 1.57 support and run explicit 1.57 candidate and reference requests. The ledger has 152 mapped rows awaiting qualifying versioned evidence, 1,847 unmapped rows, and four Windows-only exclusions. |
+| BuildKit session and OCI distribution | Add exact operation fixtures for the 28 unmapped declarations. |
+| Positive managed-plugin lifecycle | The Engine reports managed plugins unsupported. The current suite covers the empty list and missing plugin behavior. A disposable plugin and volume fixture is required for positive lifecycle evidence. |
+| Optional CLI plugins | The 208 blocked CLI rows require the exact plugin executable and any associated service credentials or entitlements. |
+| ARTEX | Blocked under the unchanged workload requirement. |
+| Additional hot paths | Complete image, build/cache, and service timing rows and the performance evidence gates. |
+
+## Matched native lifecycle timing
+
+`package-af48682-sweep/matched-lifecycle-full/summary.json` records five
+independent pairs with alternating engine order and the same pinned
+Docker CLI and ARM64 Alpine image. Each engine ran 2,000 API and 2,000
+CLI measurements per pair, plus ten warmups per lane. There were zero
+operation and warmup failures. All ten sessions took 52–57 seconds
+including setup and teardown, checked cleanup, and verified unchanged
+production fingerprints.
+
+| Lane | Percentile | Conjet/Kiri ratio | Paired 95% interval |
+| --- | --- | ---: | ---: |
+| API | p50 | 0.889 | 0.866–0.909 |
+| API | p99 | 0.822 | 0.734–0.922 |
+| CLI | p50 | 1.062 | 1.057–1.066 |
+| CLI | p99 | 1.099 | 1.074–1.125 |
+
+The receipt retains per-session p50, p95, p99, operation counts, elapsed
+windows, and the 10,000-resample paired bootstrap. Native verifies guest
+teardown after each operation. The Kiri lane verifies socket and runtime
+cleanup at session end. A comparative performance verdict requires
+equivalent guest teardown, energy, and second-host evidence.
+
+The pilot receipts retain three setup failures. The first used a
+disk-v2 package for the benchmark's JSON package argument. The second
+encountered the boot audit's stale device list. The third passed Conjet
+and showed that Kiri's readiness check ignored the supplied bundle path.
+The isolated Kiri replay passed after the launcher used that path.
 
 ## Native Docker CPU configuration
 
@@ -463,3 +541,15 @@ unmapped rows and fail their completeness gates.
 - `final-jetstream-clippy.log` records 13 errors in unchanged PSCI and HVF
   FFI files. Rust formatting passed using the edition configured for each
   crate.
+
+The optimized `af48682` bundle repeated all three separate cases with
+the same source snapshot. `package-af48682-sweep/chum-mem-rust.json`
+records the cold API and worker builds in 240.40 seconds.
+`chum-mem-web.json` records the independent cold web build in 75.35
+seconds. `chum-mem-runtime.json` verifies loading the three source-built
+images by digest into a fresh store, pulling PostgreSQL, checking all
+three service ports, completing the worker job, importing a Codex JSONL
+session, and exercising interactive exec. It verified persistence across
+a native VM restart and Compose recreation in 136.58 seconds. The
+dashboard screenshot shows two rendered sessions. Each case verified
+complete guest and fixture cleanup and unchanged production fingerprints.
