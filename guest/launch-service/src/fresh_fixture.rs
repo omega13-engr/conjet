@@ -181,6 +181,15 @@ struct ExecOutput {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ImageCopy {
+    boot_id: String,
+    digest: String,
+    budget_ms: u64,
+    operation: crate::workload_copy::Operation,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WorkloadCopy {
     boot_id: String,
     handle: Handle,
@@ -3818,6 +3827,39 @@ impl FreshFixture {
                     ));
                 }
                 guard.read_exec_output(request, connection)
+            }
+            Kind::ImageCopy if self.oci => {
+                let request: ImageCopy = parse(frame)?;
+                if request.boot_id != boot {
+                    return Err((
+                        "stale_generation",
+                        "unexpected native image archive boot ID",
+                    ));
+                }
+                if guard.closing || Instant::now() >= deadline(request.budget_ms)? {
+                    return Err(("busy", "native image archive service is draining"));
+                }
+                if !matches!(
+                    request.operation,
+                    crate::workload_copy::Operation::Stat { .. }
+                        | crate::workload_copy::Operation::List { .. }
+                        | crate::workload_copy::Operation::Read { .. }
+                ) {
+                    return Err(("invalid_spec", "image archive is read-only"));
+                }
+                let (lower, _) = crate::sandbox_fixture::image_lower(&request.digest)
+                    .map_err(|_| ("not_found", "verified image root is unavailable"))?;
+                let root = fs::File::open(lower)
+                    .map_err(|_| ("not_found", "could not retain verified image root"))?;
+                let reply = crate::workload_copy::Store::default()
+                    .operate(&root, request.operation, connection, "", (0, 0))
+                    .map_err(|error| match error.kind() {
+                        io::ErrorKind::NotFound => {
+                            ("not_found", "image archive path was not found")
+                        }
+                        _ => ("archive_rejected", "invalid verified image archive request"),
+                    })?;
+                Ok((Kind::ImageCopy, reply))
             }
             Kind::Copy if self.oci => {
                 let request: WorkloadCopy = parse(frame)?;

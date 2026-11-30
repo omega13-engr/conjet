@@ -337,9 +337,29 @@ fn exchange(
     )
 }
 
+#[derive(Clone, Copy)]
+enum ArchiveSource<'a> {
+    Workload(&'a Value),
+    Image(&'a str),
+}
+
+impl ArchiveSource<'_> {
+    fn exchange(self, peer: &mut client::Connection, operation: Value) -> Result<Value, WireError> {
+        match self {
+            Self::Workload(handle) => exchange(peer, handle, operation),
+            Self::Image(digest) => peer.exchange(
+                Kind::ImageCopy,
+                Kind::ImageCopy,
+                &json!({"boot_id":peer.boot,"digest":digest,"budget_ms":1000,"operation":operation}),
+                Duration::from_secs(2),
+            ),
+        }
+    }
+}
+
 struct Export<'a> {
     peer: &'a mut client::Connection,
-    handle: &'a Value,
+    source: ArchiveSource<'a>,
     scratch: &'a Path,
     tar: tar::Builder<File>,
     left: u64,
@@ -351,12 +371,12 @@ struct Export<'a> {
 impl<'a> Export<'a> {
     fn new(
         peer: &'a mut client::Connection,
-        handle: &'a Value,
+        source: ArchiveSource<'a>,
         scratch: &'a Path,
     ) -> anyhow::Result<Self> {
         Ok(Self {
             peer,
-            handle,
+            source,
             scratch,
             tar: tar::Builder::new(tempfile::tempfile_in(scratch)?),
             left: COPY_LIMIT,
@@ -391,12 +411,13 @@ impl<'a> Export<'a> {
         } else if info.directory {
             header.set_entry_type(tar::EntryType::Directory);
             self.tar.append_data(&mut header, name, std::io::empty())?;
-            let mut listing = exchange(
-                self.peer,
-                self.handle,
-                json!({"action":"list","path":path,"identity":info.identity}),
-            )
-            .context("list workload archive directory")?;
+            let mut listing = self
+                .source
+                .exchange(
+                    self.peer,
+                    json!({"action":"list","path":path,"identity":info.identity}),
+                )
+                .context("list workload archive directory")?;
             let names: Vec<String> = serde_json::from_value(listing["entries"].take())
                 .context("invalid workload archive directory list")?;
             ensure!(names.len() <= self.entries, "too many archive entries");
@@ -404,18 +425,16 @@ impl<'a> Export<'a> {
                 ensure!(plain_name(&child), "invalid workload archive child");
                 let child_path = format!("{}/{child}", path.trim_end_matches('/'));
                 let child_name = format!("{name}/{child}");
-                let child_info: Info = serde_json::from_value(exchange(
-                    self.peer,
-                    self.handle,
-                    json!({"action":"stat","path":child_path}),
-                )?)?;
+                let child_info: Info = serde_json::from_value(
+                    self.source
+                        .exchange(self.peer, json!({"action":"stat","path":child_path}))?,
+                )?;
                 self.append(&child_path, &child_name, &child_info, depth + 1)?;
             }
-            let final_info: Info = serde_json::from_value(exchange(
-                self.peer,
-                self.handle,
-                json!({"action":"stat","path":path}),
-            )?)?;
+            let final_info: Info = serde_json::from_value(
+                self.source
+                    .exchange(self.peer, json!({"action":"stat","path":path}))?,
+            )?;
             ensure!(
                 info.identity == final_info.identity,
                 "workload directory changed during export"
@@ -454,7 +473,9 @@ impl<'a> Export<'a> {
             .context("archive files exceed their byte bound")?;
         header.set_size(size);
         header.set_entry_type(tar::EntryType::Regular);
-        if self.peer.copy_download && size > CHUNK as u64 {
+        if let (true, ArchiveSource::Workload(handle)) =
+            (self.peer.copy_download && size > CHUNK as u64, self.source)
+        {
             let mut entry = self.tar.append_writer(&mut header, name)?;
             let budget = self
                 .deadline
@@ -462,7 +483,7 @@ impl<'a> Export<'a> {
                 .as_millis();
             ensure!(budget > 0, "workload archive read timed out");
             self.peer.copy_download(
-                &json!({"handle":self.handle,"path":path,"identity":info.identity,"budget_ms":budget}),
+                &json!({"handle":handle,"path":path,"identity":info.identity,"budget_ms":budget}),
                 size,
                 &mut entry,
             )?;
@@ -470,7 +491,7 @@ impl<'a> Export<'a> {
         } else {
             let data = read_archive_chunks(
                 self.peer,
-                self.handle,
+                self.source,
                 self.scratch,
                 info,
                 path,
@@ -518,7 +539,7 @@ fn owned_member_path(path: &Path) -> anyhow::Result<PathBuf> {
 
 fn read_archive_chunks(
     peer: &mut client::Connection,
-    handle: &Value,
+    source: ArchiveSource<'_>,
     scratch: &std::path::Path,
     info: &Info,
     path: &str,
@@ -529,9 +550,8 @@ fn read_archive_chunks(
     let mut offset = 0;
     while offset < size {
         ensure!(Instant::now() < deadline, "workload archive read timed out");
-        let reply = exchange(
+        let reply = source.exchange(
             peer,
-            handle,
             json!({
                 "action":"read","path":path,"identity":info.identity,"offset":offset,
             }),
@@ -566,7 +586,24 @@ impl Owner {
         head: bool,
     ) -> Result<(String, Option<File>), Rejected> {
         let _control = item.control.lock().unwrap();
-        let handle = archive_handle(item)?;
+        let read_image = {
+            let state = item.state();
+            !state.started
+                && state.generation == 0
+                && !state.removed
+                && state.initial_files.is_empty()
+        };
+        let handle;
+        let source = if read_image {
+            ArchiveSource::Image(
+                item.container.spec["image_digest"]
+                    .as_str()
+                    .ok_or_else(|| Rejected::internal("container has no verified image"))?,
+            )
+        } else {
+            handle = archive_handle(item)?;
+            ArchiveSource::Workload(&handle)
+        };
         let (lookup, contents_only) = match path.trim_end_matches('/').strip_suffix("/.") {
             Some("") => ("/", true),
             Some(parent) => (parent, true),
@@ -574,8 +611,9 @@ impl Owner {
         };
         let path = archive_path(lookup)?;
         let mut peer = self.scoped_peer()?;
-        let stat = exchange(&mut peer, &handle, json!({"action":"stat","path":path})).map_err(
-            |error| match error {
+        let stat = source
+            .exchange(&mut peer, json!({"action":"stat","path":path}))
+            .map_err(|error| match error {
                 WireError::PeerError(code) if code == "not_found" => {
                     Rejected(404, "native workload path was not found".into())
                 }
@@ -583,8 +621,7 @@ impl Owner {
                     Rejected::bad(format!("native workload archive rejected: {code}"))
                 }
                 _ => Rejected::internal(error.to_string()),
-            },
-        )?;
+            })?;
         let info: Info = serde_json::from_value(stat)
             .map_err(|_| Rejected::internal("invalid native file metadata"))?;
         let stat = info.header()?;
@@ -607,7 +644,7 @@ impl Owner {
             .as_deref()
             .ok_or_else(|| Rejected(501, "native archive scratch is not configured".into()))?;
         let archive = (|| {
-            let mut export = Export::new(&mut peer, &handle, scratch)?;
+            let mut export = Export::new(&mut peer, source, scratch)?;
             export.append(&path, name, &info, 0)?;
             export.finish()
         })()

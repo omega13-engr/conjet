@@ -467,6 +467,7 @@ impl Server {
                         | Kind::ExecResize
                         | Kind::ProcessList
                         | Kind::Copy
+                        | Kind::ImageCopy
                         | Kind::Input
                         | Kind::Account
                         | Kind::Network

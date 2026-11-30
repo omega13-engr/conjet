@@ -926,13 +926,18 @@ impl Store {
             );
         }
         download.token = Some(token);
-        let reference = format!("{}@{}", tagged.name, resolved.digest);
+        let manifest = resolved.index_digest.as_deref().unwrap_or(&resolved.digest);
+        let reference = format!("{}@{manifest}", tagged.name);
         let name = Reference {
             repository: repository.clone(),
-            manifest: &resolved.digest,
+            manifest,
             origin: Origin::Public,
         };
-        let image = self.prepare_reference(&reference, &name, Some(resolved.size), download)?;
+        let image = if resolved.index_digest.is_some() {
+            self.prepare_digest(&reference, name, download)?
+        } else {
+            self.prepare_reference(&reference, &name, Some(resolved.size), download)?
+        };
         self.resolved_public
             .insert(resolved.digest, repository.to_string());
         Ok(image)

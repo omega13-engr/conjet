@@ -146,6 +146,7 @@ const DOCKER_LIST: &str = "application/vnd.docker.distribution.manifest.list.v2+
 pub(super) struct ResolvedManifest {
     pub(super) digest: String,
     pub(super) size: usize,
+    pub(super) index_digest: Option<String>,
 }
 
 pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> {
@@ -166,6 +167,7 @@ pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> 
         Some(IMAGE_MANIFEST | DOCKER_MANIFEST) => Ok(ResolvedManifest {
             digest: format!("sha256:{:x}", Sha256::digest(body)),
             size: body.len(),
+            index_digest: None,
         }),
         Some(IMAGE_INDEX | DOCKER_LIST) => {
             let entry = document["manifests"]
@@ -197,6 +199,7 @@ pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> 
             Ok(ResolvedManifest {
                 digest: digest.to_owned(),
                 size: size as usize,
+                index_digest: Some(format!("sha256:{:x}", Sha256::digest(body))),
             })
         }
         _ => anyhow::bail!("unsupported registry manifest media type"),

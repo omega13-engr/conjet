@@ -1239,6 +1239,20 @@
       "upstream_issues": []
     },
     {
+      "id": "DC-100",
+      "group": "compose",
+      "name": "compose-bridge-create",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Start without the transformation image, resolve its official mutable tag to the recorded ARM64 manifest, and extract the actual Bridge templates and Dockerfile.",
+      "test_file": "cases/test_bridge_create.py",
+      "test_name": "test_create_transformation",
+      "support_files": ["cases/test_compose.py", "cases/support.py"],
+      "timeout_seconds": 160,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-073",
       "group": "compose",
       "name": "build-pull-policy",

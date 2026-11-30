@@ -117,6 +117,7 @@ pub enum Kind {
     HostGateway = 40,
     ProcessList = 41,
     ContainerExport = 42,
+    ImageCopy = 43,
 }
 
 impl TryFrom<u8> for Kind {
@@ -167,6 +168,7 @@ impl TryFrom<u8> for Kind {
             40 => Ok(HostGateway),
             41 => Ok(ProcessList),
             42 => Ok(ContainerExport),
+            43 => Ok(ImageCopy),
             _ => Err(WireError::BadHeader),
         }
     }
