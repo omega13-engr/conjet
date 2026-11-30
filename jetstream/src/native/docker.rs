@@ -2357,16 +2357,22 @@ impl Owner {
     fn inspect_image(&self, reference: &str) -> Result<Value, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let reference = ledger.tags.resolve(reference);
-        if self.boot_reference(reference) {
-            return Ok(Self::image_info(&ledger, &self.image));
+        let boot = self.boot_reference(reference);
+        if let Ok(store) = self.image_store(&ledger) {
+            let reference = if boot {
+                &self.image.reference
+            } else {
+                reference
+            };
+            if let Ok(Some(image)) = store.get(reference) {
+                return Self::stored_image_info(&ledger, &store, &image);
+            }
         }
-        let missing = || Rejected(404, "image is not staged".into());
-        let store = self.image_store(&ledger).map_err(|_| missing())?;
-        let image = store
-            .get(reference)
-            .map_err(|_| missing())?
-            .ok_or_else(missing)?;
-        Self::stored_image_info(&ledger, &store, &image)
+        if boot {
+            Ok(Self::image_info(&ledger, &self.image))
+        } else {
+            Err(Rejected(404, "image is not staged".into()))
+        }
     }
 
     fn stored_image_info(
@@ -2376,8 +2382,8 @@ impl Owner {
     ) -> Result<Value, Rejected> {
         let mut info = Self::image_info(ledger, &image.metadata);
         store
-            .add_size_summary(image, &mut info)
-            .map_err(|error| Rejected::internal(format!("read image size: {error}")))?;
+            .add_image_metadata(image, &mut info)
+            .map_err(|error| Rejected::internal(format!("read image metadata: {error}")))?;
         Ok(info)
     }
 
@@ -2390,16 +2396,20 @@ impl Owner {
         })
     }
 
-    fn list_images(&self) -> Result<Value, Rejected> {
+    fn list_images(&self, before: &[String], since: &[String]) -> Result<Vec<Value>, Rejected> {
         let ledger = self.ledger.lock().unwrap();
+        let store = self
+            .store
+            .as_ref()
+            .map(|_| self.image_store(&ledger))
+            .transpose()?;
         let mut images = vec![Self::image_info(&ledger, &self.image)];
-        if self.store.is_some() {
-            let store = self.image_store(&ledger)?;
+        if let Some(store) = store.as_deref() {
             for image in store
                 .list(&ledger.registry_images)
                 .map_err(|error| Rejected::internal(error.to_string()))?
             {
-                let info = Self::stored_image_info(&ledger, &store, &image)?;
+                let info = Self::stored_image_info(&ledger, store, &image)?;
                 if image.metadata.reference == self.image.reference {
                     images[0] = info;
                 } else {
@@ -2407,13 +2417,80 @@ impl Owner {
                 }
             }
         }
-        for image in &mut images {
-            Self::add_summary_labels(image);
+        let anchor_times = |names: &[String]| -> Result<Vec<_>, Rejected> {
+            names
+                .iter()
+                .filter_map(|name| {
+                    Self::image_anchor_time(&ledger, store.as_deref(), &images, name).transpose()
+                })
+                .collect()
+        };
+        let before = anchor_times(before)?.into_iter().min();
+        let since = anchor_times(since)?.into_iter().max();
+        if before.is_some() || since.is_some() {
+            images.retain(|image| {
+                Self::image_timestamp(&image["Created"]).is_some_and(|created| {
+                    before.is_none_or(|limit| created < limit)
+                        && since.is_none_or(|limit| created > limit)
+                })
+            });
         }
-        Ok(json!(images))
+        for image in &mut images {
+            Self::finish_image_summary(image);
+        }
+        Ok(images)
     }
 
-    fn add_summary_labels(image: &mut Value) {
+    fn image_timestamp(value: &Value) -> Option<archive::ImageTimestamp> {
+        archive::image_timestamp(value.as_str()?).ok()
+    }
+
+    fn image_anchor_time(
+        ledger: &Ledger,
+        store: Option<&registry::Store>,
+        images: &[Value],
+        name: &str,
+    ) -> Result<Option<archive::ImageTimestamp>, Rejected> {
+        let reference = ledger.tags.resolve(name);
+        if let Some(image) = images
+            .iter()
+            .find(|image| image["RepoDigests"][0] == reference)
+        {
+            return Ok(Self::image_timestamp(&image["Created"]));
+        }
+        if let Some(store) = store.filter(|_| reference.contains('@')) {
+            if let Ok(Some(image)) = store.get(reference) {
+                let config = store.image_config(&image).map_err(|error| {
+                    Rejected::internal(format!("read image creation time: {error}"))
+                })?;
+                return Ok(Self::image_timestamp(&config["created"]));
+            }
+        }
+
+        let prefix = reference.strip_prefix("sha256:").unwrap_or(reference);
+        if !prefix.is_empty() {
+            let mut matches = images.iter().filter(|image| {
+                image["Id"]
+                    .as_str()
+                    .and_then(|id| id.strip_prefix("sha256:"))
+                    .is_some_and(|id| id.starts_with(prefix))
+            });
+            if let Some(image) = matches.next() {
+                if matches.any(|other| other["Id"] != image["Id"]) {
+                    return Err(Rejected::bad("ambiguous Docker image ID prefix"));
+                }
+                return Ok(Self::image_timestamp(&image["Created"]));
+            }
+        }
+        Err(Rejected(404, format!("No such image: {name}")))
+    }
+
+    fn finish_image_summary(image: &mut Value) {
+        image["Created"] = json!(
+            Self::image_timestamp(&image["Created"])
+                .unwrap_or_default()
+                .0
+        );
         let labels = image["Config"]["Labels"]
             .as_object()
             .cloned()

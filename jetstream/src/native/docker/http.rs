@@ -1225,16 +1225,20 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             }
             let filters = super::discovery::parse_filters(query.get("filters"))?;
             if filters.is_empty() {
-                return Ok(Action::Reply(Reply::json(200, owner.list_images()?)));
+                return Ok(Action::Reply(Reply::json(
+                    200,
+                    json!(owner.list_images(&[], &[])?),
+                )));
             }
             if filters.keys().any(|filter| {
                 !matches!(
                     filter.as_str(),
-                    "label" | "label!" | "dangling" | "reference"
+                    "label" | "label!" | "dangling" | "reference" | "before" | "since"
                 )
             }) {
                 return Err(Rejected::bad("unsupported Docker image list filter"));
             }
+            let values = |key| filters.get(key).map_or(&[][..], Vec::as_slice);
             let dangling = filters
                 .get("dangling")
                 .map(|values| {
@@ -1248,14 +1252,14 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 .map(|names| names[0].as_str())
                 .filter(|name| !name.contains(['*', '?', '[', ']', '\\']));
             let Some(reference) = reference else {
-                let inventory = owner.list_images()?;
-                let required = filters.get("label").map_or(&[][..], Vec::as_slice);
-                let excluded = filters.get("label!").map_or(&[][..], Vec::as_slice);
+                let inventory = owner.list_images(values("before"), values("since"))?;
+                let required = values("label");
+                let excluded = values("label!");
                 let references = filters.get("reference");
                 let mut matched = Vec::new();
-                for image in inventory.as_array().expect("image inventory") {
+                for mut image in inventory {
                     if dangling
-                        .is_some_and(|value| value != super::discovery::image_is_dangling(image))
+                        .is_some_and(|value| value != super::discovery::image_is_dangling(&image))
                         || !super::discovery::image_labels_match(
                             required,
                             excluded,
@@ -1264,11 +1268,10 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                     {
                         continue;
                     }
-                    let mut filtered = image.clone();
                     if let Some(patterns) = references {
                         let mut count = 0;
                         for field in ["RepoTags", "RepoDigests"] {
-                            let aliases = filtered[field].as_array_mut().expect("image aliases");
+                            let aliases = image[field].as_array_mut().expect("image aliases");
                             aliases.retain(|alias| {
                                 alias.as_str().is_some_and(|alias| {
                                     patterns.iter().any(|pattern| {
@@ -1282,13 +1285,13 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                             continue;
                         }
                     }
-                    matched.push(filtered);
+                    matched.push(image);
                 }
                 return Ok(Action::Reply(Reply::json(200, json!(matched))));
             };
             let images = match owner.inspect_image(reference) {
                 Ok(mut image) => {
-                    Owner::add_summary_labels(&mut image);
+                    Owner::finish_image_summary(&mut image);
                     let tag = super::image::Tags::key(reference);
                     image["RepoTags"]
                         .as_array_mut()

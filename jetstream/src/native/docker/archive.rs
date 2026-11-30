@@ -301,19 +301,24 @@ struct HistoryStep {
 }
 
 pub(super) fn image_time(value: &str) -> anyhow::Result<i64> {
+    Ok(image_timestamp(value)?.0)
+}
+
+pub(super) type ImageTimestamp = (i64, u32);
+
+pub(super) fn image_timestamp(value: &str) -> anyhow::Result<ImageTimestamp> {
     let (base, zone) = value
         .get(..19)
         .zip(value.get(19..))
         .context("short image timestamp")?;
-    let zone = if let Some(fraction) = zone.strip_prefix('.') {
+    let (zone, nanos) = if let Some(fraction) = zone.strip_prefix('.') {
         let zone = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
-        ensure!(
-            zone.len() < fraction.len(),
-            "invalid image timestamp fraction"
-        );
-        zone
+        let precision = (fraction.len() - zone.len()).min(9);
+        ensure!(precision > 0, "invalid image timestamp fraction");
+        let nanos = fraction[..precision].parse::<u32>()? * 10_u32.pow((9 - precision) as u32);
+        (zone, nanos)
     } else {
-        zone
+        (zone, 0)
     };
     let offset = if zone == "Z" {
         0
@@ -347,7 +352,7 @@ pub(super) fn image_time(value: &str) -> anyhow::Result<i64> {
         end.cast_const() == unsafe { base.as_ptr().add(19) },
         "invalid image timestamp"
     );
-    Ok(unsafe { libc::timegm(&mut time) } - offset)
+    Ok((unsafe { libc::timegm(&mut time) } - offset, nanos))
 }
 
 pub(super) fn history(root: &Path, manifest: &str, tags: &[String]) -> anyhow::Result<Value> {

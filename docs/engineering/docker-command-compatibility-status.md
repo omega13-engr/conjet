@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 31 expanded
+through DC-110. The current matrix has 88 baseline and 32 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -25,6 +25,7 @@ DC-116 matched on the health-check bundle for startup grace and probe history.
 DC-117 matched on the health-event bundle for ordered status transitions.
 DC-118 matched on the health-timeout bundle for retained diagnostics and process cleanup.
 DC-119 matched image summary labels and dangling selection after a tag replacement.
+DC-120 matched image summary creation time and strict `before` and `since` filters.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -38,11 +39,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-12.json` indexes the source
-receipts and budgets for all 119 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-13.json` indexes the source
+receipts and budgets for all 120 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 21 distinct matrix cases have a recorded
+Across package revisions, 22 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -54,9 +55,9 @@ Across package revisions, 21 distinct matrix cases have a recorded
 | Changed rename events | DC-103 matched renamed entity IDs, previous names, filtered historical replay, and rejection of a reversed time window. |
 | Changed explicit bridge aliases | DC-112 matched through two live renames. Two declared aliases remained reachable, including one equal to the original container name. Only the generated name followed the second rename. The address and process start time stayed stable. |
 | Changed health checks | DC-116 matched API 1.44 timing, grace, retries, recovery and history. DC-117 matched ordered, deduplicated status events. DC-118 matched the timeout diagnostic, verified that the probe PID was reaped, and observed recovery in the same container. |
-| Changed image listing | DC-119 matched summary labels, exact reference selection, both dangling filter values and negated labels after a test-owned tag replacement. |
+| Changed image listing | DC-119 matched summary labels, exact reference selection, both dangling filter values and negated labels after a test-owned tag replacement. DC-120 matched image creation seconds and strict subsecond `before` and `since` selection. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
-| Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,530 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
+| Untested or unmapped contracts | Docker Hub account and device login, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,529 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
 
 ## Image summary labels and dangling selection
@@ -80,6 +81,32 @@ See `cold-native-dc-119-baseline-26.json`,
 rows, with full credit for summary labels and tags. Clippy still reports
 the existing PSCI and HVF FFI errors in `image-list-clippy-26.log`.
 [Docker 29.10.1 image listing](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_list.go)
+
+## Image listing creation time and bounds
+
+DC-120 reproduced a missing `Created` field and HTTP 400 for both time
+filters on the DC-119 app. Summaries now expose the OCI creation time
+in Unix seconds and use zero for undated images. The selectors resolve
+tags and image IDs, compare strict bounds at subsecond precision and
+intersect multiple anchors. An undated anchor contributes no bound.
+An active range excludes undated candidates, and a missing anchor
+returns HTTP 404. Docker's `until` uses the image record creation
+time. That filter and the explicit API 1.57 list route remain open.
+[Docker 29.10.1 image listing](https://github.com/moby/moby/blob/54cd494/daemon/containerd/image_list.go)
+
+DC-120 matched in 4.936 seconds on Conjet and 13.017 on Docker,
+including setup and cleanup. The same Conjet app passed DC-119 in
+3.968 seconds with cleanup verified. The app passed strict signing
+verification and its executable SHA256 is
+`eed3f07f341f14628cf6dcbf4a9d1419a3c62bb9ac8f332a5b441206c7b8cf02`.
+See `cold-native-dc-120-baseline-27.json`,
+`cold-compare-dc-120-image-time-27.json`, and
+`cold-native-dc-119-image-time-regression-27.json`.
+Two focused Rust tests passed in `image-time-unit-27.json`.
+`image-time-api-v144-coverage-27.json` records full credit for
+`ImageSummary.Created` and partial credit for three shared list rows.
+Clippy remains blocked by the existing PSCI and HVF FFI errors in
+`image-time-clippy-normal-27.log`.
 
 ## Health-check startup and history
 

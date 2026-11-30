@@ -570,14 +570,13 @@ impl Store {
         Ok(images)
     }
 
-    pub(super) fn add_size_summary(&self, image: &Image, info: &mut Value) -> anyhow::Result<()> {
+    pub(super) fn add_image_metadata(&self, image: &Image, info: &mut Value) -> anyhow::Result<()> {
         let bytes = oci_stage::blob(&self.root, &image.manifest, METADATA)?;
         let manifest: Value = serde_json::from_slice(&bytes)?;
-        let config: Value = serde_json::from_slice(&oci_stage::blob(
-            &self.root,
-            &image.metadata.config_digest,
-            METADATA,
-        )?)?;
+        let config = self.image_config(image)?;
+        if let Some(created) = config.get("created").filter(|created| created.is_string()) {
+            info["Created"] = created.clone();
+        }
         if let Some(labels) = config["config"]
             .get("Labels")
             .filter(|labels| labels.is_object())

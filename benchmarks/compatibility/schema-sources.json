@@ -182,9 +182,10 @@
   },
   "planned_cases": {
     "engine-1.44.yaml": {
-      "/paths/~1images~1json/get": ["DC-099", "DC-119"],
-      "/paths/~1images~1json/get/parameters/1": ["DC-099", "DC-119"],
-      "/paths/~1images~1json/get/responses/200": ["DC-099", "DC-119"],
+      "/paths/~1images~1json/get": ["DC-099", "DC-119", "DC-120"],
+      "/paths/~1images~1json/get/parameters/1": ["DC-099", "DC-119", "DC-120"],
+      "/paths/~1images~1json/get/responses/200": ["DC-099", "DC-119", "DC-120"],
+      "/definitions/ImageSummary/properties/Created": ["DC-120"],
       "/definitions/ImageSummary/properties/RepoTags": ["DC-119"],
       "/definitions/ImageSummary/properties/Labels": ["DC-119"],
       "/paths/~1containers~1create/post": ["DC-006", "DC-007", "DC-012", "DC-116"],

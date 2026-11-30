@@ -5,17 +5,18 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 31 expanded cases. Historical
+The matrix tracks 88 baseline and 32 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Twenty-one distinct cases
+The older package receipts match 110 cases. Twenty-two distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
 `4fbf1db`. DC-114 matched on the separate-issuer app, DC-115
 matched on the identity-refresh app, DC-116 matched on the
 health-check app, DC-117 matched on the health-event app, and DC-118
-matched on the health-timeout app. DC-119 matched on the image-list app.
-`compatibility-receipt-reconciliation-12.json` records the source
+matched on the health-timeout app. DC-119 matched on the image-list app
+and DC-120 matched on the image-time app.
+`compatibility-receipt-reconciliation-13.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -34,6 +35,7 @@ packages and case budgets.
 | Docker Hub account and device login | Open | Map the separate account and device flows before live authentication. |
 | Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Image summary labels and dangling selection | DC-119 matched both engines on API 1.44 | After retagging the replacement, both engines returned summary labels, selected the dangling or tagged image, and honored label negation. |
+| Image summary creation time and bounds | DC-120 matched both engines on API 1.44 | Both engines reported OCI creation seconds and intersected strict subsecond `before` and `since` bounds. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -120,14 +122,27 @@ packages and case budgets.
 - **Evidence** DC-119 matched in 4.787 seconds on Conjet and 13.075 on Docker. Both focused discovery tests passed.
 - **Source** DC-119 and `cold-compare-dc-119-image-list-26.json`.
 - **Review** Checked tag selection and filter semantics against pinned Moby and preserved volume filter assertions.
-- **Next Action** Qualify image time filters and the explicit API 1.57 list route.
+- **Next Action** Retain the verified DC-119 regression from the image-time app.
+
+### Image creation time and bounds
+
+- **Title** Image summary creation time and strict bounds
+- **Description** Report OCI creation seconds and apply `before` and `since` image anchors.
+- **Is blocked by task** Explicit API 1.57 listing and the `until` image-record clock remain open.
+- **Acceptance Criteria** Both engines return creation seconds, intersect strict subsecond bounds, resolve a tag and an image ID, and handle missing or undated anchors.
+- **Problem and Evidence** The previous app omitted summary `Created` and rejected both filters.
+- **Approach** Read OCI configuration metadata and intersect the earliest upper and latest lower timestamp bounds.
+- **Evidence** DC-120 matched in 4.936 seconds on Conjet and 13.017 on Docker. DC-119 passed on the same Conjet app in 3.968 seconds. All three runs verified cleanup.
+- **Source** DC-120 and `cold-compare-dc-120-image-time-27.json`.
+- **Review** Checked time-zone offsets, subsecond comparisons, tag and ID anchors, and exact-reference summaries.
+- **Next Action** Implement and qualify `until` against persisted image record creation time.
 
 ### Prioritized operation inventory
 
 | Family | Existing assertions and open work |
 | --- | --- |
 | Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
-| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 covers image summary labels, dangling selection and label negation. Image time filters and additional API versions remain open. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 covers image summary labels, dangling selection and label negation. DC-120 covers creation time and strict `before` and `since` filters. `until` and additional API versions remain open. |
 | DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
 | Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
 | Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |

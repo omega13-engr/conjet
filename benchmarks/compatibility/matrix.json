@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-120",
+      "group": "images",
+      "name": "image-list-before-and-since",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "Report OCI creation time in whole seconds in image summaries, including exact reference selection. Resolve before and since anchors by tag and image ID and intersect multiple strict bounds at subsecond precision. Skip an anchor with no OCI creation time, omit undated candidates from active ranges, and return 404 for a missing anchor.",
+      "test_file": "cases/test_image_times.py",
+      "test_name": "test_image_creation_times_and_strict_bounds",
+      "support_files": ["cases/support.py", "cases/image_archives.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-119",
       "group": "images",
       "name": "image-list-labels-and-dangling-filter",
