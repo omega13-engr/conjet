@@ -40,13 +40,13 @@
     "/paths/~1containers~1{id}~1attach/post": ["DC-015", "DC-017"],
     "/paths/~1containers~1{id}~1attach~1ws/get": ["DC-018"],
     "/paths/~1containers~1{id}~1resize/post": ["DC-016"],
-    "/paths/~1containers~1{id}~1archive/get": ["DC-045"],
-    "/paths/~1containers~1{id}~1archive/put": ["DC-045"],
+    "/paths/~1containers~1{id}~1archive/get": ["DC-045", "DC-100"],
+    "/paths/~1containers~1{id}~1archive/put": ["DC-045", "DC-092"],
     "/paths/~1containers~1{id}~1exec/post": ["DC-004", "DC-089"],
     "/paths/~1exec~1{id}~1start/post": ["DC-004", "DC-089"],
     "/paths/~1exec~1{id}~1json/get": ["DC-004", "DC-089"],
     "/paths/~1exec~1{id}~1resize/post": ["DC-016", "DC-089"],
-    "/paths/~1images~1create/post": ["DC-035", "DC-036", "DC-037", "DC-041"],
+    "/paths/~1images~1create/post": ["DC-035", "DC-036", "DC-037", "DC-041", "DC-090", "DC-091", "DC-100", "DC-101"],
     "/paths/~1images~1{name}~1json/get": ["DC-008", "DC-039"],
     "/paths/~1images~1{name}~1push/post": ["DC-038", "DC-096", "DC-097"],
     "/paths/~1images~1{name}~1tag/post": ["DC-008"],
@@ -75,7 +75,22 @@
     "/paths/~1plugins~1pull/post": ["DC-086"],
     "/paths/~1plugins~1{name}~1enable/post": ["DC-086"],
     "/paths/~1plugins~1{name}~1disable/post": ["DC-086"],
-    "/paths/~1build/post": ["DC-060", "DC-061", "DC-065"]
+    "/paths/~1build/post": ["DC-060", "DC-061", "DC-065"],
+    "/paths/~1commit/post/responses/201": ["DC-095"],
+    "/paths/~1containers~1{id}~1archive/put/parameters/1": ["DC-045", "DC-092"],
+    "/paths/~1containers~1{id}~1export/get/parameters/0": ["DC-094"],
+    "/paths/~1containers~1{id}~1export/get/responses/200": ["DC-094"],
+    "/paths/~1containers~1{id}~1top/get/parameters/0": ["DC-093"],
+    "/paths/~1containers~1{id}~1top/get/parameters/1": ["DC-093"],
+    "/paths/~1containers~1{id}~1top/get/responses/200": ["DC-093"],
+    "/paths/~1images~1create/post/parameters/0": ["DC-090", "DC-091"],
+    "/paths/~1images~1create/post/parameters/3": ["DC-091", "DC-100"],
+    "/paths/~1images~1create/post/responses/200": ["DC-090", "DC-091"],
+    "/paths/~1images~1json/get": ["DC-099"],
+    "/paths/~1images~1json/get/parameters/1": ["DC-099"],
+    "/paths/~1images~1json/get/responses/200": ["DC-099"],
+    "/paths/~1images~1{name}~1push/post/parameters/0": ["DC-096"],
+    "/paths/~1images~1{name}~1push/post/parameters/1": ["DC-096"]
   },
   "engine_fields": {
     "/EndpointIPAMConfig/properties/IPv4Address": ["DC-058"],
@@ -139,10 +154,22 @@
   },
   "planned_cases": {
     "engine-1.44.yaml": {
-      "/definitions/Network/properties/Containers": ["DC-053"]
+      "/definitions/Network/properties/Containers": ["DC-053"],
+      "/paths/~1commit/post/parameters/1": ["DC-095"],
+      "/paths/~1commit/post/parameters/2": ["DC-095"],
+      "/paths/~1commit/post/parameters/3": ["DC-095"],
+      "/paths/~1commit/post/parameters/6": ["DC-095"],
+      "/paths/~1commit/post/parameters/7": ["DC-095"],
+      "/paths/~1images~1create/post/parameters/8": ["DC-090", "DC-091"]
     },
     "engine-1.57.yaml": {
-      "/components/schemas/NetworkInspect/properties/Containers": ["DC-053"]
+      "/components/schemas/NetworkInspect/properties/Containers": ["DC-053"],
+      "/paths/~1commit/post/parameters/0": ["DC-095"],
+      "/paths/~1commit/post/parameters/1": ["DC-095"],
+      "/paths/~1commit/post/parameters/2": ["DC-095"],
+      "/paths/~1commit/post/parameters/5": ["DC-095"],
+      "/paths/~1commit/post/parameters/6": ["DC-095"],
+      "/paths/~1images~1create/post/parameters/7": ["DC-090", "DC-091"]
     },
     "compose-go-2.17.0.json": {
       "/$defs/network/properties/internal": ["DC-054"],

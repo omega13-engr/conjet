@@ -11,8 +11,8 @@ production state and fixture cleanup.
 | Surface | Status |
 | --- | --- |
 | CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 34 mapped rows, 2,028 unmapped rows and 208 blocked rows. The mapping receipt does not attest runtime results. |
-| Engine API 1.44 and 1.57 | Pinned specifications verified. Operation and field mappings are incomplete. |
-| Compose schema | Compose 5.8.1 pins compose-go 2.17.0. Field mappings are incomplete. |
+| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,644 of 1,774 rows unmapped. API 1.57 has 1,873 of 2,003 rows unmapped. |
+| Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 348 of 402 rows unmapped. |
 | BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Nine entries have mapped fixtures. The other 28 are open. |
 | Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
 
@@ -125,8 +125,9 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   host-owned inputs to the matching workload UID and supported nested output
   directories. The candidate and reference took 13.52 and 9.78 seconds.
 
-- `command-inventory-03.json` and `protocol-inventory-01.json` list the
-  frozen operation mappings and uncovered rows.
+- `command-inventory-03.json`, `schema-inventory-04.json` and
+  `protocol-inventory-01.json` list the frozen operation mappings and
+  uncovered rows.
 - `chum-mem-cold-01.json` records the source snapshot, four absent images,
   the API build at its 220-second command limit, and verified runtime cleanup.
   The worker, web, and integration checks were never reached.
