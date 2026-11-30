@@ -1925,6 +1925,12 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
                 .first()
                 .map_or("none", |attachment| attachment.network.name.as_str()));
             let specs = container.spec["argv"].as_array().expect("validated args");
+            let created = container
+                .created
+                .as_secs()
+                .try_into()
+                .map_err(|_| Rejected::internal("container creation time is out of range"))?;
+            let created = super::events::format_time(created, container.created.subsec_nanos())?;
             let mut lifecycle = json!({
                 "Status":status,"Running":matches!(status, "running" | "restarting" | "paused"),
                 "Paused":state.paused,"Restarting":state.restarting,"Pid":state.pid,"ExitCode":code,
@@ -1941,6 +1947,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
                 200,
                 json!({
                     "Id":container.id,"Name":format!("/{}",container.name().as_str()),"Image":container.image.id,
+                    "Created":created,
                     "Driver":BACKEND,"Platform":"linux","Path":specs[0],"Args":specs[1..],
                     "Mounts":container.mounts(),
                     "RestartCount":state.restart_count,

@@ -1132,7 +1132,7 @@ struct Container {
     volume: Option<conjet_launch_service::spec::VolumeMount>,
     anonymous_volume: bool,
     bind: Option<bind::Binding>,
-    created: u64,
+    created: Duration,
     healthcheck: Option<health::Config>,
     auto_remove: bool,
     buildkit_worker: bool,
@@ -2103,7 +2103,7 @@ impl Owner {
                     .unwrap_or_default();
                 Some(json!({"Id":container.id,"Names":[format!("/{name}")],
                         "Image":container.config["Image"],"ImageID":container.image.id,
-                        "Command":command,"Created":container.created,"Labels":labels,
+                        "Command":command,"Created":container.created.as_secs(),"Labels":labels,
                         "State":state.status(),"Status":state.status(),
                         "NetworkSettings":{"Networks":networks},"Ports":ports,
                         "Mounts":container.mounts() }))
@@ -4135,9 +4135,8 @@ impl Owner {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
-                    .as_secs()
             },
-            |(_, record)| record.created,
+            |(_, record)| Duration::new(record.created, record.created_nanos),
         );
         if let Some((_, _)) = restored {
             config["Image"] = requested_image;
@@ -4152,7 +4151,8 @@ impl Owner {
                 container_store::Record {
                     name: name.clone(),
                     replacement_name: replacement.as_ref().map(|(_, name)| name.clone()),
-                    created,
+                    created: created.as_secs(),
+                    created_nanos: created.subsec_nanos(),
                     config: saved_config,
                     inherited_volume,
                     initial_files: Vec::new(),

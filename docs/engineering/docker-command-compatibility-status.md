@@ -15,7 +15,7 @@ production state and fixture cleanup.
 ## Receipt reconciliation
 
 Six older ledgers contain paired matches for every case from DC-001
-through DC-110. The current matrix has 88 baseline and 47 expanded
+through DC-110. The current matrix has 88 baseline and 48 expanded
 cases. DC-111, DC-112 and DC-113 matched on an optimized app from
 `4fbf1db` for same-origin HTTPS Bearer login, live bridge rename
 with explicit aliases, and HTTPS Basic login with helper-backed digest pull.
@@ -42,6 +42,8 @@ DC-133 matched legacy image listing for distinct OCI index targets.
 DC-134 matched manifest-based container counts and ambiguous image-time anchors.
 DC-135 passed on Conjet for nested OCI archive operations. Docker Engine
 returned HTTP 500 on save, leaving the paired result failed.
+DC-136 matched container image identity and inspection across restart
+after a previously unique short index ID became ambiguous.
 The historical results retain their package hashes,
 fixture hashes and original budgets. This includes the DC-110
 match under a 150-second case budget and the full-duration DC-033,
@@ -55,11 +57,11 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-28.json` indexes the source
-receipts and budgets for all 134 rows. Ninety-six older matches
+`compatibility-receipt-reconciliation-29.json` indexes the source
+receipts and budgets for all 136 rows. Ninety-six older matches
 have an exact current fixture hash. The other fourteen retain their
 older fixture evidence. These hashes include shared support files.
-Across package revisions, 36 distinct matrix cases have a recorded
+Across package revisions, 37 distinct matrix cases have a recorded
 15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
@@ -473,8 +475,7 @@ DC-135 passed on the signed Conjet app in 4.655 seconds. The previous
 app returned HTTP 400 during load in 3.763 seconds. Docker Engine 29.10.1
 passed the load, inspect, history and list assertions, then returned
 HTTP 500 with `invalid checksum digest format` on save in 12.674 seconds.
-Both lanes verified cleanup. The comparison stays failed, and the count
-of paired 15-second cases stays at 36.
+Both lanes verified cleanup. The comparison stays failed.
 
 The same app passed the flat archive case DC-129 in 3.825 seconds.
 DC-130 exposed an image-load response race on the same app. Four focused
@@ -498,10 +499,36 @@ still receive the early rejection. [Go HTTP server body handling](https://go.dev
 
 The rerun completed in 3.915 seconds on the signed Conjet app with the
 same fixture and verified cleanup. Three focused Rust checks passed.
-The previous reference receipt remains valid for its original artifact
-and harness, and the count of paired 15-second cases remains 36.
+The previous reference receipt applies to its original artifact
+and harness.
 See `cold-native-dc-130-image-load-rejection-42.json` and
 `image-load-rejection-unit-final-42.json`.
+
+## Container creation time and short index IDs across restart
+
+The prior app omitted `Created` from API 1.44 container inspect.
+Inspect now formats the stored creation instant as a UTC timestamp.
+New records retain fractional seconds, and older records reopen with
+their original whole-second time. List responses still use Unix seconds.
+[Pinned Docker Engine API](https://github.com/moby/moby/blob/v25.0.0/api/swagger.yaml)
+
+DC-136 creates a container by a unique short index ID, then loads
+another index with the same prefix and ARM64 manifest. After one
+restart, both engines retained the original full image ID, the requested
+short ID and the creation timestamp. The prefix still returned an
+ambiguity error, and deleting the container's pinned index returned 409.
+The prior Conjet app stopped at the first inspect assertion in 4.257
+seconds. The repaired app passed in 5.508 seconds and Docker Engine
+29.10.1 passed in 12.138 seconds, both with verified cleanup.
+
+Two focused Rust tests passed for current and legacy saved records.
+The staged bundle passed signature verification. Its executable SHA256 is
+`745815bfc1101d55625c9db509c63fffd857821034e281d76d65520ef0586a1c`.
+See `cold-compare-dc-136-short-id-restart-43.json`,
+`short-id-restart-unit-43.json` and `schema-inventory-23.json`.
+The inventory records three passed and nine partially exercised
+API 1.44 entries for this app. It still has 1,494 unmapped API 1.44
+entries and 1,782 unmapped API 1.57 entries.
 
 ## Health-check startup and history
 

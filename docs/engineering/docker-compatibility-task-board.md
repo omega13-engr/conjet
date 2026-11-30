@@ -5,9 +5,9 @@
 
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-The matrix tracks 88 baseline and 47 expanded cases. Historical
+The matrix tracks 88 baseline and 48 expanded cases. Historical
 results remain tied to their original packages and harnesses.
-The older package receipts match 110 cases. Thirty-six distinct cases
+The older package receipts match 110 cases. Thirty-seven distinct cases
 have a paired 15-second result across package revisions.
 `cold-paired-ledger-03.json` is the latest consolidated snapshot.
 DC-111 through DC-113 matched both engines on the optimized app from
@@ -29,7 +29,8 @@ DC-133 matched on the legacy index-list app.
 DC-134 matched on the image index identity app.
 DC-135 passed on Conjet. The paired result failed because Docker Engine
 could load the nested index but could not save it.
-`compatibility-receipt-reconciliation-28.json` records the source
+DC-136 matched after one restart on the container metadata app.
+`compatibility-receipt-reconciliation-29.json` records the source
 packages and case budgets.
 
 ## Current execution queue
@@ -65,6 +66,7 @@ packages and case budgets.
 | Container counts and time-filter ambiguity | DC-134 matched both engines | Container counts track the selected manifest. API 1.44 rejects ambiguous time-filter IDs and resolves full IDs. |
 | Nested OCI image archive | DC-135 passed on Conjet. Docker Engine returned HTTP 500 on save. | Keep the failed comparison and the native round-trip receipt. Nested registry pull has separate acceptance. |
 | Invalid image-load platform response | DC-130 passed on the repaired Conjet app | The malformed platform upload received HTTP 400. Focused checks confirmed bounded body handling and early rejection for large and `100-continue` requests. |
+| Container recovery by short index ID | DC-136 matched both engines | The container kept its image ID, original request and creation time after a restart with a colliding index. Deletion of the pinned index returned 409. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
 | Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
@@ -346,7 +348,20 @@ packages and case budgets.
 - **Evidence** DC-130 passed in 3.915 seconds, with verified cleanup. Three focused Rust checks and strict bundle signature validation passed.
 - **Receipts** `cold-native-dc-130-image-load-rejection-42.json` and `image-load-rejection-unit-final-42.json`.
 - **Review** Checked request length, malformed framing, the deadline, and preservation of the invalid-query response.
-- **Next action** Qualify container restart and recovery after creation by a shortened OCI index ID.
+- **Next action** Qualify forced image deletion by alias and index ID.
+
+### Short index ID and container creation time across restart
+
+- **Title** Preserve a container's pinned image and creation instant across an engine restart.
+- **Description** Recover a created container by its saved full index even when the requested prefix has become ambiguous.
+- **Dependencies** Existing persistent container records, indexed OCI archive load and a verified restart.
+- **Acceptance criteria** Keep the original full image ID in inspect and list, retain the original short ID and creation timestamp, reject the ambiguous prefix, and protect the pinned index from deletion.
+- **Failure** The previous app omitted `Created` from inspect, stopping the baseline case before restart.
+- **Implementation** Persist fractional seconds for new records and use the existing UTC formatter. Preserve the previous time for records created before the change.
+- **Evidence** DC-136 passed in 5.508 seconds on Conjet and 12.138 on Docker. Both verified one restart and cleanup. Two focused Rust checks and strict bundle signature validation passed.
+- **Receipts** `cold-compare-dc-136-short-id-restart-43.json`, `short-id-restart-unit-43.json` and `schema-inventory-23.json`.
+- **Review** Checked legacy record loading, valid fractional range, list timestamp representation, retained index identity and exact fixture reuse.
+- **Next action** Verify forced removal across aliases and active container references separately.
 
 ### Prioritized operation inventory
 

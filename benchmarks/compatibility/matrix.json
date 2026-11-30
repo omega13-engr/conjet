@@ -10,6 +10,21 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-136",
+      "group": "images",
+      "name": "restart-container-created-by-short-index-id",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.44",
+      "acceptance": "Create a container by a unique short OCI index ID, then load a second index sharing that prefix and leaf. After one engine restart, the created container retains its original index ID and requested short ID, the short ID is still ambiguous, and deletion of the pinned index still conflicts.",
+      "test_file": "cases/test_image_id_restart.py",
+      "test_name": "test_short_index_id_stays_pinned_after_restart",
+      "required_restarts": 1,
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/test_image_index_identity.py", "cases/test_image_platforms.py", "cases/test_index_archive_load.py", "cases/test_registry_index_summary.py", "cases/test_registry_login.py", "cases/test_exec_cli.py", "cases/registry_auth_fixture.py", "cases/registry_push_fixture.py", "cases/registry_tls_certs.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-135",
       "group": "images",
       "name": "nested-oci-index-archive-round-trip",

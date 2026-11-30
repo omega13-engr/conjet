@@ -743,7 +743,7 @@ mod tests {
                 volume: None,
                 anonymous_volume: false,
                 bind: None,
-                created: 0,
+                created: Duration::ZERO,
                 healthcheck: None,
                 auto_remove: false,
                 buildkit_worker: false,
