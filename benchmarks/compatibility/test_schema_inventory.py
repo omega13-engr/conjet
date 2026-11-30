@@ -2,7 +2,7 @@
 
 import unittest
 
-from schema_inventory import coverage, inventory, runtime_coverage
+from schema_inventory import coverage, engine_runtime_results, inventory, runtime_coverage
 
 
 class SchemaInventoryTests(unittest.TestCase):
@@ -103,6 +103,19 @@ class SchemaInventoryTests(unittest.TestCase):
         body = rows[prefix + '/put/requestBody']
         self.assertEqual((body['required'], body['content_types']), (True, ['application/json']))
 
+
+    def test_explicit_api_runtime_requires_the_paired_version_witness(self):
+        cases = {'legacy': '1.44', 'new': '1.57', 'untagged': '1.57',
+                 'mismatched': '1.57', 'failed': '1.57'}
+        results = {
+            'legacy': {'status': 'passed'},
+            'new': {'status': 'passed', 'engine_api_version': '1.57'},
+            'untagged': {'status': 'passed'},
+            'mismatched': {'status': 'passed', 'engine_api_version': '1.44'},
+            'failed': {'status': 'failed'},
+        }
+        self.assertEqual(set(engine_runtime_results('1.57', cases, results)), {'new', 'failed'})
+        self.assertEqual(set(engine_runtime_results('1.44', cases, results)), {'legacy'})
 
     def test_runtime_coverage_keeps_receipts_and_unfinished_rows(self):
         rows = {

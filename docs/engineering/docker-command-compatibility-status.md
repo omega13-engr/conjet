@@ -11,7 +11,7 @@ production state and fixture cleanup.
 | Surface | Status |
 | --- | --- |
 | CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 112 mapped rows, 1,950 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
-| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,564 of 1,774 rows unmapped. API 1.57 has 1,847 of 2,003 rows unmapped. |
+| Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,562 of 1,774 rows unmapped. API 1.57 has 1,828 of 2,003 rows unmapped. |
 | Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 355 of 402 rows unmapped. |
 | BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Six OCI method and path contracts have matched package receipts. Three BuildKit session declarations have mapped fixtures and still need versioned operation traces. The other 28 declarations are unmapped. |
 | Optional CLI plugins | Documented help paths recorded. Missing executables and their operations remain blocked. |
@@ -287,7 +287,7 @@ observation. The ledger retains the single baseline failure.
 `command-coverage.json` credits 112 exact CLI rows, with 1,950
 unmapped and 208 optional rows blocked. `schema-runtime-coverage.json`
 credits 203 Engine API 1.44 rows and records three DC-055 failures for
-that version. It credits 46 Compose schema rows. There is no qualifying
+that version. It credits 46 Compose schema rows. That bundle has no qualifying
 Conjet runtime receipt for Engine API 1.57.
 
 `protocol-runtime-coverage.json` verifies six OCI method and endpoint
@@ -331,13 +331,48 @@ SDK pull, private registry TLS pull, and canceled pull and retry.
 new bundle. The broader 87/88 baseline and 18/18 expanded sweep
 belongs to `af48682`. The new bundle still needs a full sweep.
 
+## Explicit Engine API 1.57 named volumes
+
+DC-108 reproduces the prior bundle's rejection and matches Docker
+Engine 29.10.1 on the optimized volume API bundle. The fixture uses
+literal 1.57 requests to create a labeled local volume, inspect it,
+filter the list, and check the missing and conflict responses.
+An API 1.44 container writes data to the same volume. A forced
+1.57 removal is refused while the volume is referenced, and the
+data remains readable. Both lanes remove the volume and verify
+the missing-volume and forced-removal responses.
+
+`dc108-comparison.json` records 0.22 and 0.55 seconds for the checked
+fixture and verified cleanup. `dc108-schema-runtime.json` credits 28
+exact 1.57 rows. This focused receipt credits zero 1.44 rows. Of the
+2,003 rows in the pinned 1.57 schema, 143 remain mapped and untested,
+1,828 remain unmapped, and four retain their Windows-only exclusions.
+
+The endpoint negotiates API 1.44. The explicit 1.57 route scope covers
+the named local volume operations above. Local driver options,
+anonymous volumes, volume pruning and Swarm volume operations still
+require their own implementation or evidence. The router validates
+the version before parsing bodies and upgrade headers.
+
+`dc108-legacy-comparison.json` matches six 1.44 neighbors on the
+same bundle, covering negotiation, HTTP framing, in-use volumes,
+Dockerfile builds, Swarm configs and secrets, and private registry
+login. The package ledger records five baseline and two expanded
+matches. The full sweep on this bundle remains open.
+
+The DMG build verified its checksum and the staged code signatures.
+The host denied the first mount. The alternate command attached
+the device without mounting its filesystem. That attempt was canceled
+and the device was ejected. `dc108-dmg-validation.json` retains the
+artifact's checksum and leaves the mounted-content gate pending.
+
 ## Remaining qualification
 
 | Work item | Evidence or dependency |
 | --- | --- |
 | DC-055 interfaces and published TCP | The host-only LAN control also fails. Keep the baseline row and its three API mappings failed until a rerun verifies both address paths. |
 | Unmapped CLI, API 1.44, and Compose schema rows | Match additional fixtures to exact inventory rows. The current receipts retain 1,950 CLI, 1,564 API 1.44, and 355 Compose schema rows without mappings. |
-| Engine API 1.57 | The current endpoint accepts 1.44. Establish 1.57 support and run explicit 1.57 candidate and reference requests. The ledger has 152 mapped rows awaiting qualifying versioned evidence, 1,847 unmapped rows, and four Windows-only exclusions. |
+| Engine API 1.57 | Extend beyond the explicit named local volume routes. The focused ledger records 28 passed, 143 mapped and untested, 1,828 unmapped, and four Windows-only exclusions. |
 | BuildKit session and OCI distribution | Add exact operation fixtures for the 28 unmapped declarations. |
 | Positive managed-plugin lifecycle | The Engine reports managed plugins unsupported. The current suite covers the empty list and missing plugin behavior. A disposable plugin and volume fixture is required for positive lifecycle evidence. |
 | Optional CLI plugins | The 208 blocked CLI rows require the exact plugin executable and any associated service credentials or entitlements. |

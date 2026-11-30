@@ -119,9 +119,10 @@ do not satisfy any coverage gate by themselves.
 
 Pass `--app` and its chronological `--comparison` receipts for runtime
 coverage. Each mapped row records the result and latest receipt for its
-cases. A row passes when all mapped cases pass. The current engine
-fixtures exercise API 1.44, so the runtime report leaves the 1.57 rows
-untested until suitable fixtures exist.
+cases. A row passes when all mapped cases pass. Engine cases default to
+API 1.44. An explicit newer version requires the fixture's declared
+`engine_api` and the same `engine_api_version` observation in both
+verified lanes. A result only contributes to its own Engine API version.
 
 Run with `PYTHONDONTWRITEBYTECODE=1`; keep generated artifacts on ExternalSSD.
 Never run runtime fixtures against a default or production Docker endpoint.

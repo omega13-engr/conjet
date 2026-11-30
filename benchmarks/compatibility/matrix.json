@@ -10,6 +10,21 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-108",
+      "group": "storage",
+      "name": "local-volume-api-1-57",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.57",
+      "acceptance": "Explicit Engine API 1.57 creates, lists, inspects and deletes a labeled local volume. The common API sees it, and forced removal preserves the referenced volume and its data.",
+      "test_file": "cases/test_volume_api_v157.py",
+      "test_name": "test_local_volume_lifecycle_v157",
+      "timeout_seconds": 110,
+      "support_files": ["cases/support.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-107",
       "group": "images",
       "name": "private-registry-login",

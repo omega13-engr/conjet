@@ -136,9 +136,7 @@ pub(super) fn route(method: &str, path: &str) -> bool {
 }
 
 pub(super) fn task_files(path: &str) -> Option<&str> {
-    path.strip_prefix("/v1.44")
-        .unwrap_or(path)
-        .strip_prefix("/conjet/swarm/tasks/")?
+    path.strip_prefix("/conjet/swarm/tasks/")?
         .strip_suffix("/files")
         .filter(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }

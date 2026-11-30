@@ -213,8 +213,14 @@ def runtime_results(app, receipts):
     for file in receipts:
         verified = verify_comparison(file, artifacts)
         for case, row in verified['cases'].items():
-            results[case] = {'status': 'passed' if row['passed'] else 'failed',
-                             'latest_receipt': str(file)}
+            result = {'status': 'passed' if row['passed'] else 'failed',
+                      'latest_receipt': str(file)}
+            observations = [row[lane].get('observation') for lane in ('candidate', 'reference')]
+            if all(isinstance(observation, dict) for observation in observations):
+                left, right = (observation.get('engine_api_version') for observation in observations)
+                if isinstance(left, str) and left and left == right:
+                    result['engine_api_version'] = left
+            results[case] = result
     return artifacts, results
 
 

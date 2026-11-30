@@ -16,9 +16,8 @@ PROPERTIES = {'properties', 'patternProperties'}
 SCHEMA_MAPS = {'additionalProperties', 'unevaluatedProperties'}
 EXAMPLE_KEYS = {'example', 'examples', 'default', 'enum', 'const'}
 ENGINE_DEFINITIONS = {'engine-1.44.yaml': '/definitions', 'engine-1.57.yaml': '/components/schemas'}
-# Engine fixtures on this compatibility runner exercise the 1.44 contract.
-# Publishing the reference's maximum API version does not test that version.
-EXECUTED_ENGINE_API = '1.44'
+# Existing unqualified case declarations exercise API 1.44.
+DEFAULT_ENGINE_API = '1.44'
 
 
 def pointer(parent, token):
@@ -188,6 +187,15 @@ def coverage(document, rows):
             'unmapped_with_operation': sum('related_operations' in row for row in uncovered)}
 
 
+def engine_runtime_results(version, case_versions, results):
+    return {
+        case: result for case, result in results.items()
+        if case_versions.get(case) == version
+        and (result['status'] == 'failed'
+             or result.get('engine_api_version', DEFAULT_ENGINE_API) == version)
+    }
+
+
 def runtime_coverage(rows, results):
     counts = dict.fromkeys(('passed', 'failed', 'partial', 'untested', 'unmapped', 'out_of_scope'), 0)
     for row in rows.values():
@@ -264,7 +272,9 @@ def main():
             parser.error('use canonical ExternalSSD paths')
     manifest = HERE / 'schema-sources.json'
     spec = json.loads(manifest.read_text())
-    case_ids = {case['id'] for case in selection('all')}
+    case_versions = {case['id']: case.get('engine_api', DEFAULT_ENGINE_API)
+                     for case in selection('all')}
+    case_ids = case_versions.keys()
     receipt = {'manifest_sha256': sha256(manifest), 'schemas': {}, 'complete': False}
     os.umask(0o077)
     with args.evidence.open('x') as stream:
@@ -278,8 +288,9 @@ def main():
                 rows = inventory(document, mappings_for(spec, name), case_ids, exclusions_for(spec, name))
                 report = {'source': source, 'entries': rows, **coverage(document, rows)}
                 if args.app:
-                    matching = name not in ENGINE_DEFINITIONS or source['version'] == EXECUTED_ENGINE_API
-                    report['runtime_counts'] = runtime_coverage(rows, results if matching else {})
+                    matching = (engine_runtime_results(source['version'], case_versions, results)
+                                if name in ENGINE_DEFINITIONS else results)
+                    report['runtime_counts'] = runtime_coverage(rows, matching)
                 receipt['schemas'][name] = report
             receipt['complete'] = all(source['entries'] and not source['unmapped']
                                       for source in receipt['schemas'].values())

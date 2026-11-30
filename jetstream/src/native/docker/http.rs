@@ -23,6 +23,7 @@ const ARCHIVE_READ_TIMEOUT: Duration = Duration::from_secs(60);
 struct Request {
     method: String,
     path: String,
+    route_start: usize,
     query: BTreeMap<String, String>,
     raw_query: String,
     create_options: BTreeMap<String, Vec<String>>,
@@ -34,6 +35,12 @@ struct Request {
     buildkit_upgrade: Option<super::buildkit_hijack::Upgrade>,
     websocket_accept: Option<String>,
     registry_auth: Option<super::registry_auth::Credentials>,
+}
+
+impl Request {
+    fn route(&self) -> &str {
+        &self.path[self.route_start..]
+    }
 }
 
 type Result<T> = std::result::Result<T, Rejected>;
@@ -198,6 +205,36 @@ mod framing_tests {
         client.write_all(bytes).unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         (BufReader::new(server), client)
+    }
+
+    #[test]
+    fn newer_api_routes_are_scoped_before_parsing_bodies_or_upgrades() {
+        let (mut reader, _client) =
+            request(b"POST /v1.57/volumes/create HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}");
+        let parsed = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(parsed.path, "/v1.57/volumes/create");
+        assert_eq!(parsed.route(), "/volumes/create");
+        assert_eq!(parsed.body, b"{}");
+
+        for start in [
+            "POST /v1.57/session",
+            "PUT /v1.57/volumes/local",
+            "POST /v1.57/volumes/prune",
+            "GET /v1.57/containers/json",
+            "GET /v1.999/volumes",
+        ] {
+            let (mut reader, _client) = request(format!("{start} HTTP/1.1\r\n").as_bytes());
+            assert!(
+                matches!(parse(&mut reader, None), Err(Rejected(400, _))),
+                "{start}"
+            );
+        }
+
+        let (mut reader, _client) =
+            request(b"POST /v1.44/v1.44/session HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+        let parsed = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(parsed.route(), "/v1.44/session");
+        assert!(parsed.buildkit_upgrade.is_none());
     }
 
     #[test]
@@ -409,6 +446,38 @@ fn anonymous_registry_auth(encoded: &str) -> bool {
         .is_some_and(|fields| fields.values().all(|value| value.is_null() || value == ""))
 }
 
+fn route_start(method: &str, path: &str) -> Result<usize> {
+    let Some((version, _)) = path[1..].split_once('/') else {
+        return Ok(0);
+    };
+    if !version.strip_prefix('v').is_some_and(|number| {
+        number
+            .bytes()
+            .all(|byte| byte == b'.' || byte.is_ascii_digit())
+    }) {
+        return Ok(0);
+    }
+    let offset = 1 + version.len();
+    match version {
+        "v1.44" => Ok(offset),
+        "v1.57" if supports_v157(method, &path[offset..]) => Ok(offset),
+        "v1.57" => Err(Rejected::bad("Docker API 1.57 operation is not supported")),
+        _ => Err(Rejected::bad(
+            "this native endpoint negotiates Docker API 1.44",
+        )),
+    }
+}
+
+fn supports_v157(method: &str, path: &str) -> bool {
+    match (method, path) {
+        ("GET", "/volumes") | ("POST", "/volumes/create") => true,
+        ("GET" | "DELETE", _) => path
+            .strip_prefix("/volumes/")
+            .is_some_and(|name| !name.is_empty() && !name.contains('/')),
+        _ => false,
+    }
+}
+
 fn parse(
     reader: &mut BufReader<UnixStream>,
     archive_root: Option<&Path>,
@@ -431,26 +500,22 @@ fn parse(
         return Err(Rejected::bad("expected an origin-form request target"));
     }
     let (path, raw_query) = target.split_once('?').unwrap_or((target, ""));
-    let load = method == "POST" && matches!(path, "/v1.44/images/load" | "/images/load");
-    let build = method == "POST" && matches!(path, "/v1.44/build" | "/build");
+    let route_start = route_start(method, path)?;
+    let route = &path[route_start..];
+    let load = method == "POST" && route == "/images/load";
+    let build = method == "POST" && route == "/build";
     let copy = method == "PUT"
-        && path
-            .strip_prefix("/v1.44")
-            .unwrap_or(path)
+        && route
             .strip_prefix("/containers/")
             .and_then(|route| route.strip_suffix("/archive"))
             .is_some_and(super::request::name);
     let push = method == "POST"
-        && path
-            .strip_prefix("/v1.44")
-            .unwrap_or(path)
+        && route
             .strip_prefix("/images/")
             .is_some_and(|path| path.ends_with("/push"));
-    let pull = method == "POST" && matches!(path, "/v1.44/images/create" | "/images/create");
+    let pull = method == "POST" && route == "/images/create";
     let inspect_distribution = method == "GET"
-        && path
-            .strip_prefix("/v1.44")
-            .unwrap_or(path)
+        && route
             .strip_prefix("/distribution/")
             .is_some_and(|path| path.ends_with("/json"));
     let spooled = load || copy || build;
@@ -461,7 +526,7 @@ fn parse(
         super::workload_copy::UPLOAD_LIMIT
     } else if build {
         super::build_api::CONTEXT_LIMIT
-    } else if method == "PUT" && super::swarm::task_files(path).is_some() {
+    } else if method == "PUT" && super::swarm::task_files(route).is_some() {
         32 * 1024
     } else {
         MAX_BODY
@@ -473,16 +538,14 @@ fn parse(
     let mut connection_upgrade = false;
     let mut tcp_upgrade = false;
     let mut websocket_upgrade = false;
-    let mut buildkit_upgrade = super::buildkit_hijack::Endpoint::parse(method, path)
+    let mut buildkit_upgrade = super::buildkit_hijack::Endpoint::parse(method, route)
         .map(super::buildkit_hijack::Upgrade::new);
     let mut websocket_key = None;
     let mut websocket_version = None;
     let mut push_auth = false;
     let mut registry_auth = None;
     let websocket_route = method == "GET"
-        && path
-            .strip_prefix("/v1.44")
-            .unwrap_or(path)
+        && route
             .strip_prefix("/containers/")
             .is_some_and(|path| path.ends_with("/attach/ws"));
     loop {
@@ -594,9 +657,9 @@ fn parse(
     };
     let mut query = BTreeMap::new();
     let mut image_names = Vec::new();
-    let save = method == "GET" && matches!(path, "/v1.44/images/get" | "/images/get");
+    let save = method == "GET" && route == "/images/get";
     let mut create_options = BTreeMap::<String, Vec<String>>::new();
-    let create = (method == "POST").then(|| path.strip_prefix("/v1.44").unwrap_or(path));
+    let create = (method == "POST").then_some(route);
     for pair in raw_query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let key = decode(key)?;
@@ -660,6 +723,7 @@ fn parse(
     Ok(Some(Request {
         method: method.into(),
         path: path.into(),
+        route_start,
         query,
         raw_query: raw_query.to_owned(),
         create_options,
@@ -820,21 +884,7 @@ fn verify_create_options(body: &Value, query: &BTreeMap<String, Vec<String>>) ->
 fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
     let method = request.method.as_str();
     let query = &request.query;
-    let mut path = request.path.as_str();
-    if let Some((version, rest)) = path[1..].split_once('/') {
-        if version.starts_with('v')
-            && version[1..]
-                .bytes()
-                .all(|byte| byte == b'.' || byte.is_ascii_digit())
-        {
-            if version != "v1.44" {
-                return Err(Rejected::bad(
-                    "this native endpoint supports Docker API 1.44",
-                ));
-            }
-            path = &path[path.len() - rest.len() - 1..];
-        }
-    }
+    let path = request.route();
     if let Some(swarm) = &owner.swarm {
         if super::swarm::route(method, path) {
             let target = if request.raw_query.is_empty() {
@@ -2106,7 +2156,7 @@ pub(super) fn serve(
             }
         }
         if let Some(id) =
-            super::swarm::task_files(&request.path).filter(|_| request.method == "PUT")
+            super::swarm::task_files(request.route()).filter(|_| request.method == "PUT")
         {
             let response = if !request.raw_query.is_empty() {
                 Err(Rejected::bad("unexpected internal Swarm file options"))
