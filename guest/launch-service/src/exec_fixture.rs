@@ -15,6 +15,9 @@ use crate::output::{Capture, drain};
 use crate::security::{self, checked};
 use crate::socket::Stream;
 use crate::spec::LaunchSpec;
+use crate::wire::ExecConsole;
+
+type Reader = Box<dyn Read + Send>;
 
 const TARGET_PIDFD: libc::c_int = 3;
 const TARGET_ROOT: libc::c_int = 4;
@@ -191,6 +194,7 @@ pub(crate) fn execute(
     id: [u8; 16],
     spec: LaunchSpec,
     tty: bool,
+    console_size: Option<[u16; 2]>,
     stdin: Option<Vec<u8>>,
     deadline: Instant,
     publish: impl FnOnce(&crate::pty::Master),
@@ -204,8 +208,8 @@ pub(crate) fn execute(
     } else {
         Stdio::null()
     };
-    let (mut child, result_reader, master) = start(pidfd, id, spec, tty, input, deadline)?;
-    type Reader = Box<dyn Read + Send>;
+    let (mut child, result_reader, master) =
+        start(pidfd, id, spec, tty, console_size, input, deadline)?;
     let (out, err): (Reader, Reader) = if let Some(master) = master {
         publish(&master);
         (Box::new(master), Box::new(io::empty()))
@@ -235,6 +239,7 @@ fn start(
     id: [u8; 16],
     spec: LaunchSpec,
     tty: bool,
+    console_size: Option<[u16; 2]>,
     input: Stdio,
     deadline: Instant,
 ) -> io::Result<(Child, File, Option<crate::pty::Master>)> {
@@ -263,7 +268,12 @@ fn start(
         .stdin(input);
     let master = if tty {
         let (master, slave) = crate::pty::pair()?;
+        master.nonblocking()?;
+        if let Some([height, width]) = console_size {
+            master.resize(height, width)?;
+        }
         command
+            .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))
             .stderr(Stdio::from(slave));
         Some(master)
@@ -385,16 +395,32 @@ pub(crate) fn execute_stream(
     spec: LaunchSpec,
     peer: &mut Stream,
     deadline: Instant,
+    console: Option<&ExecConsole>,
+    publish: impl FnOnce(&crate::pty::Master),
 ) -> io::Result<i32> {
     let (mut source, stop_input) = peer.cancellable_clone()?;
     source.deadline(Some(deadline));
     let mut target = peer.try_clone()?;
     target.deadline(Some(deadline));
     let (reader, writer) = crate::workload_input::pipe()?;
-    let (mut child, result_reader, _) =
-        start(pidfd, id, spec, false, Stdio::from(reader), deadline)?;
-    let mut stdout = child.stdout.take().expect("piped output");
-    let mut stderr = child.stderr.take().expect("piped error");
+    let (mut child, result_reader, master) = start(
+        pidfd,
+        id,
+        spec,
+        console.is_some(),
+        console.and_then(|console| console.size),
+        Stdio::from(reader),
+        deadline,
+    )?;
+    let (mut stdout, mut stderr): (Reader, Reader) = if let Some(master) = &master {
+        publish(master);
+        (Box::new(master.clone()), Box::new(io::empty()))
+    } else {
+        (
+            Box::new(child.stdout.take().expect("piped output")),
+            Box::new(child.stderr.take().expect("piped error")),
+        )
+    };
     let cancelled = AtomicBool::new(false);
     let target = Mutex::new(target);
 
@@ -414,6 +440,10 @@ pub(crate) fn execute_stream(
                 };
                 if count == 0 {
                     writer.take();
+                    continue;
+                }
+                if let Some(terminal) = &master {
+                    terminal.write_input(&chunk[..count], stopped)?;
                     continue;
                 }
                 let Some(pipe) = &mut writer else {
@@ -630,6 +660,17 @@ pub fn run_helper(
     if child == 0 {
         unsafe {
             libc::close(lifeline[1]);
+        }
+        if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
+            let terminal = if unsafe { libc::setsid() } < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                checked(unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) })
+            };
+            if let Err(error) = terminal {
+                eprintln!("native exec terminal setup failed: {error}");
+                unsafe { libc::_exit(126) };
+            }
         }
         let setup = (|| -> io::Result<()> {
             security::set_process_limits(

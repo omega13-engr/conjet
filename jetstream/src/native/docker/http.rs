@@ -2225,13 +2225,13 @@ pub(super) fn serve(
                     ),
                 );
                 if let Err(error) = sent {
-                    if matches!(start, super::exec::Start::Run(_)) {
+                    if matches!(start, super::exec::Start::Run(..)) {
                         entry.fail("native exec client disconnected before start".into());
                     }
                     return Err(error);
                 }
-                let handle = match start {
-                    super::exec::Start::Run(handle) => handle,
+                let (handle, size) = match start {
+                    super::exec::Start::Run(handle, size) => (handle, size),
                     super::exec::Start::AlreadyStarted(message) => {
                         // Docker commits the response before checking whether a
                         // non-detached exec already ran, then reports it in stdout.
@@ -2243,15 +2243,21 @@ pub(super) fn serve(
                         break;
                     }
                 };
-                if entry.stdin() {
-                    if let Err(error) = entry.run_stream(owner, &handle, &mut reader, &mut stream) {
-                        send_frame(&mut stream, 3, error.to_string().as_bytes())?;
+                if entry.stdin() || (entry.tty() && request.tcp_upgrade) {
+                    if let Err(error) =
+                        entry.run_stream(owner, &handle, size, &mut reader, &mut stream)
+                    {
+                        if entry.tty() {
+                            stream.write_all(error.to_string().as_bytes())?;
+                        } else {
+                            send_frame(&mut stream, 3, error.to_string().as_bytes())?;
+                        }
                     }
                     break;
                 }
                 // Upgrade clients switch readers at the header boundary. Write
                 // the handshake before starting the guest process, as Docker does.
-                let result = entry.run(owner, handle);
+                let result = entry.run(owner, handle, size);
                 if entry.tty() {
                     stream.write_all(&result.output[0])?;
                     if let Some(error) = result.error {

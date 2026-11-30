@@ -86,27 +86,28 @@ impl Master {
             if bytes == 0 {
                 break;
             }
-            let mut pending = &data[..bytes];
-            while !pending.is_empty() && !stopped.load(Ordering::Acquire) {
-                match (&*self.0).write(pending) {
-                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                    Ok(bytes) => pending = &pending[bytes..],
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        let deadline = Instant::now() + Duration::from_millis(100);
-                        if let Err(error) = crate::socket::wait(
-                            self.0.as_raw_fd(),
-                            libc::POLLOUT,
-                            None,
-                            Some(deadline),
-                        ) && error.kind() != io::ErrorKind::TimedOut
-                        {
-                            return Err(error);
-                        }
+            self.write_input(&data[..bytes], stopped)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_input(&self, mut pending: &[u8], stopped: &AtomicBool) -> io::Result<()> {
+        while !pending.is_empty() && !stopped.load(Ordering::Acquire) {
+            match (&*self.0).write(pending) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(bytes) => pending = &pending[bytes..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    let deadline = Instant::now() + Duration::from_millis(100);
+                    if let Err(error) =
+                        crate::socket::wait(self.0.as_raw_fd(), libc::POLLOUT, None, Some(deadline))
+                        && error.kind() != io::ErrorKind::TimedOut
+                    {
+                        return Err(error);
                     }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) if error.raw_os_error() == Some(libc::EIO) => return Ok(()),
-                    Err(error) => return Err(error),
                 }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.raw_os_error() == Some(libc::EIO) => return Ok(()),
+                Err(error) => return Err(error),
             }
         }
         Ok(())

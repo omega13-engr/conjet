@@ -15,7 +15,8 @@ use conjet_launch_service::spec::{
     ExecOverrides, LaunchRequest, LaunchSpec, NATIVE_LIMITS, WORKLOAD_GID, WORKLOAD_UID,
 };
 use conjet_launch_service::wire::{
-    Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT, COPY_UPLOAD_CAPABILITY,
+    ExecConsole, Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT,
+    COPY_UPLOAD_CAPABILITY,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -352,11 +353,15 @@ impl Connection {
         argv: &[String],
         overrides: &ExecOverrides,
         budget_ms: u64,
+        console: Option<&ExecConsole>,
     ) -> anyhow::Result<Stream> {
         let deadline = Instant::now() + Duration::from_millis(budget_ms) + Duration::from_secs(5);
         let mut request = json!({"handle":handle,"argv":argv,"budget_ms":budget_ms});
         if !overrides.is_empty() {
             request["overrides"] = json!(overrides);
+        }
+        if let Some(console) = console {
+            request["console"] = json!(console);
         }
         let response = self.exchange(
             Kind::ExecStream,

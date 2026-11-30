@@ -127,6 +127,21 @@ def inventory(document, mappings, case_ids, exclusions=None):
 
 def coverage(document, rows):
     uses = operation_uses(document)
+    for path, item in document.get('paths', {}).items():
+        for method in item.keys() & METHODS:
+            operation = item[method]
+            row = rows[pointer(pointer('/paths', path), method)]
+            row.update(method=method.upper(), path=path)
+            if operation_id := operation.get('operationId'):
+                row['operation_id'] = operation_id
+            responses = operation.get('responses', {})
+            if responses:
+                row['response_content_types'] = {
+                    str(status): sorted(response['content'])
+                    for status, response in responses.items() if response.get('content')
+                }
+            if '101' in responses or 101 in responses:
+                row['switching_protocols'] = True
     for path, row in rows.items():
         routes = set()
         parent = path

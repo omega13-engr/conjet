@@ -56,7 +56,8 @@ class Terminal:
                     raise
                 data = b''
             if not data:
-                raise AssertionError(f'terminal closed before {marker!r}, got {bytes(self.output)!r}')
+                status = self.process.wait(timeout=remaining_case_timeout(3))
+                raise AssertionError(f'terminal exited {status} before {marker!r}, got {bytes(self.output)!r}')
             self.output.extend(data)
 
 
@@ -65,10 +66,12 @@ def resize(fd, rows, columns):
 
 
 def kill_group(process):
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (PermissionError, ProcessLookupError):
+            if process.poll() is None:
+                raise
     return process.wait(timeout=remaining_case_timeout(3))
 
 
@@ -76,15 +79,17 @@ def kill_group(process):
 def terminal(args, env, root):
     master, slave = pty.openpty()
     try:
-        resize(slave, 24, 80)
-        process = subprocess.Popen(args, cwd=root, env=env, stdin=slave, stdout=slave,
-                                   stderr=slave, start_new_session=True)
+        try:
+            resize(slave, 24, 80)
+            process = subprocess.Popen(args, cwd=root, env=env, stdin=slave, stdout=slave,
+                                       stderr=slave, start_new_session=True)
+        finally:
+            os.close(slave)
         try:
             yield Terminal(master, process)
         finally:
             kill_group(process)
     finally:
-        os.close(slave)
         os.close(master)
 
 

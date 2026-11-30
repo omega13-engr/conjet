@@ -10,7 +10,7 @@ production state and fixture cleanup.
 
 | Surface | Status |
 | --- | --- |
-| CLI commands and flags | Frozen help paths and flags. Mapped six exec rows. Unmapped and blocked rows remain visible in the coverage receipt. |
+| CLI commands and flags | Frozen help verified for 493 paths. The mapping receipt lists 2,056 unmapped rows, 208 blocked rows, and six exec mappings. DC-089 verifies those six mappings. |
 | Engine API 1.44 and 1.57 | Pinned specifications verified. Operation and field mappings are incomplete. |
 | Compose schema | Compose 5.8.1 pins compose-go 2.17.0. Field mappings are incomplete. |
 | BuildKit session and OCI registry | Untested as full inventories. |
@@ -20,7 +20,7 @@ production state and fixture cleanup.
 
 | Order | Contract | Status |
 | --- | --- | --- |
-| 01 | Interactive Docker and Compose exec | In progress. Paired fixture DC-089 covers input, resize, Ctrl-C, non-TTY stdin EOF and disconnect lifecycle. The reference leaves a started exec running after a killed client, and the fixture verifies its subsequent completion and exit. |
+| 01 | Interactive Docker and Compose exec | Reference matched for the bounded DC-089 fixture. Docker and Compose passed input, initial dimensions, resize, Ctrl-C, exit status, and disconnect. Compose also passed non-TTY stdin EOF and split output. DC-016 wire TTY and split output passed. Sessions longer than the existing 30-second stream budget remain unqualified. |
 | 02 | Pull a previously absent image while PostgreSQL remains active | Untested in the paired lane. The historical audit reported the candidate requires an idle guest. |
 | 03 | Compose watch sync to a missing destination | Untested in the paired lane. The historical audit reported failure when the destination was absent. |
 | 04 | Docker and Compose container top | Untested in the paired lane. The historical audit reported an unsupported container operation. |
@@ -39,9 +39,20 @@ production state and fixture cleanup.
 | All 88 baseline cases | Untested on the new package. |
 | Expanded CLI, API, Compose and Buildx cases | Untested as a complete paired suite. |
 | ChumMem from an empty store | Untested on the new package. The historical audit used preloaded images during service startup. |
-| ARTEX Compose build | Untested on the new package. |
+| ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Untested on the new package. |
 
 Local receipts for this work are under
 `/Volumes/ExternalSSD/dev_workspace/tmp/conjet-command-compat-receipts`.
 A fixture, help response, or historical receipt alone does not qualify a row.
+
+## Recorded receipts
+
+- `dc089-candidate-baseline.json` reproduced Conjet rejecting the clients’
+  nonzero console size before entering the guest.
+- `dc089-comparison.json` passed on the patched optimized app and the reference.
+  The measured fixture times were 9.22 and 9.32 seconds. The candidate and
+  reference negotiated API 1.44 and 1.57, respectively.
+- `dc016-comparison.json` passed on the same optimized app and reference.
+- Both launchers verified isolated runtime teardown and unchanged production
+  fingerprints. Earlier failed attempts remain in the receipt directory.

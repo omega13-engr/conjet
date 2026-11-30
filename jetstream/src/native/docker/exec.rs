@@ -1,4 +1,4 @@
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
@@ -8,7 +8,7 @@ use base64::Engine;
 use conjet_launch_service::handshake::{hex, random, unhex};
 use conjet_launch_service::spec::{buildkit_control_exec, ExecOverrides, LaunchSpec};
 use conjet_launch_service::wire::{
-    read_exec_stream, write_exec_input, write_exec_stream, Kind, WireError,
+    read_exec_stream, write_exec_input, write_exec_stream, ExecConsole, Kind, WireError,
     BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_BUDGET_MS, EXEC_STREAM_CHUNK,
     EXEC_STREAM_INPUT,
 };
@@ -27,7 +27,7 @@ enum State {
 }
 
 pub(super) enum Start {
-    Run(Value),
+    Run(Value, Option<[u16; 2]>),
     AlreadyStarted(String),
 }
 
@@ -44,6 +44,7 @@ pub(super) struct Entry {
     output: [bool; 2],
     tty: bool,
     stdin: bool,
+    console_size: Option<[u16; 2]>,
     state: Mutex<State>,
     created: Instant,
 }
@@ -51,6 +52,24 @@ pub(super) struct Entry {
 pub(super) struct Result {
     pub(super) output: [Vec<u8>; 2],
     pub(super) error: Option<String>,
+}
+
+fn console_size(value: &Value) -> std::result::Result<Option<[u16; 2]>, Rejected> {
+    if value.is_null() || value == &json!([0, 0]) {
+        return Ok(None);
+    }
+    let dimension = |value: &Value| {
+        value
+            .as_u64()
+            .and_then(|size| u16::try_from(size).ok())
+            .filter(|size| *size != 0)
+    };
+    let size = value
+        .as_array()
+        .filter(|size| size.len() == 2)
+        .and_then(|size| Some([dimension(&size[0])?, dimension(&size[1])?]))
+        .ok_or_else(|| Rejected::bad("invalid exec console size"))?;
+    Ok(Some(size))
 }
 
 fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Invocation, Rejected> {
@@ -66,7 +85,7 @@ fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Invocati
             "AttachStdout" | "AttachStderr" => value.is_boolean(),
             "AttachStdin" => value.is_null() || value.is_boolean(),
             "Privileged" | "Detach" => value.is_null() || value == false,
-            "ConsoleSize" => value.is_null() || value == &json!([0, 0]),
+            "ConsoleSize" => console_size(value).is_ok(),
             "Tty" => value.is_null() || value.is_boolean(),
             "User" | "WorkingDir" => value.is_null() || value.is_string(),
             "DetachKeys" | "detachKeys" => value.is_null() || value == "",
@@ -78,9 +97,6 @@ fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Invocati
                 "unsupported Docker exec option {name}"
             )));
         }
-    }
-    if value["Tty"] == true && value["AttachStdin"] == true {
-        return Err(Rejected::bad("exec stdin requires a non-terminal stream"));
     }
     let mut spec: LaunchSpec = serde_json::from_value(config.clone())
         .map_err(|_| Rejected::internal("could not read container process defaults"))?;
@@ -139,6 +155,7 @@ impl Entry {
             output: [data["AttachStdout"] == true, data["AttachStderr"] == true],
             tty: data["Tty"] == true,
             stdin: data["AttachStdin"] == true,
+            console_size: console_size(&data["ConsoleSize"])?,
             state: Mutex::new(State::Created),
             created: Instant::now(),
         })
@@ -178,7 +195,7 @@ impl Entry {
                 // Dockerode also includes its local stream option. AttachStdin
                 // from exec-create governs whether the guest receives input.
                 "Tty" | "stdin" => value.is_null() || value.is_boolean(),
-                "ConsoleSize" => value.is_null() || value == &json!([0, 0]),
+                "ConsoleSize" => console_size(value).is_ok(),
                 _ => false,
             };
             if !supported {
@@ -243,7 +260,10 @@ impl Entry {
             .clone()
             .ok_or_else(|| Rejected(409, "native exec target is preparing".into()))?;
         *state = State::Submitted;
-        Ok(Start::Run(handle))
+        Ok(Start::Run(
+            handle,
+            console_size(data.get("ConsoleSize").unwrap_or(&Value::Null))?.or(self.console_size),
+        ))
     }
 
     pub(super) fn resize(
@@ -304,18 +324,19 @@ impl Entry {
         }
     }
 
-    pub(super) fn run(&self, owner: &Owner, handle: Value) -> Result {
+    pub(super) fn run(&self, owner: &Owner, handle: Value, size: Option<[u16; 2]>) -> Result {
         let enabled = if self.tty {
             [self.output[0] || self.output[1], false]
         } else {
             self.output
         };
+        let console = self.console(size);
         let result = execute(
             owner,
             handle,
             (&self.invocation.argv, Some(&self.invocation.overrides)),
             enabled,
-            self.tty.then_some(self.id.as_str()),
+            console.as_ref(),
             BUDGET_MS,
         );
         let (status, reply) = match result {
@@ -326,10 +347,18 @@ impl Entry {
         reply
     }
 
+    fn console(&self, size: Option<[u16; 2]>) -> Option<ExecConsole> {
+        self.tty.then(|| ExecConsole {
+            id: self.id.clone(),
+            size,
+        })
+    }
+
     pub(super) fn run_stream(
         &self,
         owner: &Owner,
         handle: &Value,
+        size: Option<[u16; 2]>,
         input: &mut BufReader<UnixStream>,
         output: &mut UnixStream,
     ) -> anyhow::Result<()> {
@@ -343,6 +372,7 @@ impl Entry {
             } else {
                 EXEC_STREAM_BUDGET_MS
             };
+            let console = self.console(size);
             let mut guest = loop {
                 let opened = owner
                     .scoped_peer()
@@ -352,6 +382,7 @@ impl Entry {
                         &self.invocation.argv,
                         &self.invocation.overrides,
                         budget_ms,
+                        console.as_ref(),
                     );
                 match opened {
                     Err(error)
@@ -368,9 +399,13 @@ impl Entry {
             input.get_ref().set_read_timeout(None)?;
             let result = std::thread::scope(|workers| -> io::Result<i64> {
                 let sender = workers.spawn(move || {
+                    if !self.stdin {
+                        return;
+                    }
                     let mut bytes = [0; EXEC_STREAM_INPUT];
                     loop {
                         match input.read(&mut bytes) {
+                            Ok(0) if self.tty => break,
                             Ok(0) if super::http::client_disconnected(input.get_ref()) => {
                                 let _ = sender.shutdown(Shutdown::Both);
                                 break;
@@ -384,7 +419,9 @@ impl Entry {
                             }
                             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                             Err(_) => {
-                                let _ = sender.shutdown(Shutdown::Both);
+                                if !self.tty {
+                                    let _ = sender.shutdown(Shutdown::Both);
+                                }
                                 break;
                             }
                         }
@@ -392,12 +429,21 @@ impl Entry {
                 });
                 let outcome = (|| {
                     let mut bytes = [0; EXEC_STREAM_CHUNK];
+                    let mut attached = true;
                     loop {
                         let (stream, count) = read_exec_stream(&mut guest, &mut bytes)?;
                         if stream == 4 {
                             return Ok(i64::from(bytes[0]));
                         }
-                        if stream == 3 || self.output[usize::from(stream - 1)] {
+                        if self.tty {
+                            // Docker leaves a started exec alive after the CLI departs.
+                            // Keep draining the scoped stream until its bounded exit status.
+                            if attached
+                                && (stream == 3 || self.output.iter().any(|enabled| *enabled))
+                            {
+                                attached = output.write_all(&bytes[..count]).is_ok();
+                            }
+                        } else if stream == 3 || self.output[usize::from(stream - 1)] {
                             write_exec_stream(&mut *output, stream, &bytes[..count])?;
                         }
                     }
@@ -421,7 +467,7 @@ pub(super) fn execute(
     handle: Value,
     process: (&[String], Option<&ExecOverrides>),
     enabled: [bool; 2],
-    console_id: Option<&str>,
+    console: Option<&ExecConsole>,
     budget_ms: u64,
 ) -> std::result::Result<(i64, Result), String> {
     let deadline = Instant::now() + Duration::from_millis(budget_ms);
@@ -456,9 +502,12 @@ pub(super) fn execute(
     if let Some(overrides) = overrides.filter(|settings| !settings.is_empty()) {
         request["overrides"] = json!(overrides);
     }
-    if let Some(id) = console_id {
+    if let Some(console) = console {
         request["tty"] = json!(true);
-        request["console_id"] = json!(id);
+        request["console_id"] = json!(console.id);
+        if let Some(size) = console.size {
+            request["console_size"] = json!(size);
+        }
     }
     let reply = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -649,6 +698,23 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_dimensions_accept_docker_default_and_valid_initial_size() {
+        assert_eq!(console_size(&Value::Null).unwrap(), None);
+        assert_eq!(console_size(&json!([0, 0])).unwrap(), None);
+        assert_eq!(console_size(&json!([24, 80])).unwrap(), Some([24, 80]));
+        for malformed in [
+            json!([24]),
+            json!([24, 80, 0]),
+            json!([0, 80]),
+            json!([-1, 80]),
+            json!([24, 65536]),
+            json!(["24", 80]),
+        ] {
+            assert!(matches!(console_size(&malformed), Err(Rejected(400, _))));
+        }
+    }
 
     #[test]
     fn admitted_target_that_exits_before_readiness_cannot_reserve_an_exec() {

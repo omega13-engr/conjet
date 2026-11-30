@@ -124,6 +124,8 @@ struct Exec {
     #[serde(default)]
     console_id: Option<String>,
     #[serde(default)]
+    console_size: Option<[u16; 2]>,
+    #[serde(default)]
     stdin: Option<String>,
 }
 
@@ -145,6 +147,8 @@ struct ExecStream {
     argv: Vec<String>,
     #[serde(default)]
     overrides: crate::spec::ExecOverrides,
+    #[serde(default)]
+    console: Option<crate::wire::ExecConsole>,
 }
 
 #[derive(Deserialize)]
@@ -665,7 +669,7 @@ struct Ledger {
     pressure_helper: Option<crate::pressure_fixture::Canary>,
     evictions: u64,
     exec_active: bool,
-    exec_terminal: Option<(Handle, String, crate::pty::Master)>,
+    exec_terminals: Vec<(Handle, String, crate::pty::Master)>,
     exec_streams: usize,
     exec_output: Option<PendingExecOutput>,
     archive_downloads: usize,
@@ -2902,6 +2906,12 @@ impl FreshFixture {
             let request: ExecStream = frame
                 .decode()
                 .map_err(|_| ("malformed", "invalid exec stream payload"))?;
+            if request.console.as_ref().is_some_and(|console| {
+                crate::handshake::unhex::<32>(&console.id).is_err()
+                    || console.size.is_some_and(|size| size.contains(&0))
+            }) {
+                return Err(("invalid_spec", "invalid exec terminal"));
+            }
             if request.handle.boot_id != boot {
                 return Err(("stale_generation", "unexpected native exec boot ID"));
             }
@@ -2925,9 +2935,11 @@ impl FreshFixture {
             Ok((
                 target,
                 Instant::now() + Duration::from_millis(request.budget_ms),
+                request.handle,
+                request.console,
             ))
         })();
-        let ((spec, pidfd, id), deadline) = match opened {
+        let ((spec, pidfd, id), deadline, handle, console) = match opened {
             Ok(opened) => opened,
             Err((code, detail)) => return write_error(stream, frame.id, code, detail),
         };
@@ -2939,10 +2951,32 @@ impl FreshFixture {
                 &json!({"attached":true}),
             )?;
             Ok::<_, WireError>(crate::exec_fixture::execute_stream(
-                pidfd, id, spec, stream, deadline,
+                pidfd,
+                id,
+                spec,
+                stream,
+                deadline,
+                console.as_ref(),
+                |master| {
+                    if let Some(console) = &console {
+                        self.ledger
+                            .lock()
+                            .expect("fresh ledger")
+                            .exec_terminals
+                            .push((handle.clone(), console.id.clone(), master.clone()));
+                    }
+                },
             ))
         })();
-        self.ledger.lock().expect("fresh ledger").exec_streams -= 1;
+        {
+            let mut ledger = self.ledger.lock().expect("fresh ledger");
+            if let Some(console) = &console {
+                ledger
+                    .exec_terminals
+                    .retain(|(current, id, _)| *current != handle || *id != console.id);
+            }
+            ledger.exec_streams -= 1;
+        }
         self.changed.notify_all();
         stream.deadline(Some(Instant::now() + Duration::from_secs(2)));
         match result? {
@@ -3557,6 +3591,9 @@ impl FreshFixture {
                     .console_id
                     .as_deref()
                     .is_some_and(|id| !request.tty || crate::handshake::unhex::<32>(id).is_err())
+                    || request
+                        .console_size
+                        .is_some_and(|size| !request.tty || size.contains(&0))
                 {
                     return Err(("invalid_spec", "invalid exec terminal identity"));
                 }
@@ -3581,9 +3618,13 @@ impl FreshFixture {
                 guard.exec_active = true;
                 drop(guard);
                 let publish = |master: &crate::pty::Master| {
-                    if let Some(console_id) = request.console_id {
+                    if let Some(console_id) = &request.console_id {
                         let mut guard = self.ledger.lock().expect("fresh ledger");
-                        guard.exec_terminal = Some((request.handle, console_id, master.clone()));
+                        guard.exec_terminals.push((
+                            request.handle.clone(),
+                            console_id.clone(),
+                            master.clone(),
+                        ));
                     }
                 };
                 let result = crate::exec_fixture::execute(
@@ -3591,12 +3632,17 @@ impl FreshFixture {
                     id,
                     spec,
                     request.tty,
+                    request.console_size,
                     stdin,
                     expires,
                     publish,
                 );
                 let mut guard = self.ledger.lock().expect("fresh ledger");
-                guard.exec_terminal = None;
+                if let Some(console_id) = &request.console_id {
+                    guard
+                        .exec_terminals
+                        .retain(|(handle, id, _)| *handle != request.handle || id != console_id);
+                }
                 guard.exec_active = false;
                 self.changed.notify_all();
                 match result {
@@ -3624,11 +3670,9 @@ impl FreshFixture {
                     return Err(("busy", "native exec terminal is unavailable"));
                 }
                 let (_, _, master) = guard
-                    .exec_terminal
-                    .as_ref()
-                    .filter(|(handle, id, _)| {
-                        *handle == request.handle && *id == request.console_id
-                    })
+                    .exec_terminals
+                    .iter()
+                    .find(|(handle, id, _)| *handle == request.handle && *id == request.console_id)
                     .ok_or(("not_running", "native exec terminal is not active"))?;
                 master
                     .resize(request.height, request.width)
