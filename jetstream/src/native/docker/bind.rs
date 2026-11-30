@@ -365,10 +365,14 @@ impl Binding {
             .collect()
     }
 
-    pub(super) fn start(&self, owner: &Owner) -> anyhow::Result<Sessions> {
+    pub(super) fn start(
+        &self,
+        owner: &Owner,
+        workload_uid: Option<u64>,
+    ) -> anyhow::Result<Sessions> {
         self.0
             .iter()
-            .map(|binding| binding.start(owner))
+            .map(|binding| binding.start(owner, workload_uid))
             .collect::<anyhow::Result<Vec<_>>>()
             .map(Sessions)
     }
@@ -482,7 +486,11 @@ impl SingleBinding {
         })
     }
 
-    pub(super) fn start(&self, owner: &Owner) -> anyhow::Result<Session> {
+    pub(super) fn start(
+        &self,
+        owner: &Owner,
+        workload_uid: Option<u64>,
+    ) -> anyhow::Result<Session> {
         use super::bind_fuse;
         let lease = hex(&random::<16>()?);
         let binding = self.mount(lease.clone())?;
@@ -501,7 +509,7 @@ impl SingleBinding {
         let writable = !self.read_only;
         let worker = thread::Builder::new()
             .name("native-host-bind".into())
-            .spawn(move || bind_fuse::serve(stream, &remote, source, writable))?;
+            .spawn(move || bind_fuse::serve(stream, &remote, source, writable, workload_uid))?;
         Ok(Session {
             binding,
             writer,

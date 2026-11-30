@@ -20,6 +20,7 @@ const REQUEST_HEADER: usize = 40;
 const TRANSFER: usize = 64 * 1024;
 const REQUEST_LIMIT: usize = TRANSFER + 4096;
 const NODE_LIMIT: usize = 512;
+const DIRECTORY_DEPTH: usize = 32;
 const HANDLE_LIMIT: usize = 32;
 const IDENTITY_XATTR: &CStr = c"com.conjet.bind.identity";
 const HOST_FLAGS: libc::c_int = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
@@ -101,7 +102,24 @@ impl Identity {
         Ok(Self { uid, gid })
     }
 
-    fn read(file: &File) -> io::Result<Self> {
+    fn for_host(workload_uid: Option<u64>) -> Self {
+        let uid = unsafe { libc::geteuid() };
+        let gid = unsafe { libc::getegid() };
+        if workload_uid == Some(u64::from(uid))
+            && uid != 0
+            && uid < ID_MAP_WIDTH
+            && gid < ID_MAP_WIDTH
+        {
+            Self {
+                uid: UID_BASE + uid,
+                gid: GID_BASE + gid,
+            }
+        } else {
+            Self::ROOT
+        }
+    }
+
+    fn read(file: &File, default: Self) -> io::Result<Self> {
         let mut bytes = [0u8; 8];
         let length = unsafe {
             libc::fgetxattr(
@@ -116,7 +134,7 @@ impl Identity {
         if length < 0 {
             let error = io::Error::last_os_error();
             return match error.raw_os_error() {
-                Some(libc::ENOATTR | libc::ENOTSUP | libc::EOPNOTSUPP) => Ok(Self::ROOT),
+                Some(libc::ENOATTR | libc::ENOTSUP | libc::EOPNOTSUPP) => Ok(default),
                 _ => Err(error),
             };
         }
@@ -126,8 +144,8 @@ impl Identity {
         Self::mapped(word(&bytes, 0)?, word(&bytes, 4)?)
     }
 
-    fn write(self, file: &File) -> io::Result<()> {
-        if self.uid == UID_BASE && self.gid == GID_BASE {
+    fn write(self, file: &File, default: Self) -> io::Result<()> {
+        if self.uid == UID_BASE && self.gid == GID_BASE && default.uid == UID_BASE {
             return Ok(());
         }
         let mut bytes = [0u8; 8];
@@ -153,6 +171,7 @@ impl Identity {
 
 struct Node {
     inode: u64,
+    parent: u64,
     name: CString,
 }
 
@@ -167,6 +186,7 @@ struct Files {
     single_file: bool,
     device: u64,
     writable: bool,
+    host_identity: Identity,
     nodes: BTreeMap<u64, Node>,
     handles: BTreeMap<u64, OpenFile>,
     directories: BTreeMap<u64, Vec<(u64, CString, u32)>>,
@@ -174,7 +194,7 @@ struct Files {
 }
 
 impl Files {
-    fn new(root: File, writable: bool) -> io::Result<Self> {
+    fn new(root: File, writable: bool, host_identity: Identity) -> io::Result<Self> {
         let metadata = root.metadata()?;
         let single_file = metadata.is_file();
         if (single_file && writable) || !(single_file || metadata.is_dir()) {
@@ -185,6 +205,7 @@ impl Files {
             single_file,
             device: metadata.dev(),
             writable,
+            host_identity,
             nodes: BTreeMap::new(),
             handles: BTreeMap::new(),
             directories: BTreeMap::new(),
@@ -212,16 +233,51 @@ impl Files {
         Ok(info)
     }
 
+    fn entry_info(&self, file: &File) -> io::Result<Metadata> {
+        let info = file.metadata()?;
+        if !info.is_dir() {
+            return self.regular(file);
+        }
+        if self.single_file || info.dev() != self.device || info.uid() != unsafe { libc::geteuid() }
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(info)
+    }
+
+    fn directory(&self, mut id: u64) -> io::Result<File> {
+        if self.single_file {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        let mut chain = Vec::new();
+        while id != ROOT {
+            if chain.len() == DIRECTORY_DEPTH {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let node = self.nodes.get(&id).ok_or(io::ErrorKind::NotFound)?;
+            chain.push(node);
+            id = node.parent;
+        }
+        let mut directory = self.root.try_clone()?;
+        for node in chain.into_iter().rev() {
+            directory = open_at(&directory, &node.name, HOST_FLAGS | libc::O_DIRECTORY, 0)?;
+            if self.entry_info(&directory)?.ino() != node.inode {
+                return Err(io::Error::from_raw_os_error(libc::ESTALE));
+            }
+        }
+        Ok(directory)
+    }
+
     fn entry(
         &mut self,
+        parent: u64,
         name: CString,
         info: &Metadata,
         identity: Identity,
     ) -> io::Result<(u64, Vec<u8>)> {
-        let existing = self
-            .nodes
-            .iter()
-            .find_map(|(&id, node)| (node.inode == info.ino() && node.name == name).then_some(id));
+        let existing = self.nodes.iter().find_map(|(&id, node)| {
+            (node.parent == parent && node.inode == info.ino() && node.name == name).then_some(id)
+        });
         let id = if let Some(id) = existing {
             id
         } else {
@@ -233,6 +289,7 @@ impl Files {
                 id,
                 Node {
                     inode: info.ino(),
+                    parent,
                     name,
                 },
             );
@@ -245,9 +302,9 @@ impl Files {
         Ok((id, out))
     }
 
-    fn open_source(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    fn open_source(&self, parent: u64, name: &CStr, flags: libc::c_int) -> io::Result<File> {
         if self.single_file {
-            if name.to_bytes() != BIND_FILE_ENTRY.as_bytes() {
+            if parent != ROOT || name.to_bytes() != BIND_FILE_ENTRY.as_bytes() {
                 return Err(io::ErrorKind::NotFound.into());
             }
             if flags != libc::O_RDONLY {
@@ -255,18 +312,19 @@ impl Files {
             }
             self.root.try_clone()
         } else {
-            open_at(&self.root, name, HOST_FLAGS | flags, 0)
+            open_at(&self.directory(parent)?, name, HOST_FLAGS | flags, 0)
         }
     }
 
     fn reopen(&self, node: u64, flags: libc::c_int) -> io::Result<File> {
         let node = self.nodes.get(&node).ok_or(io::ErrorKind::NotFound)?;
         // Open without truncation until the inode check is complete.
-        let file = self.open_source(&node.name, flags & !libc::O_TRUNC)?;
-        if self.regular(&file)?.ino() != node.inode {
+        let file = self.open_source(node.parent, &node.name, flags & !libc::O_TRUNC)?;
+        if self.entry_info(&file)?.ino() != node.inode {
             return Err(io::Error::from_raw_os_error(libc::ESTALE));
         }
         if flags & libc::O_TRUNC != 0 {
+            self.regular(&file)?;
             file.set_len(0)?;
         }
         Ok(file)
@@ -322,47 +380,76 @@ impl Files {
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
-    fn rename(&mut self, before: CString, after: CString, exclusive: bool) -> io::Result<()> {
+    fn rename(
+        &mut self,
+        parent: u64,
+        destination: u64,
+        before: CString,
+        after: CString,
+        exclusive: bool,
+    ) -> io::Result<()> {
         self.require_write()?;
-        let source = self.open_source(&before, libc::O_RDONLY)?;
+        let source = self.open_source(parent, &before, libc::O_RDONLY)?;
         let inode = self.regular(&source)?.ino();
-        match self.open_source(&after, libc::O_RDONLY) {
+        match self.open_source(destination, &after, libc::O_RDONLY) {
             Ok(target) => {
                 self.regular(&target)?;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let fd = self.root.as_raw_fd();
+        let from = self.directory(parent)?;
+        let to = self.directory(destination)?;
         let rename = unsafe {
             if exclusive {
-                libc::renameatx_np(fd, before.as_ptr(), fd, after.as_ptr(), libc::RENAME_EXCL)
+                libc::renameatx_np(
+                    from.as_raw_fd(),
+                    before.as_ptr(),
+                    to.as_raw_fd(),
+                    after.as_ptr(),
+                    libc::RENAME_EXCL,
+                )
             } else {
-                libc::renameat(fd, before.as_ptr(), fd, after.as_ptr())
+                libc::renameat(
+                    from.as_raw_fd(),
+                    before.as_ptr(),
+                    to.as_raw_fd(),
+                    after.as_ptr(),
+                )
             }
         };
         if rename != 0 {
             return Err(io::Error::last_os_error());
         }
         for node in self.nodes.values_mut() {
-            if node.inode == inode && node.name == before {
+            if node.parent == parent && node.inode == inode && node.name == before {
+                node.parent = destination;
                 node.name.clone_from(&after);
             }
         }
         Ok(())
     }
 
-    fn open_directory(&mut self) -> io::Result<Vec<u8>> {
+    fn open_directory(&mut self, node: u64) -> io::Result<Vec<u8>> {
         if self.handles.len() + self.directories.len() >= HANDLE_LIMIT {
             return Err(io::Error::from_raw_os_error(libc::EMFILE));
         }
-        let mut entries = vec![(ROOT, c".".to_owned(), 4), (ROOT, c"..".to_owned(), 4)];
+        let parent = self.nodes.get(&node).map_or(ROOT, |entry| entry.parent);
+        let mut entries = vec![(node, c".".to_owned(), 4), (parent, c"..".to_owned(), 4)];
         let mut names = Vec::new();
         if self.single_file {
+            if node != ROOT {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
             names.push(CString::new(BIND_FILE_ENTRY).expect("fixed bind file name"));
         } else {
             // Opening "." gives each listing an independent directory offset.
-            let directory = open_at(&self.root, c".", HOST_FLAGS | libc::O_DIRECTORY, 0)?;
+            let directory = open_at(
+                &self.directory(node)?,
+                c".",
+                HOST_FLAGS | libc::O_DIRECTORY,
+                0,
+            )?;
             let stream = unsafe { libc::fdopendir(directory.as_raw_fd()) };
             if stream.is_null() {
                 return Err(io::Error::last_os_error());
@@ -388,28 +475,31 @@ impl Files {
                     break;
                 }
                 let entry = unsafe { &*entry };
-                if entry.d_type != libc::DT_REG {
+                let name = unsafe { CStr::from_ptr(entry.d_name.as_ptr()) };
+                if !matches!(entry.d_type, libc::DT_REG | libc::DT_DIR)
+                    || matches!(name.to_bytes(), b"." | b"..")
+                {
                     continue;
                 }
                 if names.len() >= NODE_LIMIT {
                     return Err(io::Error::from_raw_os_error(libc::ENOSPC));
                 }
-                names.push(unsafe { CStr::from_ptr(entry.d_name.as_ptr()) }.to_owned());
+                names.push(name.to_owned());
             }
         }
         names.sort();
         for name in names {
-            let file = match self.open_source(&name, libc::O_RDONLY) {
+            let file = match self.open_source(node, &name, libc::O_RDONLY) {
                 Ok(file) => file,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => return Err(err),
             };
-            let Ok(info) = self.regular(&file) else {
+            let Ok(info) = self.entry_info(&file) else {
                 continue;
             };
-            let identity = Identity::read(&file)?;
-            let (node, _) = self.entry(name.clone(), &info, identity)?;
-            entries.push((node, name, 8));
+            let identity = Identity::read(&file, self.host_identity)?;
+            let (child, _) = self.entry(node, name.clone(), &info, identity)?;
+            entries.push((child, name, if info.is_dir() { 4 } else { 8 }));
         }
         let id = self.id();
         self.directories.insert(id, entries);
@@ -444,6 +534,41 @@ impl Files {
         Ok(reply)
     }
 
+    fn create_directory(
+        &mut self,
+        parent: u64,
+        name: CString,
+        mode: libc::mode_t,
+        identity: Identity,
+    ) -> io::Result<Vec<u8>> {
+        self.require_write()?;
+        if self.nodes.len() >= NODE_LIMIT {
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        }
+        let directory = self.directory(parent)?;
+        if unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let child = open_at(&directory, &name, HOST_FLAGS | libc::O_DIRECTORY, 0)?;
+        let info = self.entry_info(&child)?;
+        let result = (|| {
+            if unsafe { libc::fchmod(child.as_raw_fd(), mode) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            identity.write(&child, self.host_identity)?;
+            self.entry(parent, name.clone(), &child.metadata()?, identity)
+                .map(|(_, entry)| entry)
+        })();
+        if result.is_err()
+            && open_at(&directory, &name, HOST_FLAGS | libc::O_DIRECTORY, 0)
+                .and_then(|entry| entry.metadata())
+                .is_ok_and(|entry| entry.ino() == info.ino())
+        {
+            unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+        }
+        result
+    }
+
     fn dispatch(
         &mut self,
         opcode: u32,
@@ -452,17 +577,18 @@ impl Files {
         request_owner: Identity,
     ) -> io::Result<Vec<u8>> {
         match opcode {
-            1 if node == ROOT => {
+            1 => {
                 // FUSE_LOOKUP
                 let name = name(body)?;
-                let file = self.open_source(&name, libc::O_RDONLY)?;
-                let info = self.regular(&file)?;
+                let file = self.open_source(node, &name, libc::O_RDONLY)?;
+                let info = self.entry_info(&file)?;
                 let identity = if self.single_file {
                     Identity::ROOT
                 } else {
-                    Identity::read(&file)?
+                    Identity::read(&file, self.host_identity)?
                 };
-                self.entry(name, &info, identity).map(|(_, entry)| entry)
+                self.entry(node, name, &info, identity)
+                    .map(|(_, entry)| entry)
             }
             3 => {
                 // FUSE_GETATTR
@@ -478,10 +604,12 @@ impl Files {
                     &reopened
                 };
                 let info = file.metadata()?;
-                let identity = if node == ROOT || self.single_file {
+                let identity = if self.single_file {
                     Identity::ROOT
+                } else if node == ROOT {
+                    self.host_identity
                 } else {
-                    Identity::read(file)?
+                    Identity::read(file, self.host_identity)?
                 };
                 let mut out = vec![0; 104];
                 let attributes = &mut out[16..];
@@ -494,22 +622,31 @@ impl Files {
                 }
                 Ok(out)
             }
-            10 if node == ROOT => {
-                // FUSE_UNLINK
+            9 => {
+                // FUSE_MKDIR
+                let mode = (word(body, 0)? & 0o777) as libc::mode_t;
+                let name = name(body.get(8..).ok_or(io::ErrorKind::InvalidData)?)?;
+                let identity = Identity::mapped(request_owner.uid, request_owner.gid)?;
+                self.create_directory(node, name, mode, identity)
+            }
+            10 | 11 => {
+                // FUSE_UNLINK and FUSE_RMDIR
                 self.require_write()?;
                 let name = name(body)?;
-                let file = self.open_source(&name, libc::O_RDONLY)?;
-                self.regular(&file)?;
-                if unsafe { libc::unlinkat(self.root.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                let flags = if opcode == 11 { libc::AT_REMOVEDIR } else { 0 };
+                let directory = self.directory(node)?;
+                let file = self.open_source(node, &name, libc::O_RDONLY)?;
+                if self.entry_info(&file)?.is_dir() != (opcode == 11) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                if unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), flags) } != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(Vec::new())
             }
-            12 | 45 if node == ROOT => {
-                // FUSE_RENAME and FUSE_RENAME2 within this owned directory.
-                if wide(body, 0)? != ROOT {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
+            12 | 45 => {
+                // FUSE_RENAME and FUSE_RENAME2 within this leased tree.
+                let destination = wide(body, 0)?;
                 let (offset, exclusive) = if opcode == 45 {
                     let flags = word(body, 8)?;
                     if flags & !1 != 0 {
@@ -526,6 +663,8 @@ impl Files {
                     .ok_or(io::ErrorKind::InvalidInput)?
                     + 1;
                 self.rename(
+                    node,
+                    destination,
                     name(&names[..boundary])?,
                     name(&names[boundary..])?,
                     exclusive,
@@ -536,6 +675,7 @@ impl Files {
                 // FUSE_OPEN
                 let (flags, write) = self.flags(word(body, 0)?)?;
                 let file = self.reopen(node, flags)?;
+                self.regular(&file)?;
                 self.handle(file, node, write)
             }
             15 => {
@@ -598,9 +738,9 @@ impl Files {
                 Ok(Vec::new())
             }
             26 => init(body),
-            27 if node == ROOT => self.open_directory(), // FUSE_OPENDIR
-            28 if node == ROOT => self.read_directory(body), // FUSE_READDIR
-            29 if node == ROOT => {
+            27 => self.open_directory(node), // FUSE_OPENDIR
+            28 => self.read_directory(body), // FUSE_READDIR
+            29 => {
                 // FUSE_RELEASEDIR
                 self.directories
                     .remove(&wide(body, 0)?)
@@ -608,7 +748,7 @@ impl Files {
                 Ok(Vec::new())
             }
             34 => Ok(Vec::new()), // FUSE_ACCESS, checked by the kernel using our attributes.
-            35 if node == ROOT => {
+            35 => {
                 // FUSE_CREATE
                 self.require_write()?;
                 if self.handles.len() + self.directories.len() >= HANDLE_LIMIT
@@ -620,8 +760,9 @@ impl Files {
                 let mode = (word(body, 4)? & 0o777) as libc::mode_t;
                 let name = name(body.get(16..).ok_or(io::ErrorKind::InvalidData)?)?;
                 let identity = Identity::mapped(request_owner.uid, request_owner.gid)?;
+                let directory = self.directory(node)?;
                 let file = open_at(
-                    &self.root,
+                    &directory,
                     &name,
                     HOST_FLAGS | flags | libc::O_CREAT | libc::O_EXCL,
                     mode,
@@ -631,21 +772,21 @@ impl Files {
                     if unsafe { libc::fchmod(file.as_raw_fd(), mode) } != 0 {
                         return Err(io::Error::last_os_error());
                     }
-                    identity.write(&file)?;
+                    identity.write(&file, self.host_identity)?;
                     let info = self.regular(&file)?;
-                    self.entry(name.clone(), &info, identity)
+                    self.entry(node, name.clone(), &info, identity)
                 })();
                 let (node, mut entry) = match result {
                     Ok(entry) => entry,
                     Err(error) => {
                         if self
-                            .open_source(&name, libc::O_RDONLY)
+                            .open_source(node, &name, libc::O_RDONLY)
                             .ok()
                             .and_then(|current| current.metadata().ok())
                             .zip(file.metadata().ok())
                             .is_some_and(|(current, created)| current.ino() == created.ino())
                         {
-                            unsafe { libc::unlinkat(self.root.as_raw_fd(), name.as_ptr(), 0) };
+                            unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
                         }
                         return Err(error);
                     }
@@ -696,8 +837,9 @@ pub(super) fn serve(
     writer: &Mutex<Stream>,
     source: File,
     writable: bool,
+    workload_uid: Option<u64>,
 ) -> io::Result<()> {
-    let mut files = Files::new(source, writable)?;
+    let mut files = Files::new(source, writable, Identity::for_host(workload_uid))?;
     let mut buffer = vec![0; REQUEST_LIMIT];
     loop {
         stream.read_exact(&mut buffer[..REQUEST_HEADER])?;
@@ -750,7 +892,8 @@ mod tests {
         fs::write(root.path().join("a.sql"), b"select 1").unwrap();
         fs::write(root.path().join("b.sql"), b"select 2").unwrap();
         std::os::unix::fs::symlink("a.sql", root.path().join("link")).unwrap();
-        let mut files = Files::new(File::open(root.path()).unwrap(), false).unwrap();
+        let mut files =
+            Files::new(File::open(root.path()).unwrap(), false, Identity::ROOT).unwrap();
         let opened = files.dispatch(27, ROOT, &[], Identity::ROOT).unwrap();
         let mut body = vec![0u8; 40];
         put_wide(&mut body, 0, wide(&opened, 0).unwrap());
@@ -772,11 +915,39 @@ mod tests {
     }
 
     #[test]
+    fn nested_directories_keep_their_mode_and_remain_below_the_lease() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("mount");
+        fs::create_dir(&root).unwrap();
+        let user = Identity::mapped(UID_BASE + 1234, GID_BASE + 2345).unwrap();
+        let mut files = Files::new(File::open(&root).unwrap(), true, user).unwrap();
+        let attr = files.dispatch(3, ROOT, &[], user).unwrap();
+        assert_eq!(word(&attr, 16 + 68).unwrap(), user.uid);
+
+        let mut mkdir = vec![0; 8];
+        put_word(&mut mkdir, 0, 0o750);
+        mkdir.extend_from_slice(b"nested\0");
+        let nested = files.dispatch(9, ROOT, &mkdir, user).unwrap();
+        assert_eq!(word(&nested, 40 + 60).unwrap() & 0o777, 0o750);
+        let id = wide(&nested, 0).unwrap();
+        fs::write(root.join("nested").join("model.yaml"), b"kind: Service").unwrap();
+        let file = files.dispatch(1, id, b"model.yaml\0", user).unwrap();
+        assert_eq!(word(&file, 40 + 68).unwrap(), user.uid);
+
+        let moved = scratch.path().join("moved");
+        fs::rename(root.join("nested"), &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, root.join("nested")).unwrap();
+        assert!(files.dispatch(1, id, b"model.yaml\0", user).is_err());
+        assert!(files.dispatch(9, id, &mkdir, user).is_err());
+        assert!(!moved.join("nested").exists());
+    }
+
+    #[test]
     fn directory_create_and_rename_preserve_guest_identity_and_host_mode() {
         let scratch = tempfile::tempdir().unwrap();
         fs::write(scratch.path().join("untouched"), b"host").unwrap();
         let root = File::open(scratch.path()).unwrap();
-        let mut files = Files::new(root.try_clone().unwrap(), true).unwrap();
+        let mut files = Files::new(root.try_clone().unwrap(), true, Identity::ROOT).unwrap();
         let user = Identity::mapped(UID_BASE + 1234, GID_BASE + 2345).unwrap();
         let mut create = vec![0; 16];
         put_word(&mut create, 0, 2);
@@ -797,7 +968,7 @@ mod tests {
         assert_eq!(word(&attr, 16 + 68).unwrap(), user.uid);
         assert!(!scratch.path().join("draft").exists());
 
-        let mut other = Files::new(root, false).unwrap();
+        let mut other = Files::new(root, false, Identity::ROOT).unwrap();
         let renamed = other.dispatch(1, ROOT, b"final\0", Identity::ROOT).unwrap();
         assert_eq!(word(&renamed, 40 + 68).unwrap(), user.uid);
         assert_eq!(word(&renamed, 40 + 72).unwrap(), user.gid);
@@ -817,8 +988,8 @@ mod tests {
         let path = scratch.path().join("owned");
         fs::write(&path, b"first").unwrap();
         let source = File::open(&path).unwrap();
-        assert!(Files::new(source.try_clone().unwrap(), true).is_err());
-        let mut files = Files::new(source, false).unwrap();
+        assert!(Files::new(source.try_clone().unwrap(), true, Identity::ROOT).is_err());
+        let mut files = Files::new(source, false, Identity::ROOT).unwrap();
         let root = files.dispatch(3, ROOT, &[], Identity::ROOT).unwrap();
         assert_eq!(word(&root, 16 + 60).unwrap() & 0o170000, 0o040000);
         assert!(files.dispatch(1, ROOT, b"other\0", Identity::ROOT).is_err());

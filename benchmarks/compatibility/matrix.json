@@ -1253,6 +1253,20 @@
       "upstream_issues": []
     },
     {
+      "id": "DC-101",
+      "group": "compose",
+      "name": "compose-bridge-convert",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "With the pinned transformer absent, convert a real Compose model into related Kubernetes deployment, service and volume manifests on both an idle engine and an engine with a live sibling.",
+      "test_file": "cases/test_bridge_convert.py",
+      "test_name": "test_kubernetes_model",
+      "support_files": ["cases/support.py", "cases/test_bridge_create.py", "cases/test_exec_cli.py"],
+      "timeout_seconds": 240,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-073",
       "group": "compose",
       "name": "build-pull-policy",

@@ -4128,7 +4128,7 @@ impl Owner {
             .container
             .bind
             .as_ref()
-            .map(|bind| bind.start(self))
+            .map(|bind| bind.start(self, spec["uid"].as_u64()))
             .transpose()?;
         let bound_spec = bind.as_ref().map(|lease| {
             let mut spec = spec.clone();

@@ -30,7 +30,7 @@ production state and fixture cleanup.
 | 08 | Compose publish over trusted HTTPS | Blocked for the pinned macOS client. Both engines reached the same scoped HTTPS fixture, but Compose did not trust the per-process CA. The independent CA-pinned request passed. The application-index variant remains untested. |
 | 09 | Bridge transformation listing | Reference matched. DC-099 verified an empty listing, one labeled transformation beside an ordinary image, the list alias, reference glob and their intersection. |
 | 10 | Bridge transformation creation from a mutable tag | Reference matched. Both cold creates required the image to be pulled first. DC-100 resolved the mutable tag to the checked index, used the Linux ARM64 child, and extracted identical templates without starting the container. |
-| 11 | Bridge convert with a service, volume and active sibling | Untested in the paired lane. The historical audit reported that the guest had to be idle. |
+| 11 | Bridge convert with a service, volume and active sibling | Reference matched. DC-101 ran the official transformer after two cold pulls, resolved the service port names to container ports, linked the volume claim, and confirmed the live sibling remained usable. |
 
 ## Optimized package qualification
 
@@ -40,7 +40,7 @@ production state and fixture cleanup.
 | Expanded CLI, API, Compose and Buildx cases | Untested as a complete paired suite. |
 | ChumMem from an empty store | Untested on the new package. The historical audit used preloaded images during service startup. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
-| Core dynamic-memory growth, reclaim and data integrity | Untested on the new package. |
+| Core dynamic-memory growth, reclaim and data integrity | Partial. DC-034 matched for mixed PostgreSQL and BuildKit pressure, eviction, recovery and data integrity. The idle and sustained-memory cases remain open. |
 
 Local receipts for this work are under
 `/Volumes/ExternalSSD/dev_workspace/tmp/conjet-command-compat-receipts`.
@@ -111,3 +111,15 @@ A fixture, help response, or historical receipt alone does not qualify a row.
 - `dc100-comparison-02.json` passed. The recorded tag, index, and ARM64
   child digest are in the fixture. The client-generated Dockerfile and
   all template file hashes matched the reference.
+
+- `dc034-comparison-01.json` passed on the Bridge-create optimized package.
+  The PostgreSQL and BuildKit output checksums matched. Conjet recorded
+  guest pressure, a single prepared-snapshot eviction, and removal of the
+  prepared slot after recovery. The candidate fixture took 80.23 seconds.
+
+- `dc101-candidate-baseline.json` reproduced a permission error reading
+  Bridge's host-owned input directory from the transformer. The reference
+  fixture uses the disposable Lima VirtioFS mount with a verified witness.
+  `dc101-comparison-02.json` passed after the scoped bind lease exposed
+  host-owned inputs to the matching workload UID and supported nested output
+  directories. The candidate and reference took 13.52 and 9.78 seconds.
