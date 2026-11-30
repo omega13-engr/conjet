@@ -1,6 +1,7 @@
 """Check ChumMem image handoff before any archive reaches Docker."""
 
 import json
+import stat
 from pathlib import Path
 import runpy
 import sys
@@ -8,6 +9,8 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
+
+from chum_mem import CODEX_IMPORT_PROMPT, import_codex_session, restore_migration_directory_modes
 
 
 class ChumMemReceiptsTests(unittest.TestCase):
@@ -75,3 +78,34 @@ class ChumMemReceiptsTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'image digest'):
             self.load((self.rust, self.web), self.docker, self.report)
         self.assertNotIn('chum_mem_loaded_images', self.report)
+
+    def test_staged_bind_retains_source_traversal_permissions(self):
+        source, staged = (self.scratch / name for name in ('original', 'staged'))
+        for root in (source, staged):
+            (root / 'nested').mkdir(parents=True)
+        source.chmod(0o755)
+        (source / 'nested').chmod(0o750)
+        staged.chmod(0o700)
+        (staged / 'nested').chmod(0o700)
+        restore_migration_directory_modes(source, staged)
+        self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((staged / 'nested').stat().st_mode), 0o750)
+        self.assertEqual(stat.S_IMODE(self.scratch.stat().st_mode), 0o700)
+
+    @patch('chum_mem.shutil.which', return_value='/test/node')
+    def test_importer_uses_only_owned_jsonl_and_explicit_api(self, _node):
+        source = self.scratch / 'source-importer.ts'
+        source.write_text('test fixture')
+        summary = {'sessionsImported': 1, 'eventsImported': 1, 'sessionsFailed': 0}
+        launch = Mock(return_value=SimpleNamespace(stdout='Run finished\n' + json.dumps(
+            {'summary': summary}, indent=2)))
+        imported = import_codex_session(source, self.scratch, 'owned-project', launch, self.report)
+        self.assertEqual(self.report['chum_mem_codex_import']['stats'], summary)
+        owned = self.scratch / 'codex-sessions'
+        rows = [json.loads(row) for row in (owned / 'rollout-fixture.jsonl').read_text().splitlines()]
+        self.assertEqual(rows[0]['payload']['id'], imported)
+        self.assertEqual(rows[1]['payload']['content'][0]['text'], CODEX_IMPORT_PROMPT)
+        launch.assert_called_once_with('import-codex-session', [
+            '/test/node', self.scratch / 'import-sessions.ts', '--yes', '--roots', str(owned),
+            '--max-files', '1', '--project', 'owned-project', '--server', 'http://127.0.0.1:63001',
+        ], timeout=30)

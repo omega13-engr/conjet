@@ -164,6 +164,8 @@ that the workspace edit survives a new image and container.
 Use the actual ChumMem checkout and an optimized app with the native runtime
 changes. Ports 63000, 63001 and 65432 must be free. The fixture requires the
 PostgreSQL `psql` client on PATH and a new evidence path under ExternalSSD.
+Source-based runtime checks also use Node for the checkout's Codex importer
+and Obscura for the populated Sessions view.
 
 ```sh
 python3 -B benchmarks/native-fresh-buildx.py \
@@ -192,8 +194,10 @@ package hashes, archive checksums, successful cleanup, and loaded image
 IDs before pulling PostgreSQL and starting the stack. Record the
 end-to-end cold attempt and the separate cases independently.
 
-The fixture exercises dashboard and API HTTP, PostgreSQL over its published port,
-a session write, background processing, MCP retrieval and a Compose teardown and
-recreation with retained volume data. The cold and verified source-image cases also exercise interactive
-exec and takes a dashboard screenshot. The fixture removes the test stack,
-volumes and runtime after collecting observations.
+The fixture exercises dashboard and API HTTP, PostgreSQL over its published
+port, a session write, background processing, MCP retrieval, and Compose
+recreation with retained volume data. The cold and verified source-image cases
+also exercise interactive exec and run the checkout's importer on a generated
+Codex JSONL file. After restarting the native VM and recreating the stack, the
+fixture verifies both sessions and captures the populated Sessions view. It
+removes the test stack, volumes, and runtime after collecting observations.

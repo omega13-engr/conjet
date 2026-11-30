@@ -298,7 +298,10 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
         docker('buildx-version', 'buildx', 'version')
         docker('compose-version', 'compose', 'version')
         if chum_mem_project:
-            from compatibility.chum_mem import build_fresh, exercise, pull_dependencies
+            from compatibility.chum_mem import (
+                build_fresh, exercise, import_codex_session, pull_dependencies,
+                restore_migration_directory_modes,
+            )
             from compatibility.terminal import terminal
 
             def probe_shell(command, settings):
@@ -320,15 +323,30 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                 screenshots = args.evidence.with_suffix('.screenshots')
                 screenshots.mkdir(mode=0o700)
                 screenshot = screenshots / 'chum-mem-dashboard.png'
-                call('chum-dashboard-screenshot', [
-                    '/opt/homebrew/bin/obscura', '--allow-private-network',
-                    '--storage-dir', root / 'obscura', 'fetch',
-                    '--screenshot', screenshot, '--output', root / 'dashboard.html',
-                    'http://127.0.0.1:63000',
-                ], timeout=12)
-                if not screenshot.is_file() or screenshot.stat().st_size <= 8:
-                    raise RuntimeError('ChumMem dashboard screenshot was not produced')
+                node = shutil.which('node')
+                if not node:
+                    raise RuntimeError('Node is required for the ChumMem dashboard browser check')
+                captured = call('chum-dashboard-screenshot', [
+                    node, HERE / 'compatibility/chum_mem_dashboard.mjs', root / 'obscura',
+                    screenshot, 'http://127.0.0.1:63000',
+                ], timeout=24)
+                count = json.loads(captured.stdout)['renderedSessions']
+                if not screenshot.is_file() or screenshot.stat().st_size <= 8 or count < 2:
+                    raise RuntimeError('ChumMem dashboard did not render both verified sessions')
                 report['chum_mem_dashboard_screenshot'] = str(screenshot)
+                report['chum_mem_dashboard_rendered_sessions'] = count
+
+            def probe_codex_import(project_id):
+                return import_codex_session(args.chum_mem_project / 'scripts/import-sessions.ts',
+                                            root, project_id, call, report)
+
+            def restart_chum_mem_runtime():
+                LAUNCH['daemon_request'](control, proc.pid, 'vm-stop',
+                                        timeout=remaining_case_timeout(30))
+                new_pid = start()
+                if new_pid == adapter_pid:
+                    raise RuntimeError('ChumMem runtime restart did not replace the Docker peer')
+                report['chum_mem_runtime_restart'] = {'before': adapter_pid, 'after': new_pid}
 
             if args.chum_mem_service_receipt:
                 load_chum_mem_services(args.chum_mem_service_receipt, docker, report)
@@ -347,9 +365,14 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                     report['chum_mem_archive_sha256'] = checksum
                 report['passed'] = True
                 return
+            if not args.service_images:
+                restore_migration_directory_modes(args.chum_mem_project / 'infra/migrations',
+                                                  chum_mem_project / 'infra/migrations')
             exercise(chum_mem_project, docker, report,
                      probe_shell=probe_shell if not args.service_images else None,
-                     capture_dashboard=capture_dashboard if not args.service_images else None)
+                     capture_dashboard=capture_dashboard if not args.service_images else None,
+                     import_codex=probe_codex_import if not args.service_images else None,
+                     restart_runtime=restart_chum_mem_runtime if not args.service_images else None)
             report['passed'] = True
             return
         if args.identity_only or args.compatibility_profile:

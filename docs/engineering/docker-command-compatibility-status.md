@@ -38,7 +38,7 @@ production state and fixture cleanup.
 | --- | --- |
 | All 88 baseline cases | All 88 reference matched on one optimized app built from `afdb55c`. The paired records retain an earlier published-port timeout and reference quorum failure, both followed by successful focused replays. |
 | Expanded CLI, API, Compose and Buildx cases | Thirteen of 14 registered cases reference matched on that app. DC-098 remains blocked at certificate trust. The full operation inventories are still incomplete. |
-| ChumMem from an empty store | Partial. At four vCPUs and 4 GiB, one fresh store built all three ChumMem application images from source. The case then timed out on the dependency pull and crossed its cleanup deadline. Startup, interactive exec, and persistence remain open. Earlier two-vCPU API and worker timeouts remain recorded. |
+| ChumMem from an empty store | Cold source builds and stack checks passed as separate bounded cases on one optimized app at four vCPUs and 4 GiB. The runtime loaded the verified build outputs, pulled PostgreSQL, and exercised ports, worker completion, interactive exec, Codex JSONL import, and persistence across a native VM restart and Compose recreation. The single-window cold build-through-startup attempt remains failed. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
 | Optimized app and DMG structure | Staged locally with ad-hoc signatures and verified. The read-only mounted app passed strict signature verification and the test image was detached. |
@@ -191,6 +191,34 @@ Compose was completing the image exports. The runner did not reach image
 inspection or start the stack. It canceled the command, recorded complete
 guest cleanup with zero reclaim failures, and verified production
 fingerprints. The entire case took 263.30 seconds including teardown.
+
+## ChumMem source-image handoff
+
+`chum-mem-source-rust-01.json` and `chum-mem-source-web-01.json` verify
+fresh stores, the same 145-file ChumMem snapshot, all three source-built
+image IDs, archive digests, and clean shutdown on the optimized app from
+`880de9b`. The Rust and web cases took 239.97 and 68.50 seconds including
+teardown.
+
+`chum-mem-source-runtime-01.json` verified both archives and pulled
+PostgreSQL, then failed at the migrations bind. The fixture had applied
+its private staging umask to the bind root. The runtime now restores the
+source directory's traversal permissions inside the private checkout.
+On replay, PostgreSQL started with the original read-only mount and the
+1 GiB shared memory allocation. `chum-mem-source-runtime-02.json` passed
+at 101.93 seconds. The three published ports, worker results, MCP
+retrieval, repository graph, interactive exec, and both ingested and
+imported Codex sessions survived the checks. The browser image from
+that case caught the dashboard before its data rendered.
+
+`chum-mem-source-runtime-03.json` retained the same passing runtime
+assertions, but the browser CLI did not emit the rendered HTML needed to
+verify the screenshot. `chum-mem-source-runtime-vm-restart-01.json` passed
+the stronger replay in 136.22 seconds, including a verified replacement
+Docker peer, Compose recreation, persisted session data, and a populated
+Sessions screenshot. Obscura verified two rendered session cards before
+capture. All three passing cases verified runtime cleanup and unchanged
+production fingerprints.
 
 ## Idle attached exec terminals
 

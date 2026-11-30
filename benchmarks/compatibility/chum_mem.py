@@ -84,13 +84,65 @@ def build_fresh(project: Path, docker, report, services=None):
         pull_dependencies(project, docker)
 
 
+def restore_migration_directory_modes(source: Path, staged: Path):
+    # The enclosing temporary checkout stays private. The mounted tree must
+    # retain the traversal permissions that non-root PostgreSQL sees in source.
+    for directory, _, _ in os.walk(staged):
+        target = Path(directory)
+        original = source / target.relative_to(staged)
+        target.chmod(original.stat().st_mode & 0o777)
+
+
 def pull_dependencies(project: Path, docker):
     docker('fresh-pull-dependencies', 'compose', '--env-file', '/dev/null',
            '--project-name', 'chum-mem', '--file', project / 'docker-compose.yml',
            'pull', '--ignore-buildable', timeout=100)
 
 
-def exercise(project: Path, docker, report, *, probe_shell=None, capture_dashboard=None):
+CODEX_IMPORT_PROMPT = 'ChumMem isolated Codex import fixture'
+
+
+def import_codex_session(script: Path, root: Path, project_id: str, call, report):
+    if not script.is_file() or script.is_symlink():
+        raise RuntimeError('ChumMem source importer is missing')
+    staged = root / 'import-sessions.ts'
+    shutil.copyfile(script, staged)
+    sessions = root / 'codex-sessions'
+    sessions.mkdir(mode=0o700)
+    timestamp = datetime.now(UTC).isoformat()
+    external_id = str(uuid4())
+    rows = [
+        {'type': 'session_meta', 'timestamp': timestamp,
+         'payload': {'id': external_id, 'timestamp': timestamp, 'originator': 'codex'}},
+        {'type': 'response_item', 'timestamp': timestamp,
+         'payload': {'type': 'message', 'role': 'user',
+                     'content': [{'type': 'input_text', 'text': CODEX_IMPORT_PROMPT}]}},
+    ]
+    document = ''.join(json.dumps(row) + '\n' for row in rows)
+    (sessions / 'rollout-fixture.jsonl').write_text(document)
+    node = shutil.which('node')
+    if not node:
+        raise RuntimeError('Node is required to run the ChumMem source importer')
+    result = call('import-codex-session', [
+        node, staged, '--yes', '--roots', str(sessions), '--max-files', '1',
+        '--project', project_id, '--server', 'http://127.0.0.1:63001',
+    ], timeout=30)
+    start = result.stdout.rfind('\n{\n  "summary":')
+    if start < 0:
+        raise AssertionError('Codex importer did not report its summary')
+    stats = json.loads(result.stdout[start:])['summary']
+    if (stats['sessionsImported'], stats['eventsImported'], stats['sessionsFailed']) != (1, 1, 0):
+        raise AssertionError('Codex importer did not import the one expected fixture session')
+    report['chum_mem_codex_import'] = {
+        'importer_sha256': hashlib.sha256(staged.read_bytes()).hexdigest(),
+        'fixture_sha256': hashlib.sha256(document.encode()).hexdigest(),
+        'stats': stats,
+    }
+    return external_id
+
+
+def exercise(project: Path, docker, report, *, probe_shell=None,
+             capture_dashboard=None, import_codex=None, restart_runtime=None):
     command = (
         "compose",
         "--env-file",
@@ -360,7 +412,25 @@ def exercise(project: Path, docker, report, *, probe_shell=None, capture_dashboa
         if probe_shell is not None:
             probe_shell(command, settings)
             observations["interactive_exec"] = True
+        imported = import_codex(project_id) if import_codex is not None else None
+
+        def verify_import():
+            count = query(
+                'select count(*) from public.sessions s join public.session_events e on e.session_id=s.id '
+                f"where s.project_id='{project_id}' and s.external_session_id='{imported}' "
+                "and s.provider='codex' and s.status='completed' and e.event_type='prompt' "
+                f"and e.payload->>'message'='{CODEX_IMPORT_PROMPT}'"
+            )
+            if count != '1':
+                raise AssertionError('PostgreSQL did not retain the imported Codex prompt')
+
+        if imported is not None:
+            verify_import()
+            observations['codex_jsonl_import'] = True
         compose("services-stop", "down", "--timeout", "5")
+        if restart_runtime is not None:
+            restart_runtime()
+            observations['native_vm_restarted'] = True
         compose(
             "services-recreate",
             "up",
@@ -374,6 +444,9 @@ def exercise(project: Path, docker, report, *, probe_shell=None, capture_dashboa
         )
         verify_session()
         observations["session_survived_recreation"] = True
+        if imported is not None:
+            verify_import()
+            observations['codex_import_survived_recreation'] = True
         if capture_dashboard is not None:
             capture_dashboard()
 
