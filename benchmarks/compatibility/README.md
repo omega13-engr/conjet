@@ -54,6 +54,9 @@ Build a package ledger from comparisons in execution order. Each included
 receipt is checked against the current fixture code and the exact app
 artifacts. Replays retain earlier attempts. The ledger keeps every baseline
 and expanded case visible and fails the gate while any case remains open.
+Pass current unstarted receipts as `--deferral` arguments. The ledger
+retains comparison attempts and their recorded budgets alongside the
+current incomplete status. A deferral supplies no runtime credit.
 
 ```sh
 python3 -B benchmarks/compatibility/qualification_ledger.py --app "$app" \

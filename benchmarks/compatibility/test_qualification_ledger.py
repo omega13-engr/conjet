@@ -46,3 +46,26 @@ class QualificationLedgerTests(unittest.TestCase):
                           return_value=self.comparison('DC-098', True)):
             with self.assertRaisesRegex(ValueError, 'already passed'):
                 ledger.record({}, [Path('paired')], {'DC-098': 'obsolete blocker'})
+
+    def test_keeps_historical_match_under_a_current_deferral(self):
+        receipt = {'engine': 'Conjet', 'reason': 'setup and cleanup unbounded',
+                   'cases': {'DC-001': {}}}
+        with (patch.object(ledger, 'verify_comparison',
+                           return_value=self.comparison('DC-001', True)),
+              patch.object(ledger, 'read_deferral', return_value=receipt)):
+            result = ledger.record({}, [Path('historical')], {}, [Path('deferral')])
+        row = result['cases']['DC-001']
+        self.assertEqual(row['status'], 'incomplete')
+        self.assertEqual(row['attempts'][0]['status'], 'passed')
+        self.assertEqual(row['deferrals'][0]['wall_budget_seconds'], 15)
+        self.assertEqual(result['baseline']['incomplete'], 1)
+        self.assertEqual(result['baseline']['total'], 88)
+        self.assertFalse(result['complete'])
+
+    def test_rejects_deferral_with_unknown_case_without_applying_other_rows(self):
+        invalid = {'engine': 'Conjet', 'reason': 'fixture unstarted',
+                   'cases': {'DC-001': {}, 'DC-999': {}}}
+        with patch.object(ledger, 'read_deferral', return_value=invalid):
+            result = ledger.record({}, [], {}, [Path('invalid')])
+        self.assertEqual(result['cases']['DC-001']['status'], 'untested')
+        self.assertEqual(len(result['rejected_receipts']), 1)
