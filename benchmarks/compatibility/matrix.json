@@ -10,6 +10,20 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-122",
+      "group": "images",
+      "name": "image-list-api-v157-summary-options",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.57",
+      "acceptance": "On the explicit API 1.57 image list, return newest-first summaries with descriptors, names, OCI dates and live and stopped container counts. With manifests enabled provide the locally available ARM64 manifest descriptor, total/content/unpacked sizes and container IDs. Compute shared bytes over the filtered image set on request. Enforce the identity option dependency and preserve absent identity on local archives without origin metadata.",
+      "test_file": "cases/test_image_list_v157.py",
+      "test_name": "test_versioned_image_summaries_and_options",
+      "support_files": ["cases/support.py", "cases/image_archives.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-121",
       "group": "images",
       "name": "image-list-until-record-time",

@@ -216,9 +216,15 @@ mod framing_tests {
         assert_eq!(parsed.route(), "/volumes/create");
         assert_eq!(parsed.body, b"{}");
 
+        let (mut reader, _client) = request(b"GET /v1.57/images/json?manifests=1 HTTP/1.1\r\n\r\n");
+        let parsed = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(parsed.route(), "/images/json");
+        assert_eq!(parsed.query["manifests"], "1");
+
         for start in [
             "POST /v1.57/session",
             "PUT /v1.57/volumes/local",
+            "POST /v1.57/images/json",
             "GET /v1.57/containers/json",
             "GET /v1.999/volumes",
         ] {
@@ -469,7 +475,9 @@ fn route_start(method: &str, path: &str) -> Result<usize> {
 
 fn supports_v157(method: &str, path: &str) -> bool {
     match (method, path) {
-        ("GET", "/volumes") | ("POST", "/volumes/create" | "/volumes/prune") => true,
+        ("GET", "/volumes" | "/images/json") | ("POST", "/volumes/create" | "/volumes/prune") => {
+            true
+        }
         ("GET" | "DELETE", _) => path
             .strip_prefix("/volumes/")
             .is_some_and(|name| !name.is_empty() && !name.contains('/')),
@@ -1217,17 +1225,31 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             ));
         }
         ("GET", "/images/json") => {
-            if query
-                .keys()
-                .any(|key| !matches!(key.as_str(), "filters" | "all" | "digests"))
-            {
+            let modern = request.path.starts_with("/v1.57/");
+            if query.keys().any(|key| match key.as_str() {
+                "filters" | "all" | "digests" | "shared-size" => false,
+                "manifests" | "identity" => !modern,
+                _ => true,
+            }) {
                 return Err(Rejected::bad("unsupported image list option"));
+            }
+            let flag = |key| parse_boolean(query.get(key)).unwrap_or(false);
+            let options = super::image_summary::Options {
+                modern,
+                manifests: modern && flag("manifests"),
+                shared_size: flag("shared-size"),
+            };
+            if modern && flag("identity") && !options.manifests {
+                return Err(Rejected::bad(
+                    "conflicting options: identity requires manifests=1",
+                ));
             }
             let filters = super::discovery::parse_filters(query.get("filters"))?;
             if filters.is_empty() {
+                let images = owner.list_images(&[], &[], None, options)?;
                 return Ok(Action::Reply(Reply::json(
                     200,
-                    json!(owner.list_images(&[], &[], None)?),
+                    json!(super::image_summary::render(images, options)),
                 )));
             }
             if filters.keys().any(|filter| {
@@ -1248,19 +1270,23 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 .transpose()?;
             let reference = filters
                 .get("reference")
-                .filter(|names| filters.len() == 1 && names.len() == 1)
+                .filter(|names| {
+                    !modern && !options.shared_size && filters.len() == 1 && names.len() == 1
+                })
                 .map(|names| names[0].as_str())
                 .filter(|name| !name.contains(['*', '?', '[', ']', '\\']));
             let Some(reference) = reference else {
                 let until = super::image_time::until(values("until"))?;
-                let inventory = owner.list_images(values("before"), values("since"), until)?;
+                let inventory =
+                    owner.list_images(values("before"), values("since"), until, options)?;
                 let required = values("label");
                 let excluded = values("label!");
                 let references = filters.get("reference");
                 let mut matched = Vec::new();
-                for mut image in inventory {
+                for mut entry in inventory {
+                    let image = &mut entry.info;
                     if dangling
-                        .is_some_and(|value| value != super::discovery::image_is_dangling(&image))
+                        .is_some_and(|value| value != super::discovery::image_is_dangling(image))
                         || !super::discovery::image_labels_match(
                             required,
                             excluded,
@@ -1286,9 +1312,12 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                             continue;
                         }
                     }
-                    matched.push(image);
+                    matched.push(entry);
                 }
-                return Ok(Action::Reply(Reply::json(200, json!(matched))));
+                return Ok(Action::Reply(Reply::json(
+                    200,
+                    json!(super::image_summary::render(matched, options)),
+                )));
             };
             let images = match owner.inspect_image(reference) {
                 Ok(mut image) => {

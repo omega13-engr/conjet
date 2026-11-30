@@ -17,6 +17,7 @@ mod health;
 mod host_gateway;
 mod http;
 mod image;
+mod image_summary;
 mod image_time;
 mod managed_companion;
 mod namespace;
@@ -2369,7 +2370,7 @@ impl Owner {
                 reference
             };
             if let Ok(Some(image)) = store.get(reference) {
-                return Self::stored_image_info(&ledger, &store, &image);
+                return Self::stored_image_info(&ledger, &store, &image, None);
             }
         }
         if boot {
@@ -2383,10 +2384,11 @@ impl Owner {
         ledger: &Ledger,
         store: &registry::Store,
         image: &registry::Image,
+        content: Option<&mut BTreeMap<String, u64>>,
     ) -> Result<Value, Rejected> {
         let mut info = Self::image_info(ledger, &image.metadata);
         store
-            .add_image_metadata(image, &mut info)
+            .add_image_metadata(image, &mut info, content)
             .map_err(|error| Rejected::internal(format!("read image metadata: {error}")))?;
         Ok(info)
     }
@@ -2405,23 +2407,31 @@ impl Owner {
         before: &[String],
         since: &[String],
         until: Option<archive::ImageTimestamp>,
-    ) -> Result<Vec<Value>, Rejected> {
+        options: image_summary::Options,
+    ) -> Result<Vec<image_summary::Entry>, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let store = self
             .store
             .as_ref()
             .map(|_| self.image_store(&ledger))
             .transpose()?;
-        let mut images = vec![(
-            Self::image_info(&ledger, &self.image),
-            until.map(|_| self.boot_image_recorded),
-        )];
+        let mut images = vec![image_summary::Entry {
+            info: Self::image_info(&ledger, &self.image),
+            recorded: until.map(|_| self.boot_image_recorded),
+            ..Default::default()
+        }];
         if let Some(store) = store.as_deref() {
             for image in store
                 .list(&ledger.registry_images)
                 .map_err(|error| Rejected::internal(error.to_string()))?
             {
-                let info = Self::stored_image_info(&ledger, store, &image)?;
+                let mut content = BTreeMap::new();
+                let info = Self::stored_image_info(
+                    &ledger,
+                    store,
+                    &image,
+                    options.shared_size.then_some(&mut content),
+                )?;
                 let recorded = until
                     .filter(|_| {
                         info["RepoTags"]
@@ -2446,10 +2456,15 @@ impl Owner {
                     .map_err(|error| {
                         Rejected::internal(format!("read image record time: {error}"))
                     })?;
+                let entry = image_summary::Entry {
+                    info,
+                    recorded,
+                    content,
+                };
                 if image.metadata.reference == self.image.reference {
-                    images[0] = (info, recorded);
+                    images[0] = entry;
                 } else {
-                    images.push((info, recorded));
+                    images.push(entry);
                 }
             }
         }
@@ -2464,19 +2479,20 @@ impl Owner {
         let before = anchor_times(before)?.into_iter().min();
         let since = anchor_times(since)?.into_iter().max();
         if before.is_some() || since.is_some() {
-            images.retain(|(image, _)| {
-                Self::image_timestamp(&image["Created"]).is_some_and(|created| {
+            images.retain(|entry| {
+                Self::image_timestamp(&entry.info["Created"]).is_some_and(|created| {
                     before.is_none_or(|limit| created < limit)
                         && since.is_none_or(|limit| created > limit)
                 })
             });
         }
         let mut summaries = Vec::with_capacity(images.len());
-        for (mut image, recorded) in images {
+        for mut entry in images {
+            let image = &mut entry.info;
             if let Some(cutoff) = until {
                 let tags = image["RepoTags"].as_array_mut().expect("image aliases");
                 if tags.is_empty() {
-                    if recorded.is_none_or(|created| created >= cutoff) {
+                    if entry.recorded.is_none_or(|created| created >= cutoff) {
                         continue;
                     }
                 } else {
@@ -2490,8 +2506,27 @@ impl Owner {
                     }
                 }
             }
-            Self::finish_image_summary(&mut image);
-            summaries.push(image);
+            Self::finish_image_summary(image);
+            if options.modern {
+                let mut containers: Vec<_> = ledger
+                    .active
+                    .iter()
+                    .filter(|item| {
+                        item.container.spec["image_digest"] == image["Id"] && !item.state().removed
+                    })
+                    .map(|item| item.container.id.as_str())
+                    .collect();
+                containers.sort_unstable();
+                image["Containers"] = json!(containers.len());
+                if options.manifests && image["Manifests"][0].is_object() {
+                    image["Manifests"][0]["ImageData"]["Containers"] = if containers.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(containers)
+                    };
+                }
+            }
+            summaries.push(entry);
         }
         Ok(summaries)
     }
@@ -2503,13 +2538,13 @@ impl Owner {
     fn image_anchor_time(
         ledger: &Ledger,
         store: Option<&registry::Store>,
-        images: &[(Value, Option<archive::ImageTimestamp>)],
+        images: &[image_summary::Entry],
         name: &str,
     ) -> Result<Option<archive::ImageTimestamp>, Rejected> {
         let reference = ledger.tags.resolve(name);
         if let Some(image) = images
             .iter()
-            .map(|(image, _)| image)
+            .map(|entry| &entry.info)
             .find(|image| image["RepoDigests"][0] == reference)
         {
             return Ok(Self::image_timestamp(&image["Created"]));
@@ -2525,7 +2560,7 @@ impl Owner {
 
         let prefix = reference.strip_prefix("sha256:").unwrap_or(reference);
         if !prefix.is_empty() {
-            let mut matches = images.iter().map(|(image, _)| image).filter(|image| {
+            let mut matches = images.iter().map(|entry| &entry.info).filter(|image| {
                 image["Id"]
                     .as_str()
                     .and_then(|id| id.strip_prefix("sha256:"))

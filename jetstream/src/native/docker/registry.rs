@@ -570,7 +570,12 @@ impl Store {
         Ok(images)
     }
 
-    pub(super) fn add_image_metadata(&self, image: &Image, info: &mut Value) -> anyhow::Result<()> {
+    pub(super) fn add_image_metadata(
+        &self,
+        image: &Image,
+        info: &mut Value,
+        mut content_sizes: Option<&mut BTreeMap<String, u64>>,
+    ) -> anyhow::Result<()> {
         let bytes = oci_stage::blob(&self.root, &image.manifest, METADATA)?;
         let manifest: Value = serde_json::from_slice(&bytes)?;
         let config = self.image_config(image)?;
@@ -586,9 +591,13 @@ impl Store {
         let mut content = 0;
         for digest in Self::references(&image.receipt)? {
             let path = self.root.join("blobs/sha256").join(suffix(&digest)?);
-            content += oci_stage::open_bounded(&self.root, &path, MAX_DISK_STORED)?
+            let size = oci_stage::open_bounded(&self.root, &path, MAX_DISK_STORED)?
                 .metadata()?
                 .len();
+            content += size;
+            if let Some(sizes) = content_sizes.as_deref_mut() {
+                sizes.insert(digest, size);
+            }
         }
         let encoding = package_encoding(&image.receipt)?;
         let package = self.path(&image.manifest)?.join(package_name(encoding));

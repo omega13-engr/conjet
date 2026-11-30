@@ -1,0 +1,94 @@
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use super::archive::{ImageTimestamp, LOCAL};
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Options {
+    pub(super) modern: bool,
+    pub(super) manifests: bool,
+    pub(super) shared_size: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Entry {
+    pub(super) info: Value,
+    pub(super) recorded: Option<ImageTimestamp>,
+    pub(super) content: BTreeMap<String, u64>,
+}
+
+pub(super) fn render(mut images: Vec<Entry>, options: Options) -> Vec<Value> {
+    if options.modern {
+        images.sort_by_key(|entry| std::cmp::Reverse(entry.info["Created"].as_i64().unwrap_or(0)));
+    }
+    let mut uses = BTreeMap::new();
+    if options.shared_size {
+        for entry in &images {
+            for digest in entry.content.keys() {
+                *uses.entry(digest.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    images
+        .into_iter()
+        .map(|entry| {
+            let mut image = entry.info;
+            if options.shared_size {
+                // The CAS is shared across images. Each unpacked package has its own file.
+                let shared = entry
+                    .content
+                    .into_iter()
+                    .filter_map(|(digest, bytes)| (uses[&digest] > 1).then_some(bytes))
+                    .sum::<u64>();
+                image["SharedSize"] = json!(shared);
+            }
+            if options.modern {
+                project(&image, options.manifests)
+            } else {
+                image
+            }
+        })
+        .collect()
+}
+
+fn project(image: &Value, manifests: bool) -> Value {
+    let descriptor = &image["Manifests"][0]["Descriptor"];
+    let repo_digests = match (
+        image["RepoTags"]
+            .as_array()
+            .and_then(|tags| tags.last())
+            .and_then(Value::as_str),
+        descriptor["digest"].as_str(),
+    ) {
+        (Some(tag), Some(digest)) => tag
+            .rsplit_once(':')
+            .map_or_else(Vec::new, |(repository, _)| {
+                vec![format!("{repository}@{digest}")]
+            }),
+        _ => image["RepoDigests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|digest| {
+                let digest = digest.as_str()?;
+                let (repository, _) = digest.rsplit_once('@')?;
+                (repository != LOCAL).then(|| digest.to_owned())
+            })
+            .collect(),
+    };
+    let mut summary = json!({
+        "Id": image["Id"], "ParentId": "", "Created": image["Created"],
+        "RepoTags": image["RepoTags"], "RepoDigests": repo_digests,
+        "Size": image["Size"].as_u64().unwrap_or(0),
+        "SharedSize": image["SharedSize"].as_i64().unwrap_or(-1),
+        "Labels": image["Labels"], "Containers": image["Containers"],
+    });
+    if descriptor.is_object() {
+        summary["Descriptor"] = descriptor.clone();
+    }
+    if manifests && image["Manifests"].is_array() {
+        summary["Manifests"] = image["Manifests"].clone();
+    }
+    summary
+}
