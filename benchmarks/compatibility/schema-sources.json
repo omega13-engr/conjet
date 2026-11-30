@@ -48,7 +48,7 @@
     "/paths/~1exec~1{id}~1resize/post": ["DC-016", "DC-089"],
     "/paths/~1images~1create/post": ["DC-035", "DC-036", "DC-037", "DC-041"],
     "/paths/~1images~1{name}~1json/get": ["DC-008", "DC-039"],
-    "/paths/~1images~1{name}~1push/post": ["DC-038"],
+    "/paths/~1images~1{name}~1push/post": ["DC-038", "DC-096", "DC-097"],
     "/paths/~1images~1{name}~1tag/post": ["DC-008"],
     "/paths/~1images~1{name}~1get/get": ["DC-040"],
     "/paths/~1images~1get/get": ["DC-040"],

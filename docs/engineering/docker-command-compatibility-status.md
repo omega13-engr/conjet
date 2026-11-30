@@ -26,7 +26,7 @@ production state and fixture cleanup.
 | 04 | Docker and Compose container top | Reference matched for Docker top with named columns and default Compose top. DC-093 distinguished each sibling and removed the exited process from the listing. |
 | 05 | Write and cancel a container filesystem export | Reference matched for a running container. DC-094 read Docker and Compose tar streams, verified changed bytes, mode and symlink, excluded the mounted data, and canceled midstream without stopping the service. |
 | 06 | Commit a running container and run the new image | Reference matched. DC-095 retained the parent layers, applied a writable diff with a file deletion, preserved configuration and excluded volume data. Both commit clients preserved the source lifecycle and pre-paused state. |
-| 07 | Registry push with opaque upload IDs | Untested in the paired lane. The historical audit reported an upload ID rejection. |
+| 07 | Registry push with opaque upload IDs | Reference matched for the real Distribution registry (DC-038) and opaque-session registry (DC-096 and DC-097). The cases verified digest retrieval, authorization rejection, connection loss, and a successful retry. |
 | 08 | Compose publish over trusted HTTPS | Untested in the paired lane. The historical HTTP-only fixture was inconclusive. |
 | 09 | Bridge transformation listing | Untested in the paired lane. The historical audit reported an image-filter rejection. |
 | 10 | Bridge transformation creation from a mutable tag | Untested in the paired lane. The historical audit reported that a pinned digest was required. |
@@ -84,3 +84,14 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   first candidate attempt passed the workload assertions but retained
   untagged layers. The fixture now removes its exact immutable image records
   and the launcher verifies the starting resource inventory was restored.
+
+- `dc096-candidate-baseline.json` reproduced rejection of a non-UUID upload
+  handle. `dc096-comparison-02.json` passed with the same handle format and
+  both query fields. The candidate reused its resident boot root when the
+  pulled registry alias had the same verified image configuration.
+- `dc097-comparison-02.json` passed after dropping an in-progress blob
+  connection. The candidate abandoned zero registry sessions and the
+  reference abandoned two in this fixture. The disposable registry cleared
+  any residual sessions before retry.
+- `dc038-comparison-01.json` passed against a separate pinned Distribution
+  registry on the same optimized candidate.

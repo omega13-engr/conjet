@@ -2484,23 +2484,29 @@ impl Owner {
             .iter()
             .filter_map(|item| item.container.spec["image_digest"].as_str())
             .collect();
-        let install = self.scoped_peer().and_then(|mut peer| {
-            let install = store.ensure_guest(&mut peer, &image);
-            if !owned
-                && install.as_ref().is_err_and(|error| {
-                    matches!(error.downcast_ref::<WireError>(),
+        let install = if image.metadata.config_digest == self.image.config_digest {
+            // The verified image config includes the rootfs diff IDs. A
+            // registry alias of the boot image shares the resident root.
+            Ok(())
+        } else {
+            self.scoped_peer().and_then(|mut peer| {
+                let install = store.ensure_guest(&mut peer, &image);
+                if !owned
+                    && install.as_ref().is_err_and(|error| {
+                        matches!(error.downcast_ref::<WireError>(),
                     Some(WireError::PeerError(code)) if code == "capacity")
-                })
-            {
-                store
-                    .evict_idle_guest_roots(&mut peer, &active)
-                    .map_err(Rejected::guest)?;
-                return store
-                    .ensure_guest(&mut peer, &image)
-                    .map_err(Rejected::guest);
-            }
-            install.map_err(Rejected::guest)
-        });
+                    })
+                {
+                    store
+                        .evict_idle_guest_roots(&mut peer, &active)
+                        .map_err(Rejected::guest)?;
+                    return store
+                        .ensure_guest(&mut peer, &image)
+                        .map_err(Rejected::guest);
+                }
+                install.map_err(Rejected::guest)
+            })
+        };
         if matches!(&install, Err(Rejected(INSUFFICIENT_STORAGE, _))) {
             // ENOSPC confirms the guest did not publish the image. A lost
             // response can have a different outcome, so keep it reconcilable.

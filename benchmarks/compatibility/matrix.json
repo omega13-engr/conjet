@@ -659,6 +659,34 @@
       ]
     },
     {
+      "id": "DC-096",
+      "group": "registry",
+      "name": "opaque-push-locations",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Push through opaque upload IDs and preserve registry query state. Verify blob addresses, pull by digest, run the image and reject unauthorized publication.",
+      "test_file": "cases/test_push_opaque.py",
+      "test_name": "test_opaque_upload_locations",
+      "support_files": ["cases/registry_push_fixture.py", "cases/registry_auth_fixture.py", "cases/support.py", "cases/test_exec_cli.py"],
+      "timeout_seconds": 150,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
+      "id": "DC-097",
+      "group": "registry",
+      "name": "interrupted-push",
+      "profile": "single-host",
+      "level": "conformance",
+      "acceptance": "Interrupt the registry connection after blob bytes arrive. Keep the manifest unpublished, then retry and verify every upload session finishes.",
+      "test_file": "cases/test_push_interrupted.py",
+      "test_name": "test_retry_interrupted_blob",
+      "support_files": ["cases/registry_push_fixture.py", "cases/registry_auth_fixture.py", "cases/support.py", "cases/test_exec_cli.py"],
+      "timeout_seconds": 150,
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-039",
       "group": "images",
       "name": "diffids-scanner",

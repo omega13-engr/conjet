@@ -275,6 +275,13 @@ class CaseSession:
             return self._auth_registry(config, layers)
         return self._auth_registry(config, layers, manifest_gate=manifest_gate)
 
+    def push_registry_fixture(self):
+        if self._auth_registry is None:
+            raise RuntimeError('launcher did not reserve an owned registry')
+        self.connection.connect()
+        self.connection.close()
+        return self._auth_registry(None, None, push=True)
+
     def bind_fixture_root(self):
         root = self.connection.root
         if self._bind_stager is not None:

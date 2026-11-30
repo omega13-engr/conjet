@@ -38,7 +38,7 @@ struct Request {
 
 type Result<T> = std::result::Result<T, Rejected>;
 
-fn decode(value: &str) -> Result<String> {
+pub(super) fn decode(value: &str) -> Result<String> {
     let mut bytes = Vec::with_capacity(value.len());
     let mut rest = value.as_bytes();
     while let Some((byte, tail)) = rest.split_first() {

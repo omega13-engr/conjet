@@ -16,6 +16,7 @@ import time
 
 from compatibility.bounded_disk import ReferenceDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
+from compatibility.cases.registry_push_fixture import push_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, SCRATCH, production_sockets, sha256
 from compatibility.host_gateway import reference_fixture as host_gateway_fixture
@@ -282,7 +283,7 @@ ssh:
                     })
 
             @contextmanager
-            def auth_registry(config, layers, *, manifest_gate=None):
+            def auth_registry(config, layers, *, manifest_gate=None, push=False):
                 with (reserve_registry() as server,
                       tempfile.TemporaryDirectory(dir=root, prefix='registry-') as owned):
                     logfile = Path(owned) / 'ssh.log'
@@ -304,8 +305,10 @@ ssh:
                             port = allocated_port()
                             if port is None or not 1024 <= port <= 65535:
                                 raise RuntimeError('reference registry relay returned an invalid port')
-                            with token_registry(server, config, layers, advertised_port=port,
-                                                manifest_gate=manifest_gate) as registry:
+                            fixture = (push_registry(server, advertised_port=port) if push else
+                                       token_registry(server, config, layers, advertised_port=port,
+                                                      manifest_gate=manifest_gate))
+                            with fixture as registry:
                                 yield registry
                         finally:
                             terminate(forward)

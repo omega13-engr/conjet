@@ -21,6 +21,7 @@ from pathlib import Path
 
 from compatibility.bounded_disk import NativeDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
+from compatibility.cases.registry_push_fixture import push_registry
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, production_sockets
 from compatibility.host_gateway import native_fixture as host_gateway_fixture
@@ -293,9 +294,12 @@ def qualify(args, root, report, token_server=None):
                     report['case_abort_cleanup'] = state
                     return state
 
-                auth_registry = partial(token_registry, token_server) if token_server else None
+                def auth_registry(config, layers, *, manifest_gate=None, push=False):
+                    if push:
+                        return push_registry(token_server)
+                    return token_registry(token_server, config, layers, manifest_gate=manifest_gate)
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
-                                   restart_engine=restart_engine, auth_registry=auth_registry,
+                                   restart_engine=restart_engine, auth_registry=auth_registry if token_server else None,
                                    lost_reply=lost_reply, tls_registry=tls_fixture(home, report),
                                    mixed_pressure=mixed_pressure_fixture(),
                                    host_gateway=host_gateway_fixture(report),
@@ -706,7 +710,7 @@ def main():
             with preparation_deadline(240, cleanup_reserve=35):
                 rehearse(args.upgrade_baseline, args.app, args.docker, LAUNCH, peer_pid, production, report)
             report['case_setup_seconds'] = {'DC-079': time.monotonic() - started}
-        with_registry = profile and any(case['id'] in {'DC-036', 'DC-091'} for case in selection(profile))
+        with_registry = profile and any(case['id'] in {'DC-036', 'DC-091', 'DC-096', 'DC-097'} for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
         with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
               registry_context as token_server):
