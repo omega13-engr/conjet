@@ -2945,12 +2945,26 @@ impl Owner {
     }
 
     fn event(&self, ledger: &mut Ledger, action: &str, item: &Item, terminal: Option<&Terminal>) {
+        self.event_with_attributes(ledger, action, item, terminal, &[]);
+    }
+
+    fn event_with_attributes(
+        &self,
+        ledger: &mut Ledger,
+        action: &str,
+        item: &Item,
+        terminal: Option<&Terminal>,
+        extra: &[(&str, &str)],
+    ) {
         let mut attributes = json!({"name":item.container.name().as_str(),"image":item.container.config["Image"],"conjet.backend":BACKEND});
         if let Some(labels) = item.container.config["Labels"].as_object() {
             let fields = attributes.as_object_mut().expect("event attributes");
             for (key, value) in labels {
                 fields.entry(key.clone()).or_insert_with(|| value.clone());
             }
+        }
+        for &(key, value) in extra {
+            attributes[key] = json!(value);
         }
         if let Some(terminal) = terminal {
             let state = &terminal.witness;
@@ -3949,7 +3963,13 @@ impl Owner {
         }
         *item.container.name() = name.to_owned();
         state.replacement_name = None;
-        self.event(&mut ledger, "rename", item, None);
+        self.event_with_attributes(
+            &mut ledger,
+            "rename",
+            item,
+            None,
+            &[("oldName", &format!("/{old_name}"))],
+        );
         Ok(())
     }
 

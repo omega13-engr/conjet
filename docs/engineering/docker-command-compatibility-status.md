@@ -31,11 +31,12 @@ DC-055 has an older match and a newer reference-comparison failure.
 The latest host-only LAN-to-LAN control timed out at accept and
 independent peer evidence is pending.
 
-`compatibility-receipt-reconciliation-01.json` indexes the source
-receipts and budgets for all 111 rows. Ninety-seven older matches
-have an exact current fixture hash. The other thirteen retain their
-older fixture evidence. Those hashes include shared support files,
-so a changed hash can reflect an edit to a sibling case.
+`compatibility-receipt-reconciliation-02.json` indexes the source
+receipts and budgets for all 111 rows. Ninety-six older matches
+have an exact current fixture hash. The other fourteen retain their
+older fixture evidence. These hashes include shared support files.
+Across package revisions, 12 distinct matrix cases have a recorded
+15-second pair. The receipt records each package and fixture separately.
 
 | Review | Recorded disposition |
 | --- | --- |
@@ -43,6 +44,7 @@ so a changed hash can reflect an edit to a sibling case.
 | Changed volume behavior | DC-043, DC-044 and DC-108 through DC-110 have bounded matches. Recheck only the operation touched by a subsequent volume change. |
 | Changed HTTPS auth behavior | DC-111 passed on packaged Conjet in 8.002 seconds, including rejection of an offered same-origin HTTPS token redirect before contacting its target. The reference validated and removed scoped trust, then missed the cutoff during its second restart. |
 | Changed attached non-TTY exec | The expanded DC-016 exposed exit 125 on disconnect. The repaired app matched the Docker reference for concurrent attachment, stdin EOF, intact framing, post-disconnect output and terminal status. DC-089 retains historical client evidence and DC-105 retains its historical 35-second PTY result. |
+| Changed rename events | DC-103 matched renamed entity IDs, previous names, filtered historical replay, and rejection of a reversed time window. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
 | Untested or unmapped contracts | Combined HTTPS Basic login and helper pull, external token authority and refresh, bridge rename with explicit aliases, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,562 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
@@ -903,6 +905,16 @@ See `cold-native-dc-103-bridge-dns-14.json` and
 covers implicit names on ordinary bridges. Explicit aliases,
 older records with ambiguous alias provenance, and overlay
 attachments need separate compatibility coverage.
+
+The rename event probe found that Conjet omitted `oldName`, returned
+an empty stream for past windows, and accepted a reversed time
+range. The repaired Engine provides the previous name, replays
+stored events within both timestamp bounds, and returns 400 for
+a reversed window. The exact DC-103 pair took 5.202 seconds on
+Conjet and 14.228 seconds on Docker, including setup and teardown.
+See `cold-compare-dc-103-rename-events-fixed-17.json`. The app SHA256 is
+`fe3a05bbbe0dc1195a38e9e7fb37e72ad4a016de7ac773b81803797d60410954`.
+[Docker 29.10.1 event history](https://github.com/moby/moby/blob/54cd494/daemon/events/events.go)
 
 DC-103 exercises both official CLI entry points with `--network none`.
 The original candidate returned HTTP 400 for an occupied destination.

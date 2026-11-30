@@ -1,9 +1,11 @@
-"""Exercise both stock Docker rename entry points through the owned socket."""
+"""Exercise Docker rename identity, names, DNS, and events through the owned socket."""
 
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -11,8 +13,49 @@ from uuid import uuid4
 from support import API, alpine, container, exec_command
 from test_exec_cli import CLIENTS
 
+try:
+    from compatibility.run import remaining_case_timeout
+except ModuleNotFoundError as error:
+    if error.name != 'compatibility':
+        raise
+    from run import remaining_case_timeout
+
 
 class CompatibilityTests(unittest.TestCase):
+    def verify_rename_event(self, session, identifier, old_name, new_name):
+        filters = json.dumps({'container': [identifier], 'event': ['rename']})
+        endpoint = API + '/events?'
+        with closing(session.connection.peer(timeout=remaining_case_timeout(3))) as peer:
+            peer.request('GET', endpoint + urlencode({'since': '1', 'filters': filters}))
+            with peer.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                event = json.loads(response.readline(8193))
+
+        self.assertEqual(event['Actor']['ID'], identifier)
+        self.assertEqual(event['Action'], 'rename')
+        self.assertEqual(event['Actor']['Attributes']['name'], new_name)
+        with self.subTest('previous name'):
+            self.assertEqual(event['Actor']['Attributes'].get('oldName'), '/' + old_name)
+
+        def timestamp(nanoseconds):
+            seconds, nanos = divmod(nanoseconds, 1_000_000_000)
+            return f'{seconds}.{nanos:09}'
+
+        start = timestamp(event['timeNano'] - 1_000_000)
+        end = timestamp(event['timeNano'] + 1_000_000)
+        time.sleep(0.01)
+        with self.subTest('bounded past window'):
+            status, body = session.request('GET', endpoint + urlencode({
+                'since': start, 'until': end, 'filters': filters,
+            }))
+            self.assertEqual(status, 200, body)
+            self.assertEqual([json.loads(line) for line in body.splitlines()], [event])
+        with self.subTest('reversed window'):
+            status, body = session.request('GET', endpoint + urlencode({
+                'since': end, 'until': start, 'filters': filters,
+            }))
+            self.assertEqual(status, 400, body)
+
     def verify_bridge_rename(self, session, image, prefix):
         network = prefix + '-bridge'
         before, after, peer = (prefix + '-' + part for part in ('bridge-before', 'bridge-after', 'peer'))
@@ -138,6 +181,7 @@ class CompatibilityTests(unittest.TestCase):
                 self.assertEqual(after['StartedAt'], before['StartedAt'])
                 self.assertEqual(process_start(running), process_started)
                 self.assertEqual(session.request('GET', containers + initial + '/json')[0], 404)
+                self.verify_rename_event(session, subject, initial, running)
                 self.assertEqual(cli('exec', running, '/bin/echo', 'still-running'), b'still-running\n')
                 self.assertNotEqual(create(initial), subject)
 
@@ -159,4 +203,5 @@ class CompatibilityTests(unittest.TestCase):
         session.record({'running_identity_preserved': True, 'occupied_name_status': 409,
                         'old_name_reusable': True, 'stopped_rename_alias': True,
                         'same_name_status': 400, 'canonicalized_destination': True,
-                        'live_bridge_renamed_without_new_address': True})
+                        'live_bridge_renamed_without_new_address': True,
+                        'rename_event_names_and_past_window': True})
