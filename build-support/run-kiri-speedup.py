@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run official Kiri for one foreground Docker command, then stop it.
 
-Test data stays on ExternalSSD. Kiri's own settings/logs remain in ~/.kiri.
+Test data stays on ExternalSSD. --isolated-home also scopes Kiri settings and logs there.
 This is operational separation, not a security sandbox for hostile containers.
 """
 import argparse
@@ -43,6 +43,9 @@ def production_snapshot():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--app', type=Path, default=APP, help='path to the pinned Kiri 0.2.2 bundle')
+    parser.add_argument('--isolated-home', action='store_true',
+                        help='place Kiri settings and logs in the ExternalSSD test root')
     parser.add_argument('--smoke', action='store_true', help='pull Alpine and run an ephemeral container')
     parser.add_argument('--comparison-output', type=Path)
     parser.add_argument('--comparison-group')
@@ -60,8 +63,14 @@ def main():
     if (bool(args.benchmark_scenario) != bool(args.benchmark_archive)
             or (args.benchmark_scenario and not args.benchmark_output)):
         parser.error('a staged scenario requires benchmark output and an image archive')
-    if not APP.exists():
-        parser.error(f'official Kiri app missing: {APP}')
+    app = args.app.resolve()
+    executable = app / 'Contents/MacOS/kiri'
+    if not executable.is_file():
+        parser.error(f'official Kiri app missing: {app}')
+    manifest = json.loads((REPO / 'benchmarks/scenarios/docker-comparison-v1.json').read_text())
+    with executable.open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != manifest['participants']['kiri']['executable_sha256']:
+            parser.error('Kiri executable differs from the frozen official version')
     if not Path('/Volumes/ExternalSSD').is_mount():
         parser.error('ExternalSSD is not mounted')
     if ROOT.is_symlink():
@@ -69,8 +78,6 @@ def main():
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = (ROOT / 'session.lock').open('a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if command(['/bin/ps', '-axo', 'comm=']).stdout.splitlines().count(str(APP / 'Contents/MacOS/kiri')):
-        parser.error('Kiri already running; refusing concurrent state access')
     for row in command(['/bin/ps', '-axo', 'comm=']).stdout.splitlines():
         if Path(row.strip()).name == 'kiri':
             parser.error('another Kiri process is running')
@@ -80,7 +87,10 @@ def main():
                        (53535, socket.SOCK_DGRAM)]:
         with socket.socket(socket.AF_INET, kind) as probe:
             probe.bind(('0.0.0.0', port))
-    for name in ('data', 'docker-config', 'logs', 'tmp'):
+    directories = ('data', 'docker-config', 'logs', 'tmp')
+    if args.isolated_home:
+        directories += ('home',)
+    for name in directories:
         owned = ROOT / name
         owned.mkdir(mode=0o700, exist_ok=True)
         if owned.resolve(strict=True) != owned or not owned.is_dir():
@@ -96,12 +106,15 @@ def main():
                DOCKER_CONFIG=str(ROOT / 'docker-config'), KIRI_NO_FINDER='1',
                KIRI_HTTP_PORT='18080', KIRI_HTTPS_PORT='18443',
                KIRI_CPUS='2', KIRI_MEMORY_MIB='2048', TMPDIR=str(ROOT / 'tmp'))
-    docker = str(APP / 'Contents/Resources/bin/docker')
+    if args.isolated_home:
+        env['HOME'] = str(ROOT / 'home')
+    docker = str(app / 'Contents/Resources/bin/docker')
     prefix = [docker, '--config', env['DOCKER_CONFIG'], '--context', CONTEXT]
-    command(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(APP)])
+    command(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)])
     before = production_snapshot()
     result = {'production_before': before, 'root': str(ROOT), 'context': CONTEXT,
-              'version': '0.2.2', 'cpus': 2, 'memory_mib': 2048, 'passed': False}
+              'version': '0.2.2', 'cpus': 2, 'memory_mib': 2048,
+              'isolated_home': str(ROOT / 'home') if args.isolated_home else None, 'passed': False}
     proc = None
     interrupted = False
 
@@ -115,7 +128,7 @@ def main():
     signal.signal(signal.SIGINT, stop_signal)
     try:
         with (ROOT / 'logs/daemon.log').open('w') as log:
-            proc = subprocess.Popen([str(APP / 'Contents/MacOS/kiri'), 'daemon'],
+            proc = subprocess.Popen([str(executable), 'daemon'],
                                     env=env, stdout=log, stderr=log)
             result['daemon_pid'] = proc.pid
             print(f'Started session-owned Kiri PID {proc.pid}; data: {ROOT / "data"}', flush=True)
@@ -203,6 +216,10 @@ def main():
         result['daemon_stopped'] = proc is None or proc.poll() is not None
         result['socket_removed'] = not endpoint.exists()
         result['passed'] &= result['production_unchanged'] and result['socket_removed']
+        if args.isolated_home:
+            state = ROOT / 'home/.kiri'
+            result['isolated_state_used'] = state.is_dir() and not state.is_symlink()
+            result['passed'] &= result['isolated_state_used']
         (ROOT / 'last-session.json').write_text(json.dumps(result, indent=2) + '\n')
         print(f'Session evidence: {ROOT / "last-session.json"}', flush=True)
         if not result['production_unchanged']:

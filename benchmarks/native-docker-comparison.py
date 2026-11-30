@@ -197,6 +197,27 @@ def measure_kiri(endpoint, peer, config, output, samples):
     measure('kiri', endpoint, peer, docker, env, output, samples)
 
 
+def wait_for_matched_launcher(process, deadline):
+    # The two owned launchers have different graceful-shutdown paths. Keep
+    # one wall deadline around both work and reaping before the next lane.
+    try:
+        return process.wait(timeout=max(0, deadline - time.monotonic() - 60))
+    except (KeyboardInterrupt, subprocess.TimeoutExpired):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=max(0, deadline - time.monotonic() - 14))
+            except subprocess.TimeoutExpired:
+                # The caller created a dedicated process group containing
+                # this launcher and its owned VM and command children.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=max(0, deadline - time.monotonic() - 11))
+        raise
+
+
 def run_pair(args, root, pair, participants):
     order = ['native', 'kiri'] if pair % 2 else ['kiri', 'native']
     root.mkdir(mode=0o700)
@@ -213,28 +234,41 @@ def run_pair(args, root, pair, participants):
                         'native_memd', 'native_reclaimd'):
                 command += ['--' + key.replace('_', '-'), getattr(args, key)]
         else:
+            command += ['--isolated-home']
+            if args.kiri_app is not None:
+                command += ['--app', args.kiri_app]
             evidence = participants['KIRI_ROOT'] / 'last-session.json'
         started = time.time()
-        record = {'command': list(map(str, command))}
+        monotonic_start = time.monotonic()
+        deadline = monotonic_start + args.timeout
+        record = {'command': list(map(str, command)), 'wall_budget_seconds': args.timeout}
         with (root / f'{engine}.log').open('w') as log:
-            with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
-                                  start_new_session=True) as process:
+            try:
+                process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+                                           start_new_session=True)
+                record['exit_code'] = wait_for_matched_launcher(process, deadline)
+            except subprocess.TimeoutExpired:
+                record['timed_out'] = True
+                raise
+            finally:
                 try:
-                    record['exit_code'] = participants['wait_for_launcher'](process, args.timeout)
+                    if evidence.is_file() and evidence.stat().st_mtime >= started:
+                        metadata = json.loads(evidence.read_text())
+                        record['launcher'] = metadata
+                        if engine == 'kiri':
+                            participants['validate_cleanup'](engine, metadata, deadline=deadline - 1)
+                            if (metadata.get('isolated_home') != str(participants['KIRI_ROOT'] / 'home')
+                                    or metadata.get('isolated_state_used') is not True):
+                                raise RuntimeError('official launcher did not verify the isolated home')
+                        elif not (metadata['production_unchanged'] and metadata['native_session_removed']
+                                  and metadata['adapter_socket_removed'] and not metadata['cleanup_errors']
+                                  and metadata.get('shutdown', {}).get('guest_cleanup') == 'complete'):
+                            raise RuntimeError('native launcher did not verify cleanup or production')
                 finally:
-                    try:
-                        if evidence.is_file() and evidence.stat().st_mtime >= started:
-                            metadata = json.loads(evidence.read_text())
-                            record['launcher'] = metadata
-                            if engine == 'kiri':
-                                participants['validate_cleanup'](engine, metadata)
-                            elif not (metadata['production_unchanged'] and metadata['native_session_removed']
-                                      and metadata['adapter_socket_removed'] and not metadata['cleanup_errors']
-                                      and metadata.get('shutdown', {}).get('guest_cleanup') == 'complete'):
-                                raise RuntimeError('native launcher did not verify cleanup or production')
-                    finally:
-                        participants['save'](root / f'{engine}-launcher.json', record)
-        if record.get('exit_code') != 0 or not record.get('launcher', {}).get('passed'):
+                    record['elapsed_seconds'] = time.monotonic() - monotonic_start
+                    participants['save'](root / f'{engine}-launcher.json', record)
+        if (record['elapsed_seconds'] >= args.timeout or record.get('exit_code') != 0
+                or not record.get('launcher', {}).get('passed')):
             raise RuntimeError(f'{engine} failed capture or cleanup; see {root}')
 
 
@@ -253,12 +287,14 @@ def main():
     selection.add_argument('--pair', type=int, choices=range(1, 6), default=1)
     selection.add_argument('--all-pairs', action='store_true')
     parser.add_argument('--samples', type=int, choices=range(1, 2001), metavar='1..2000', default=2000)
-    parser.add_argument('--timeout', type=int, default=900)
+    parser.add_argument('--kiri-app', type=Path, help='path to the existing pinned Kiri app bundle')
+    parser.add_argument('--timeout', type=int, choices=range(61, 301), default=300, metavar='61..300',
+                        help='wall deadline per engine including setup and cleanup')
     args = parser.parse_args()
     participants = runpy.run_path(str(HERE / 'docker-comparison.py'))
     output = participants['private_path'](args.output)
-    if args.timeout <= 0 or not TOOLS['SCRATCH'].parents[1].is_mount():
-        parser.error('require a positive timeout and mounted ExternalSSD')
+    if not TOOLS['SCRATCH'].parents[1].is_mount():
+        parser.error('require mounted ExternalSSD')
     lock_path = TOOLS['SCRATCH'] / '.conjet-docker-comparison.lock'
     descriptor = os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
     with os.fdopen(descriptor, 'w') as lock:

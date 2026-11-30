@@ -61,9 +61,9 @@ def private_path(path):
     return path
 
 
-def holders(path):
+def holders(path, *, timeout=10):
     result = subprocess.run(['/usr/sbin/lsof', '-Fpcn', str(path)], text=True,
-                            capture_output=True, timeout=10)
+                            capture_output=True, timeout=timeout)
     if result.stderr or result.returncode not in (0, 1):
         raise RuntimeError('could not verify disk holders: ' + result.stderr.strip())
     return [int(row[1:]) for row in result.stdout.splitlines() if row.startswith('p')]
@@ -219,7 +219,7 @@ def wait_for_launcher(process, budget):
         raise
 
 
-def validate_cleanup(engine, metadata):
+def validate_cleanup(engine, metadata, *, deadline=None):
     if not metadata.get('production_unchanged'):
         raise RuntimeError('launcher did not verify production preservation')
     if engine == 'kiri':
@@ -233,8 +233,12 @@ def validate_cleanup(engine, metadata):
             raise RuntimeError('candidate launcher left a socket')
         if metadata.get('graceful_stop_error') or metadata.get('forced_cleanup'):
             raise RuntimeError('candidate required forced cleanup')
-    if any(holders(disk) for disk in disks):
-        raise RuntimeError('engine still holds VM backing after shutdown')
+    for disk in disks:
+        budget = 10 if deadline is None else min(10, deadline - time.monotonic())
+        if budget <= 0:
+            raise TimeoutError('disk cleanup verification exceeded its deadline')
+        if holders(disk, timeout=budget):
+            raise RuntimeError('engine still holds VM backing after shutdown')
 
 
 def run_pair(args, output, order):
