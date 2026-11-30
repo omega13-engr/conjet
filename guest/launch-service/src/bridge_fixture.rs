@@ -1117,6 +1117,46 @@ impl NetworkOwner {
         Ok(())
     }
 
+    pub(crate) fn rename_implicit_aliases(
+        networks: &[&Self],
+        owner: [u8; 16],
+        old_name: &str,
+        new_name: &str,
+    ) -> io::Result<()> {
+        let old = old_name.to_ascii_lowercase();
+        let new = new_name.to_ascii_lowercase();
+        let mut verified = Vec::with_capacity(networks.len());
+        for network in networks {
+            let slot = network
+                .workloads
+                .iter()
+                .position(|entry| *entry == Some(owner))
+                .ok_or(io::ErrorKind::NotFound)?;
+            let links = network.links.lock().expect("private bridge registry");
+            let port = links.ports[slot].as_ref().ok_or(io::ErrorKind::NotFound)?;
+            if links.overlay_dns.is_some()
+                || port.alias_project.is_some()
+                || port.aliases.as_slice() != std::slice::from_ref(&old)
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            if links.ports.iter().enumerate().any(|(index, other)| {
+                index != slot
+                    && other
+                        .as_ref()
+                        .is_some_and(|other| other.aliases.contains(&new))
+            }) {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
+            verified.push((links, slot));
+        }
+        // Keep the DNS tables locked until all ports have passed validation.
+        for (links, slot) in &mut verified {
+            links.ports[*slot].as_mut().expect("verified port").aliases[0].clone_from(&new);
+        }
+        Ok(())
+    }
+
     pub(crate) fn dial(
         &self,
         owner: [u8; 16],

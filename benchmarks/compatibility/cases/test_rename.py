@@ -8,11 +8,63 @@ import unittest
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from support import API, alpine
+from support import API, alpine, container, exec_command
 from test_exec_cli import CLIENTS
 
 
 class CompatibilityTests(unittest.TestCase):
+    def verify_bridge_rename(self, session, image, prefix):
+        network = prefix + '-bridge'
+        before, after, peer = (prefix + '-' + part for part in ('bridge-before', 'bridge-after', 'peer'))
+        status, body = session.request('POST', API + '/networks/create', {
+            'Name': network, 'Driver': 'bridge', 'Internal': True,
+        })
+        self.assertEqual(status, 201, body)
+        network_path = API + '/networks/' + json.loads(body)['Id']
+        spec = {'Image': image, 'Cmd': ['/bin/sleep', '90'], 'HostConfig': {'NetworkMode': network}}
+        target = None
+
+        def snapshot(path):
+            code, raw = session.request('GET', path + '/json')
+            self.assertEqual(code, 200, raw)
+            info = json.loads(raw)
+            return info['Name'], info['State']['StartedAt'], info['NetworkSettings']['Networks'][network]['IPAddress']
+
+        try:
+            with (container(self, session, before, spec) as (_, identifier),
+                  container(self, session, peer, spec) as (client, _)):
+                target = API + '/containers/' + identifier
+                for path in (target, client):
+                    self.assertEqual(session.request('POST', path + '/start')[0], 204)
+
+                name, started_at, address = snapshot(target)
+                self.assertEqual(name, '/' + before)
+                self.assertTrue(address)
+
+                def lookup(host):
+                    return exec_command(self, session, client, ['/bin/busybox', 'nslookup', '-type=A', host])
+
+                code, output, err = lookup(before)
+                self.assertEqual(code, 0, output + err)
+                self.assertIn(address.encode(), output.split())
+                query = urlencode({'name': after})
+                code, raw = session.request('POST', target + '/rename?' + query)
+                self.assertEqual(code, 204, raw)
+                self.assertEqual(snapshot(target), ('/' + after, started_at, address))
+                self.assertEqual(session.request('GET', API + '/containers/' + before + '/json')[0], 404)
+                code, output, err = lookup(after)
+                self.assertEqual(code, 0, output + err)
+                self.assertIn(address.encode(), output.split())
+                code, output, err = lookup(before)
+                self.assertNotEqual(code, 0, output + err)
+                self.assertNotIn(address.encode(), output.split())
+        finally:
+            if target is not None:
+                code, raw = session.request('DELETE', target + '?force=true')
+                self.assertIn(code, (204, 404), raw)
+            code, raw = session.request('DELETE', network_path)
+            self.assertIn(code, (204, 404), raw)
+
     def test_container_rename(self):
         session = self.compatibility
         docker, expected = CLIENTS['docker']
@@ -102,7 +154,9 @@ class CompatibilityTests(unittest.TestCase):
                 for identifier in owned:
                     status, raw = session.request('DELETE', containers + identifier + '?force=true')
                     self.assertIn(status, (204, 404), raw)
+            self.verify_bridge_rename(session, image, prefix)
 
         session.record({'running_identity_preserved': True, 'occupied_name_status': 409,
                         'old_name_reusable': True, 'stopped_rename_alias': True,
-                        'same_name_status': 400, 'canonicalized_destination': True})
+                        'same_name_status': 400, 'canonicalized_destination': True,
+                        'live_bridge_renamed_without_new_address': True})

@@ -39,12 +39,12 @@ so a changed hash can reflect an edit to a sibling case.
 
 | Review | Recorded disposition |
 | --- | --- |
-| Confirmed implementation gaps | An ordinary bridge-attached container rename is rejected by the native route. The HTTPS credential flow limits token exchange to the registry origin. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
+| Confirmed implementation gaps | Rename on bridges with explicit aliases or overlay endpoints remains unsupported. Legacy retained configurations that stored generated names as explicit aliases preserve those aliases. The HTTPS credential flow limits token exchange to the registry origin. Explicit API 1.57 routes cover the selected volume operations. Positive managed-plugin lifecycle remains unsupported. |
 | Changed volume behavior | DC-043, DC-044 and DC-108 through DC-110 have bounded matches. Recheck only the operation touched by a subsequent volume change. |
 | Changed HTTPS auth behavior | DC-111 passed on packaged Conjet in 8.002 seconds, including rejection of an offered same-origin HTTPS token redirect before contacting its target. The reference validated and removed scoped trust, then missed the cutoff during its second restart. |
 | Changed attached non-TTY exec | The expanded DC-016 exposed exit 125 on disconnect. The repaired app matched the Docker reference for concurrent attachment, stdin EOF, intact framing, post-disconnect output and terminal status. DC-089 retains historical client evidence and DC-105 retains its historical 35-second PTY result. |
 | Unaffected evidence to retain | Lifecycle, image, network, storage, build/cache, Compose, Swarm and Core observations remain tied to the packages and durations that produced them. The prior ChumMem build, persistence and actual-session-import results remain historical. |
-| Untested or unmapped contracts | Combined HTTPS Basic login and helper pull, external token authority and refresh, bridge rename DNS behavior, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,562 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
+| Untested or unmapped contracts | Combined HTTPS Basic login and helper pull, external token authority and refresh, bridge rename with explicit aliases, positive managed plugins, and CLI/schema/protocol operations with no mapped assertions. The latest inventories list 1,946 unmapped CLI rows, 1,562 API 1.44, 1,823 API 1.57, 355 Compose schema, and 28 BuildKit/OCI operations. |
 | Environment and acceptance blockers | DC-055 needs a verified independent LAN peer. The unchanged ARTEX workflow remains blocked at its offensive-tool initialization. DC-033, DC-056 and DC-105 exceed the current deadline by contract. |
 
 ## Cold restart and process compatibility
@@ -882,8 +882,27 @@ cleanup. The test reused the exact passing reference receipt from
 before the product fix. Evidence is
 `cold-compare-dc-103-name-validation-fixed-13.json` and the app
 SHA256 is `4c6bfe5de66c2293bd7187fc0d2568a2ec6a700dc5a0c4c83545d3c8c7c9758c`.
-The attached bridge DNS regression remains open.
 [Docker 29.10.1 rename implementation](https://github.com/moby/moby/blob/54cd494/daemon/rename.go)
+
+A separate DC-103 extension reproduced HTTP 400 for a running
+container on an internal bridge. The repaired app updates generated
+DNS aliases in place, verifies ownership and conflicts before
+writing any DNS table, and persists the new name with its implicit
+alias. It compensates a failed record write by restoring the previous
+guest aliases and record. The live comparison kept the same
+container ID, start time, and address. The new name resolved and
+the old name stopped resolving. The case took 5.683 seconds on
+Conjet and 13.238 seconds on Docker, including verified cleanup.
+Four focused bridge configuration tests passed, including the
+implicit and explicit saved-name round trip. The ARM64 guest and
+the optimized app built, and the app passed strict signature checks.
+The optimized app SHA256 is
+`4c04cb73af1fa26435fb5d375e9a0ee885842b1d3db539ca3fc75aa23c536c23`.
+See `cold-native-dc-103-bridge-dns-14.json` and
+`cold-compare-dc-103-bridge-dns-fixed-15.json`. The current fix
+covers implicit names on ordinary bridges. Explicit aliases,
+older records with ambiguous alias provenance, and overlay
+attachments need separate compatibility coverage.
 
 DC-103 exercises both official CLI entry points with `--network none`.
 The original candidate returned HTTP 400 for an occupied destination.

@@ -3841,7 +3841,8 @@ impl Owner {
         if item.container.buildkit_worker {
             return Err(Rejected::bad("the verified BuildKit worker owns its name"));
         }
-        if item.container.name().as_str() == name {
+        let old_name = item.container.name().clone();
+        if old_name == name {
             return Err(Rejected::bad(
                 "renaming a container with the same name as its current name",
             ));
@@ -3852,10 +3853,6 @@ impl Owner {
                     "rename requires the owned Compose replacement name",
                 ));
             }
-        } else if !state.networks.is_empty() {
-            return Err(Rejected::bad(
-                "rename of an attached container requires updating its network aliases",
-            ));
         }
         if ledger.closing
             || ledger.poisoned
@@ -3869,14 +3866,86 @@ impl Owner {
                 "container name is occupied or unresolved".into(),
             ));
         }
+        let renamed_networks = if state.replacement_name.is_none() && !state.networks.is_empty() {
+            if !conjet_launch_service::spec::valid_network_alias(name) {
+                return Err(Rejected::bad("invalid private DNS name"));
+            }
+            let mut networks = state.networks.clone();
+            for attachment in &mut networks {
+                if !attachment.implicit_name_alias || attachment.network.overlay.is_some() {
+                    return Err(Rejected::bad(
+                        "rename requires bridge attachments with implicit names",
+                    ));
+                }
+                attachment.aliases[0] = name.to_owned();
+                Self::check_network_aliases(&ledger, attachment, Some(&item.container.id))?;
+            }
+            Some(networks)
+        } else {
+            None
+        };
+        let live_handle = if renamed_networks.is_some() && state.started && state.terminal.is_none()
+        {
+            if state.network_addresses.len() != state.networks.len() {
+                return Err(Rejected(
+                    409,
+                    "container network launch is still pending".into(),
+                ));
+            }
+            Some(
+                state
+                    .native_handle
+                    .as_ref()
+                    .ok_or_else(|| Rejected(409, "container launch is still pending".into()))?,
+            )
+        } else {
+            None
+        };
+        let scopes: Vec<_> = state
+            .networks
+            .iter()
+            .map(|attachment| attachment.network.scope)
+            .collect();
+        let update_live_aliases = |from: &str, to: &str| -> Result<(), Rejected> {
+            if let Some(handle) = live_handle {
+                let reply = self.exchange_network(json!({
+                    "action": "rename_implicit_aliases", "handle": handle, "scopes": scopes,
+                    "old_name": from, "new_name": to,
+                }))?;
+                if reply["renamed"] != true {
+                    return Err(Rejected::internal(
+                        "private bridge rename acknowledgement was invalid",
+                    ));
+                }
+            }
+            Ok(())
+        };
+        if let Err(error) = update_live_aliases(&old_name, name) {
+            if error.0 >= 500 {
+                ledger.poisoned = true;
+            }
+            return Err(error);
+        }
         if ledger.saved_containers.contains_key(&item.container.id) {
-            let mut records = ledger.saved_containers.clone();
+            let previous = ledger.saved_containers.clone();
+            let mut records = previous.clone();
             let record = records
                 .get_mut(&item.container.id)
                 .expect("saved container");
             record.name = name.to_owned();
             record.replacement_name = None;
-            self.publish_containers(&mut ledger, records)?;
+            if let Some(networks) = &renamed_networks {
+                network::record_attachments(&mut record.config, networks);
+            }
+            if let Err(error) = self.publish_containers(&mut ledger, records) {
+                let guest_reverted = update_live_aliases(name, &old_name).is_ok();
+                let storage_reverted = self.publish_containers(&mut ledger, previous).is_ok();
+                ledger.poisoned |= !guest_reverted || !storage_reverted;
+                return Err(error);
+            }
+        }
+        if let Some(networks) = renamed_networks {
+            state.networks = networks;
         }
         *item.container.name() = name.to_owned();
         state.replacement_name = None;
