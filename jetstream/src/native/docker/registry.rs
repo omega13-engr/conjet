@@ -1368,15 +1368,39 @@ impl Store {
                         .as_mut()
                         .filter(|value| value.authorization.is_none())
                         .ok_or(registry_auth::Unauthorized)?;
-                    let basic = response
+                    let challenge = response
                         .challenge
                         .as_deref()
-                        .and_then(|value| value.split_ascii_whitespace().next())
-                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"));
-                    if !basic {
-                        return Err(registry_auth::Unauthorized.into());
-                    }
-                    let header = auth.credentials.basic_header()?;
+                        .ok_or(registry_auth::Unauthorized)?;
+                    let header = match registry_auth::Challenge::parse_https(
+                        challenge, authority, repository,
+                    )
+                    .map_err(|_| registry_auth::Unauthorized)?
+                    {
+                        registry_auth::Challenge::Basic => auth.credentials.basic_header()?,
+                        registry_auth::Challenge::Bearer { request_target } => {
+                            let basic = auth.credentials.basic_header()?;
+                            let mut raw = Vec::new();
+                            let token_response = trust.get(
+                                authority,
+                                &request_target,
+                                Some(&basic),
+                                false,
+                                16 * 1024,
+                                download.deadline,
+                                &self.root,
+                                &mut raw,
+                            )?;
+                            if matches!(token_response.status, 401 | 403) {
+                                return Err(registry_auth::Unauthorized.into());
+                            }
+                            ensure!(
+                                token_response.status == 200,
+                                "HTTPS registry token request failed"
+                            );
+                            registry_auth::token_authorization(&raw)?
+                        }
+                    };
                     response = trust.get(
                         authority,
                         path,
@@ -1616,14 +1640,7 @@ fn receive_local(
                     local_request(address, &request_target, Some(&basic), deadline)?;
                 let mut raw = Vec::new();
                 token_response.read(16 * 1024, deadline, &mut raw)?;
-                let document: Value = serde_json::from_slice(&raw)
-                    .map_err(|_| anyhow::anyhow!("invalid registry token response"))?;
-                let token = document["token"]
-                    .as_str()
-                    .or_else(|| document["access_token"].as_str())
-                    .filter(|value| registry_auth::valid_token(value))
-                    .context("registry token response is missing a usable bearer token")?;
-                format!("Bearer {token}")
+                registry_auth::token_authorization(&raw)?
             }
         };
         response = local_request(address, path, Some(&header), deadline)?;

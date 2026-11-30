@@ -173,9 +173,24 @@ impl Challenge {
         address: SocketAddr,
         repository: Option<&str>,
     ) -> anyhow::Result<Self> {
-        let (scheme, parameters) = line
-            .split_once(' ')
-            .context("invalid registry auth challenge")?;
+        Self::parse_origin(line, "http://", &address.to_string(), repository)
+    }
+
+    pub(super) fn parse_https(
+        line: &str,
+        authority: &str,
+        repository: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        Self::parse_origin(line, "https://", authority, repository)
+    }
+
+    fn parse_origin(
+        line: &str,
+        scheme_prefix: &str,
+        authority: &str,
+        repository: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        let (scheme, mut parameters) = line.split_once(' ').unwrap_or((line, ""));
         if scheme.eq_ignore_ascii_case("basic") {
             return Ok(Self::Basic);
         }
@@ -186,16 +201,17 @@ impl Challenge {
         let mut realm = None;
         let mut service = None;
         let mut scope = None;
-        for field in parameters.split(',') {
-            let (name, value) = field
-                .trim()
+        loop {
+            let (name, value) = parameters
+                .trim_start()
                 .split_once('=')
                 .context("invalid registry auth challenge")?;
-            let value = value
+            let (value, tail) = value
+                .trim_start()
                 .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
+                .and_then(|value| value.split_once('"'))
                 .context("registry challenge fields require quotes")?;
-            let target = match name {
+            let target = match name.trim() {
                 "realm" => &mut realm,
                 "service" => &mut service,
                 "scope" => &mut scope,
@@ -205,11 +221,18 @@ impl Challenge {
                 target.replace(value).is_none(),
                 "duplicate registry challenge field"
             );
+            let tail = tail.trim_start();
+            if tail.is_empty() {
+                break;
+            }
+            parameters = tail
+                .strip_prefix(',')
+                .context("invalid registry auth challenge")?;
         }
         let endpoint = realm
-            .and_then(|realm| realm.strip_prefix("http://"))
+            .and_then(|realm| realm.strip_prefix(scheme_prefix))
             .and_then(|rest| rest.split_once('/'))
-            .filter(|(authority, _)| *authority == address.to_string())
+            .filter(|(host, _)| *host == authority)
             .map(|(_, path)| path)
             .filter(|path| {
                 !path.is_empty()
@@ -228,14 +251,22 @@ impl Challenge {
                     && name.len() <= 128
                     && name
                         .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-:".contains(&byte))
             })
             .context("invalid registry token service")?;
+        let service = service.replace(':', "%3A");
         let mut request_target = format!("/{endpoint}?service={service}");
         if let Some(repository) = repository {
-            let expected = format!("repository:{repository}:pull");
+            let expected = format!("repository:{repository}:");
             ensure!(
-                scope.is_none_or(|value| value == expected),
+                scope.is_none_or(|value| {
+                    value.strip_prefix(&expected).is_some_and(|actions| {
+                        actions.split(',').any(|action| action == "pull")
+                            && actions
+                                .split(',')
+                                .all(|action| matches!(action, "pull" | "push"))
+                    })
+                }),
                 "registry requested a different token scope"
             );
             let encoded_repository = repository.replace('/', "%2F");
@@ -245,9 +276,70 @@ impl Challenge {
     }
 }
 
+pub(super) fn token_authorization(raw: &[u8]) -> anyhow::Result<String> {
+    let document: serde_json::Value = serde_json::from_slice(raw)
+        .map_err(|_| anyhow::anyhow!("invalid registry token response"))?;
+    let token = ["token", "access_token"]
+        .into_iter()
+        .filter_map(|key| document[key].as_str())
+        .find(|value| valid_token(value))
+        .context("registry token response is missing a usable bearer token")?;
+    Ok(format!("Bearer {token}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn https_login_keeps_credentials_at_the_selected_origin_and_requests_no_scope() {
+        let authority = "registry.test:5443";
+        let parse = |realm, scope| {
+            Challenge::parse_https(
+                &format!("Bearer realm=\"{realm}\",service=\"registry.test\",scope=\"{scope}\""),
+                authority,
+                None,
+            )
+        };
+        let scope = "repository:fixture/image:pull,push";
+        assert!(
+            matches!(parse("https://registry.test:5443/token", scope).unwrap(),
+            Challenge::Bearer { request_target } if request_target == "/token?service=registry.test")
+        );
+        for realm in [
+            "http://registry.test:5443/token",
+            "https://registry.test/token",
+            "https://other.test:5443/token",
+            "https://registry.test:5443/../token",
+            "https://registry.test:5443/token?redirect=elsewhere",
+        ] {
+            assert!(parse(realm, scope).is_err(), "{realm}");
+        }
+        assert_eq!(
+            token_authorization(br#"{"access_token":"opaque_fixture"}"#).unwrap(),
+            "Bearer opaque_fixture"
+        );
+        assert!(token_authorization(br#"{"token":"unexpected whitespace"}"#).is_err());
+    }
+
+    #[test]
+    fn https_pull_requests_only_pull_for_the_selected_repository() {
+        let parse = |scope| {
+            Challenge::parse_https(
+                &format!("Bearer realm = \"https://registry.test:5443/token\", service=\"registry.test:5443\", scope=\"{scope}\""),
+                "registry.test:5443",
+                Some("fixture/image"),
+            )
+        };
+        assert!(matches!(
+            parse("repository:fixture/image:push,pull").unwrap(),
+            Challenge::Bearer { request_target }
+                if request_target == "/token?service=registry.test%3A5443&scope=repository%3Afixture%2Fimage%3Apull"
+        ));
+        assert!(parse("repository:fixture/image:push").is_err());
+        assert!(parse("repository:fixture/other:pull").is_err());
+        assert!(parse("repository:fixture/image:pull repository:other/image:pull").is_err());
+    }
 
     #[test]
     fn decodes_optional_nulls_and_refuses_mismatched_origin() {

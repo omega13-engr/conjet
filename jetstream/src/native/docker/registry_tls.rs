@@ -235,7 +235,9 @@ impl Trust {
         );
         Ok(Reply {
             status: response.status,
-            challenge: response.challenge,
+            // A blob mirror may serve bytes, but it cannot negotiate
+            // credentials for the configured registry.
+            challenge: response.challenge.filter(|_| target.authority == origin),
             bytes,
         })
     }
