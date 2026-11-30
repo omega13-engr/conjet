@@ -1,10 +1,71 @@
 # Docker command compatibility work
 
+> Current execution limit is 15 seconds per case per engine, including setup and cleanup. This supersedes earlier duration instructions below. Preserve historical receipts and longer-duration contracts, and mark cases incomplete when the new limit prevents qualification.
+
+
 The isolated worktree starts at `dea320c`. The target clients are Docker
 29.10.1, Compose 5.8.1, and Buildx 0.39.1. The reference lane uses rootful
 Linux ARM64 Docker Engine 29.10.1. Historical results retain their original
 versions and case IDs. The runners require isolated sockets and verify
 production state and fixture cleanup.
+
+## Resumed implementation and qualification
+
+The optimized Conjet 3.1.3 app contains `6e8ff92` for local volume
+prune and list filters, `d4784d3` for same-origin HTTPS Bearer auth,
+and `9eec3d3` for attached non-TTY exec streams. `b817dd5` adds
+DC-111 for trusted HTTPS login, helper storage, authenticated pull,
+logout, and denial of a subsequent private pull. It changes the
+fixture only. The historical sections below retain their original
+artifact identities and budgets.
+
+- All 121 native Rust tests and 45 compatibility harness unit tests
+  passed individually with confirmed cleanup. The slowest took 0.669
+  seconds. The optimized Linux ARM64 guest compiled, and the staged app
+  passed strict signature verification. Rust formatting passed. Clippy
+  still reports 13 pre-existing errors in PSCI and HVF FFI. The packaged version command took 1.81 seconds.
+  The read-only DMG mount passed signature verification and matched
+  six package-file hashes. It detached within the 1.12-second case.
+- The host TLS fixture verified the trusted chain, rejected an
+  unrelated CA, denied an anonymous token request and served an
+  authenticated manifest in 0.483 seconds including cleanup.
+  This check exercised the fixture server. Conjet and Docker
+  registry interoperability on the packaged engines is pending.
+- The DC-055 host-only check confirmed that loopback and both
+  mixed-address paths worked with their applicable listener
+  bindings. LAN-to-LAN connected but timed out at accept with either
+  a LAN-specific or wildcard bind. The check took 2.05 seconds and
+  closed all sockets. An authorized independent LAN peer is needed
+  to distinguish host self-traffic from ingress from another machine.
+- The actual ChumMem source importer submitted one synthetic Codex
+  session and one prompt event to a dynamically allocated loopback
+  mock in 0.302 seconds, including cleanup. The mock verified the
+  project and session IDs through start, bulk events and end.
+  Cold builds, the real services, database persistence and the
+  dashboard remain incomplete on this package.
+- DC-033 and DC-056 retain 150-second duration contracts. DC-105
+  retains its 35-second idle period. The longer attached non-TTY
+  contract also needs a qualifying observation window. The current
+  cap precludes these full-duration checks. The cold launchers
+  deferred all 88 baseline and 23 expanded cases before provisioning.
+  The current package ledger has zero passes, failures, partial
+  results, blocked rows or untested rows, and 111 incomplete cases.
+  DC-055's host failure remains separately recorded.
+- ARTEX remains blocked for the unchanged workload. The Dockerfile
+  initializes automated reconnaissance and fuzzing modules.
+  The prior Core dynamic-memory and persistence receipts retain
+  their original artifact identities. Both remain incomplete on
+  this package.
+
+The `resume-9eec3d3-*` receipts in the ExternalSSD evidence directory
+contain the package hashes, focused checks and deferrals. Static
+inventory results leave 1,946 of 2,270 CLI rows unmapped, 208 blocked
+by plugin or service prerequisites, and 116 mapped and untested on
+this package. The pinned schemas have 1,562 of 1,774 Engine API 1.44
+rows, 1,823 of 2,003 Engine API 1.57 rows and 355 of 402 Compose rows
+unmapped. The BuildKit and OCI inventories still have 28 of 37
+operations unmapped. These operation-level records distinguish
+missing mappings from established implementation bugs.
 
 ## Inventory
 
@@ -382,6 +443,98 @@ protection, copy-up, and the explicit API 1.57 named-volume lifecycle
 on the same bundle. The package ledger records two baseline and two
 expanded matches. Pruning and classification of historical volumes
 without the anonymous label remain open.
+
+## Scoped volume pruning
+
+DC-110 exercises explicit API 1.57 and common API 1.44 on a
+disposable engine. Default pruning selects anonymous volumes.
+The `all` filter includes named volumes, while label inclusion
+and exclusion preserve unrelated volumes. An owned stopped
+container protects its volume until it is removed. Empty and
+duplicate `all` values and conflicting values are checked.
+The fixture verifies nine logical bytes reclaimed for a file,
+its hard link, and a symlink. A repeated prune returns an empty
+deletion list and zero bytes. [Pinned Moby prune implementation](https://raw.githubusercontent.com/moby/moby/docker-v29.10.1/daemon/volume/service/service.go)
+
+The host serializes prune selection with creation and mount operations.
+The guest measures file lengths without following symlinks, checks
+the workload reference guard and syncs confirmed removals. Older
+volumes without an anonymous label require `all` to enter prune
+selection. Swarm volumes and custom volume drivers remain open.
+
+The first reference attempt timed out during container start.
+An isolated replay passed. The default host Rust compiler lacked
+the Linux target, so the guest build used the existing Rustup
+toolchain with its ARM64 Linux sysroot.
+
+## Qualification under the 15-second deadline
+
+`dc110-final-comparison.json` is a historical DC-110 match from the
+150-second fixture budget. The final neighboring candidate cleaned up
+its isolated runtime and detected a production fingerprint change.
+Its rows remain unqualified.
+
+`dc110-15s-candidate-deferral.json` and
+`dc110-15s-reference-deferral.json` account for DC-043, DC-044 and
+DC-108 through DC-110. Both cold launchers stopped before provisioning
+because VM setup, the test and verified teardown do not share a single
+enforced deadline. The five cases remain incomplete under current
+policy. The original deferral preceded the volume-prune commit.
+
+`dc110-15s-ledger.json` reconciles both deferrals with the historical
+DC-110 comparison without assigning current runtime credit. It records
+two incomplete baseline cases and three incomplete expanded cases
+within the unchanged denominators of 88 and 22.
+
+`dc055-host-echo-production-stopped.json` revisits the host-only echo
+with production stopped. It completed in 3.02 seconds and closed all
+fixture sockets. Loopback accepted and echoed the payload. The LAN
+caller connected, and the listener timed out in accept. The first
+failing step is reproduced without a Conjet VM. The kernel routes the
+host's own LAN address through lo0. The application firewall is enabled
+and its block-all setting is disabled. These observations leave the
+root cause and the original DC-055 contract open.
+
+A source-bound host control then tested all four combinations of
+loopback and LAN addresses. Both mixed-address paths and loopback
+echoed. Only LAN-to-LAN timed out in accept after connecting.
+`dc055-source-bound-host-control.json` records the 1.26-second check
+and socket cleanup. Keep the original two-address engine assertion.
+
+The focused Rust prune regression covers anonymous defaults, positive
+and negative label filters, repeated boolean values and conflicting
+values. Four volume tests passed in the deadline wrapper. The current
+package qualification still needs both launchers.
+
+The attached non-TTY exec path used either a two-second buffered
+operation or a 30-second stream. The worktree routes non-TTY attached
+exec through the existing stream transport, sends guest stdin EOF for
+output-only clients and separates stdin EOF from client disconnect.
+The guest admits a continuous stream within its existing slot limit.
+Three host exec tests passed and the ARM64 guest cross-check compiled.
+The declared long non-TTY contract still needs a matching runtime
+receipt with its full observation duration.
+
+The worktree now handles a Bearer challenge on an approved HTTPS
+registry using a same-origin token exchange. It requests only the
+repository pull scope where applicable and never follows token
+redirects. Thirteen Rust registry tests passed, including origin,
+scheme, port and traversal rejection. A paired HTTPS runtime fixture,
+external token authorities and identity-token refresh remain open.
+[Docker Registry authentication](https://docs.docker.com/reference/api/registry/auth/)
+
+The volume list worktree supports `driver`, `dangling`, and exact and
+regular-expression `name` filters on API 1.44 and its explicit 1.57
+route. It uses the same container-reference rule as volume removal,
+including stopped containers. Five discovery unit tests passed under
+the 15-second deadline. DC-108 now asserts those filters on both API
+versions, including malformed name patterns and conflicting booleans.
+The expanded fixture still needs fresh paired runtime evidence.
+[Pinned Moby volume filter conversion](https://raw.githubusercontent.com/moby/moby/docker-v29.10.1/daemon/volume/service/convert.go)
+
+The matrix has 88 baseline and 22 expanded cases. DC-033 and DC-056
+retain the historical 150-second observations. The 15-second policy
+leaves those full contracts incomplete.
 
 ## Remaining qualification
 

@@ -1,9 +1,81 @@
 # Expanded Docker compatibility task board
 
+> Current execution limit is 15 seconds per case per engine, including setup and cleanup. This supersedes earlier duration instructions below. Preserve historical receipts and longer-duration contracts, and mark cases incomplete when the new limit prevents qualification.
+
+
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-Each of the 88 matrix cases is a separate increment. Their test methods currently fail with UNIMPLEMENTED.
-No runtime feature or compatibility result is marked complete by this planning change.
+The matrix tracks 88 baseline and 23 expanded cases. Historical
+results remain tied to their original packages. The resumed package
+ledger currently records 111 incomplete cases.
+
+## Current execution queue
+
+| Work | State | Completion evidence |
+| --- | --- | --- |
+| Cold launcher deadline | Incomplete | Enforce one 15-second deadline starting before VM setup, reserve cleanup, prove owned process reaping, and retain timed-out or unstarted receipts. |
+| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | Incomplete | One exact package with matching engine receipts and verified production fingerprints. Current deferrals account for all five cases. |
+| DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
+| Docker and Compose long non-TTY exec | Committed, runtime incomplete | Preserve the declared idle duration and verify exit status, output streams and disconnect. Qualify any shorter smoke case separately. |
+| Private-registry HTTPS Basic | Missing fixture | Use the existing HTTPS Basic handling in a paired login, helper and private-pull fixture. |
+| Private-registry same-origin HTTPS Bearer | Committed, runtime incomplete | Run DC-111 against both pinned engines with verified setup and cleanup. |
+| HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
+| Volume list filter parameters | Driver, dangling and name patterns implemented, runtime incomplete | Compare local and unknown drivers, detached and stopped-container references, labels, conflicting booleans, exact and unanchored name matches and malformed patterns on API 1.44 and 1.57. |
+| Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
+| Remaining CLI, Engine, Compose, Buildx and protocol rows | Open | Triage each frozen row by confirmed defect, missing fixture, missing mapping or prerequisite. Retain an operation identifier and evidence for each disposition. |
+| Final optimized package, ChumMem, ARTEX and Core memory | Open | Reconcile the full baseline and expanded denominator on one exact bundle. Retain the long-duration, external and project blockers with their receipts. |
+
+## Resumed implementation review
+
+### Volume filtering and prune
+
+- **Title** Local volume selection and reclamation
+- **Description** Match named and anonymous volume filtering and protect referenced data.
+- **Is blocked by task** Cold launcher deadline for paired qualification.
+- **Acceptance Criteria** DC-043, DC-044 and DC-108 through DC-110 match the reference without losing referenced or unrelated volumes.
+- **Problem and Evidence** Volume prune and the driver, dangling and name list filters were missing. A present empty exclusion set must exclude all selected volumes.
+- **Approach** Use the container ledger and serialize measured guest removal with mount ownership.
+- **Evidence** Nine focused discovery and volume tests passed. The cold launchers deferred paired runtime qualification.
+- **Source** `6e8ff92`, `test_volume_prune.py` and `test_volume_api_v157.py`.
+- **Review** Checked the pinned Moby filter and prune semantics and the optimized ARM64 guest build.
+- **Next Action** Qualify DC-043, DC-044 and DC-108 through DC-110 under a launcher that verifies the full deadline.
+
+### Registry authentication
+
+- **Title** Same-origin HTTPS Bearer login and pull
+- **Description** Exchange credentials only at the selected HTTPS origin and request only repository pull scope.
+- **Is blocked by task** Cold launcher deadline for DC-111. External token authorities and refresh require separately verified trust and interoperability.
+- **Acceptance Criteria** Both engines pass trusted TLS login, helper-backed pull, logout and credential failure handling.
+- **Problem and Evidence** An approved private HTTPS registry that challenged for Bearer authentication failed before its token exchange.
+- **Approach** Validate the challenge, remove cross-origin mirror challenges and prohibit token redirects.
+- **Evidence** Focused registry tests and the loopback TLS fixture passed. The fixture receives a port-bearing service and a valid pull scope.
+- **Source** `d4784d3`, `b817dd5`, DC-036 through DC-038 and DC-107.
+- **Review** Verified exact authority, pull-only normalization, error handling and secret delivery through a pipe.
+- **Next Action** Run DC-111 on both engines and keep HTTPS Basic and external authorities separate.
+
+### Attached exec
+
+- **Title** Long-running attached non-TTY Docker exec
+- **Description** Stream stdout and stderr independently while preserving terminal exit status.
+- **Is blocked by task** Cold launcher deadline and the full-duration observation requirement.
+- **Acceptance Criteria** Pinned clients preserve split output, stdin EOF, inspect status, disconnect behavior and slot cleanup.
+- **Problem and Evidence** Buffered and streaming paths capped otherwise ordinary attached commands at two and 30 seconds.
+- **Approach** Reuse the continuous stream, observe disconnect independently of backpressured stdin and wake blocked guest input during cleanup.
+- **Evidence** Focused exec and HTTP tests passed and the optimized ARM64 guest built. No fresh packaged runtime outcome.
+- **Source** `9eec3d3`, DC-004, DC-016, DC-089 and DC-105.
+- **Review** Checked stdout and stderr framing, half-close, error propagation and cancellation.
+- **Next Action** Qualify short exec regressions and preserve the separate long-duration contract.
+
+### Prioritized operation inventory
+
+| Family | Existing assertions and open work |
+| --- | --- |
+| Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. Map additional advertised flags before adding equivalent fixtures. |
+| DNS, published ports and service networking | DC-051 through DC-059 already cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. Bridge-attached rename requires an implementation and an alias update fixture beyond DC-103. |
+| Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
+| Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |
+| CLI plugins and API rows | The current command, schema and protocol receipts enumerate each unmapped, blocked or mapped row. Positive managed-plugin coverage needs an isolated plugin with a real volume data path. Optional plugins need pinned executables and applicable service access. |
 
 ## INPROGRESS
 
