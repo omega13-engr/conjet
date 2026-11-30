@@ -22,6 +22,7 @@ from pathlib import Path
 from compatibility.bounded_disk import NativeDisk
 from compatibility.cases.registry_auth_fixture import Server as RegistryServer, reserve_registry, token_registry
 from compatibility.cases.registry_push_fixture import push_registry
+from compatibility.deadline import record_cold_lane_deferral
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, production_sockets
 from compatibility.host_gateway import native_fixture as host_gateway_fixture
@@ -852,6 +853,11 @@ def main(argv=None, *, production_snapshot=production):
     args.evidence = args.evidence.resolve()
     if not args.evidence.is_relative_to(SCRATCH) or args.evidence.exists():
         parser.error('choose a new evidence file under ExternalSSD scratch')
+    if args.compatibility_profile or args.chum_mem_project:
+        cases = selection(args.compatibility_profile) if args.compatibility_profile else [
+            {'id': 'ChumMem'},
+        ]
+        return record_cold_lane_deferral(args.evidence, 'Conjet', cases)
     report = {'calls': {}, 'passed': False}
     chum_mem_started = time.monotonic() if args.chum_mem_project else None
 

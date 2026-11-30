@@ -17,6 +17,7 @@ import time
 from compatibility.bounded_disk import ReferenceDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
 from compatibility.cases.registry_push_fixture import push_registry
+from compatibility.deadline import record_cold_lane_deferral
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, SCRATCH, production_sockets, sha256
 from compatibility.host_gateway import reference_fixture as host_gateway_fixture
@@ -48,6 +49,8 @@ def main():
     if receipt.suffix != '.json' or any(receipt.with_suffix(suffix).exists()
            for suffix in ('.json', '.lima.log', '.dockerd.log', '.ssh.log')):
         parser.error('reference evidence must be a new .json path with no existing logs')
+    if args.profile:
+        return record_cold_lane_deferral(receipt, 'Docker', selection(args.profile))
     lima = Path('/opt/homebrew/bin/limactl').resolve(strict=True)
     ssh = Path('/usr/bin/ssh')
     docker = Path('/opt/homebrew/bin/docker').resolve(strict=True)

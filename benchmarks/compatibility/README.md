@@ -7,6 +7,13 @@ See the [plan](../../docs/engineering/docker-compatibility-matrix-plan.md) and
 Python fixtures. An executable mapping alone does not qualify a contract.
 `run.py --check` validates the mapping without accessing an engine.
 
+The current policy allows 15 seconds per case per engine, including VM
+setup and verified teardown. The cold candidate and reference matrix
+entry points write an incomplete receipt and exit 2 before provisioning.
+The commands below document the full-lane interface for a future
+launcher that can enforce this deadline. Historical comparison receipts
+retain their original budgets and fixture hashes.
+
 Run reference and candidate batches separately. The reference launcher takes
 the pinned aarch64 Debian 12 cloud disk and Docker 29.10.1 Linux aarch64 archive.
 The candidate launcher takes the signed app and explicit Docker, Buildx and
