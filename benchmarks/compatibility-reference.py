@@ -40,12 +40,13 @@ def main():
     parser.add_argument('--evidence', required=True, type=Path)
     parser.add_argument('--engine-seed', type=Path, help='offline disk built from the pinned Docker archive')
     parser.add_argument('--boot-disk', type=Path, help='offline raw disk built from the pinned Debian image')
+    parser.add_argument('--alpine-layout', type=Path, help='pinned BootOCI layout for offline volume fixtures')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--profile', type=profile_argument, metavar='PROFILE_OR_CASES')
     mode.add_argument('--direct-egress-ip', type=public_ipv4)
     parser.add_argument("--cpus", type=int, default=2, choices=range(1, 5))
     args = parser.parse_args()
-    for path in (args.disk, args.docker_archive, args.evidence, args.engine_seed, args.boot_disk):
+    for path in (args.disk, args.docker_archive, args.evidence, args.engine_seed, args.boot_disk, args.alpine_layout):
         if path is None:
             continue
         if path.resolve() != path or not path.is_relative_to(SCRATCH):
@@ -57,7 +58,7 @@ def main():
     if args.profile in REFERENCE_CASES and args.cpus == 2 and args.engine_seed and args.boot_disk:
         production = runpy.run_path(str(Path(__file__).with_name('native-fresh-buildx.py')))['production']
         return run_cold_case(args, production)
-    if args.engine_seed or args.boot_disk:
+    if args.engine_seed or args.boot_disk or args.alpine_layout:
         parser.error('both prepared disks require a single supported cold case and two CPUs')
     if args.profile:
         return record_cold_lane_deferral(receipt, 'Docker', selection(args.profile))

@@ -18,7 +18,9 @@ import time
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
 from .native_cold import NATIVE_CASES, VOLUME_CASES, session_members
-from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
+from .offline_alpine import archive_for, load_archive
+from .run import CaseSession, CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
+from .workloads import ensure_alpine
 
 
 DISK_SHA512 = ('f42866fe22b4baf9f0ed4f81d620064f2a4b86b18b92bfe3aaaa40babf6819d39'
@@ -377,6 +379,8 @@ def qualify(args, production_snapshot):
             report['docker_archive_sha256'] = sha256(args.docker_archive)
             if report['lima_sha256'] != LIMA_SHA256 or report['docker_archive_sha256'] != ARCHIVE_SHA256:
                 raise RuntimeError('reference inputs do not match the pinned Lima and Docker artifacts')
+            alpine = args.profile in VOLUME_CASES
+            offline_archive = archive_for(args.alpine_layout) if alpine and args.alpine_layout else None
             before = production_snapshot()
             forbidden = production_sockets(Path('/opt/homebrew/bin/docker'))
             try:
@@ -416,10 +420,20 @@ def qualify(args, production_snapshot):
                         report['docker_socket_ready_seconds'] = time.monotonic() - started
                         client = DockerConnection(endpoint, root, forbidden, engine.pid)
                         verify_reference(report, client, proof.read_text())
+                        if offline_archive is not None:
+                            phase = 'offline Alpine load'
+                            load_archive(client, offline_archive, max(0.001, work_end - time.monotonic()))
+                            seeded = ensure_alpine(CaseSession(client), allow_pull=False)
+                            report['offline_alpine'] = {**seeded,
+                                'archive_sha256': hashlib.sha256(offline_archive).hexdigest(),
+                                'ready_seconds': time.monotonic() - started}
                         phase = 'API fixture'
-                        report['compatibility'] = record_lane(args.profile, client, SSH, report['identity'],
-                                                              seed_alpine=args.profile in VOLUME_CASES,
-                                                              work_deadline=work_end)
+                        lane = record_lane(args.profile, client, SSH, report['identity'],
+                                           seed_alpine=alpine and offline_archive is None,
+                                           work_deadline=work_end)
+                        if offline_archive is not None:
+                            lane['seeded_alpine'] = seeded
+                        report['compatibility'] = lane
                     except (Exception, CleanupDeadline, KeyboardInterrupt) as error:
                         report['work_error'] = f'{type(error).__name__}: {error}'
                         report['timed_out'] = isinstance(error, (TimeoutError, subprocess.TimeoutExpired, CleanupDeadline))

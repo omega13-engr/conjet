@@ -32,7 +32,7 @@ MAX_CASE_TIMEOUT_SECONDS = 300
 RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py', 'bounded_disk.py',
                 'lost_reply.py', 'registry_tls_lane.py', 'mixed_pressure.py',
                 'host_gateway.py', 'vpn_proxy.py', 'release_rehearsal.py', 'host_gateway_guest.py',
-                'deadline.py', 'native_cold.py', 'reference_cold.py')
+                'deadline.py', 'native_cold.py', 'reference_cold.py', 'offline_alpine.py')
 RESOURCE_LISTS = {
     'containers': ('/containers/json?all=1', None, 'Id'),
     'images': ('/images/json?all=1', None, 'Id'),

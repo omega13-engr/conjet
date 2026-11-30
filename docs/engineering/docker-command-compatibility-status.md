@@ -19,30 +19,32 @@ authenticates the private Docker socket before the fixture.
 
 | Case | Conjet seconds | Docker seconds | Pair |
 | --- | ---: | ---: | --- |
-| DC-001 | 5.154 | 12.738 | Pass |
-| DC-002 | 4.213 | 12.766 | Pass |
-| DC-003 | 4.184 | 12.671 | Pass |
-| DC-043 | 5.529 | 14.420 | Reference incomplete |
-| DC-044 | 5.416 | 14.427 | Reference incomplete |
-| DC-108 | 4.463 | 14.228 | Reference incomplete |
-| DC-110 | 4.273 | 14.433 | Reference incomplete |
+| DC-001 | 4.367 | 12.760 | Pass |
+| DC-002 | 3.963 | 12.765 | Pass |
+| DC-003 | 3.883 | 12.652 | Pass |
+| DC-043 | 5.754 | 13.674 | Pass |
+| DC-044 | 5.601 | 13.579 | Pass |
+| DC-108 | 4.822 | 13.370 | Pass |
+| DC-110 | 5.460 | 13.827 | Pass |
 
 All durations include setup and teardown. Both launchers verified
 production fingerprints and removed their scratch directories. The
 reference verified dockerd shutdown and host process reaping for
-all seven runs. The four volume attempts exhausted the reference
-work budget inside the fixture phase. The fixture phase currently
-includes a pull of the pinned Alpine image. Qualify loading that
-same image from an offline verified archive before rerunning.
+all seven runs. For the four volume cases, it loaded the same Alpine
+manifest used by the candidate from the app's BootOCI content.
+It checked every blob against its descriptor and confirmed the
+loaded digest through the Docker API before the fixture. The
+manifest, config and layers kept their original content bytes.
 
-`cold-paired-ledger-01.json` accepts three matching comparisons and
-records 108 incomplete cases across the 111-row matrix.
-`cold-native-dc*-paired-01.json` and
-`cold-reference-dc*-paired-01.json` preserve the separate runtime
-attempts. The prepared boot disk logical digest is
+`cold-paired-ledger-02.json` accepts seven matching comparisons and
+records 104 incomplete cases across the 111-row matrix.
+`cold-native-dc*-paired-02.json` and
+`cold-reference-dc*-paired-02.json` preserve the separate runtime
+receipts. The `paired-01` receipts retain the earlier volume timeouts.
+The prepared boot disk logical digest is
 `9dae321a76e058452c7f96e4b24c8fa3ce08a20ba1e6150ea8e93aefa2c97a32`.
 The Docker and kernel identities are unchanged from the historical
-reference lane. No other scope was qualified.
+reference lane.
 
 ## Bounded cold candidate qualification
 
@@ -72,9 +74,8 @@ matching reference receipts exist.
 
 The pinned reference lane's historical lifecycle trace took about
 14 seconds to reach dockerd startup, before fixture execution and
-teardown. The current launcher still defers reference cases. A bounded
-reference path needs to reduce setup overhead and verify cleanup of
-Lima's private foreground host agent and associated SSH control process.
+teardown. These initial candidate-only runs preceded the prepared
+reference disk and offline Alpine work recorded above.
 
 ## Resumed implementation and qualification
 

@@ -7,20 +7,20 @@ Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
 The matrix tracks 88 baseline and 23 expanded cases. Historical
 results remain tied to their original packages. The resumed package
-paired ledger records three passes and 108 incomplete cases.
+paired ledger records seven passes and 104 incomplete cases.
 
 ## Current execution queue
 
 | Work | State | Completion evidence |
 | --- | --- | --- |
-| Cold launcher deadline | Three cases matched both engines | Use the prepared reference disks for short cases. Extend bounded setup and cleanup to the remaining case families. |
-| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | Four candidate passes and four reference timeouts | Verify offline pinned Alpine staging. Qualify the same volume cases on the reference and DC-109 across a runtime restart. |
+| Cold launcher deadline | Seven cases matched both engines | Use the prepared reference disks for short cases. Extend bounded setup and cleanup to the remaining case families. |
+| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | DC-043, DC-044, DC-108 and DC-110 matched both engines | Qualify DC-109 across a verified runtime restart. |
 | DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
 | Docker and Compose long non-TTY exec | Committed, runtime incomplete | Preserve the declared idle duration and verify exit status, output streams and disconnect. Qualify any shorter smoke case separately. |
 | Private-registry HTTPS Basic | Missing fixture | Use the existing HTTPS Basic handling in a paired login, helper and private-pull fixture. |
 | Private-registry same-origin HTTPS Bearer | Committed, runtime incomplete | Run DC-111 against both pinned engines with verified setup and cleanup. |
 | HTTPS external token authority and identity-token refresh | Unsupported | Establish explicit authority trust and verify exchange and refresh against the pinned Docker reference. |
-| Volume list filter parameters | Driver, dangling and name patterns implemented, runtime incomplete | Compare local and unknown drivers, detached and stopped-container references, labels, conflicting booleans, exact and unanchored name matches and malformed patterns on API 1.44 and 1.57. |
+| Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
 | Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
 | Remaining CLI, Engine, Compose, Buildx and protocol rows | Open | Triage each frozen row by confirmed defect, missing fixture, missing mapping or prerequisite. Retain an operation identifier and evidence for each disposition. |
 | Final optimized package, ChumMem, ARTEX and Core memory | Open | Reconcile the full baseline and expanded denominator on one exact bundle. Retain the long-duration, external and project blockers with their receipts. |

@@ -1,12 +1,17 @@
 """Regression checks for cold reference artifact and process provenance."""
 
+import hashlib
+import io
+import json
 from pathlib import Path
 import subprocess
+import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from compatibility.identity import SCRATCH
+from compatibility.offline_alpine import MANIFEST_TYPE, archive_for
 from compatibility.reference_cold import boot_disk_digest, mux_processes
 
 
@@ -46,3 +51,35 @@ class ReferenceColdTests(unittest.TestCase):
                     side_effect=lambda pid: None if pid == 40 else (pid, 'birth')) as identity):
             self.assertEqual(mux_processes(master), {10: (10, 'birth'), 20: (20, 'birth')})
         self.assertEqual([call.args[0] for call in identity.call_args_list], [10, 20, 40])
+
+
+    def test_alpine_archive_preserves_digest_and_rejects_corrupt_blob(self):
+        with TemporaryDirectory(dir=SCRATCH, prefix='cr-image-') as temporary:
+            layout = Path(temporary)
+            blobs = layout / 'blobs' / 'sha256'
+            blobs.mkdir(parents=True)
+
+            def stage(data):
+                digest = hashlib.sha256(data).hexdigest()
+                (blobs / digest).write_bytes(data)
+                return {'digest': 'sha256:' + digest, 'size': len(data)}
+
+            config = stage(b'{"os":"linux","architecture":"arm64"}')
+            layer = stage(b'fixture layer')
+            manifest = json.dumps({'schemaVersion': 2, 'mediaType': MANIFEST_TYPE,
+                                   'config': config, 'layers': [layer]}).encode()
+            pinned = stage(manifest)
+            with (patch('compatibility.offline_alpine.ALPINE_CONFIG', config['digest']),
+                  patch('compatibility.offline_alpine.ALPINE_DIGEST', pinned['digest'])):
+                encoded = archive_for(layout)
+                with tarfile.open(fileobj=io.BytesIO(encoded)) as image:
+                    index = json.load(image.extractfile('index.json'))
+                    descriptor, = index['manifests']
+                    self.assertEqual(descriptor['digest'], pinned['digest'])
+                    self.assertEqual(descriptor['annotations']['io.containerd.image.name'],
+                                     'docker.io/library/alpine:conjet-compat')
+                    stored = image.extractfile('blobs/sha256/' + pinned['digest'][7:]).read()
+                    self.assertEqual(stored, manifest)
+                (blobs / layer['digest'][7:]).write_bytes(b'altered layer')
+                with self.assertRaisesRegex(ValueError, 'contents do not match'):
+                    archive_for(layout)

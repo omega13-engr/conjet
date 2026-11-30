@@ -36,6 +36,13 @@ python3 -B benchmarks/compatibility-reference.py --disk "$reference_disk" \
   --engine-seed "$prepared_engine_disk" --profile DC-001 --evidence "$reference_receipt"
 ```
 
+For the four volume cases, also pass `--alpine-layout` with the
+qualified app's `NativeCore/BootOCI` directory. The reference
+verifies its pinned manifest, config and layer bytes, loads the
+archive over the private Docker socket and checks the resulting
+digest before the fixture. Setup is part of the same 15-second
+window. The three API cases do not load Alpine.
+
 Run reference and candidate batches separately. The reference launcher takes
 the pinned aarch64 Debian 12 cloud disk and Docker 29.10.1 Linux aarch64 archive.
 The candidate launcher takes the signed app and explicit Docker, Buildx and
