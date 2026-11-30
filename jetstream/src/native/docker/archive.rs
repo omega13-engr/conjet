@@ -82,6 +82,110 @@ impl Import<'_> {
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct Platform {
+    #[serde(default)]
+    os: String,
+    #[serde(default)]
+    architecture: String,
+    #[serde(default)]
+    variant: Option<String>,
+}
+
+impl Platform {
+    fn normalized(&self) -> (String, String, String) {
+        let os = self.os.to_ascii_lowercase();
+        let mut architecture = self.architecture.to_ascii_lowercase();
+        let mut variant = self.variant.as_deref().unwrap_or("").to_ascii_lowercase();
+        match architecture.as_str() {
+            "aarch64" => architecture = "arm64".into(),
+            "x86_64" | "x86-64" => architecture = "amd64".into(),
+            _ => {}
+        }
+        if architecture == "arm64" && matches!(variant.as_str(), "8" | "v8" | "8.0" | "v8.0") {
+            variant.clear();
+        }
+        (os, architecture, variant)
+    }
+
+    fn matches(&self, actual: &Self) -> bool {
+        self.normalized() == actual.normalized()
+    }
+}
+
+impl std::fmt::Display for Platform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (os, architecture, variant) = self.normalized();
+        if variant.is_empty() {
+            write!(f, "{os}/{architecture}")
+        } else {
+            write!(f, "{os}/{architecture}/{variant}")
+        }
+    }
+}
+
+pub(super) fn platform_list(platforms: &[Platform]) -> String {
+    platforms
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(super) fn require_platforms(
+    imports: &[Import<'_>],
+    platforms: &[Platform],
+) -> anyhow::Result<()> {
+    if platforms.is_empty() {
+        return Ok(());
+    }
+    for image in imports {
+        let Some(Blob::Inline(bytes)) = image.blobs.get(&image.manifest) else {
+            anyhow::bail!("missing OCI archive manifest");
+        };
+        let manifest = oci_stage::parse_manifest(bytes)?;
+        let Some(Blob::Inline(bytes)) = image.blobs.get(&manifest.config.digest) else {
+            anyhow::bail!("missing OCI archive config");
+        };
+        let actual: Platform = serde_json::from_slice(bytes)?;
+        ensure!(
+            platforms.iter().any(|platform| platform.matches(&actual)),
+            "requested platform(s) ({}) not found in archive",
+            platform_list(platforms)
+        );
+        if let Some((_, bytes)) = &image.index {
+            let index: OciIndex = serde_json::from_slice(bytes)?;
+            for child in index.manifests {
+                if child.digest != image.manifest {
+                    if let Some(platform) = child.platform {
+                        ensure!(
+                            !platforms
+                                .iter()
+                                .any(|requested| requested.matches(&platform)),
+                            "requested platform ({platform}) found, but some content is missing"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn matches_platform(
+    root: &Path,
+    manifest: &str,
+    platforms: &[Platform],
+) -> anyhow::Result<bool> {
+    if platforms.is_empty() {
+        return Ok(true);
+    }
+    let manifest = oci_stage::read_manifest(root, manifest)?;
+    let config = oci_stage::blob(root, &manifest.config.digest, oci_stage::METADATA_LIMIT)?;
+    let actual: Platform = serde_json::from_slice(&config)?;
+    Ok(platforms.iter().any(|platform| platform.matches(&actual)))
+}
+
 fn digest(bytes: &[u8]) -> String {
     format!("sha256:{}", hex(&Sha256::digest(bytes)))
 }
@@ -227,6 +331,7 @@ struct OciTarget {
     size: u64,
     #[serde(default)]
     annotations: BTreeMap<String, String>,
+    platform: Option<Platform>,
 }
 
 fn metadata_blob(
@@ -531,6 +636,7 @@ pub(super) fn history(
     target: &str,
     selected: &str,
     tags: &[String],
+    modern: bool,
 ) -> anyhow::Result<Value> {
     let manifest = oci_stage::read_manifest(root, selected)?;
     let bytes = oci_stage::blob(root, &manifest.config.digest, oci_stage::METADATA_LIMIT)?;
@@ -561,7 +667,7 @@ pub(super) fn history(
     }
     records.reverse();
     if let Some(record) = records.first_mut() {
-        record["Id"] = if target == selected {
+        record["Id"] = if !modern && target == selected {
             json!(manifest.config.digest)
         } else {
             json!(target)
@@ -591,7 +697,7 @@ fn blob_path(digest: &str) -> anyhow::Result<String> {
 
 pub(super) fn export(
     store: &Store,
-    targets: BTreeMap<(&str, String), BTreeSet<String>>,
+    targets: BTreeMap<(String, String), BTreeSet<String>>,
 ) -> anyhow::Result<File> {
     let root = store.root();
     let mut budget = store.archive_layer_limit();
@@ -626,8 +732,8 @@ pub(super) fn export(
             let media = image.media_type.as_deref().unwrap_or(DOCKER_MANIFEST);
             json!({"mediaType":media, "digest":target, "size":bytes.len()})
         } else {
-            let index = store.verified_index(target, &manifest)?;
-            let path = blob_path(target)?;
+            let index = store.verified_index(&target, &manifest)?;
+            let path = blob_path(&target)?;
             if written.insert(path.clone()) {
                 append(&path, index.len() as u64, &mut index.as_slice())?;
             }

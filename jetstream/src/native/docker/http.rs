@@ -28,6 +28,7 @@ struct Request {
     raw_query: String,
     create_options: BTreeMap<String, Vec<String>>,
     image_names: Vec<String>,
+    image_platforms: Vec<super::archive::Platform>,
     body: Vec<u8>,
     archive: Option<File>,
     close: bool,
@@ -473,7 +474,23 @@ fn route_start(method: &str, path: &str) -> Result<usize> {
     }
 }
 
+fn image_platform_route(method: &str, path: &str) -> bool {
+    match (method, path) {
+        ("POST", "/images/load") | ("GET", "/images/get") => true,
+        ("GET", path) => path.strip_prefix("/images/").is_some_and(|name| {
+            ["/get", "/history"].iter().any(|suffix| {
+                name.strip_suffix(suffix)
+                    .is_some_and(|image| !image.is_empty())
+            })
+        }),
+        _ => false,
+    }
+}
+
 fn supports_v157(method: &str, path: &str) -> bool {
+    if image_platform_route(method, path) {
+        return true;
+    }
     match (method, path) {
         ("GET", "/volumes" | "/images/json") | ("POST", "/volumes/create" | "/volumes/prune") => {
             true
@@ -664,6 +681,10 @@ fn parse(
     };
     let mut query = BTreeMap::new();
     let mut image_names = Vec::new();
+    let mut image_platforms = Vec::new();
+    let collect_platforms = path.starts_with("/v1.57/") && image_platform_route(method, route);
+    let history = route.ends_with("/history");
+    let mut history_platform_seen = false;
     let save = method == "GET" && route == "/images/get";
     let mut create_options = BTreeMap::<String, Vec<String>>::new();
     let create = (method == "POST").then_some(route);
@@ -680,6 +701,22 @@ fn parse(
                 return Err(Rejected::bad("invalid Docker image save names"));
             }
             image_names.push(value);
+        } else if collect_platforms && key == "platform" {
+            if history {
+                if history_platform_seen {
+                    continue;
+                }
+                history_platform_seen = true;
+                if value.is_empty() {
+                    continue;
+                }
+            }
+            if !value.trim_start().starts_with('{') {
+                return Err(Rejected::bad("expected a JSON OCI image platform object"));
+            }
+            let platform = serde_json::from_str(&value)
+                .map_err(|_| Rejected::bad("invalid JSON OCI image platform"))?;
+            image_platforms.push(platform);
         } else if duplicated {
             create_options.entry(key).or_default().push(value);
         } else if query.insert(key, value).is_some() {
@@ -735,6 +772,7 @@ fn parse(
         raw_query: raw_query.to_owned(),
         create_options,
         image_names,
+        image_platforms,
         body,
         archive,
         close,
@@ -1203,10 +1241,22 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 .archive
                 .as_ref()
                 .ok_or_else(|| Rejected::bad("missing Docker archive upload"))?;
+            let data = match owner.load_archive(archive, &request.image_platforms) {
+                Ok(data) => data,
+                Err(Rejected(_, message)) if request.path.starts_with("/v1.57/") => {
+                    let mut data = serde_json::to_vec(&json!({
+                        "error": message, "errorDetail": {"message": message},
+                    }))
+                    .map_err(|_| Rejected::internal("cannot report image load error"))?;
+                    data.push(b'\n');
+                    data
+                }
+                Err(error) => return Err(error),
+            };
             Reply {
                 status: 200,
                 content_type: "application/json",
-                data: owner.load_archive(archive)?,
+                data,
                 attributed: false,
             }
         }
@@ -1214,15 +1264,18 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             if !query.is_empty() || request.image_names.is_empty() || !request.body.is_empty() {
                 return Err(Rejected::bad("invalid Docker image save options"));
             }
-            return Ok(Action::Archive(owner.save_archives(&request.image_names)?));
+            return Ok(Action::Archive(
+                owner.save_archives(&request.image_names, &request.image_platforms)?,
+            ));
         }
         ("GET", _) if path.starts_with("/images/") && path.ends_with("/get") => {
             if !query.is_empty() || !request.body.is_empty() {
                 return Err(Rejected::bad("unsupported image save option"));
             }
-            return Ok(Action::Archive(
-                owner.save_archives(&[image_reference(path, "/get")?])?,
-            ));
+            return Ok(Action::Archive(owner.save_archives(
+                &[image_reference(path, "/get")?],
+                &request.image_platforms,
+            )?));
         }
         ("GET", "/images/json") => {
             let modern = request.path.starts_with("/v1.57/");
@@ -1349,7 +1402,11 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             }
             Reply::json(
                 200,
-                owner.image_history(&image_reference(path, "/history")?)?,
+                owner.image_history(
+                    &image_reference(path, "/history")?,
+                    &request.image_platforms,
+                    request.path.starts_with("/v1.57/"),
+                )?,
             )
         }
         ("POST", _) if path.starts_with("/images/") && path.ends_with("/tag") => {

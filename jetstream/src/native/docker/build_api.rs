@@ -529,7 +529,7 @@ impl Client {
                     "native build export exceeds its bound".into(),
                 ));
             }
-            return owner.load_archive(&file);
+            return owner.load_archive(&file, &[]);
         }
         let message = solve.unwrap_err().to_string();
         let mut failed = json!({"error":message,"errorDetail":{"message":message}})

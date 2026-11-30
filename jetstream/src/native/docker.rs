@@ -3008,7 +3008,11 @@ impl Owner {
         Ok(json!({"status":"Image is staged","id":reference}))
     }
 
-    fn load_archive(&self, file: &fs::File) -> Result<Vec<u8>, Rejected> {
+    fn load_archive(
+        &self,
+        file: &fs::File,
+        platforms: &[archive::Platform],
+    ) -> Result<Vec<u8>, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
         // Archive import publishes host content and tags under the ledger lock.
         // Existing containers retain their immutable image config and guest root.
@@ -3024,6 +3028,8 @@ impl Owner {
             store.archive_layer_limit(),
         )
         .map_err(|error| Rejected::bad(format!("{error:#}")))?;
+        archive::require_platforms(&archives, platforms)
+            .map_err(|error| Rejected::bad(format!("{error:#}")))?;
         let mut tags = ledger.tags.clone();
         let mut response = Vec::new();
         let mut tagged = BTreeSet::new();
@@ -3151,11 +3157,34 @@ impl Owner {
             .ok_or_else(|| Rejected(404, "image is not staged".into()))
     }
 
-    fn image_history(&self, name: &str) -> Result<Value, Rejected> {
+    fn check_archive_platform(
+        store: &registry::Store,
+        manifest: &str,
+        name: &str,
+        platforms: &[archive::Platform],
+    ) -> Result<(), Rejected> {
+        if !archive::matches_platform(store.root(), manifest, platforms)
+            .map_err(|error| Rejected::internal(format!("read image platform: {error:#}")))?
+        {
+            return Err(Rejected(404, format!(
+                "image with reference {name} was found but does not provide the specified platform ({})",
+                archive::platform_list(platforms)
+            )));
+        }
+        Ok(())
+    }
+
+    fn image_history(
+        &self,
+        name: &str,
+        platforms: &[archive::Platform],
+        modern: bool,
+    ) -> Result<Value, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let store = self.image_store(&ledger)?;
         let (canonical, manifest) =
             self.archived_image(&store, &ledger, ledger.tags.resolve(name))?;
+        Self::check_archive_platform(&store, &manifest, name, platforms)?;
         let target = canonical
             .rsplit_once('@')
             .expect("immutable image reference")
@@ -3165,21 +3194,31 @@ impl Owner {
             .names_for(canonical)
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        archive::history(store.root(), target, &manifest, &tags)
+        archive::history(store.root(), target, &manifest, &tags, modern)
             .map_err(|error| Rejected::internal(format!("image history unavailable: {error:#}")))
     }
 
-    fn save_archives(&self, names: &[String]) -> Result<fs::File, Rejected> {
+    fn save_archives(
+        &self,
+        names: &[String],
+        platforms: &[archive::Platform],
+    ) -> Result<fs::File, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let store = self.image_store(&ledger)?;
-        let mut targets = BTreeMap::<(&str, String), BTreeSet<String>>::new();
+        let mut targets = BTreeMap::<(String, String), BTreeSet<String>>::new();
         for name in names {
             let reference = ledger.tags.resolve(name);
             let (canonical, manifest) = self.archived_image(&store, &ledger, reference)?;
-            let target = canonical
-                .rsplit_once('@')
-                .expect("immutable image reference")
-                .1;
+            Self::check_archive_platform(&store, &manifest, name, platforms)?;
+            let target = if platforms.len() == 1 {
+                manifest.clone()
+            } else {
+                canonical
+                    .rsplit_once('@')
+                    .expect("immutable image reference")
+                    .1
+                    .to_owned()
+            };
             let tags = targets.entry((target, manifest)).or_default();
             if name == reference {
                 tags.extend(ledger.tags.names_for(canonical).map(str::to_owned));
