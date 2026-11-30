@@ -227,6 +227,24 @@
     "prerequisite": "Pinned Docker CLI, private configuration and verified engine restarts",
     "assertion": "Set the endpoint to the exact owned Unix socket."
   },
+  "context create --description": {
+    "case": "DC-102",
+    "owner": "Docker CLI context store",
+    "prerequisite": "Pinned Docker CLI, private configuration and an owned Unix socket",
+    "assertion": "Preserve the selected description in the exported and imported metadata."
+  },
+  "context export": {
+    "case": "DC-102",
+    "owner": "Docker CLI context store",
+    "prerequisite": "Pinned Docker CLI, private configuration and an owned Unix socket",
+    "assertion": "Export the context to an archive and verify its metadata and socket endpoint."
+  },
+  "context import": {
+    "case": "DC-102",
+    "owner": "Docker CLI context store",
+    "prerequisite": "Pinned Docker CLI, private configuration and an owned Unix socket",
+    "assertion": "Import and use the named context, then reject a malformed archive without leaving a context behind."
+  },
   "context inspect": {
     "case": "DC-078",
     "owner": "Docker CLI context store and Conjet socket",

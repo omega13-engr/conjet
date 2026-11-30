@@ -10,7 +10,7 @@ production state and fixture cleanup.
 
 | Surface | Status |
 | --- | --- |
-| CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 81 mapped rows, 1,981 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
+| CLI commands and flags | Frozen help verified for 493 paths. The latest mapping receipt lists 84 mapped rows, 1,978 unmapped rows and 208 blocked rows. The package coverage receipts identify the exact tested invocations. |
 | Engine API 1.44 and 1.57 | Pinned specifications verified. API 1.44 has 1,623 of 1,774 rows unmapped. API 1.57 has 1,852 of 2,003 rows unmapped. |
 | Compose schema | Compose 5.8.1 pins compose-go 2.17.0. The schema has 348 of 402 rows unmapped. |
 | BuildKit session and OCI registry | Pinned declarations cover 19 BuildKit session RPC or transport entries and 18 OCI registry method and endpoint entries. Nine entries have mapped fixtures. The other 28 are open. |
@@ -36,12 +36,13 @@ production state and fixture cleanup.
 
 | Contract | Status |
 | --- | --- |
-| All 88 baseline cases | Bridge-convert package sweep recorded 79 matches, four failed cases and five partial cases. Retesting the affected contracts on the BuildKit-fixed package is underway. |
-| Expanded CLI, API, Compose and Buildx cases | The Bridge-convert sweep recorded ten matches, two registry harness failures, and the blocked trusted HTTPS case across the 13 expanded fixtures. The full operation inventories are still incomplete. |
+| All 88 baseline cases | All 88 reference matched on one optimized app built from `afdb55c`. The paired records retain an earlier published-port timeout and reference quorum failure, both followed by successful focused replays. |
+| Expanded CLI, API, Compose and Buildx cases | Thirteen of 14 registered cases reference matched on that app. DC-098 remains blocked at certificate trust. The full operation inventories are still incomplete. |
 | ChumMem from an empty store | Partial. The web image built from an empty store on the BuildKit-fixed package. The full attempt stopped at the API build. Independent API and worker builds also timed out during Rust compilation on the newest package. Stack startup, interactive exec, and persistence remain open. |
 | ARTEX Compose build | Blocked. The unchanged Dockerfile installs and initializes automated reconnaissance and fuzzing modules. |
 | Core dynamic-memory growth, reclaim and data integrity | Reference matched on the optimized package. DC-033 and DC-034 covered 150-second stability and mixed PostgreSQL and BuildKit pressure. DC-032 matched at 4 GiB. Its earlier 2 GiB failure remains recorded at the live-service floor. |
 | Optimized app and DMG structure | Staged locally with ad-hoc signatures and verified. The read-only mounted app passed strict signature verification and the test image was detached. |
+| Existing performance baselines | Open. The native paired benchmark uses a Kiri launcher that stores settings and logs outside ExternalSSD. The per-case runtime measurements remain in their compatibility receipts. |
 
 Local receipts for this work are under
 `/Volumes/ExternalSSD/dev_workspace/tmp/conjet-command-compat-receipts`.
@@ -134,7 +135,7 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   host-owned inputs to the matching workload UID and supported nested output
   directories. The candidate and reference took 13.52 and 9.78 seconds.
 
-- `command-inventory-04.json`, `schema-inventory-06.json` and
+- `command-inventory-05.json`, `schema-inventory-06.json` and
   `protocol-inventory-01.json` list the frozen operation mappings and
   uncovered rows.
 - `chum-mem-cold-01.json` records the source snapshot, four absent images,
@@ -170,6 +171,25 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   The interruption witness, retry, and later boot-image archive checks passed.
   `final-v3-build-01-comparison.json` matched all seven Buildx cases on the
   same package.
+- `final-v3-core-01-comparison.json` matched all three Core memory cases on
+  that package using a 4 GiB configured ceiling. The 150-second observation
+  completed with verified cleanup.
+- `image-ownership-dmg-mount.log` records strict verification of the newest
+  read-only mounted app, compares executable digests with the tested bundle,
+  and confirms the image was detached.
+- `final-v3-quorum-02-comparison.json` and
+  `final-v3-published-ports-02-comparison.json` matched on focused replay.
+  The published-port replay ran after the user allowed the network prompt.
+- `image-ownership-default-build-cache.json` verifies that the optimized
+  package reused its default BuildKit cache after worker expiry and VM
+  restart, and that a forced uncached build generated fresh output.
+- `image-ownership-ledger-02.json` records all 88 baseline and 14 expanded
+  case outcomes, including failed attempts. DC-102 extended the matrix after
+  the main sweep. Its paired context-transfer receipt verified export and
+  import metadata, the private endpoint, malformed archive rejection, and
+  cleanup. `image-ownership-command-coverage.json` and
+  `image-ownership-context-coverage.json` record the command evidence and
+  inventory hashes used for each phase.
 - `chum-mem-cold-web-01.json` records the standalone cold web build at
   130.80 seconds including cleanup, and records its built image digest.
 - `chum-mem-cold-api-02.json` and `chum-mem-cold-worker-02.json` record
@@ -183,5 +203,6 @@ A fixture, help response, or historical receipt alone does not qualify a row.
   Setup and cleanup remained bounded. Quorum recovery remains open.
 - `bridge-convert-ledger-03.json` lists every baseline and expanded case
   on that package and retains the earlier DC-032 result at 2 GiB.
-- Default Clippy reported 13 errors in unchanged PSCI and HVF FFI files.
-  Rust formatting passed using the edition configured for each crate.
+- `final-jetstream-clippy.log` records 13 errors in unchanged PSCI and HVF
+  FFI files. Rust formatting passed using the edition configured for each
+  crate.
