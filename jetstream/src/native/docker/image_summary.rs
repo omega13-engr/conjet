@@ -8,6 +8,7 @@ use super::archive::{ImageTimestamp, LOCAL};
 pub(super) struct Options {
     pub(super) modern: bool,
     pub(super) manifests: bool,
+    pub(super) identity: bool,
     pub(super) shared_size: bool,
 }
 

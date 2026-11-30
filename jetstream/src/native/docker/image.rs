@@ -17,18 +17,28 @@ use super::image_time::from_system_time;
 use super::{admission_lock, client, private_directory, Rejected, CHUNK};
 
 const MAX_TAGS: usize = 64;
+const MAX_TAG_SNAPSHOT: usize = 96 * 1024;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Tags {
     names: BTreeMap<String, Tag>,
     dangling: BTreeMap<String, ImageTimestamp>,
+    #[serde(default)]
+    digests: BTreeMap<String, DigestRecord>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Tag {
     target: String,
     recorded_by: ImageTimestamp,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct DigestRecord {
+    pub(super) manifest: String,
+    pub(super) created: ImageTimestamp,
+    pub(super) verified_pull: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -45,9 +55,9 @@ impl Tags {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             result => result?,
         };
-        let bytes = super::super::oci_stage::read_bounded(root, &path, 64 * 1024)?;
-        let (entries, dangling) = match serde_json::from_slice(&bytes)? {
-            SavedTags::Current(tags) => (tags.names, tags.dangling),
+        let bytes = super::super::oci_stage::read_bounded(root, &path, MAX_TAG_SNAPSHOT)?;
+        let (entries, dangling, digests) = match serde_json::from_slice(&bytes)? {
+            SavedTags::Current(tags) => (tags.names, tags.dangling, tags.digests),
             SavedTags::Legacy(names) => {
                 // The legacy snapshot records when the names were already
                 // present. Their individual creation times are unavailable.
@@ -65,6 +75,7 @@ impl Tags {
                             )
                         })
                         .collect(),
+                    BTreeMap::new(),
                     BTreeMap::new(),
                 )
             }
@@ -101,6 +112,27 @@ impl Tags {
             );
         }
         tags.dangling = dangling;
+        ensure!(
+            digests.len() <= MAX_TAGS,
+            "too many registry digest records"
+        );
+        for (name, record) in &digests {
+            ensure!(
+                name.rsplit_once('@').is_some_and(|(repository, digest)| {
+                    repository.len() <= 512
+                        && !repository.contains('@')
+                        && repository.split_once('/').is_some_and(|(host, path)| {
+                            !host.is_empty()
+                                && !path.is_empty()
+                                && repository != super::archive::LOCAL
+                        })
+                        && super::request::digest(digest)
+                }) && super::request::digest(&record.manifest)
+                    && record.created.1 < 1_000_000_000,
+                "invalid saved registry digest record"
+            );
+        }
+        tags.digests = digests;
         Ok(tags)
     }
 
@@ -108,7 +140,7 @@ impl Tags {
         use std::io::Write;
         let bytes = serde_json::to_vec(self)?;
         ensure!(
-            bytes.len() <= 64 * 1024,
+            bytes.len() <= MAX_TAG_SNAPSHOT,
             "saved image tags exceed metadata bound"
         );
         let mut file = tempfile::NamedTempFile::new_in(root)?;
@@ -230,6 +262,61 @@ impl Tags {
         self.names.get(name).map(|tag| tag.recorded_by)
     }
 
+    pub(super) fn record_digest(
+        &mut self,
+        name: &str,
+        manifest: &str,
+        verified_pull: bool,
+    ) -> Result<bool, Rejected> {
+        if let Some(existing) = self.digests.get_mut(name) {
+            if existing.manifest != manifest {
+                return Err(Rejected(
+                    409,
+                    "registry digest resolves to a different manifest".into(),
+                ));
+            }
+            let changed = verified_pull && !existing.verified_pull;
+            existing.verified_pull |= verified_pull;
+            return Ok(changed);
+        }
+        if self.digests.len() >= MAX_TAGS {
+            return Err(Rejected(
+                409,
+                "native registry digest capacity exceeded".into(),
+            ));
+        }
+        self.digests.insert(
+            name.to_owned(),
+            DigestRecord {
+                manifest: manifest.to_owned(),
+                created: from_system_time(SystemTime::now()),
+                verified_pull,
+            },
+        );
+        Ok(true)
+    }
+
+    pub(super) fn digest_record(&self, name: &str) -> Option<&DigestRecord> {
+        self.digests.get(name)
+    }
+
+    pub(super) fn digest_records<'a>(
+        &'a self,
+        manifest: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a DigestRecord)> {
+        self.digests.iter().filter_map(move |(name, record)| {
+            (record.manifest == manifest).then_some((name.as_str(), record))
+        })
+    }
+
+    pub(super) fn remove_digest(&mut self, name: &str) {
+        self.digests.remove(name);
+    }
+
+    pub(super) fn remove_manifest_digests(&mut self, manifest: &str) {
+        self.digests.retain(|_, entry| entry.manifest != manifest);
+    }
+
     pub(super) fn dangling_since(&self, manifest: &str) -> Option<ImageTimestamp> {
         self.dangling.get(manifest).copied()
     }
@@ -278,6 +365,44 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digest_alias_clock_and_verified_origin_survive_store_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        // The previous snapshot revision contains no digest-record field.
+        std::fs::write(root.join("tags.json"), br#"{"names":{},"dangling":{}}"#).unwrap();
+        let mut tags = Tags::load(&root).unwrap();
+        let manifest = format!("sha256:{}", "a".repeat(64));
+        let registry = format!("127.0.0.1:30123/fixture/image@{manifest}");
+        let labels = [
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61),
+        ];
+        let other = format!(
+            "{}:443/fixture/{}@{manifest}",
+            labels.join("."),
+            "e".repeat(182)
+        );
+        assert!(tags.record_digest(&registry, &manifest, false).unwrap());
+        let created = tags.digest_record(&registry).unwrap().created;
+        assert!(tags.record_digest(&registry, &manifest, true).unwrap());
+        assert!(!tags.record_digest(&registry, &manifest, true).unwrap());
+        assert!(tags.record_digest(&other, &manifest, true).unwrap());
+        tags.save(&root).unwrap();
+        let mut reopened = Tags::load(&root).unwrap();
+        let record = reopened.digest_record(&registry).unwrap();
+        assert!(record.verified_pull);
+        assert_eq!(record.created, created);
+        assert_eq!(reopened.digest_records(&manifest).count(), 2);
+        reopened.remove_digest(&registry);
+        reopened.save(&root).unwrap();
+        let saved = Tags::load(&root).unwrap();
+        assert!(saved.digest_record(&registry).is_none());
+        assert_eq!(saved.digest_records(&manifest).count(), 1);
+    }
 
     #[test]
     fn tag_cutoffs_survive_replacement_and_legacy_snapshot_migration() {

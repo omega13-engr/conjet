@@ -19,7 +19,7 @@ from .cases import registry_tls_certs
 from .deadline import CASE_WALL_SECONDS
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256
 from .native_cold import (
-    API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASE, TLS_ISSUER_CASES,
+    API_CASES, IMAGE_CASES, RESTART_CASES, TLS_AUTH_CASES, TLS_BASIC_CASES, TLS_ISSUER_CASES,
     TLS_REFRESH_CASE, session_members,
 )
 from .offline_alpine import archive_for, load_archive
@@ -589,7 +589,7 @@ def qualify(args, production_snapshot):
                         with args.evidence.with_suffix('.lima.log').open('x') as log:
                             host = owned.spawn([lima, '--tty=false', 'start', '--foreground', '--timeout',
                                                 '11s', 'r'], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-                        if registry_only and args.profile != TLS_BASIC_CASE:
+                        if registry_only and args.profile not in TLS_BASIC_CASES:
                             phase = 'registry certificate preparation'
                             certificates = nullcontext(early_trust.enter_context(registry_tls_certs.chains(root)))
                             report['registry_certificates_ready_seconds'] = time.monotonic() - started
@@ -662,7 +662,7 @@ def qualify(args, production_snapshot):
                         phase = 'API fixture'
                         auth_fixture = (reference_auth_fixture(owned, ssh_config, work_end, report,
                                                               args.evidence.with_suffix('.ssh.log'),
-                                                              basic=args.profile == TLS_BASIC_CASE,
+                                                              basic=args.profile in TLS_BASIC_CASES,
                                                               separate_issuer=args.profile in TLS_ISSUER_CASES,
                                                               identity_refresh=args.profile == TLS_REFRESH_CASE,
                                                               certificates=certificates)

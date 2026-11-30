@@ -513,7 +513,11 @@ impl Store {
         Ok(self.resolve_manifest(digest)? == manifest)
     }
 
-    fn get_manifest(&self, reference: &str, manifest: &str) -> anyhow::Result<Option<Image>> {
+    pub(super) fn get_manifest(
+        &self,
+        reference: &str,
+        manifest: &str,
+    ) -> anyhow::Result<Option<Image>> {
         let path = self.path(manifest)?;
         if !path.try_exists()? {
             return Ok(None);
@@ -833,15 +837,19 @@ impl Store {
         &mut self,
         reference: &str,
         credentials: Option<&registry_auth::Credentials>,
-    ) -> anyhow::Result<Image> {
-        if credentials.is_none() {
-            if let Some(image) = self.get(reference)? {
-                return Ok(image);
+    ) -> anyhow::Result<(Image, bool)> {
+        let name = self.reference(reference)?;
+        let scoped = !matches!(name.origin, Origin::Public);
+        let reference = name.canonical(name.manifest);
+        if !scoped && credentials.is_none() {
+            if let Some(image) = self.get(&reference)? {
+                return Ok((image, false));
             }
         }
-        let name = self.reference(reference)?;
         let mut download = self.download(name.origin, credentials)?;
-        if download.local.is_some() {
+        if scoped {
+            // Prove this repository's binding even when another alias already
+            // materialized the manifest and layers in the shared store.
             let mut proof = Vec::new();
             self.receive_scoped(
                 name.origin,
@@ -853,11 +861,17 @@ impl Store {
                 &mut proof,
             )?;
             public_registry::verified_manifest(&proof, name.manifest)?;
-            if let Some(image) = self.get(reference)? {
-                return Ok(image);
+            if let Some(image) = self.get(&reference)? {
+                return Ok((image, true));
             }
         }
-        self.prepare_digest(reference, name, download)
+        let missing = !self
+            .root
+            .join("blobs/sha256")
+            .join(suffix(name.manifest)?)
+            .try_exists()?;
+        self.prepare_digest(&reference, name, download)
+            .map(|image| (image, scoped || missing))
     }
 
     fn prepare_digest(

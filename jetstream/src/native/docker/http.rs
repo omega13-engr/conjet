@@ -1237,9 +1237,10 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             let options = super::image_summary::Options {
                 modern,
                 manifests: modern && flag("manifests"),
+                identity: modern && flag("identity"),
                 shared_size: flag("shared-size"),
             };
-            if modern && flag("identity") && !options.manifests {
+            if options.identity && !options.manifests {
                 return Err(Rejected::bad(
                     "conflicting options: identity requires manifests=1",
                 ));

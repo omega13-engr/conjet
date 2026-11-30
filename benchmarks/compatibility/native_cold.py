@@ -24,9 +24,10 @@ IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-1
 NATIVE_IMAGE_CASES = IMAGE_CASES | {'DC-068'}
 RESTART_CASE = 'DC-109'
 TLS_BASIC_CASE = 'DC-113'
+TLS_BASIC_CASES = {TLS_BASIC_CASE, 'DC-123'}
 TLS_REFRESH_CASE = 'DC-115'
 TLS_ISSUER_CASES = {'DC-114', TLS_REFRESH_CASE}
-TLS_AUTH_CASES = {'DC-111', TLS_BASIC_CASE} | TLS_ISSUER_CASES
+TLS_AUTH_CASES = {'DC-111'} | TLS_BASIC_CASES | TLS_ISSUER_CASES
 NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES
 RESTART_CASES = {RESTART_CASE} | TLS_AUTH_CASES
 
@@ -176,7 +177,7 @@ def qualify(args, launch, production_snapshot):
                             profile, connection, core, report['identity'],
                             seed_alpine=profile in NATIVE_IMAGE_CASES,
                             restart_engine=restart_vm if profile in RESTART_CASES else None,
-                            tls_registry=(tls_fixture(home, report, basic=profile == TLS_BASIC_CASE,
+                            tls_registry=(tls_fixture(home, report, basic=profile in TLS_BASIC_CASES,
                                                       separate_issuer=profile in TLS_ISSUER_CASES,
                                                       identity_refresh=profile == TLS_REFRESH_CASE)
                                           if profile in TLS_AUTH_CASES else None),

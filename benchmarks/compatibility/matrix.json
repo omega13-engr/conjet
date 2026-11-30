@@ -10,6 +10,21 @@
   "reference_engine": "Must pin actual Docker Engine version, API, OS and artifact before execution; CLI version is not engine version",
   "cases": [
     {
+      "id": "DC-123",
+      "group": "images",
+      "name": "registry-digest-record-time-and-pull-provenance",
+      "profile": "single-host",
+      "level": "conformance",
+      "engine_api": "1.57",
+      "acceptance": "Pull an image by digest from a scoped, authenticated HTTPS registry. Discover its named digest through both image-list API versions. Apply the original digest-record timestamp before and after a successful repeat pull. Report the verified repository as Pull identity only when requested. Remove the named digest without retaining a listing or inspect result for it.",
+      "test_file": "cases/test_registry_image_record.py",
+      "test_name": "test_digest_record_time_and_pull_identity",
+      "required_restarts": 1,
+      "support_files": ["cases/support.py", "cases/image_archives.py", "cases/test_registry_login.py", "cases/test_exec_cli.py", "cases/registry_auth_fixture.py", "cases/registry_tls_certs.py"],
+      "status": "UNTESTED",
+      "upstream_issues": []
+    },
+    {
       "id": "DC-122",
       "group": "images",
       "name": "image-list-api-v157-summary-options",
