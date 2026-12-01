@@ -344,6 +344,21 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
             measure(
                 {'name':'native', 'endpoint':endpoint, 'config':config, 'peer_pid':adapter_pid, 'resource_pid':proc.pid, 'native_memory_probe':native_memory_probe},
                 chum_mem_project, args.service_images, args.startup_warm_samples, result)
+            if args.memory_map_summary:
+                from compatibility.startup_resources import native_memory, process_usage
+                ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+                if (Path(ready['session']).parent != home / 'run'
+                        or LAUNCH['processes']().get(ready['pid']) != core):
+                    raise RuntimeError('memory map observer ownership differs')
+                observation = report['native_memory_map'] = {'scope': 'after startup sampler closes; not the sampled peak',
+                                                            'pid': ready['pid']}
+                observation['before'] = process_usage(ready['pid'])
+                observation['core_before'] = native_memory((Path(ready['session']), ready['pid']))
+                mapping = call('native-vmmap-summary', ['/usr/bin/vmmap', '-summary', '-wide', str(ready['pid'])],
+                               checked=False, timeout=5)
+                observation.update(exit=mapping.returncode, summary=mapping.stdout, error=mapping.stderr)
+                observation['after'] = process_usage(ready['pid'])
+                observation['core_after'] = native_memory((Path(ready['session']), ready['pid']))
             if args.layer_stream_fault_qa:
                 from compatibility.layer_stream_faults import (
                     exercise as exercise_stream_faults,
@@ -353,7 +368,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
             if args.layer_race_qa:
                 from compatibility.layer_races import exercise as exercise_races
                 exercise_races(endpoint, args.service_images, docker, report)
-            if args.layer_store_qa or args.layer_view_qa:
+            if args.layer_store_qa or args.layer_view_qa or args.layer_recovery_images:
                 from compatibility.chum_mem import exercise, import_codex_session
 
                 def snapshots(label, minimum=4):
@@ -396,7 +411,17 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                     return import_codex_session(args.chum_mem_project / 'scripts/import-sessions.ts',
                                                 root, project_id, call, report)
 
-                if args.layer_view_qa:
+                if args.layer_recovery_images:
+                    from compatibility.layer_recovery import (
+                        exercise as exercise_recovery,
+                    )
+                    ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+                    if (Path(ready['session']).parent != home / 'run'
+                            or LAUNCH['processes']().get(ready['pid']) != core):
+                        raise RuntimeError('idle observer ownership differs')
+                    exercise_recovery(docker, restart_layers, report, args.layer_recovery_images,
+                                      (Path(ready['session']), ready['pid']))
+                elif args.layer_view_qa:
                     from compatibility.layer_views import exercise as exercise_views
                     exercise_views(docker, restart_layers, report, args.layer_semantics_images)
                 else:
@@ -962,6 +987,8 @@ def main(argv=None, *, production_snapshot=production):
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument('--layer-recovery-images', type=Path,
+                        help='owned static Linux test archive for ENOSPC/interruption/reboot checks')
     parser.add_argument('--layer-race-qa', action='store_true',
                         help='qualify live cancellation and concurrent create/prune after startup')
     parser.add_argument('--layer-stream-fault-qa', action='store_true',
@@ -972,6 +999,8 @@ def main(argv=None, *, production_snapshot=production):
                         help='qualify private upper/hardlink isolation, restart and prune')
     parser.add_argument('--layer-store-qa', action='store_true',
                         help='qualify snapshot restart and application data after startup measurements')
+    parser.add_argument('--memory-map-summary', action='store_true',
+                        help='read owned Core vmmap summary after startup measurement')
     parser.add_argument('--sample-native-memory', action='store_true',
                         help='sample read-only owned Core footprint/compression alongside RSS')
     parser.add_argument('--startup-tracing', choices=('off', 'coarse', 'detail'), default='coarse',
@@ -996,7 +1025,7 @@ def main(argv=None, *, production_snapshot=production):
     args = parser.parse_args(argv)
     if args.layer_semantics_images and not args.layer_view_qa:
         parser.error('--layer-semantics-images requires --layer-view-qa')
-    if (args.layer_store_qa or args.layer_race_qa or args.layer_view_qa or args.layer_stream_fault_qa) and args.startup_warm_samples is None:
+    if (args.layer_store_qa or args.layer_race_qa or args.layer_view_qa or args.layer_stream_fault_qa or args.layer_recovery_images or args.sample_native_memory or args.memory_map_summary) and args.startup_warm_samples is None:
         parser.error('--layer-store-qa requires the bounded startup fixture')
     if args.service_images and not args.chum_mem_project:
         parser.error('--service-images requires --chum-mem-project')

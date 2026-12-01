@@ -80,7 +80,7 @@ def footprint_sum(rows):
     return sum(row['physical_footprint_bytes'] for row in rows)
 
 
-def native_memory(probe):
+def native_memory(probe, *, full=False):
     session, pid = probe
     end = time.monotonic() + 0.2
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
@@ -105,6 +105,8 @@ def native_memory(probe):
         metrics = json.loads(payload.split(b'\n', 1)[0])
         if not metrics.get('ok'):
             raise ValueError('native memory observer rejected')
+        if full:
+            return metrics
         return {'pid': pid, 'host_memory': metrics['host_memory'],
                 'configured_mib': metrics['configured_mib'], 'target_mib': metrics['target_mib']}
 

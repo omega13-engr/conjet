@@ -1,0 +1,30 @@
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> guest/launch-service/src/server.rs:719:14
+    |
+719 |             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+719 -             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+719 +             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |
+
+warning: `conjet-launch-service` (lib) generated 1 warning (run `cargo fix --lib -p conjet-launch-service` to apply 1 suggestion)
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+  --> jetstream/src/devices/vsock.rs:99:10
+   |
+99 |         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |          ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+99 -         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+99 +         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |
+
+warning: `jetstream` (lib) generated 1 warning (run `cargo fix --lib -p jetstream` to apply 1 suggestion)
+   Compiling jetstream v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/baseline-source/jetstream)
+    Finished `release` profile [optimized] target(s) in 42.31s

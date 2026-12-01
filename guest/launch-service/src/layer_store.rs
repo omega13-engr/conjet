@@ -18,6 +18,10 @@ use crate::layer_format::{self, Entry, Tree};
 use crate::oci::{Kind, Root, packed};
 use crate::startup_profile::{Operation as ProfileOperation, Span as ProfileSpan};
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "layer_recovery_tests.rs"]
+mod recovery_tests;
+
 pub const CAPABILITY: &str = "native_oci_layer_store_v1";
 const RECEIPT_LIMIT: u64 = 64 * 1024 * 1024;
 const VERSION: u32 = 1;
@@ -200,6 +204,8 @@ pub struct Store {
     root: PathBuf,
     used: Arc<AtomicU64>,
     timings: Mutex<BTreeMap<String, Timings>>,
+    #[cfg(all(test, target_os = "linux"))]
+    test_owner_base: Option<(u32, u32)>,
 }
 
 pub(crate) struct Charge {
@@ -358,6 +364,8 @@ impl Store {
             root,
             used: Arc::new(AtomicU64::new(used)),
             timings: Mutex::default(),
+            #[cfg(all(test, target_os = "linux"))]
+            test_owner_base: None,
         })
     }
 
@@ -1053,7 +1061,7 @@ impl Store {
                 Kind::Directory => fs::create_dir(&target)?,
                 Kind::Symlink => {
                     symlink(&record.target, &target)?;
-                    owner(&target, record)?;
+                    owner(self, &target, record)?;
                 }
                 Kind::Hardlink => fs::hard_link(image.join(&record.target), &target)?,
                 Kind::File => {
@@ -1095,7 +1103,7 @@ impl Store {
                             output.write_all(&buffer[..size])?;
                             remaining -= size as u64;
                         }
-                        owner(&target, record)?;
+                        owner(self, &target, record)?;
                         #[cfg(not(target_os = "linux"))]
                         output.sync_all()?;
                     } else {
@@ -1103,7 +1111,7 @@ impl Store {
                         // digests were verified. Link that private inode into the
                         // validated namespace without another payload pass.
                         fs::hard_link(payloads.join(entry.data.start.to_string()), &target)?;
-                        owner(&target, record)?;
+                        owner(self, &target, record)?;
                         #[cfg(not(target_os = "linux"))]
                         File::open(&target)?.sync_all()?;
                     }
@@ -1129,7 +1137,7 @@ impl Store {
             .filter(|r| r.kind == Kind::Directory)
         {
             check()?;
-            owner(&image.join(&record.path), record)?;
+            owner(self, &image.join(&record.path), record)?;
             #[cfg(not(target_os = "linux"))]
             File::open(image.join(&record.path))?.sync_all()?;
         }
@@ -1306,19 +1314,17 @@ fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn owner(path: &Path, record: &crate::oci::Record) -> anyhow::Result<()> {
+fn owner(_store: &Store, path: &Path, record: &crate::oci::Record) -> anyhow::Result<()> {
     let profile = ProfileOperation::new("ownership_permissions");
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
         let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-        let result = unsafe {
-            libc::lchown(
-                path.as_ptr(),
-                crate::spec::UID_BASE + record.uid,
-                crate::spec::GID_BASE + record.gid,
-            )
-        };
+        let bases = (crate::spec::UID_BASE, crate::spec::GID_BASE);
+        #[cfg(test)]
+        let bases = _store.test_owner_base.unwrap_or(bases);
+        let result =
+            unsafe { libc::lchown(path.as_ptr(), bases.0 + record.uid, bases.1 + record.gid) };
         if result != 0 {
             return Err(io::Error::last_os_error().into());
         }
