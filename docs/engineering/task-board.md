@@ -1,5 +1,11 @@
 # Conjet speed engineering task board
 
+Current measured startup work: [layer transfer and guest preparation plan](layer-transfer-preparation-plan.md).
+Execute CP-001–005 there sequentially on PR #55: fix, focused verification, matched
+container-create profile, incremental commit/push. Preserve dynamic memory and
+publish before/after per-container tables and SVG timelines. Historical work below
+remains evidence, not a request to rerun completed suites.
+
 Architecture: [speed engineering plan](speed-engineering-plan.md).
 
 Current iteration: [native engine implementation plan](native-engine-v2-plan.md).
