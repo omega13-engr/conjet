@@ -48,23 +48,6 @@ receipts and never reinterpret the existing on-disk format silently.
 
 ## BACKLOG
 
-### CP-004 — Remove remaining decode/spool passes only where proven redundant
-Description: reduce repeated byte processing after the snapshot change is measured.
-Is blocked by task: CP-003.
-Problem and Evidence: guest shared decode/spool/DiffID totals 5.772s elapsed/5.646s CPU.
-Approach: combine decode, DiffID hashing and validated extraction into unpublished
-staging when the archive validator can operate incrementally. Preserve deferred
-hardlink handling, whiteouts, limits and final validation. If random access remains
-necessary, retain bounded disk spooling and document the reason; no whole-image
-memory buffering. Never replace required digest verification with size-only checks.
-Acceptance Criteria: malformed archive/digest/link tests pass; no unvalidated layer
-becomes visible; counters prove fewer decoded-byte passes and matched total time
-improves. Retain the validated path if streaming does not improve measured behavior.
-Evidence: before/after passes, bytes, CPU, disk traffic and container-create profile.
-Source: archive decoder/validator and guest layer extraction.
-Review: pending.
-Next Action: use CP-003 trace to determine the remaining decode cost.
-
 ### CP-005 — Publish matched before/after profiles and timeline images
 Description: qualify final candidate with the same report boundaries and image identities.
 Is blocked by task: CP-001–004 implemented or explicitly evidence-deferred.
@@ -109,6 +92,24 @@ None at plan creation.
 None.
 
 ## DONE
+
+### CP-004 — Remove remaining decode/spool passes only where proven redundant
+Description: reduce repeated byte processing after the snapshot change is measured.
+Is blocked by task: CP-003.
+Problem and Evidence: guest shared decode/spool/DiffID totals 5.772s elapsed/5.646s CPU.
+Approach: combine decode, DiffID hashing and validated extraction into unpublished
+staging when the archive validator can operate incrementally. Preserve deferred
+hardlink handling, whiteouts, limits and final validation. If random access remains
+necessary, retain bounded disk spooling and document the reason; no whole-image
+memory buffering. Never replace required digest verification with size-only checks.
+Acceptance Criteria: malformed archive/digest/link tests pass; no unvalidated layer
+becomes visible; counters prove fewer decoded-byte passes and matched total time
+improves. Retain the validated path if streaming does not improve measured behavior.
+Evidence: before/after passes, bytes, CPU, disk traffic and container-create profile.
+Source: archive decoder/validator and guest layer extraction.
+Review: discarded extraction hash removed; required hashes and bounded random-access spool retained. Twenty focused tests and one diagnostic passed; see `docs/qa/layer-transfer-preparation/cp004/README.md`.
+Next Action: CP-005 final matched profiles and controls.
+
 
 ### CP-003 — Materialize layer changes rather than complete intermediate trees
 Description: introduce versioned immutable extracted layers and compose them at start.

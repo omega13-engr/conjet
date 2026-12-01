@@ -799,7 +799,7 @@ impl Store {
             &mut source,
             &mut io::sink(),
             packed::BYTE_LIMIT,
-            &mut hash,
+            Some(&mut hash),
             check,
             None,
         )?;
@@ -825,7 +825,7 @@ impl Store {
             &mut reader,
             &mut decoded,
             packed::BYTE_LIMIT,
-            &mut hash,
+            Some(&mut hash),
             check,
             Some(&mut decoded_charge),
         )?;
@@ -925,13 +925,15 @@ impl Store {
                         decoded.seek(SeekFrom::Start(entry.data.start))?;
                         snapshot_charge.reserve(length)?;
                         let mut file = File::create_new(&target)?;
-                        let mut hash = Sha256::new();
+                        // The complete decoded spool already passed DiffID
+                        // verification. This exact bounded extent copy previously
+                        // computed another digest that was never consumed.
                         ensure!(
                             copy_checked(
                                 &mut (&mut decoded).take(length),
                                 &mut file,
                                 length,
-                                &mut hash,
+                                None,
                                 check,
                                 None
                             )? == length,
@@ -1086,7 +1088,7 @@ fn copy_checked(
     source: &mut impl Read,
     target: &mut impl Write,
     limit: u64,
-    hash: &mut Sha256,
+    mut hash: Option<&mut Sha256>,
     check: &impl Fn() -> anyhow::Result<()>,
     mut charge: Option<&mut Charge>,
 ) -> anyhow::Result<u64> {
@@ -1107,9 +1109,11 @@ fn copy_checked(
         if let Some(charge) = charge.as_mut() {
             charge.reserve(length as u64)?;
         }
-        let hash_profile = ProfileOperation::new("sha256_update");
-        hash.update(&buffer[..length]);
-        hash_profile.success(length as u64);
+        if let Some(hash) = hash.as_mut() {
+            let hash_profile = ProfileOperation::new("sha256_update");
+            hash.update(&buffer[..length]);
+            hash_profile.success(length as u64);
+        }
         let write_profile = ProfileOperation::new("write");
         target.write_all(&buffer[..length])?;
         write_profile.success(length as u64);
@@ -1328,6 +1332,49 @@ mod tests {
                 b"data"
             );
         }
+    }
+
+    #[test]
+    fn extraction_copies_verified_extents_without_discarded_digest() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let bytes = archive(&[("file", b'0', "verified payload")]);
+        let digest = put(&store, &bytes);
+        let scope = crate::startup_profile::Scope::start(true, "extent-copy".into());
+        let chain = store
+            .prepare(None, &digest, &digest, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let report = scope.finish(true).unwrap();
+        let hashes: Vec<_> = report
+            .rows
+            .iter()
+            .filter(|r| r.stage == "sha256_update")
+            .collect();
+        assert_eq!(hashes.len(), 2);
+        assert_eq!(
+            hashes.iter().map(|r| r.bytes).sum::<u64>(),
+            2 * bytes.len() as u64
+        );
+        let parents: std::collections::BTreeSet<_> = hashes
+            .iter()
+            .map(|hash| {
+                report
+                    .rows
+                    .iter()
+                    .find(|r| r.id == hash.parent)
+                    .unwrap()
+                    .stage
+            })
+            .collect();
+        assert_eq!(
+            parents,
+            std::collections::BTreeSet::from(["stored_blob_hash", "decode_spool_diffid"])
+        );
+        assert_eq!(
+            fs::read(store.snapshot(&chain).unwrap().join("root/file")).unwrap(),
+            b"verified payload"
+        );
+        assert_eq!(report.stack_errors, 0);
     }
 
     #[test]
