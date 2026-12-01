@@ -41,7 +41,9 @@ The DMG `bin/` directory must include `ConjetCoreVMM/Conjet Core` beside
 `conjetd`; Homebrew cask launches the daemon through `bin/conjetd`, and the
 daemon resolves the Jetstream VMM from that sibling directory. Binary
 packages also carry the static Linux supervisor beside the VMM. Native
-Core assets include the verified Linux kernel and static memory helpers.
+Core assets include the checksum-pinned patched native Linux kernel and static
+memory helpers. The native kernel has a separate asset release; the legacy Core
+appliance remains on its existing version.
 [Runtime scope](engineering/speed-release-scope.md)
 
 ## Developer Builds

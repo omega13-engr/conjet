@@ -32,7 +32,7 @@ done
 curl --disable --fail --silent --show-error --location --max-redirs 4 \
   --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 90 --retry 2 \
   --output "$stage/Image" \
-  'https://github.com/omega13-engr/conjet/releases/download/conjet-core-v1.3.1/conjet-linux-6.12.86-aarch64-Image'
+  'https://github.com/omega13-engr/conjet/releases/download/conjet-native-kernel-v1.0.0/conjet-linux-6.12.86-aarch64-Image'
 (cd "$stage" && shasum -a 512 -c "$root/build-support/native-core-kernel.sha512")
 
 python3 "$root/build-support/fetch-native-boot-layout.py" "$stage/BootOCI" > "$stage/boot-image"
