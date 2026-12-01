@@ -1,0 +1,20 @@
+[
+  {
+    "source": "precheck-kiri-1.json",
+    "reason": "HTTP RemoteDisconnected after Compose readiness; final harness retries bounded transient HTTP failures",
+    "fixture_seconds": 32.549685166974086,
+    "fixture_cleanup": {
+      "passed": false,
+      "daemon_stopped": true,
+      "socket_removed": true,
+      "production_unchanged": true
+    }
+  },
+  {
+    "source": "cancelled-baseline-1.json",
+    "reason": "intentionally canceled prequalification while rejecting compression experiment",
+    "runtime_cleanup": true,
+    "production_unchanged": true,
+    "error": "SIGTERM"
+  }
+]

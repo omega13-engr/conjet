@@ -1,5 +1,9 @@
 # Persistent shared folders and startup qualification
 
+Follow-up: [binary image transport and matched Kiri qualification](../kiri-image-transfer/README.md)
+records the newer implementation, true fresh-VM samples, and verified Kiri memory
+configuration. This report retains the earlier measurements as historical evidence.
+
 Tested on the same ARM64 macOS host on 2026-12-01. The implementation is based on
 `dea320c` (`fix/compose-mixed-mounts`), which contains the prerequisite communicating
 ChumMem Compose implementation. The older `enhancement/speed-up` checkout was
