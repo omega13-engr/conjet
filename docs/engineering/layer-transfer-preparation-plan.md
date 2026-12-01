@@ -48,27 +48,6 @@ receipts and never reinterpret the existing on-disk format silently.
 
 ## BACKLOG
 
-### CP-001 — Stream the upload digest and publish the existing staging file
-Description: eliminate avoidable commit-time reread/copy of freshly uploaded bytes.
-Is blocked by task: none.
-Problem and Evidence: upload writes and blob commit are distinct; unique guest
-blob commit totals 6.188s elapsed/4.899s CPU. Transfer currently uses acknowledged
-binary chunks. This does not prove round-trip latency is the dominant cost.
-Approach: audit `layer_service::Transfer/write` and `layer_store` commit; maintain
-SHA-256 state while accepting strictly ordered bytes, validate size/digest at commit,
-sync the staging file and atomically publish it within the same filesystem. Reuse
-the existing quota/reservation and parent-directory durability protocol. A partial
-write poisons the transfer; it must not be retried as a successful full chunk.
-Acceptance Criteria: corrupt/truncated/out-of-order uploads rejected; cancellation,
-disconnect, concurrent same-digest uploads and restart never publish partial data;
-successful commit does not recopy/re-hash the full staged blob. Existing stored
-content checks remain unless an explicit immutable-content trust contract proves
-an equivalent validation path. Profile commit/transfer bytes, CPU and wall time.
-Evidence: record focused results and one matched diagnostic profile before proceeding.
-Source: `jetstream/src/native/docker/registry.rs`, `guest/launch-service/src/layer_service.rs`, `layer_store.rs`.
-Review: pending.
-Next Action: inspect commit ownership and failure paths; implement the smallest transaction change.
-
 ### CP-002 — Bound and measure transfer batching
 Description: reduce chunk acknowledgement overhead only if CP-001 leaves it material.
 Is blocked by task: CP-001.
@@ -171,5 +150,26 @@ None at plan creation.
 None.
 
 ## DONE
+
+### CP-001 — Stream the upload digest and publish the existing staging file
+Description: eliminate avoidable commit-time reread/copy of freshly uploaded bytes.
+Is blocked by task: none.
+Problem and Evidence: upload writes and blob commit are distinct; unique guest
+blob commit totals 6.188s elapsed/4.899s CPU. Transfer currently uses acknowledged
+binary chunks. This does not prove round-trip latency is the dominant cost.
+Approach: audit `layer_service::Transfer/write` and `layer_store` commit; maintain
+SHA-256 state while accepting strictly ordered bytes, validate size/digest at commit,
+sync the staging file and atomically publish it within the same filesystem. Reuse
+the existing quota/reservation and parent-directory durability protocol. A partial
+write poisons the transfer; it must not be retried as a successful full chunk.
+Acceptance Criteria: corrupt/truncated/out-of-order uploads rejected; cancellation,
+disconnect, concurrent same-digest uploads and restart never publish partial data;
+successful commit does not recopy/re-hash the full staged blob. Existing stored
+content checks remain unless an explicit immutable-content trust contract proves
+an equivalent validation path. Profile commit/transfer bytes, CPU and wall time.
+Evidence: record focused results and one matched diagnostic profile before proceeding.
+Source: `jetstream/src/native/docker/registry.rs`, `guest/launch-service/src/layer_service.rs`, `layer_store.rs`.
+Review: focused tests and one same-identity unique diagnostic passed; see `docs/qa/layer-transfer-preparation/cp001/README.md`.
+Next Action: CP-002 measured transfer disposition.
 
 Baseline profiling and per-container attribution: evidence through `70d9204`.

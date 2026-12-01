@@ -202,6 +202,60 @@ impl Drop for Charge {
     }
 }
 
+/// An unpublished, strictly ordered upload. The digest is inseparable from the
+/// bytes accepted here; no caller can mark an arbitrary staging file verified.
+pub(crate) struct Upload {
+    file: tempfile::NamedTempFile,
+    charge: Charge,
+    digest: String,
+    size: u64,
+    written: u64,
+    hash: Sha256,
+    poisoned: bool,
+}
+impl Upload {
+    pub(crate) fn digest(&self) -> &str {
+        &self.digest
+    }
+    pub(crate) fn check_chunk(&self, offset: u64, length: usize) -> anyhow::Result<()> {
+        ensure!(!self.poisoned, "layer transfer is poisoned");
+        ensure!(
+            length > 0
+                && length <= crate::wire::IMAGE_UPLOAD_LIMIT
+                && offset == self.written
+                && offset
+                    .checked_add(length as u64)
+                    .is_some_and(|end| end <= self.size),
+            "invalid layer chunk bounds"
+        );
+        Ok(())
+    }
+    pub(crate) fn append(&mut self, offset: u64, bytes: &[u8]) -> anyhow::Result<u64> {
+        self.append_with(offset, bytes, |file, bytes| file.write_all(bytes))
+    }
+    fn append_with(
+        &mut self,
+        offset: u64,
+        bytes: &[u8],
+        write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+    ) -> anyhow::Result<u64> {
+        self.check_chunk(offset, bytes.len())?;
+        // write_all may write a prefix before returning an error. Never permit
+        // replay at the old offset after any failed write or quota reservation.
+        self.poisoned = true;
+        self.charge.reserve(bytes.len() as u64)?;
+        let writing = ProfileOperation::new("upload_spool_write");
+        write(self.file.as_file_mut(), bytes)?;
+        writing.success(bytes.len() as u64);
+        let hashing = ProfileOperation::new("sha256_update");
+        self.hash.update(bytes);
+        hashing.success(bytes.len() as u64);
+        self.written += bytes.len() as u64;
+        self.poisoned = false;
+        Ok(self.written)
+    }
+}
+
 fn allocated(root: &Path) -> anyhow::Result<u64> {
     let mut pending = vec![root.to_owned()];
     let mut inodes = std::collections::BTreeSet::new();
@@ -293,12 +347,62 @@ impl Store {
         }
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    pub(crate) fn spool(&self) -> anyhow::Result<(tempfile::NamedTempFile, Charge)> {
-        Ok((
-            tempfile::NamedTempFile::new_in(self.root.join("staging"))?,
-            self.charge(),
-        ))
+    pub(crate) fn begin_blob(&self, digest: &str, size: u64) -> anyhow::Result<Upload> {
+        suffix(digest)?;
+        ensure!(
+            size > 0 && size <= packed::BYTE_LIMIT,
+            "layer blob exceeds bound"
+        );
+        Ok(Upload {
+            file: tempfile::NamedTempFile::new_in(self.root.join("staging"))?,
+            charge: self.charge(),
+            digest: digest.to_owned(),
+            size,
+            written: 0,
+            hash: Sha256::new(),
+            poisoned: false,
+        })
+    }
+
+    pub(crate) fn commit_upload(
+        &self,
+        upload: Upload,
+        check: &impl Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let profile = ProfileSpan::new("blob_commit", upload.digest(), true);
+        ensure!(
+            Arc::ptr_eq(&self.used, &upload.charge.used),
+            "upload belongs to another store"
+        );
+        ensure!(
+            !upload.poisoned && upload.written == upload.size,
+            "truncated or poisoned layer transfer"
+        );
+        ensure!(
+            upload.file.as_file().metadata()?.len() == upload.size,
+            "layer staging length changed"
+        );
+        ensure!(
+            hex(&upload.hash.finalize()) == suffix(&upload.digest)?,
+            "layer blob digest mismatch"
+        );
+        let destination = self.blob(&upload.digest)?;
+        check()?;
+        let sync = ProfileSpan::new("blob_sync_publish", &upload.digest, true);
+        upload.file.as_file().sync_all()?;
+        check()?;
+        upload
+            .file
+            .persist_noclobber(destination)
+            .map_err(|e| e.error)?;
+        // Publication may survive even when a later directory sync fails.
+        // Keep its quota charge; recovery inventories the immutable destination.
+        upload.charge.commit();
+        File::open(self.root.join("blobs"))?.sync_all()?;
+        File::open(self.root.join("staging"))?.sync_all()?;
+        sync.success(0);
+        profile.success(upload.size);
+        Ok(())
     }
 
     pub fn bindings(&self) -> anyhow::Result<BTreeMap<String, Binding>> {
@@ -440,45 +544,15 @@ impl Store {
         source: &mut impl Read,
         check: &impl Fn() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        ensure!(
-            size > 0 && size <= packed::BYTE_LIMIT,
-            "layer blob exceeds bound"
-        );
-        let profile = ProfileSpan::new("blob_commit", digest, true);
-        let mut charge = self.charge();
-        charge.reserve(size)?;
-        let destination = self.blob(digest)?;
-        let mut staged = tempfile::NamedTempFile::new_in(self.root.join("staging"))?;
-        let mut hash = Sha256::new();
-        let mut remaining = size;
+        let mut upload = self.begin_blob(digest, size)?;
         let mut buffer = [0; 64 * 1024];
-        while remaining > 0 {
+        while upload.written < size {
             check()?;
-            let length = remaining.min(buffer.len() as u64) as usize;
-            let read = ProfileOperation::new("spool_read");
+            let length = (size - upload.written).min(buffer.len() as u64) as usize;
             source.read_exact(&mut buffer[..length])?;
-            read.success(length as u64);
-            let write = ProfileOperation::new("blob_write");
-            staged.write_all(&buffer[..length])?;
-            write.success(length as u64);
-            let hashing = ProfileOperation::new("sha256_update");
-            hash.update(&buffer[..length]);
-            hashing.success(length as u64);
-            remaining -= length as u64;
+            upload.append(upload.written, &buffer[..length])?;
         }
-        ensure!(
-            hex(&hash.finalize()) == suffix(digest)?,
-            "layer blob digest mismatch"
-        );
-        let sync = ProfileSpan::new("blob_sync_publish", digest, true);
-        staged.as_file().sync_all()?;
-        check()?;
-        staged.persist_noclobber(destination).map_err(|e| e.error)?;
-        charge.commit();
-        File::open(self.root.join("blobs"))?.sync_all()?;
-        sync.success(0);
-        profile.success(size);
-        Ok(())
+        self.commit_upload(upload, check)
     }
 
     fn receipt(&self, chain: &str) -> anyhow::Result<Receipt> {
@@ -897,6 +971,134 @@ mod tests {
                 .unwrap();
         }
         digest
+    }
+
+    #[test]
+    fn upload_commit_publishes_same_inode_with_one_charge_and_no_second_hash() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let bytes = b"streamed content";
+        let digest = format!("sha256:{}", hex(&Sha256::digest(bytes)));
+        let mut upload = store.begin_blob(&digest, bytes.len() as u64).unwrap();
+        assert!(upload.append(1, bytes).is_err());
+        assert_eq!(upload.append(0, &bytes[..3]).unwrap(), 3);
+        assert!(upload.append(0, bytes).is_err());
+        upload.append(3, &bytes[3..]).unwrap();
+        let inode = upload.file.as_file().metadata().unwrap().ino();
+        assert_eq!(store.used_bytes(), bytes.len() as u64);
+        let profile = crate::startup_profile::Scope::start(true, "commit".into());
+        store.commit_upload(upload, &|| Ok(())).unwrap();
+        let report = profile.finish(true).unwrap();
+        assert!(
+            report
+                .rows
+                .iter()
+                .all(|row| !matches!(row.stage, "sha256_update" | "spool_read" | "blob_write"))
+        );
+        assert_eq!(
+            store.blob(&digest).unwrap().metadata().unwrap().ino(),
+            inode
+        );
+        assert_eq!(store.used_bytes(), bytes.len() as u64);
+        assert_eq!(fs::read(store.blob(&digest).unwrap()).unwrap(), bytes);
+        let path = store.root.clone();
+        drop(store);
+        let reopened = Store::open(path).unwrap();
+        assert!(reopened.has_blob(&digest, bytes.len() as u64).unwrap());
+        assert_eq!(reopened.used_bytes(), bytes.len() as u64);
+    }
+
+    #[test]
+    fn upload_corruption_truncation_and_cancellation_never_publish() {
+        for failure in 0u32..4 {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::open(temp.path().join("store")).unwrap();
+            let digest = format!("sha256:{}", hex(&Sha256::digest(b"good")));
+            let mut upload = store.begin_blob(&digest, 4).unwrap();
+            upload
+                .append(
+                    0,
+                    if failure == 0 {
+                        b"bad!"
+                    } else if failure == 1 {
+                        b"go"
+                    } else {
+                        b"good"
+                    },
+                )
+                .unwrap();
+            let checks = std::cell::Cell::new(0);
+            assert!(
+                store
+                    .commit_upload(upload, &|| {
+                        checks.set(checks.get() + 1);
+                        ensure!(checks.get() < failure.saturating_sub(1), "cancelled");
+                        Ok(())
+                    })
+                    .is_err()
+            );
+            assert!(!store.blob(&digest).unwrap().exists());
+            assert_eq!(store.used_bytes(), 0);
+            assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn partial_write_poison_prevents_replay_and_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let digest = format!("sha256:{}", hex(&Sha256::digest(b"good")));
+        let mut upload = store.begin_blob(&digest, 4).unwrap();
+        assert!(
+            upload
+                .append_with(0, b"good", |file, bytes| {
+                    file.write_all(&bytes[..1])?;
+                    Err(io::Error::other("injected partial write"))
+                })
+                .is_err()
+        );
+        assert_eq!(upload.file.as_file().metadata().unwrap().len(), 1);
+        assert!(upload.append(0, b"good").is_err());
+        assert!(store.commit_upload(upload, &|| Ok(())).is_err());
+        assert!(!store.blob(&digest).unwrap().exists());
+        assert_eq!(store.used_bytes(), 0);
+    }
+
+    #[test]
+    fn upload_duplicate_destination_and_wrong_store_preserve_content_and_quota() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let other = Store::open(temp.path().join("other")).unwrap();
+        let digest = format!("sha256:{}", hex(&Sha256::digest(b"good")));
+        let mut first = store.begin_blob(&digest, 4).unwrap();
+        let mut second = store.begin_blob(&digest, 4).unwrap();
+        first.append(0, b"good").unwrap();
+        second.append(0, b"good").unwrap();
+        let gate = std::sync::Barrier::new(2);
+        let successes = std::thread::scope(|scope| {
+            let one = scope.spawn(|| {
+                gate.wait();
+                store.commit_upload(first, &|| Ok(())).is_ok()
+            });
+            let two = scope.spawn(|| {
+                gate.wait();
+                store.commit_upload(second, &|| Ok(())).is_ok()
+            });
+            usize::from(one.join().unwrap()) + usize::from(two.join().unwrap())
+        });
+        assert_eq!(successes, 1);
+        assert_eq!(fs::read(store.blob(&digest).unwrap()).unwrap(), b"good");
+        assert_eq!(store.used_bytes(), 4);
+        let mut foreign = store.begin_blob(&digest, 4).unwrap();
+        foreign.append(0, b"good").unwrap();
+        assert!(other.commit_upload(foreign, &|| Ok(())).is_err());
+        assert_eq!(store.used_bytes(), 4);
+        assert_eq!(other.used_bytes(), 0);
+        let mut abandoned = store.begin_blob(&digest, 4).unwrap();
+        abandoned.append(0, b"go").unwrap();
+        drop(abandoned);
+        assert_eq!(store.used_bytes(), 4);
+        assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
     }
 
     #[test]

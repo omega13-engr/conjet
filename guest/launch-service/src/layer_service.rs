@@ -1,7 +1,7 @@
 //! Authenticated layer protocol. Content work never owns the container ledger.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{Read, Seek, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, TryLockError, TryLockResult};
 use std::time::Instant;
@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::handshake::{hex, unhex};
 use crate::image_store::ConnectionId;
 use crate::layer_jobs::{Jobs, Reservation, Ticket};
-use crate::layer_store::{Binding, Charge, Store};
+use crate::layer_store::{Binding, Store, Upload};
 
 pub(crate) const DIRECTORY: &str = "/run/conjet/volume-disk/.conjet-oci-layers";
 
@@ -78,11 +78,7 @@ struct Blob {
 struct Transfer {
     profiling: bool,
     owner: ConnectionId,
-    digest: String,
-    size: u64,
-    written: u64,
-    file: tempfile::NamedTempFile,
-    charge: Charge,
+    upload: Option<Upload>,
     reservation: Option<Reservation>,
 }
 #[derive(Default)]
@@ -180,16 +176,11 @@ impl Service {
     ) -> anyhow::Result<()> {
         let transfer = self.transfer(id, owner)?;
         let transfer = transfer.lock().unwrap();
-        ensure!(
-            length > 0
-                && length <= crate::wire::IMAGE_UPLOAD_LIMIT
-                && offset == transfer.written
-                && offset
-                    .checked_add(length as u64)
-                    .is_some_and(|end| end <= transfer.size),
-            "invalid layer chunk bounds"
-        );
-        Ok(())
+        transfer
+            .upload
+            .as_ref()
+            .context("layer upload already consumed")?
+            .check_chunk(offset, length)
     }
     pub fn write(
         &self,
@@ -201,14 +192,15 @@ impl Service {
         self.check_write(id, owner, offset, bytes.len())?;
         let transfer = self.transfer(id, owner)?;
         let mut transfer = transfer.lock().unwrap();
-        ensure!(offset == transfer.written, "layer transfer offset changed");
         let scope =
             crate::startup_profile::Scope::start(transfer.profiling, format!("{id}:{offset}"));
-        let span = crate::startup_profile::Span::new("upload_write", &transfer.digest, true);
-        transfer.charge.reserve(bytes.len() as u64)?;
-        transfer.file.write_all(bytes)?;
-        transfer.written += bytes.len() as u64;
-        let mut reply = json!({"offset":transfer.written});
+        let upload = transfer
+            .upload
+            .as_mut()
+            .context("layer upload already consumed")?;
+        let span = crate::startup_profile::Span::new("upload_write", upload.digest(), true);
+        let written = upload.append(offset, bytes)?;
+        let mut reply = json!({"offset":written});
         span.success(bytes.len() as u64);
         drop(transfer);
         if let Some(report) = scope.finish(true) {
@@ -326,7 +318,7 @@ impl Service {
                     reservation.finish(Ok(digest)).map_err(anyhow::Error::msg)?;
                     return Ok(json!({"offset":size}));
                 }
-                let (file, charge) = self.store.spool()?;
+                let upload = self.store.begin_blob(&digest, size)?;
                 let mut state = self.state.lock().unwrap();
                 ensure!(
                     state.transfers.len() < 2 && !state.transfers.contains_key(&transfer),
@@ -337,11 +329,7 @@ impl Service {
                     Arc::new(Mutex::new(Transfer {
                         profiling: crate::startup_profile::enabled(),
                         owner,
-                        digest,
-                        size,
-                        written: 0,
-                        file,
-                        charge,
+                        upload: Some(upload),
                         reservation: Some(reservation),
                     })),
                 );
@@ -351,12 +339,12 @@ impl Service {
                 let pending = self.transfer(&transfer, owner)?;
                 let result = (|| {
                     let mut pending = pending.lock().unwrap();
-                    ensure!(pending.written == pending.size, "truncated layer transfer");
-                    pending.file.rewind()?;
-                    let digest = pending.digest.clone();
-                    let size = pending.size;
-                    self.store
-                        .put_blob(&digest, size, &mut pending.file, &check)?;
+                    let upload = pending
+                        .upload
+                        .take()
+                        .context("layer upload already consumed")?;
+                    let digest = upload.digest().to_owned();
+                    self.store.commit_upload(upload, &check)?;
                     pending
                         .reservation
                         .take()
