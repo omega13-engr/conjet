@@ -1,0 +1,1461 @@
+{
+  "passed": true,
+  "executable_sha256": "c5cd8edefc69d3e4de4cf38a8149d07d6c4c4f1d522167c890541c17f2630884",
+  "startup_comparison": {
+    "engine": "kiri",
+    "samples": [
+      {
+        "scenario": "first-use",
+        "index": 0,
+        "readiness_ns": {
+          "api": 6890822500,
+          "web": 8488535708
+        },
+        "load_before": [
+          3.0703125,
+          4.3779296875,
+          4.90625
+        ],
+        "create_seconds": 5.233214875,
+        "compose_seconds": 8.852368958,
+        "verified_ready_seconds": 8.864628291,
+        "health": [
+          {
+            "container_id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:26.075490000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:27.080735000Z",
+                "End": "2026-12-01T11:00:27.104118000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:28.112920000Z",
+                "End": "2026-12-01T11:00:28.130916000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:24.567456000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:25.572723000Z",
+                "End": "2026-12-01T11:00:25.590227000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:26.596335000Z",
+                "End": "2026-12-01T11:00:26.619705000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:27.620990000Z",
+                "End": "2026-12-01T11:00:27.642444000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "fca810d26c0a96e4df1302f2bf776925ee77bb63532695e71d8f2545ac022e1b",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:27.592783000Z",
+            "probes": []
+          },
+          {
+            "container_id": "68e146a8c1f5a6d5f1d481464d1dc36ac218f4f5607aa43501c85519c3e9c848",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:27.582669000Z",
+            "probes": []
+          }
+        ],
+        "events": [
+          {
+            "Type": "volume",
+            "Action": "create",
+            "time": 1796122819,
+            "timeNano": 1796122819344319000,
+            "id": "chum-mem_postgres_data"
+          },
+          {
+            "Type": "volume",
+            "Action": "create",
+            "time": 1796122819,
+            "timeNano": 1796122819344945000,
+            "id": "chum-mem_turbovec_data"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122821,
+            "timeNano": 1796122821932042000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122822,
+            "timeNano": 1796122822754746000,
+            "id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122822,
+            "timeNano": 1796122822816144000,
+            "id": "68e146a8c1f5a6d5f1d481464d1dc36ac218f4f5607aa43501c85519c3e9c848"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122824,
+            "timeNano": 1796122824496715000,
+            "id": "fca810d26c0a96e4df1302f2bf776925ee77bb63532695e71d8f2545ac022e1b"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122824,
+            "timeNano": 1796122824572507000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122825,
+            "timeNano": 1796122825572804000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122825,
+            "timeNano": 1796122825573770000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122825,
+            "timeNano": 1796122825590212000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122825,
+            "timeNano": 1796122825590234000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122826,
+            "timeNano": 1796122826078703000,
+            "id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122826,
+            "timeNano": 1796122826596425000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122826,
+            "timeNano": 1796122826596759000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122826,
+            "timeNano": 1796122826619701000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122827,
+            "timeNano": 1796122827080980000,
+            "id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122827,
+            "timeNano": 1796122827082698000,
+            "id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122827,
+            "timeNano": 1796122827104102000,
+            "id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122827,
+            "timeNano": 1796122827104159000,
+            "id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122827,
+            "timeNano": 1796122827590934000,
+            "id": "68e146a8c1f5a6d5f1d481464d1dc36ac218f4f5607aa43501c85519c3e9c848"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122827,
+            "timeNano": 1796122827605569000,
+            "id": "fca810d26c0a96e4df1302f2bf776925ee77bb63532695e71d8f2545ac022e1b"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122827,
+            "timeNano": 1796122827621086000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122827,
+            "timeNano": 1796122827621445000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122827,
+            "timeNano": 1796122827642435000,
+            "id": "40ae4793f0230676fc4cc2f425944ec0a1ce24ea3ed87acab87c9dee6231e109"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122828,
+            "timeNano": 1796122828113196000,
+            "id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122828,
+            "timeNano": 1796122828114736000,
+            "id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122828,
+            "timeNano": 1796122828130905000,
+            "id": "7ea3df7b60fdddcf5b91a640218ed6a0d67613b27cfec08da91f6d910cf6ef49"
+          }
+        ],
+        "oom_killed": [
+          false,
+          false,
+          false,
+          false
+        ],
+        "resources": {
+          "awake": true,
+          "cpus": 2,
+          "max_cpus": 8,
+          "max_memory_mib": 16384,
+          "memory_mib": 4096,
+          "overridden": true,
+          "running_cpus": 2,
+          "running_memory_mib": 4096
+        },
+        "memory": [
+          "oom_kill 0",
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=0",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "passed": true,
+        "cleanup": true,
+        "total_seconds": 11.216365416
+      },
+      {
+        "scenario": "warm",
+        "index": 1,
+        "readiness_ns": {
+          "api": 1719198208,
+          "web": 3320659250
+        },
+        "load_before": [
+          3.1162109375,
+          4.32568359375,
+          4.87841796875
+        ],
+        "create_seconds": 0.074881041,
+        "compose_seconds": 3.690276125,
+        "verified_ready_seconds": 3.70043625,
+        "health": [
+          {
+            "container_id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:32.135054000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:33.150700000Z",
+                "End": "2026-12-01T11:00:33.164540000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:34.175592000Z",
+                "End": "2026-12-01T11:00:34.189795000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:30.625463000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:31.638285000Z",
+                "End": "2026-12-01T11:00:31.672632000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:32.674330000Z",
+                "End": "2026-12-01T11:00:32.706773000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:33.707049000Z",
+                "End": "2026-12-01T11:00:33.747395000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "c0aec4e61f44185a3c185cc5a3c6dee04068d71f0a877004dceb6879b17e61e2",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:33.644141000Z",
+            "probes": []
+          },
+          {
+            "container_id": "d4ca50a046c57dd9ac8b927c00c849d8241b4ef62ff6f40d58f7ea1be8ced478",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:33.657797000Z",
+            "probes": []
+          }
+        ],
+        "events": [
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122830,
+            "timeNano": 1796122830553012000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122830,
+            "timeNano": 1796122830554421000,
+            "id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122830,
+            "timeNano": 1796122830555678000,
+            "id": "d4ca50a046c57dd9ac8b927c00c849d8241b4ef62ff6f40d58f7ea1be8ced478"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122830,
+            "timeNano": 1796122830556097000,
+            "id": "c0aec4e61f44185a3c185cc5a3c6dee04068d71f0a877004dceb6879b17e61e2"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122830,
+            "timeNano": 1796122830631848000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122831,
+            "timeNano": 1796122831638657000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122831,
+            "timeNano": 1796122831639312000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122831,
+            "timeNano": 1796122831672625000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122831,
+            "timeNano": 1796122831672644000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122832,
+            "timeNano": 1796122832140476000,
+            "id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122832,
+            "timeNano": 1796122832674416000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122832,
+            "timeNano": 1796122832674793000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122832,
+            "timeNano": 1796122832706756000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122833,
+            "timeNano": 1796122833150908000,
+            "id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122833,
+            "timeNano": 1796122833153836000,
+            "id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122833,
+            "timeNano": 1796122833164505000,
+            "id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122833,
+            "timeNano": 1796122833164558000,
+            "id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122833,
+            "timeNano": 1796122833656320000,
+            "id": "c0aec4e61f44185a3c185cc5a3c6dee04068d71f0a877004dceb6879b17e61e2"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122833,
+            "timeNano": 1796122833663828000,
+            "id": "d4ca50a046c57dd9ac8b927c00c849d8241b4ef62ff6f40d58f7ea1be8ced478"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122833,
+            "timeNano": 1796122833707166000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122833,
+            "timeNano": 1796122833709352000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122833,
+            "timeNano": 1796122833747391000,
+            "id": "e3e3c90e8ee233b59944ec1ff27f7c325a4ad6151cddac40d5840243ddbd57b8"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122834,
+            "timeNano": 1796122834175743000,
+            "id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122834,
+            "timeNano": 1796122834176369000,
+            "id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122834,
+            "timeNano": 1796122834189768000,
+            "id": "f56cb619c839e6a7ce56c04fea33063026a85c8d0b52dad9c6656e11eb7634f4"
+          }
+        ],
+        "oom_killed": [
+          false,
+          false,
+          false,
+          false
+        ],
+        "resources": {
+          "awake": true,
+          "cpus": 2,
+          "max_cpus": 8,
+          "max_memory_mib": 16384,
+          "memory_mib": 4096,
+          "overridden": true,
+          "running_cpus": 2,
+          "running_memory_mib": 4096
+        },
+        "memory": [
+          "oom_kill 0",
+          "some avg10=0.18 avg60=0.03 avg300=0.00 total=42884",
+          "full avg10=0.18 avg60=0.03 avg300=0.00 total=35409"
+        ],
+        "passed": true,
+        "cleanup": true,
+        "total_seconds": 6.039028625
+      },
+      {
+        "scenario": "warm",
+        "index": 2,
+        "readiness_ns": {
+          "api": 1725739250,
+          "web": 3407874166
+        },
+        "load_before": [
+          3.5869140625,
+          4.40283203125,
+          4.90234375
+        ],
+        "create_seconds": 0.077279458,
+        "compose_seconds": 3.701113333,
+        "verified_ready_seconds": 3.709461125,
+        "health": [
+          {
+            "container_id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:38.174686000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:39.189630000Z",
+                "End": "2026-12-01T11:00:39.218947000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:40.229768000Z",
+                "End": "2026-12-01T11:00:40.244430000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:36.665482000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:37.677700000Z",
+                "End": "2026-12-01T11:00:37.708925000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:38.718377000Z",
+                "End": "2026-12-01T11:00:38.737117000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:39.741143000Z",
+                "End": "2026-12-01T11:00:39.769193000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "33f0d58dfe7b19c58250a2f82c138ab44405966090f1f1ec0029cdb8a4e05f3a",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:39.690410000Z",
+            "probes": []
+          },
+          {
+            "container_id": "ae0c999b2ed8c1286f647685e67a9c7cedddfe8a9b1d4c81724df71f465b7ee1",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:39.682608000Z",
+            "probes": []
+          }
+        ],
+        "events": [
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122836,
+            "timeNano": 1796122836593229000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122836,
+            "timeNano": 1796122836594888000,
+            "id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122836,
+            "timeNano": 1796122836596587000,
+            "id": "ae0c999b2ed8c1286f647685e67a9c7cedddfe8a9b1d4c81724df71f465b7ee1"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122836,
+            "timeNano": 1796122836597552000,
+            "id": "33f0d58dfe7b19c58250a2f82c138ab44405966090f1f1ec0029cdb8a4e05f3a"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122836,
+            "timeNano": 1796122836671561000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122837,
+            "timeNano": 1796122837677786000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122837,
+            "timeNano": 1796122837678098000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122837,
+            "timeNano": 1796122837708923000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122837,
+            "timeNano": 1796122837708934000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122838,
+            "timeNano": 1796122838179502000,
+            "id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122838,
+            "timeNano": 1796122838718453000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122838,
+            "timeNano": 1796122838718685000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122838,
+            "timeNano": 1796122838737102000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122839,
+            "timeNano": 1796122839189880000,
+            "id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122839,
+            "timeNano": 1796122839190857000,
+            "id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122839,
+            "timeNano": 1796122839218944000,
+            "id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122839,
+            "timeNano": 1796122839218964000,
+            "id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122839,
+            "timeNano": 1796122839689024000,
+            "id": "ae0c999b2ed8c1286f647685e67a9c7cedddfe8a9b1d4c81724df71f465b7ee1"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122839,
+            "timeNano": 1796122839712340000,
+            "id": "33f0d58dfe7b19c58250a2f82c138ab44405966090f1f1ec0029cdb8a4e05f3a"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122839,
+            "timeNano": 1796122839741299000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122839,
+            "timeNano": 1796122839741617000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122839,
+            "timeNano": 1796122839769199000,
+            "id": "1354043c13a71d888c6da875e49d6a314794f6effcea4186bce5a51ab74ad9a5"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122840,
+            "timeNano": 1796122840230006000,
+            "id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122840,
+            "timeNano": 1796122840230582000,
+            "id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122840,
+            "timeNano": 1796122840244408000,
+            "id": "4983f62f335467f3b639fbad045a02662e67b064e91a98143a554932e5c18ca0"
+          }
+        ],
+        "oom_killed": [
+          false,
+          false,
+          false,
+          false
+        ],
+        "resources": {
+          "awake": true,
+          "cpus": 2,
+          "max_cpus": 8,
+          "max_memory_mib": 16384,
+          "memory_mib": 4096,
+          "overridden": true,
+          "running_cpus": 2,
+          "running_memory_mib": 4096
+        },
+        "memory": [
+          "oom_kill 0",
+          "some avg10=1.94 avg60=0.43 avg300=0.09 total=295540",
+          "full avg10=1.82 avg60=0.40 avg300=0.08 total=281290"
+        ],
+        "passed": true,
+        "cleanup": true,
+        "total_seconds": 6.061941
+      },
+      {
+        "scenario": "warm",
+        "index": 3,
+        "readiness_ns": {
+          "api": 1726473417,
+          "web": 3596667833
+        },
+        "load_before": [
+          3.37939453125,
+          4.34619140625,
+          4.87939453125
+        ],
+        "create_seconds": 0.075147958,
+        "compose_seconds": 3.687174708,
+        "verified_ready_seconds": 3.697793083,
+        "health": [
+          {
+            "container_id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:44.234401000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:45.248234000Z",
+                "End": "2026-12-01T11:00:45.314031000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:46.317534000Z",
+                "End": "2026-12-01T11:00:46.338895000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:42.727032000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:43.742433000Z",
+                "End": "2026-12-01T11:00:43.807456000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:44.809444000Z",
+                "End": "2026-12-01T11:00:44.844057000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:45.854084000Z",
+                "End": "2026-12-01T11:00:45.986553000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "2b449a5fc891c08d0fbdba48e5e178ba7abc3d19c6208cdb599c853b3171980b",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:45.748254000Z",
+            "probes": []
+          },
+          {
+            "container_id": "cab914020950aaea38ed4f98e1bec4b1b9b6e3698062ba9be2eb0264f5e711df",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:45.740001000Z",
+            "probes": []
+          }
+        ],
+        "events": [
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122842,
+            "timeNano": 1796122842653403000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122842,
+            "timeNano": 1796122842654937000,
+            "id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122842,
+            "timeNano": 1796122842657290000,
+            "id": "2b449a5fc891c08d0fbdba48e5e178ba7abc3d19c6208cdb599c853b3171980b"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122842,
+            "timeNano": 1796122842657679000,
+            "id": "cab914020950aaea38ed4f98e1bec4b1b9b6e3698062ba9be2eb0264f5e711df"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122842,
+            "timeNano": 1796122842732324000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122843,
+            "timeNano": 1796122843742666000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122843,
+            "timeNano": 1796122843743641000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122843,
+            "timeNano": 1796122843807436000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122843,
+            "timeNano": 1796122843807468000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122844,
+            "timeNano": 1796122844238103000,
+            "id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122844,
+            "timeNano": 1796122844809556000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122844,
+            "timeNano": 1796122844810002000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122844,
+            "timeNano": 1796122844844046000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122845,
+            "timeNano": 1796122845248489000,
+            "id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122845,
+            "timeNano": 1796122845249408000,
+            "id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122845,
+            "timeNano": 1796122845314028000,
+            "id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122845,
+            "timeNano": 1796122845314040000,
+            "id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122845,
+            "timeNano": 1796122845746926000,
+            "id": "cab914020950aaea38ed4f98e1bec4b1b9b6e3698062ba9be2eb0264f5e711df"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122845,
+            "timeNano": 1796122845766084000,
+            "id": "2b449a5fc891c08d0fbdba48e5e178ba7abc3d19c6208cdb599c853b3171980b"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122845,
+            "timeNano": 1796122845854196000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122845,
+            "timeNano": 1796122845854891000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122845,
+            "timeNano": 1796122845986545000,
+            "id": "403d43cf29d979a45953a06b7f9d85e04f4ec3605164f1fe1bba285aa4a4f771"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122846,
+            "timeNano": 1796122846317589000,
+            "id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122846,
+            "timeNano": 1796122846317977000,
+            "id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122846,
+            "timeNano": 1796122846338859000,
+            "id": "1cbf49e344a455d58397e274d48121e4072dab63f37119b795955a92651b37da"
+          }
+        ],
+        "oom_killed": [
+          false,
+          false,
+          false,
+          false
+        ],
+        "resources": {
+          "awake": true,
+          "cpus": 2,
+          "max_cpus": 8,
+          "max_memory_mib": 16384,
+          "memory_mib": 4096,
+          "overridden": true,
+          "running_cpus": 2,
+          "running_memory_mib": 4096
+        },
+        "memory": [
+          "oom_kill 0",
+          "some avg10=1.24 avg60=0.42 avg300=0.09 total=404317",
+          "full avg10=1.18 avg60=0.40 avg300=0.09 total=360702"
+        ],
+        "passed": true,
+        "cleanup": true,
+        "total_seconds": 6.035623375
+      },
+      {
+        "scenario": "warm",
+        "index": 4,
+        "readiness_ns": {
+          "api": 1705285250,
+          "web": 3403965250
+        },
+        "load_before": [
+          3.1884765625,
+          4.29052734375,
+          4.8564453125
+        ],
+        "create_seconds": 0.073653291,
+        "compose_seconds": 3.689716958,
+        "verified_ready_seconds": 3.698908125,
+        "health": [
+          {
+            "container_id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:50.266396000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:51.279805000Z",
+                "End": "2026-12-01T11:00:51.310534000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:52.320417000Z",
+                "End": "2026-12-01T11:00:52.325638000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e",
+            "status": "running",
+            "health": "healthy",
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:48.759836000Z",
+            "probes": [
+              {
+                "Start": "2026-12-01T11:00:49.774056000Z",
+                "End": "2026-12-01T11:00:49.794454000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:50.804635000Z",
+                "End": "2026-12-01T11:00:50.839844000Z",
+                "ExitCode": 0
+              },
+              {
+                "Start": "2026-12-01T11:00:51.840643000Z",
+                "End": "2026-12-01T11:00:51.864866000Z",
+                "ExitCode": 0
+              }
+            ]
+          },
+          {
+            "container_id": "d71c42b6b19619d8580539a56297abc41e6861701c171d6b4a42f6e5544409c6",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:51.778903000Z",
+            "probes": []
+          },
+          {
+            "container_id": "bea7f390a11c46e658a5b588f607ba94b1bc3ae7f798e7e49575946cb811c46f",
+            "status": "running",
+            "health": null,
+            "oom_killed": false,
+            "docker_started_at": "2026-12-01T11:00:51.771278000Z",
+            "probes": []
+          }
+        ],
+        "events": [
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122848,
+            "timeNano": 1796122848688618000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122848,
+            "timeNano": 1796122848689999000,
+            "id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122848,
+            "timeNano": 1796122848691312000,
+            "id": "bea7f390a11c46e658a5b588f607ba94b1bc3ae7f798e7e49575946cb811c46f"
+          },
+          {
+            "Type": "container",
+            "Action": "create",
+            "time": 1796122848,
+            "timeNano": 1796122848692110000,
+            "id": "d71c42b6b19619d8580539a56297abc41e6861701c171d6b4a42f6e5544409c6"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122848,
+            "timeNano": 1796122848765282000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122849,
+            "timeNano": 1796122849774209000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122849,
+            "timeNano": 1796122849774886000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122849,
+            "timeNano": 1796122849794442000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122849,
+            "timeNano": 1796122849794461000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122850,
+            "timeNano": 1796122850269635000,
+            "id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122850,
+            "timeNano": 1796122850804731000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122850,
+            "timeNano": 1796122850805114000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122850,
+            "timeNano": 1796122850839826000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122851,
+            "timeNano": 1796122851280066000,
+            "id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122851,
+            "timeNano": 1796122851281160000,
+            "id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122851,
+            "timeNano": 1796122851310530000,
+            "id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468"
+          },
+          {
+            "Type": "container",
+            "Action": "health_status: healthy",
+            "time": 1796122851,
+            "timeNano": 1796122851310546000,
+            "id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122851,
+            "timeNano": 1796122851777599000,
+            "id": "bea7f390a11c46e658a5b588f607ba94b1bc3ae7f798e7e49575946cb811c46f"
+          },
+          {
+            "Type": "container",
+            "Action": "start",
+            "time": 1796122851,
+            "timeNano": 1796122851795753000,
+            "id": "d71c42b6b19619d8580539a56297abc41e6861701c171d6b4a42f6e5544409c6"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122851,
+            "timeNano": 1796122851840732000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c pg_isready -U chum_mem -d chum_mem",
+            "time": 1796122851,
+            "timeNano": 1796122851840979000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122851,
+            "timeNano": 1796122851864836000,
+            "id": "b1493d39b90780ad7f7efc6d565e0c97d8ad3bcee1d62b47b294abc0fdd6d68e"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_create: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122852,
+            "timeNano": 1796122852320580000,
+            "id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_start: /bin/sh -c curl -fsS http://localhost:63001/ready >/dev/null || exit 1",
+            "time": 1796122852,
+            "timeNano": 1796122852321061000,
+            "id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468"
+          },
+          {
+            "Type": "container",
+            "Action": "exec_die",
+            "time": 1796122852,
+            "timeNano": 1796122852325606000,
+            "id": "b66542b7b2014fd923197e9f327e12d43f75a92959068ba1b3d116adc9407468"
+          }
+        ],
+        "oom_killed": [
+          false,
+          false,
+          false,
+          false
+        ],
+        "resources": {
+          "awake": true,
+          "cpus": 2,
+          "max_cpus": 8,
+          "max_memory_mib": 16384,
+          "memory_mib": 4096,
+          "overridden": true,
+          "running_cpus": 2,
+          "running_memory_mib": 4096
+        },
+        "memory": [
+          "oom_kill 0",
+          "some avg10=1.17 avg60=0.51 avg300=0.12 total=407451",
+          "full avg10=0.89 avg60=0.42 avg300=0.10 total=363814"
+        ],
+        "passed": true,
+        "cleanup": true,
+        "total_seconds": 6.071573958
+      }
+    ],
+    "passed": true,
+    "image_load_seconds": 1.7785354580264539,
+    "compose_version": "Docker Compose version 5.8.1",
+    "docker_version": "{\"Platform\":{\"Name\":\"Docker Engine - Community\"},\"Version\":\"29.10.1\",\"ApiVersion\":\"1.47\",\"DefaultAPIVersion\":\"1.57\",\"GitCommit\":\"c48360f51c\",\"GoVersion\":\"go1.27.4\",\"Os\":\"darwin\",\"Arch\":\"arm64\",\"BuildTime\":\"Tue Nov 24 19:06:31 2026\",\"Context\":\"default\"}",
+    "images": [
+      {
+        "id": "sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246",
+        "architecture": "arm64"
+      },
+      {
+        "id": "sha256:09fc14d6003e28f56e62dd9d0c5266da6d496f96595d00f888fc3de208a8772c",
+        "architecture": "arm64"
+      },
+      {
+        "id": "sha256:7f05ff90b7c5b8cfa9054726a7770d53ae9147dda1efdb90c64c9a2ae89b1ee6",
+        "architecture": "arm64"
+      },
+      {
+        "id": "sha256:620212ff5b502e4c0f5fab542b33c3b17f43071e12c0c7b267dc06d9a020b9e9",
+        "architecture": "arm64"
+      }
+    ],
+    "host_bind_verified": true,
+    "load_to_ready_seconds": 10.630904416026453,
+    "host_resources": {
+      "scope": "engine process tree during import and all startup samples",
+      "sampled_peak_aggregate_rss_bytes": 3675947008,
+      "cpu_seconds": 13.87,
+      "samples": 70,
+      "sampling_errors": 0,
+      "interval_seconds": 0.5,
+      "separate_vm_pids": [
+        44261
+      ]
+    }
+  },
+  "resource_attribution": {
+    "method": "single new Virtualization XPC service during isolated daemon lifetime",
+    "daemon_pid": 44238,
+    "vm_pids": [
+      44261
+    ]
+  },
+  "children_reaped": true,
+  "vm_service_reaped": true,
+  "socket_removed": true,
+  "production_unchanged": true,
+  "elapsed_seconds": 37.92039533297066,
+  "wall_budget_seconds": 180
+}

@@ -1,0 +1,70 @@
+[
+  {
+    "attempt": "kiri-shared-final-2",
+    "classification": "preflight TIME_WAIT handling",
+    "passed": false,
+    "error": "[Errno 48] Address already in use",
+    "elapsed_seconds": 0.10540749999927357,
+    "production_unchanged": true
+  },
+  {
+    "attempt": "native-unique-final-1",
+    "classification": "invalid outer PAX header in unique fixture archive",
+    "passed": false,
+    "error": "native load failed: Error response from daemon: invalid Docker archive member name\n",
+    "elapsed_seconds": 7.304352541978005,
+    "production_unchanged": true,
+    "runtime_cleanup": true,
+    "children_reaped": true
+  },
+  {
+    "attempt": "kiri-shared-qualified-1",
+    "classification": "premature memory-capacity check before lazy boot",
+    "passed": false,
+    "error": "Kiri reports unexpected guest CPU/memory capacity",
+    "elapsed_seconds": 0.5879631660063751,
+    "production_unchanged": true,
+    "children_reaped": true,
+    "vm_service_reaped": true
+  },
+  {
+    "attempt": "kiri-shared-qualified-1-retry",
+    "classification": "diagnostic confirmed zero memory before lazy boot",
+    "passed": false,
+    "error": "Kiri reports unexpected guest CPU/memory capacity: 2 0",
+    "elapsed_seconds": 0.3905888749868609,
+    "production_unchanged": true,
+    "children_reaped": true,
+    "vm_service_reaped": true
+  },
+  {
+    "attempt": "layers-live-races",
+    "classification": "invalid prune query in test harness",
+    "passed": false,
+    "error": "prune did not respect preparation pins: 400",
+    "elapsed_seconds": 63.401296208030544,
+    "production_unchanged": true,
+    "runtime_cleanup": true,
+    "children_reaped": true
+  },
+  {
+    "attempt": "layers-live-races-v2",
+    "classification": "real layer-removal deadline regression, fixed in final candidate",
+    "passed": false,
+    "error": "race-final-prune failed: Error response from daemon: authenticated native channel is unresolved",
+    "elapsed_seconds": 44.48307808302343,
+    "production_unchanged": true,
+    "runtime_cleanup": true,
+    "children_reaped": true
+  },
+  {
+    "attempt": "layers-restart",
+    "classification": "dashboard fixture lacked second test session; corrected without weakening assertion",
+    "passed": false,
+    "error": "layer-dashboard failed: \u001b[2m2026-12-01T10:11:54.232747Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mobscura::console\u001b[0m\u001b[2m:\u001b[0m THREE.WebGLRenderer: Error creating WebGL context.\n\u001b[2m2026-12-01T10:11:54.233239Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mobscura::console\u001b[0m\u001b[2m:\u001b[0m Error: Error creating WebGL context.\n    at new ma (http://127.0.0.1:63000/:5356:23873)\n    at new Aa (http://127.0.0.1:63000/:5356:106452)\n    at new La (http://127.0.0.1:63000/:5356:115198)\n    at Fa.buildEngine (http://127.0.0.1:63000/:5399:2940)\n    at Fa.mount (http://127.0.0.1:63000/:5356:129057)\n    at pr.activateTab (http://127.0.0.1:63000/:1:4542)\n    at y_ (http://127.0.0.1:63000/:5520:422)\n    at http://127.0.0.1:63000/:5520:469\nfile:///Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/benchmarks/compatibility/chum_mem_dashboard.mjs:22\n  throw new Error(`Timed out waiting for ${description}`);\n        ^\n\nError: Timed out waiting for both session cards\n    at waitFor (file:///Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/benchmarks/compatibility/chum_mem_dashboard.mjs:22:9)\n    at async file:///Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/benchmarks/compatibility/chum_mem_dashboard.mjs:70:20\n\nNode.js v26.13.1",
+    "elapsed_seconds": 81.93157162499847,
+    "production_unchanged": true,
+    "runtime_cleanup": true,
+    "children_reaped": true
+  }
+]
