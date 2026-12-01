@@ -1,0 +1,10 @@
+
+running 3 tests
+test layer_jobs::tests::abandoned_owner_wakes_duplicate_with_failure ... ok
+test layer_jobs::tests::two_independent_jobs_progress_while_duplicates_share_one_result ... ok
+test layer_jobs::tests::cancellation_deadline_pressure_and_aggregate_memory_release_reservations ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 91 filtered out; finished in 0.01s
+
+
+{"elapsed": 0.010686583002097905, "timed_out": false, "cleanup": true, "exit": 0}

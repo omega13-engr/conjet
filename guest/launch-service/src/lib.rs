@@ -36,6 +36,7 @@ pub mod namespaces;
 pub mod oci;
 pub mod layer_format;
 pub mod layer_store;
+pub mod layer_jobs;
 #[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
 mod overlay_dns;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
