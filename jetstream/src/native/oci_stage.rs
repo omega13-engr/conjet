@@ -787,6 +787,69 @@ pub(super) fn stage(options: Options, root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Preserve original blobs; validate the complete filesystem history without
+/// serializing another whole-image payload. Only one decoded layer is spooled
+/// at a time, and the bounded tree contains metadata/file extents only.
+pub(super) fn publish_layer_receipt(
+    layout: &Path,
+    manifest_digest: &str,
+    output: &Path,
+) -> anyhow::Result<()> {
+    let _publish = Span::new(manifest_digest, 0, "layer_receipt_publication");
+    let parent = output.parent().context("missing image output parent")?;
+    let staged = tempfile::tempdir_in(parent)?;
+    let (manifest, mut receipt) = verify_metadata(layout, manifest_digest)?;
+    let mut compressed = DISK_COMPRESSED_BUDGET;
+    let mut budget = packed::BYTE_LIMIT;
+    let mut tree = Tree::new();
+    for (index, descriptor) in manifest.layers.iter().enumerate() {
+        compressed = compressed
+            .checked_sub(descriptor.size as u64)
+            .context("OCI descriptor exceeds its disk byte budget")?;
+        let (mut layer, size, diff_id) = disk_layer(layout, staged.path(), descriptor, budget)?;
+        ensure!(
+            receipt["diff_ids"][index] == format!("sha256:{diff_id}"),
+            "uncompressed OCI diff ID mismatch"
+        );
+        budget -= size;
+        let parse = Span::new(&descriptor.digest, 0, "layer_archive_parse").bytes(size);
+        let entries = archive(
+            &mut BufReader::new(&mut layer),
+            size,
+            index,
+            packed::RECORD_LIMIT,
+            &manifest.config.digest,
+        )?;
+        drop(parse);
+        apply(&mut tree, entries, packed::RECORD_LIMIT)?;
+    }
+    let unpacked: u64 = records(&tree)
+        .filter_map(|(_, entry)| entry)
+        .map(|entry| entry.data.end - entry.data.start)
+        .sum();
+    Root {
+        config_digest: manifest.config.digest,
+        records: records(&tree).map(|(record, _)| record).collect(),
+    }
+    .validate_disk_metadata()?;
+    receipt["layer_store_version"] = json!(1);
+    receipt["package_encoding"] = json!(oci::PackageEncoding::DiskV2);
+    receipt["rootfs_entries"] = json!(tree.len());
+    receipt["rootfs_bytes"] = json!(unpacked);
+    let mut file = File::create(staged.path().join("receipt.json"))?;
+    file.write_all(&serde_json::to_vec(&receipt)?)?;
+    file.sync_all()?;
+    File::open(layout.join("blobs/sha256"))?.sync_all()?;
+    File::open(staged.path())?.sync_all()?;
+    let source = std::ffi::CString::new(staged.path().as_os_str().as_bytes())?;
+    let destination = std::ffi::CString::new(output.as_os_str().as_bytes())?;
+    if unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(io::Error::last_os_error()).context("cannot publish layer receipt");
+    }
+    let _ = staged.keep();
+    Ok(())
+}
+
 pub(super) fn publish_with_encoding(
     layout: &Path,
     manifest: &str,

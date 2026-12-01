@@ -146,6 +146,16 @@ impl Root {
         root.validate()
     }
 
+    /// Validate disk-layer metadata after the caller has verified blob/DiffID bytes.
+    /// File contents stay in the content store, never in this metadata object.
+    pub fn validate_disk_metadata(self) -> std::io::Result<Self> {
+        ensure!(
+            self.records.iter().all(|record| record.data.is_empty()),
+            "disk metadata must not contain inline payloads"
+        );
+        self.validate_with_limit(packed::RECORD_LIMIT, true)
+    }
+
     fn validate(self) -> std::io::Result<Self> {
         self.validate_with_limit(MAX_RECORDS, false)
     }

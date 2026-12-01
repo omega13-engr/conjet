@@ -434,6 +434,59 @@ impl Store {
         Ok(receipt)
     }
 
+    fn publish_image(&self, manifest: &str, output: &Path) -> anyhow::Result<()> {
+        if self.encoding == PackageEncoding::DiskV2 {
+            oci_stage::publish_layer_receipt(&self.root, manifest, output)
+        } else {
+            oci_stage::publish_with_encoding(&self.root, manifest, output, self.encoding)
+                .map(|_| ())
+        }
+    }
+
+    // Existing whole-image stores stay readable. Layer receipts acquire a
+    // separate immutable fallback only when an older protocol needs it.
+    fn package_receipt(
+        &self,
+        manifest: &str,
+        receipt: &Value,
+    ) -> anyhow::Result<Option<(PathBuf, Value)>> {
+        let mut path = self.path(manifest)?;
+        if let Some(version) = receipt.get("layer_store_version") {
+            ensure!(version == 1, "unsupported host layer store version");
+            path = path.join("fallback");
+            if !path.try_exists()? {
+                return Ok(None);
+            }
+            let bytes = oci_stage::read_bounded(&self.root, &path.join("receipt.json"), METADATA)?;
+            let fallback: Value = serde_json::from_slice(&bytes)?;
+            ensure!(
+                fallback["manifest_digest"] == manifest
+                    && fallback["config_digest"] == receipt["config_digest"],
+                "fallback package identity differs"
+            );
+            return Ok(Some((path, fallback)));
+        }
+        Ok(Some((path, receipt.clone())))
+    }
+
+    fn ensure_package(&self, image: &Image) -> anyhow::Result<(PathBuf, Value)> {
+        if let Some(package) = self.package_receipt(&image.manifest, &image.receipt)? {
+            return Ok(package);
+        }
+        ensure!(
+            self.free_bytes()? >= PackageEncoding::DiskV2.byte_limit(),
+            "ExternalSSD OCI fallback package capacity exceeded"
+        );
+        oci_stage::publish_with_encoding(
+            &self.root,
+            &image.manifest,
+            &self.path(&image.manifest)?.join("fallback"),
+            PackageEncoding::DiskV2,
+        )?;
+        self.package_receipt(&image.manifest, &image.receipt)?
+            .context("published fallback receipt is missing")
+    }
+
     fn references(receipt: &Value) -> anyhow::Result<BTreeSet<String>> {
         let layers = receipt["layers"]
             .as_array()
@@ -494,6 +547,17 @@ impl Store {
             let item = item?;
             if item.file_type()?.is_dir() && incomplete_entry(&item.file_name().to_string_lossy()) {
                 fs::remove_dir_all(item.path())?;
+            } else if item.file_type()?.is_dir() {
+                // A legacy fallback is staged inside its immutable image directory.
+                // Remove only unpublished tempfile directories after interrupted preparation.
+                for pending in item.path().read_dir()? {
+                    let pending = pending?;
+                    if pending.file_type()?.is_dir()
+                        && pending.file_name().to_string_lossy().starts_with(".tmp")
+                    {
+                        fs::remove_dir_all(pending.path())?;
+                    }
+                }
             }
         }
         for item in self.root.join("blobs/sha256").read_dir()? {
@@ -533,13 +597,15 @@ impl Store {
                 "sha256:{}",
                 name.to_str().context("invalid image directory name")?
             );
-            let encoding = package_encoding(&self.receipt(&digest)?)?;
-            let package = oci_stage::open_bounded(
-                &self.root,
-                &item.path().join(package_name(encoding)),
-                encoding.byte_limit(),
-            )?;
-            bytes = bytes.saturating_add(package.metadata()?.len());
+            if let Some((path, receipt)) = self.package_receipt(&digest, &self.receipt(&digest)?)? {
+                let encoding = package_encoding(&receipt)?;
+                let package = oci_stage::open_bounded(
+                    &self.root,
+                    &path.join(package_name(encoding)),
+                    encoding.byte_limit(),
+                )?;
+                bytes = bytes.saturating_add(package.metadata()?.len());
+            }
         }
         Ok(bytes)
     }
@@ -744,14 +810,25 @@ impl Store {
                 sizes.insert(digest, size);
             }
         }
-        let encoding = package_encoding(&image.receipt)?;
-        let package = self.path(&image.manifest)?.join(package_name(encoding));
-        let unpacked = oci_stage::open_bounded(&self.root, &package, encoding.byte_limit())?
-            .metadata()?
-            .len();
-        if let Some(sizes) = content_sizes {
-            sizes.insert(format!("package:{}", image.manifest), unpacked);
-        }
+        let unpacked =
+            if let Some((path, receipt)) = self.package_receipt(&image.manifest, &image.receipt)? {
+                let encoding = package_encoding(&receipt)?;
+                let size = oci_stage::open_bounded(
+                    &self.root,
+                    &path.join(package_name(encoding)),
+                    encoding.byte_limit(),
+                )?
+                .metadata()?
+                .len();
+                if let Some(sizes) = content_sizes {
+                    sizes.insert(format!("package:{}", image.manifest), size);
+                }
+                size
+            } else {
+                image.receipt["rootfs_bytes"]
+                    .as_u64()
+                    .context("missing verified rootfs size")?
+            };
         let total = content + unpacked;
         let platform = serde_json::json!({"os":"linux","architecture":"arm64"});
         info["Size"] = Value::from(total);
@@ -1030,7 +1107,7 @@ impl Store {
                 free >= self.encoding.byte_limit(),
                 "ExternalSSD OCI package capacity exceeded"
             );
-            oci_stage::publish_with_encoding(&self.root, manifest, &target, self.encoding)?;
+            self.publish_image(manifest, &target)?;
             Ok(())
         })();
         if result.is_err() {
@@ -1533,12 +1610,7 @@ impl Store {
                 download.free >= self.encoding.byte_limit(),
                 "ExternalSSD OCI package capacity exceeded"
             );
-            oci_stage::publish_with_encoding(
-                &self.root,
-                name.manifest,
-                &self.path(name.manifest)?,
-                self.encoding,
-            )?;
+            self.publish_image(name.manifest, &self.path(name.manifest)?)?;
             let mut image = self
                 .get_manifest(reference, name.manifest)?
                 .context("published OCI receipt is missing")?;
@@ -1779,17 +1851,18 @@ impl Store {
             return Ok(());
         }
         let digest = &image.metadata.config_digest;
-        let hash = image.receipt["package_sha256"]
+        let (package_path, package_receipt) = self.ensure_package(image)?;
+        let hash = package_receipt["package_sha256"]
             .as_str()
             .context("missing staged OCI package digest")?;
-        let encoding = package_encoding(&image.receipt)?;
+        let encoding = package_encoding(&package_receipt)?;
         ensure!(
             encoding != PackageEncoding::DiskV2 || self.encoding == PackageEncoding::DiskV2,
             "the cached image requires the native disk store"
         );
         let mut package = oci_stage::open_bounded(
             &self.root,
-            &self.path(&image.manifest)?.join(package_name(encoding)),
+            &package_path.join(package_name(encoding)),
             encoding.byte_limit(),
         )?;
         let size = package.metadata()?.len();
@@ -1806,8 +1879,12 @@ impl Store {
         let Some(hash) = self.installed.get(&image.metadata.config_digest) else {
             return Ok(false);
         };
+        // A second manifest can name an already-installed config. Materialize
+        // its compatibility package only now, to verify content equality before
+        // reusing the guest root instead of attempting a conflicting Begin.
+        let (_, receipt) = self.ensure_package(image)?;
         ensure!(
-            image.receipt["package_sha256"] == *hash,
+            receipt["package_sha256"] == *hash,
             "guest config has different staged content"
         );
         Ok(true)
@@ -2116,6 +2193,155 @@ fn local_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layer_import(command: &str, wrong_diff: bool) -> archive::Import<'static> {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o755);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_size(7);
+        tar.append_data(&mut header, "probe", b"payload".as_slice())
+            .unwrap();
+        let layer = tar.into_inner().unwrap();
+        let diff = if wrong_diff {
+            format!("sha256:{}", "0".repeat(64))
+        } else {
+            archive::digest(&layer)
+        };
+        let config = serde_json::to_vec(&json!({"os":"linux", "architecture":"arm64",
+            "config":{"Cmd":[command]}, "rootfs":{"type":"layers","diff_ids":[diff]}}))
+        .unwrap();
+        let descriptor = |bytes: &[u8], media: &str| {
+            json!({"mediaType":media,
+            "digest":archive::digest(bytes),"size":bytes.len()})
+        };
+        let manifest = serde_json::to_vec(&json!({"schemaVersion":2,
+            "mediaType":"application/vnd.oci.image.manifest.v1+json",
+            "config":descriptor(&config,"application/vnd.oci.image.config.v1+json"),
+            "layers":[descriptor(&layer,"application/vnd.oci.image.layer.v1.tar")]}))
+        .unwrap();
+        archive::Import {
+            manifest: archive::digest(&manifest),
+            indexes: vec![],
+            tags: vec![],
+            blobs: [manifest, config, layer]
+                .into_iter()
+                .map(|bytes| (archive::digest(&bytes), archive::Blob::Inline(bytes)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn disk_import_preserves_shared_layers_and_defers_compatible_packages() {
+        let temp = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let open = || {
+            Store::open(
+                root.clone(),
+                root.parent().unwrap(),
+                None,
+                false,
+                &json!({"disk_image_store":true}),
+            )
+            .unwrap()
+        };
+        let store = open();
+        let first = layer_import("/probe", false);
+        let second = layer_import("/other", false);
+        let manifests = [first.manifest.clone(), second.manifest.clone()];
+        store.import(vec![first, second]).unwrap();
+        // Two manifests, two configs, exactly one original layer blob.
+        assert_eq!(root.join("blobs/sha256").read_dir().unwrap().count(), 5);
+        for manifest in &manifests {
+            let path = store.path(manifest).unwrap();
+            assert_eq!(path.read_dir().unwrap().count(), 1);
+            assert_eq!(store.receipt(manifest).unwrap()["layer_store_version"], 1);
+            assert!(!path.join("package.cjoci").exists());
+            assert!(!path.join("fallback").exists());
+        }
+        let size = store.stored_bytes().unwrap();
+        let interrupted = store.path(&manifests[0]).unwrap().join(".tmp-interrupted");
+        fs::create_dir(&interrupted).unwrap();
+        fs::write(interrupted.join("partial"), b"incomplete fallback").unwrap();
+        drop(store);
+        let mut store = open();
+        assert!(!interrupted.exists());
+        assert_eq!(store.stored_bytes().unwrap(), size);
+        let image = store
+            .get_manifest(
+                &format!("{}@{}", archive::LOCAL, manifests[0]),
+                &manifests[0],
+            )
+            .unwrap()
+            .unwrap();
+        let mut info = json!({"Config":{}});
+        store.add_image_metadata(&image, &mut info, None).unwrap();
+        assert!(info["Size"].as_u64().unwrap() > 0);
+        // save/load works before any fallback has been materialized.
+        let file = archive::export(
+            &store,
+            [(
+                (manifests[0].clone(), manifests[0].clone()),
+                BTreeSet::new(),
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+        assert_eq!(
+            archive::read(&file, store.archive_layer_limit())
+                .unwrap()
+                .len(),
+            1
+        );
+        let (path, receipt) = store.ensure_package(&image).unwrap();
+        assert_eq!(receipt["config_digest"], image.metadata.config_digest);
+        let mut file = io::BufReader::new(File::open(path.join("package.cjoci")).unwrap());
+        let bytes = file.get_ref().metadata().unwrap().len();
+        let parsed = conjet_launch_service::oci::packed::Index::read(&mut file, bytes).unwrap();
+        let mut payload = Vec::new();
+        parsed.copy_file(&mut file, "probe", &mut payload).unwrap();
+        assert_eq!(payload, b"payload");
+        assert_eq!(store.ensure_package(&image).unwrap().0, path);
+        assert!(store.stored_bytes().unwrap() > size);
+        assert!(!store.path(&manifests[1]).unwrap().join("fallback").exists());
+        store.installed.insert(image.metadata.config_digest.clone(),
+            receipt["package_sha256"].as_str().unwrap().to_owned());
+        assert!(store.installed(&image).unwrap());
+        store.remove_cached_image(&image).unwrap();
+        // Pruning one image must retain the other image's shared content.
+        assert_eq!(root.join("blobs/sha256").read_dir().unwrap().count(), 3);
+        let remaining = store.get_manifest(
+            &format!("{}@{}", archive::LOCAL, manifests[1]), &manifests[1]
+        ).unwrap().unwrap();
+        assert!(store.ensure_package(&remaining).is_ok());
+    }
+
+    #[test]
+    fn invalid_diffid_does_not_publish_layer_receipt_or_blobs() {
+        let temp = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = Store::open(
+            root.clone(),
+            root.parent().unwrap(),
+            None,
+            false,
+            &json!({"disk_image_store":true}),
+        )
+        .unwrap();
+        assert!(store
+            .import(vec![layer_import("/probe", true)])
+            .unwrap_err()
+            .to_string()
+            .contains("diff ID"));
+        assert_eq!(root.join("images").read_dir().unwrap().count(), 0);
+        assert_eq!(root.join("blobs/sha256").read_dir().unwrap().count(), 0);
+    }
 
     #[test]
     fn hub_login_routes_credentials_and_preserves_failures() {
