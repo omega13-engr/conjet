@@ -1,6 +1,6 @@
 # Conjet speed engineering task board
 
-Active implementation: [streamed layer preparation ST-001–005](streamed-layer-preparation-plan.md).
+Streamed layer preparation ST-001–003 implementation and ST-005 profiles are delivered: [plan/status](streamed-layer-preparation-plan.md), [matched report](../qa/streamed-layer-preparation/final/README.md). ST-004 memory/idle/historical EOF/in-sync interruption gates remain open; PR #55 stays draft.
 This follows the CP profiling/fixes; retain CP-005's unresolved memory/reliability gates.
 
 Current measured startup work: [layer transfer and guest preparation plan](layer-transfer-preparation-plan.md).

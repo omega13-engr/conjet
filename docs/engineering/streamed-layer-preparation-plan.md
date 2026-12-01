@@ -112,8 +112,8 @@ canary survives pressure/reclaim. Explain or fix any memory regression; absent e
 an open gate. A successful repeat does not resolve the historical EOF failure.
 Evidence: recovery receipts and memory comparison, including failed attempts.
 Source: existing isolated runtime and pressure fixtures.
-Review: memory instrumentation and controlled stream fault diagnostic passed; [incremental evidence](../qa/streamed-layer-preparation/st004/README.md). Comparable memory, disk-full/interruption and older-peer qualification remain open.
-Next Action: qualify recovery and compatibility, then matched final profiles.
+Review: memory instrumentation and controlled stream fault diagnostic passed; [incremental evidence](../qa/streamed-layer-preparation/st004/README.md). Actual ENOSPC, two transaction interruption boundaries, reboot content checks and both old-peer directions passed. The active pressure/reclaim canary and reboot passed; idle convergence failed the bounded check. Peak-footprint attribution, historical EOF and interruption inside sync remain open.
+Next Action: review the explicit memory/idle/reliability gates; do not relax policy or claim release acceptance.
 
 ### ST-005 — Matched profiles and PR timeline images
 Description: publish final measured changes against CP-005 and the original profile.
@@ -129,8 +129,8 @@ CPU/memory/bytes, all failures, trace completeness and cleanup. No performance s
 claim without matched Kiri measurements. PR remains draft if memory/reliability gates fail.
 Evidence: docs/qa/streamed-layer-preparation with before/after images embedded in PR #55.
 Source: existing container-create and startup analyzers.
-Review: pending.
-Next Action: final repeats only after coherent correctness checks pass.
+Review: six detailed samples, two same-binary trace-off controls and the separate warm/concurrency fixture passed. [Matched report and timeline previews](../qa/streamed-layer-preparation/final/README.md) retain all measurements and limitations.
+Next Action: keep PR draft while memory, idle convergence, historical EOF and in-sync interruption qualification remain open.
 
 ## Execution rules
 
@@ -144,7 +144,7 @@ once measurements meet this contract; document exact residual gaps instead of re
 
 ## INPROGRESS
 
-ST-004: memory/recovery qualification; ST-003 implementation and normal-path evidence are ready, with fault/compatibility gaps explicitly retained.
+ST-004 acceptance: memory footprint attribution, bounded idle-convergence failure and remaining durability/EOF gaps are explicit. ST-005 measurements/report are complete; this does not waive those gates.
 
 ## UNDERREVIEW
 
@@ -152,6 +152,6 @@ CP-005 memory/reliability qualification remains open; this plan does not mark it
 
 ## DONE
 
-ST-001 and ST-002: see their focused/live evidence above. Final acceptance is still gated by ST-003–005.
+ST-001–003 implementation and focused/live evidence; ST-005 matched measurement/report deliverables. Final acceptance remains gated by the unresolved ST-004 qualifications.
 
 Existing CP implementation and retained profile: `9d87b98`.
