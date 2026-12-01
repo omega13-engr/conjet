@@ -118,13 +118,20 @@ fn transfer_image_chunk(
         request.valid() && request.length == bytes.len(),
         "invalid image upload bounds"
     );
+    let ready_span = super::docker::timing::Span::new(&request.transfer, 0, "upload_staging_ack");
     Frame::write(&mut *stream, Kind::ImageUpload, id, request)?;
     let ready: Value = Frame::read(&mut *stream)?.expect(Kind::ImageUpload, id)?;
     ensure!(
         ready["offset"].as_u64() == Some(request.offset),
         "invalid image upload staging acknowledgement"
     );
+    drop(ready_span);
+    let payload = super::docker::timing::Span::new(&request.transfer, 0, "upload_payload_write")
+        .bytes(bytes.len() as u64);
     stream.write_all(bytes)?;
+    drop(payload);
+    let _completion =
+        super::docker::timing::Span::new(&request.transfer, 0, "upload_completion_ack");
     let reply: Value = Frame::read(stream)?.expect(Kind::ImageUpload, id)?;
     ensure!(
         reply["offset"].as_u64() == request.offset.checked_add(request.length as u64),

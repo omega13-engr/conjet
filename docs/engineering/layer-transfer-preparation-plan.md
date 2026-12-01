@@ -48,25 +48,6 @@ receipts and never reinterpret the existing on-disk format silently.
 
 ## BACKLOG
 
-### CP-002 — Bound and measure transfer batching
-Description: reduce chunk acknowledgement overhead only if CP-001 leaves it material.
-Is blocked by task: CP-001.
-Problem and Evidence: host reads one bounded chunk, uploads, waits for acknowledgement,
-then advances. Transport wait itself is not yet isolated as the root cause.
-Approach: measure remaining transfer cost first. If material, add capability-negotiated
-bounded batching/windowing with explicit sequence/offset checks, cumulative accepted
-offsets, backpressure and cancellation. Keep existing control-frame limits and the
-old-guest path. Set and document a small fixed byte budget shared across transfers;
-do not raise concurrency or allocate a whole layer in RAM.
-Acceptance Criteria: corruption, disconnect, delayed acknowledgement and cancellation
-tests pass; no unbounded queues; old guest interoperates; measured transfer improves
-without larger total creation time or memory pressure. If no material transport
-bottleneck remains, document measured deferral instead of speculative protocol work.
-Evidence: bytes/chunks/acknowledgements/in-flight peak and matched before/after timings.
-Source: `registry.rs`, binary upload wire and peer handling.
-Review: pending.
-Next Action: inspect CP-001 trace and choose measured protocol scope.
-
 ### CP-003 — Materialize layer changes rather than complete intermediate trees
 Description: introduce versioned immutable extracted layers and compose them at start.
 Is blocked by task: CP-001; execute after CP-002 disposition to isolate measurements.
@@ -150,6 +131,26 @@ None at plan creation.
 None.
 
 ## DONE
+
+### CP-002 — Bound and measure transfer batching
+Description: reduce chunk acknowledgement overhead only if CP-001 leaves it material.
+Is blocked by task: CP-001.
+Problem and Evidence: host reads one bounded chunk, uploads, waits for acknowledgement,
+then advances. Transport wait itself is not yet isolated as the root cause.
+Approach: measure remaining transfer cost first. If material, add capability-negotiated
+bounded batching/windowing with explicit sequence/offset checks, cumulative accepted
+offsets, backpressure and cancellation. Keep existing control-frame limits and the
+old-guest path. Set and document a small fixed byte budget shared across transfers;
+do not raise concurrency or allocate a whole layer in RAM.
+Acceptance Criteria: corruption, disconnect, delayed acknowledgement and cancellation
+tests pass; no unbounded queues; old guest interoperates; measured transfer improves
+without larger total creation time or memory pressure. If no material transport
+bottleneck remains, document measured deferral instead of speculative protocol work.
+Evidence: bytes/chunks/acknowledgements/in-flight peak and matched before/after timings.
+Source: `registry.rs`, binary upload wire and peer handling.
+Review: measured deferral; staging acknowledgements total 0.103 s across 283 chunks; see `docs/qa/layer-transfer-preparation/cp002/README.md`.
+Next Action: CP-003 layer-local preparation; retain bounded existing protocol.
+
 
 ### CP-001 — Stream the upload digest and publish the existing staging file
 Description: eliminate avoidable commit-time reread/copy of freshly uploaded bytes.
