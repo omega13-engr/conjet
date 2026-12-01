@@ -147,6 +147,49 @@ impl Store {
             .ok_or(("not_found", "unknown OCI transfer"))
     }
 
+    pub(crate) fn check_write(
+        &mut self,
+        transfer: &str,
+        owner: ConnectionId,
+        offset: u64,
+        length: usize,
+    ) -> Result<(), Failure> {
+        let state = self.transfer(transfer, owner)?;
+        if state.seen.elapsed() >= IDLE
+            || length == 0
+            || length > crate::wire::IMAGE_UPLOAD_LIMIT
+            || offset != state.written
+            || offset
+                .checked_add(length as u64)
+                .is_none_or(|end| end > state.size)
+        {
+            return Err(("malformed", "invalid OCI transfer offset or chunk size"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_bytes(
+        &mut self,
+        transfer: &str,
+        owner: ConnectionId,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<Value, Failure> {
+        self.check_write(transfer, owner, offset, data.len())?;
+        let state = self.transfer(transfer, owner)?;
+        if let Err(error) = state.file.write_all(data) {
+            self.pending = None;
+            return Err(storage_failure(
+                error,
+                ("capacity", "cannot write guest OCI transfer spool"),
+            ));
+        }
+        state.hash.update(data);
+        state.written += data.len() as u64;
+        state.seen = Instant::now();
+        Ok(json!({"offset":state.written}))
+    }
+
     pub(crate) fn handle(
         &mut self,
         request: Request,
@@ -226,28 +269,13 @@ impl Store {
                 offset,
                 data,
             } => {
-                let state = self.transfer(&transfer, owner)?;
                 let data = base64::engine::general_purpose::STANDARD
                     .decode(data)
                     .map_err(|_| ("malformed", "invalid OCI transfer encoding"))?;
-                if offset != state.written
-                    || data.is_empty()
-                    || data.len() > CHUNK
-                    || offset + data.len() as u64 > state.size
-                {
-                    return Err(("malformed", "invalid OCI transfer offset or chunk size"));
+                if data.len() > CHUNK {
+                    return Err(("malformed", "invalid OCI transfer chunk size"));
                 }
-                if let Err(error) = state.file.write_all(&data) {
-                    self.pending = None;
-                    return Err(storage_failure(
-                        error,
-                        ("capacity", "cannot write guest OCI transfer spool"),
-                    ));
-                }
-                state.hash.update(&data);
-                state.written += data.len() as u64;
-                state.seen = Instant::now();
-                Ok(json!({"offset":state.written}))
+                self.write_bytes(&transfer, owner, offset, &data)
             }
             Action::Commit { transfer } => {
                 self.transfer(&transfer, owner)?;

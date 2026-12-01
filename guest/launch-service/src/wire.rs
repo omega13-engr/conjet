@@ -9,6 +9,26 @@ pub const MAX_PAYLOAD: usize = 16_384;
 // Peers without this capability continue using the original 8 KiB writes.
 pub const IMAGE_CHUNK_CAPABILITY: &str = "native_image_chunk_11k_v1";
 pub const IMAGE_CHUNK_BYTES: usize = 11 * 1024;
+pub const IMAGE_UPLOAD_CAPABILITY: &str = "native_image_binary_4m_v1";
+pub const IMAGE_UPLOAD_LIMIT: usize = 4 * 1024 * 1024;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageUpload {
+    pub boot_id: String,
+    pub transfer: String,
+    pub offset: u64,
+    pub length: usize,
+    pub budget_ms: u64,
+}
+
+impl ImageUpload {
+    pub fn valid(&self) -> bool {
+        (1..=IMAGE_UPLOAD_LIMIT).contains(&self.length)
+            && (1..=1000).contains(&self.budget_ms)
+            && self.offset.checked_add(self.length as u64).is_some()
+    }
+}
 pub const EXEC_OUTPUT_LIMIT: usize = 256 * 1024;
 pub const EXEC_STDIN_LIMIT: usize = 4096;
 pub const EXEC_STREAM_CHUNK: usize = 8192;
@@ -98,6 +118,7 @@ pub enum Kind {
     ExecResize = 38,
     DialDatagram = 39,
     HostGateway = 40,
+    ImageUpload = 41,
 }
 
 impl TryFrom<u8> for Kind {
@@ -146,6 +167,7 @@ impl TryFrom<u8> for Kind {
             38 => Ok(ExecResize),
             39 => Ok(DialDatagram),
             40 => Ok(HostGateway),
+            41 => Ok(ImageUpload),
             _ => Err(WireError::BadHeader),
         }
     }
@@ -459,5 +481,35 @@ mod tests {
             Frame::read(bytes.as_slice()),
             Err(WireError::BadHeader)
         ));
+    }
+}
+
+#[cfg(test)]
+mod image_upload_bounds_tests {
+    use super::*;
+    #[test]
+    fn binary_image_headers_bound_allocations_offsets_and_deadlines() {
+        let mut request = ImageUpload {
+            boot_id: String::new(),
+            transfer: String::new(),
+            offset: 0,
+            length: IMAGE_UPLOAD_LIMIT,
+            budget_ms: 1000,
+        };
+        assert!(request.valid());
+        request.length += 1;
+        assert!(!request.valid());
+        request.length = 0;
+        assert!(!request.valid());
+        request.length = 1;
+        request.offset = u64::MAX;
+        assert!(!request.valid());
+        request.offset = 0;
+        request.budget_ms = 1001;
+        assert!(!request.valid());
+        request.budget_ms = 0;
+        assert!(!request.valid());
+        request.budget_ms = 1;
+        assert!(request.valid());
     }
 }

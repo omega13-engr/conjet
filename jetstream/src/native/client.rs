@@ -78,6 +78,7 @@ pub(super) struct Connection {
     pub(super) copy_download: bool,
     pub(super) copy_upload: bool,
     pub(super) large_image_chunks: bool,
+    pub(super) binary_image_upload: bool,
     stream: Stream,
 }
 
@@ -102,6 +103,108 @@ fn read_copy_download(
         "invalid archive download acknowledgement"
     );
     Ok(())
+}
+
+fn transfer_image_chunk(
+    stream: &mut (impl Read + Write),
+    id: RequestId,
+    request: &conjet_launch_service::wire::ImageUpload,
+    bytes: &[u8],
+) -> anyhow::Result<Value> {
+    ensure!(
+        request.valid() && request.length == bytes.len(),
+        "invalid image upload bounds"
+    );
+    Frame::write(&mut *stream, Kind::ImageUpload, id, request)?;
+    let ready: Value = Frame::read(&mut *stream)?.expect(Kind::ImageUpload, id)?;
+    ensure!(
+        ready["offset"].as_u64() == Some(request.offset),
+        "invalid image upload staging acknowledgement"
+    );
+    stream.write_all(bytes)?;
+    let reply: Value = Frame::read(stream)?.expect(Kind::ImageUpload, id)?;
+    ensure!(
+        reply["offset"].as_u64() == request.offset.checked_add(request.length as u64),
+        "invalid image upload completion acknowledgement"
+    );
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod image_upload_tests {
+    use super::*;
+    use std::io::Cursor;
+    struct Duplex {
+        replies: Cursor<Vec<u8>>,
+        sent: Vec<u8>,
+    }
+    impl Read for Duplex {
+        fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+            self.replies.read(data)
+        }
+    }
+    impl Write for Duplex {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.sent.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn binary_upload_preserves_bytes_and_requires_both_correlated_acknowledgements() {
+        use conjet_launch_service::wire::{ImageUpload, IMAGE_UPLOAD_LIMIT};
+        let bytes: Vec<u8> = (0..IMAGE_UPLOAD_LIMIT).map(|n| n as u8).collect();
+        let request = ImageUpload {
+            boot_id: "a".repeat(32),
+            transfer: "b".repeat(32),
+            offset: 17,
+            length: bytes.len(),
+            budget_ms: 1000,
+        };
+        for fault in 0..5 {
+            let id = [1; 16];
+            let mut replies = Vec::new();
+            Frame::write(
+                &mut replies,
+                Kind::ImageUpload,
+                if fault == 1 { [2; 16] } else { id },
+                &json!({"offset":if fault==2 {0} else {17}}),
+            )
+            .unwrap();
+            if fault != 3 {
+                Frame::write(
+                    &mut replies,
+                    Kind::ImageUpload,
+                    id,
+                    &json!({"offset":17+bytes.len()-usize::from(fault==4)}),
+                )
+                .unwrap();
+            }
+            let mut stream = Duplex {
+                replies: Cursor::new(replies),
+                sent: Vec::new(),
+            };
+            assert_eq!(
+                transfer_image_chunk(&mut stream, id, &request, &bytes).is_ok(),
+                fault == 0
+            );
+            let mut sent = Cursor::new(stream.sent);
+            let header: ImageUpload = Frame::read(&mut sent)
+                .unwrap()
+                .expect(Kind::ImageUpload, id)
+                .unwrap();
+            assert_eq!(header.length, bytes.len());
+            let mut body = Vec::new();
+            sent.read_to_end(&mut body).unwrap();
+            if matches!(fault, 1 | 2) {
+                assert!(body.is_empty());
+            } else {
+                assert_eq!(body, bytes);
+            }
+        }
+    }
 }
 
 impl Connection {
@@ -224,6 +327,10 @@ impl Connection {
                 .capabilities
                 .iter()
                 .any(|value| value == COPY_DOWNLOAD_CAPABILITY),
+            binary_image_upload: hello
+                .capabilities
+                .iter()
+                .any(|value| value == conjet_launch_service::wire::IMAGE_UPLOAD_CAPABILITY),
             large_image_chunks: hello
                 .capabilities
                 .iter()
@@ -247,6 +354,28 @@ impl Connection {
         let id = random()?;
         Frame::write(&mut self.stream, kind, id, body)?;
         Frame::read(&mut self.stream)?.expect(response, id)
+    }
+
+    pub(super) fn upload_image_chunk(
+        &mut self,
+        transfer: &str,
+        offset: u64,
+        bytes: &[u8],
+    ) -> anyhow::Result<Value> {
+        let request = conjet_launch_service::wire::ImageUpload {
+            boot_id: self.boot.clone(),
+            transfer: transfer.to_owned(),
+            offset,
+            length: bytes.len(),
+            budget_ms: 1000,
+        };
+        ensure!(
+            self.binary_image_upload && request.valid(),
+            "unsupported image upload bounds"
+        );
+        self.stream
+            .deadline(Some(Instant::now() + Duration::from_secs(2)));
+        transfer_image_chunk(&mut self.stream, random()?, &request, bytes)
     }
 
     pub(super) fn disconnect(&self) {

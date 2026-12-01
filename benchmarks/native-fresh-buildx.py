@@ -269,6 +269,14 @@ def qualify(args, root, report, token_server=None):
             raise RuntimeError('Docker API reports a different guest memory ceiling')
         docker('buildx-version', 'buildx', 'version')
         docker('compose-version', 'compose', 'version')
+        if args.chum_mem_project and getattr(args, 'startup_warm_samples', None) is not None:
+            from compatibility.first_use_startup import measure
+            result = report['startup_comparison'] = {}
+            measure(
+                {'name':'native', 'endpoint':endpoint, 'config':config, 'peer_pid':adapter_pid},
+                args.chum_mem_project, args.service_images, args.startup_warm_samples, result)
+            report['passed'] = report['startup_comparison']['passed']
+            return
         if args.chum_mem_project:
             from compatibility.chum_mem import exercise
             docker('load-services', 'load', '-i', args.service_images)
@@ -721,6 +729,8 @@ def main():
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument('--startup-warm-samples', type=int, choices=range(11),
+                        help='Measure one fresh-engine startup then this many initialized-volume restarts')
     parser.add_argument('--service-images', type=lambda path: Path(path).resolve(strict=True),
                         help='Docker archive of the four application images for --chum-mem-project')
     mode.add_argument('--runtime-only', action='store_true')
@@ -731,6 +741,8 @@ def main():
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args()
+    if args.startup_warm_samples is not None and not args.chum_mem_project:
+        parser.error('--startup-warm-samples requires --chum-mem-project')
     if bool(args.service_images) != bool(args.chum_mem_project):
         parser.error('--chum-mem-project and --service-images must be supplied together')
     if args.upgrade_baseline and not args.compatibility_profile:

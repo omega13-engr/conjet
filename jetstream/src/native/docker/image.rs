@@ -402,12 +402,14 @@ pub(super) fn install_reader(
         "unexpected initial OCI transfer offset"
     );
     let mut offset = 0u64;
-    let chunk_size = if peer.large_image_chunks {
+    let chunk_size = if peer.binary_image_upload {
+        conjet_launch_service::wire::IMAGE_UPLOAD_LIMIT
+    } else if peer.large_image_chunks {
         conjet_launch_service::wire::IMAGE_CHUNK_BYTES
     } else {
         CHUNK
     };
-    let mut buffer = [0; conjet_launch_service::wire::IMAGE_CHUNK_BYTES];
+    let mut buffer = vec![0; chunk_size];
     while offset < size {
         ensure!(
             Instant::now() < deadline && !super::STOP.load(std::sync::atomic::Ordering::Acquire),
@@ -415,14 +417,18 @@ pub(super) fn install_reader(
         );
         let chunk = &mut buffer[..(size - offset).min(chunk_size as u64) as usize];
         package.read_exact(chunk)?;
-        let reply = image_request(
-            peer,
-            json!({
-                "action":"write", "transfer":transfer, "offset":offset,
-                "data":base64::engine::general_purpose::STANDARD.encode(&*chunk)
-            }),
-            1000,
-        )?;
+        let reply = if peer.binary_image_upload {
+            peer.upload_image_chunk(&transfer, offset, chunk)?
+        } else {
+            image_request(
+                peer,
+                json!({
+                    "action":"write", "transfer":transfer, "offset":offset,
+                    "data":base64::engine::general_purpose::STANDARD.encode(&*chunk)
+                }),
+                1000,
+            )?
+        };
         offset += chunk.len() as u64;
         ensure!(
             reply["offset"].as_u64() == Some(offset),

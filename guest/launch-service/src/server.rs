@@ -70,6 +70,7 @@ impl Server {
                     crate::wire::COPY_DOWNLOAD_CAPABILITY,
                     crate::wire::COPY_UPLOAD_CAPABILITY,
                     crate::wire::IMAGE_CHUNK_CAPABILITY,
+                    crate::wire::IMAGE_UPLOAD_CAPABILITY,
                 ];
             }
             if fresh.is_oci() {
@@ -82,6 +83,7 @@ impl Server {
                     crate::wire::COPY_DOWNLOAD_CAPABILITY,
                     crate::wire::COPY_UPLOAD_CAPABILITY,
                     crate::wire::IMAGE_CHUNK_CAPABILITY,
+                    crate::wire::IMAGE_UPLOAD_CAPABILITY,
                 ];
             }
             if fresh.is_native() {
@@ -231,6 +233,18 @@ impl Server {
                     "deadline_exceeded",
                     "fixture wait expired",
                 )?;
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if frame.kind == Kind::ImageUpload
+                && self.fresh.as_ref().is_some_and(|fresh| fresh.is_oci())
+            {
+                self.fresh.as_ref().expect("OCI fixture").image_upload(
+                    frame,
+                    &mut stream,
+                    &boot_id,
+                    lease.as_ref().expect("fixture lease").id,
+                )?;
+                continue;
             }
             #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
             if frame.kind == Kind::Bind && self.fresh.as_ref().is_some_and(|fresh| fresh.is_oci()) {

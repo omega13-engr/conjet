@@ -3908,6 +3908,70 @@ impl FreshFixture {
         }
     }
 
+    pub(crate) fn image_upload(
+        &self,
+        frame: Frame,
+        stream: &mut Stream,
+        boot: &str,
+        connection: ConnectionId,
+    ) -> Result<(), WireError> {
+        let prepare = || -> Result<crate::wire::ImageUpload, Failure> {
+            let request: crate::wire::ImageUpload = frame
+                .decode()
+                .map_err(|_| ("malformed", "invalid image upload header"))?;
+            if request.boot_id != boot {
+                return Err(("stale_generation", "unexpected boot ID"));
+            }
+            if !request.valid() {
+                return Err(("malformed", "invalid image upload bounds"));
+            }
+            let mut guard = self.ledger.lock().expect("fresh ledger");
+            if guard.closing {
+                return Err(("busy", "fresh fixture is draining"));
+            }
+            guard.images.check_write(
+                &request.transfer,
+                connection,
+                request.offset,
+                request.length,
+            )?;
+            Ok(request)
+        };
+        let request = match prepare() {
+            Ok(request) => request,
+            Err((code, message)) => {
+                write_error(stream, frame.id, code, message)?;
+                return Ok(());
+            }
+        };
+        stream.deadline(Some(
+            Instant::now() + Duration::from_millis(request.budget_ms),
+        ));
+        Frame::write(
+            &mut *stream,
+            Kind::ImageUpload,
+            frame.id,
+            &json!({"offset":request.offset}),
+        )?;
+        // The authenticated connection limit bounds buffers; never hold the ledger during I/O.
+        let mut bytes = vec![0; request.length];
+        stream.read_exact(&mut bytes)?;
+        let result = {
+            let mut guard = self.ledger.lock().expect("fresh ledger");
+            if guard.closing {
+                Err(("busy", "fresh fixture is draining"))
+            } else {
+                guard
+                    .images
+                    .write_bytes(&request.transfer, connection, request.offset, &bytes)
+            }
+        };
+        match result {
+            Ok(reply) => Frame::write(stream, Kind::ImageUpload, frame.id, &reply),
+            Err((code, message)) => write_error(stream, frame.id, code, message),
+        }
+    }
+
     pub(crate) fn dispatch(
         self: &Arc<Self>,
         frame: Frame,
