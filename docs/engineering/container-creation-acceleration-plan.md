@@ -1,6 +1,6 @@
 # Container creation acceleration: implement, then profile
 
-Status: planned; no implementation or performance acceptance in this document.
+Status: CC-001 implemented and baseline profiled; CC-002–008 pending. No optimization accepted yet.
 Branch: `feat/persistent-host-shares-compose`, PR #55; baseline `71a5d85`.
 
 ## Scope and success boundary
@@ -116,7 +116,7 @@ Is blocked by task: none.
 Problem and Evidence: Current fixture includes Compose start/health phases; retained owner spans omit HTTP boundaries.
 Approach: Inspect existing fixture orchestration and add the smallest create-only option. Preserve identical four service specs, image IDs and share/volume setup. Capture client request duration and owner spans separately; time cleanup outside create. Verify created state and explicitly never call start/up. Keep import timing and bytes visible.
 Acceptance Criteria: Same four images/specs are created and inspected as stopped; no start events; cold/reuse state documented; cleanup enforced; analyzer retains historical owner boundaries and marks missing server HTTP phases. Timeout and missing-trace cases cannot yield PASS.
-Evidence: Pending; one baseline creation receipt, focused harness checks and timeline.
+Evidence: [CC-001 receipts, CSV and timeline previews](../qa/container-creation-acceleration/cc001/README.md); shared/unique creation-only runs passed.
 Source: benchmarks/profile-container-create.py; benchmarks/profile-startup-receipts.py; existing native fresh fixture.
 Review: Pending.
 Next Action: Inspect fixture entry points; implement create-only selection, not a second profiling framework.
@@ -207,7 +207,7 @@ Next Action: Inspect the remaining largest measured phase and propose the next s
 
 ## INPROGRESS
 
-None. Planning-only update; no worker or fixture launched.
+CC-002: actual guest SHA2 HWCAP confirmed; Linux software SHA backend established.
 
 ## UNDERREVIEW
 
@@ -215,7 +215,7 @@ None for this iteration. Prior ST/CP gates retain their existing status.
 
 ## DONE
 
-None. Writing this plan does not complete an implementation task.
+CC-001: create-only fixture and independently correlated client timing; focused checks and fresh-disk baselines retained.
 
 ## References
 

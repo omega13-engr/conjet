@@ -3613,6 +3613,7 @@ impl FreshFixture {
                     "last_sequence": guard.highest_sequence,
                     "workload": guard.records.back().map(Record::state),
                     "installed_images": guard.images.snapshot(),
+                    "runtime_features": crate::startup_profile::runtime_features(),
                     "disk_image_store": crate::image_store::disk_store_enabled(),
                     "layer_store_bytes": self.layers.as_ref().map(|layers| layers.used_bytes()),
                     "exec_active": guard.exec_active,

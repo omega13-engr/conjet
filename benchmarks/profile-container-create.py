@@ -91,7 +91,7 @@ def analyze(data, identities):
         s for s in data["startup_comparison"]["samples"] if s["scenario"] == "first-use"
     ]
     require(len(cold) == 1, "expected one cold sample")
-    ids = {e["id"] for e in cold[0]["events"] if e.get("Action") == "create"}
+    ids = {e["id"] for e in cold[0]["events"] if e.get("Action") == "create" and e.get("Type") == "container"}
     host = [
         dict(r, end_ns=r["start_ns"] + r["elapsed_ns"])
         for r in data["startup_timings"]
@@ -276,6 +276,19 @@ def analyze(data, identities):
         streaming_overlap_caveat="streamed_transfer_preparation includes overlapping transfer and guest work; stream_payload_send includes backpressure; stream_verified_ack can include final preparation. Guest durations are independent nested evidence, never additive to host coverage. guest_layer_finalize is only the final install/bind RPC; old guest_layer_preparation retains its old meaning.",
         caveat="Owner entries proxy server-side arrivals after parsing; Compose send times are absent. CLI-minus-envelope is a duration difference, not clock alignment or exclusive HTTP cost.",
     )
+    if data['startup_comparison'].get('measurement') == 'creation-only':
+        clients = cold[0].get('client_requests', [])
+        require(len(clients) == 4 and {r['container_id'] for r in clients} == ids,
+                'client create correlation incomplete')
+        client_by_id = {r['container_id']: r for r in clients}
+        for container in containers:
+            request = client_by_id[container['container_id']]
+            require(request['client_elapsed_ns'] > 0 and request['client_end_ns'] - request['client_start_ns'] == request['client_elapsed_ns'],
+                    'invalid client duration')
+            container['client_create_elapsed_ns'] = request['client_elapsed_ns']
+            container['client_elapsed_minus_owner_ns'] = request['client_elapsed_ns'] - container['owner_elapsed_ns']
+        schedule['client_create_envelope_ns'] = max(r['client_end_ns'] for r in clients) - min(r['client_start_ns'] for r in clients)
+        schedule['client_latency_scope'] = data['startup_comparison']['client_latency_scope']
     return {
         "containers": containers,
         "schedule": schedule,

@@ -341,9 +341,18 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                 if session.parent != home / 'run' or LAUNCH['processes']().get(ready['pid']) != core:
                     raise RuntimeError('memory observer session ownership differs')
                 native_memory_probe = (session, ready['pid'])
+            if args.creation_only:
+                ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+                state = json.loads(call('creation-baseline-state', [core, 'native', '--experimental', 'status',
+                                                                   '--session', ready['session']]).stdout)
+                state = state.get('result', state)
+                if state.get('installed_images'):
+                    raise AssertionError('cold creation guest already has installed images')
+                report['creation_guest_before'] = state
             measure(
                 {'name':'native', 'endpoint':endpoint, 'config':config, 'peer_pid':adapter_pid, 'resource_pid':proc.pid, 'native_memory_probe':native_memory_probe},
-                chum_mem_project, args.service_images, args.startup_warm_samples, result)
+                chum_mem_project, args.service_images, args.startup_warm_samples, result,
+                create_only=args.creation_only)
             if args.memory_map_summary:
                 from compatibility.startup_resources import native_memory, process_usage
                 ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
@@ -965,6 +974,11 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                 report['runtime_logs'] = {file.name: file.read_text(errors='replace')[-20000:]
                                           for file in [root / 'daemon.log', *logs.glob('native-*.log'), *logs.glob('native-*.jsonl')]
                                           if file.is_file()}
+                if args.creation_only and report.get('passed') and args.startup_tracing == 'detail':
+                    analyze = runpy.run_path(str(HERE / 'profile-container-create.py'))['analyze']
+                    identities = json.loads((HERE.parent / 'docs/qa/streamed-layer-preparation/identities.json').read_text())
+                    analyze(report, identities)
+                    report['creation_attribution_verified'] = True
 
 
 def main(argv=None, *, production_snapshot=production):
@@ -987,6 +1001,8 @@ def main(argv=None, *, production_snapshot=production):
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument('--creation-only', action='store_true',
+                        help='create the same four service specs without start/up/readiness')
     parser.add_argument('--layer-recovery-images', type=Path,
                         help='owned static Linux test archive for ENOSPC/interruption/reboot checks')
     parser.add_argument('--layer-race-qa', action='store_true',
@@ -1023,6 +1039,10 @@ def main(argv=None, *, production_snapshot=production):
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args(argv)
+    if args.creation_only and (args.startup_warm_samples != 0 or args.startup_tracing == 'coarse'
+                               or args.layer_recovery_images or args.layer_store_qa or args.layer_view_qa
+                               or args.layer_race_qa or args.layer_stream_fault_qa):
+        parser.error('--creation-only requires warm-samples 0, detail/off tracing and no startup QA modes')
     if args.layer_semantics_images and not args.layer_view_qa:
         parser.error('--layer-semantics-images requires --layer-view-qa')
     if (args.layer_store_qa or args.layer_race_qa or args.layer_view_qa or args.layer_stream_fault_qa or args.layer_recovery_images or args.sample_native_memory or args.memory_map_summary) and args.startup_warm_samples is None:

@@ -258,6 +258,32 @@ fn memory() -> Option<BTreeMap<String, u64>> {
     }
 }
 
+/// Read-only capability evidence, independent of whether profiling is enabled.
+pub(crate) fn runtime_features() -> serde_json::Value {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        fn bounded(path: &str) -> Option<String> {
+            let mut text = String::new();
+            std::fs::File::open(path)
+                .ok()?
+                .take(65_537)
+                .read_to_string(&mut text)
+                .ok()?;
+            (text.len() <= 65_536).then_some(text)
+        }
+        serde_json::json!({
+            "architecture": "aarch64",
+            "kernel_release": bounded("/proc/sys/kernel/osrelease").map(|s| s.trim().to_owned()),
+            "sha2_hwcap": std::arch::is_aarch64_feature_detected!("sha2"),
+            "erofs_registered": bounded("/proc/filesystems").map(|s| s.lines().any(|line| line.split_whitespace().last() == Some("erofs"))),
+        })
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+    {
+        serde_json::json!({"architecture": "unavailable"})
+    }
+}
+
 /// A request owns a bounded collector. No collector or profiling clocks are
 /// allocated/read on the disabled path. This guard must stay on its thread.
 struct DeviceSampler {

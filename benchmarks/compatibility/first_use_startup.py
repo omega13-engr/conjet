@@ -22,7 +22,7 @@ from .startup_observations import event_record, health_record
 from .startup_resources import Sampler
 
 
-def measure(engine, project, archive, warm_count, result=None):
+def measure(engine, project, archive, warm_count, result=None, *, create_only=False):
     verify_owned([engine])
     result = {} if result is None else result
     result.update({"engine": engine["name"], "samples": [], "passed": False})
@@ -50,9 +50,9 @@ def measure(engine, project, archive, warm_count, result=None):
         str(project / "docker-compose.yml"),
     ]
 
-    def command(args, checked=True):
+    def command(args, checked=True, endpoint=None):
         with subprocess.Popen(
-            [*base, *map(str, args)],
+            [*(base if endpoint is None else [*base[:-1], "unix://" + str(endpoint)]), *map(str, args)],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -120,6 +120,47 @@ def measure(engine, project, archive, warm_count, result=None):
         ]
         if any(image["architecture"] != "arm64" for image in result["images"]):
             raise RuntimeError("non-ARM64 image in comparison")
+        if create_only:
+            from .create_observer import Observer
+            result['measurement'] = 'creation-only'
+            result['cache_state'] = 'host archive loaded; fresh guest has no prepared images'
+            result['client_clock'] = 'observer monotonic, independent from daemon/guest origins'
+            result['client_latency_scope'] = 'upstream Docker HTTP client connect/request through complete response read; Compose buffering remains in CLI duration'
+            row = {'scenario': 'first-use', 'index': 0, 'load_before': os.getloadavg()}
+            result['samples'].append(row)
+            since = time.time()
+            try:
+                with Observer(engine['endpoint'], time.monotonic() + remaining_case_timeout(110)) as observer:
+                    origin = time.monotonic_ns()
+                    command(compose + ['create', '--no-build', '--pull', 'never'], endpoint=observer.path)
+                    row['create_seconds'] = (time.monotonic_ns() - origin) / 1e9
+                    ids = command(compose + ['ps', '--all', '--quiet'])[1].split()
+                    states = json.loads(command(['inspect', *ids])[1])
+                    if (len(ids) != 4 or len(states) != 4
+                            or any(state['State']['Status'] != 'created' or state['State']['Running']
+                                   or state['State'].get('OOMKilled') for state in states)):
+                        raise AssertionError('create-only containers were not all stopped/created')
+                    row['created'] = [{'container_id': state['Id'], 'image': state['Image'],
+                                       'status': state['State']['Status'], 'running': state['State']['Running']}
+                                      for state in states]
+                    row['client_requests'] = observer.checked_requests(ids)
+                _, events = command(['events', '--since', f'{since:.9f}', '--until', f'{time.time():.9f}',
+                                     '--format', '{{json .}}'])
+                parsed = [event_record(json.loads(line)) for line in events.splitlines()]
+                if len(parsed) > 4096 or any(event.get('Action') in ('start', 'exec_start') for event in parsed):
+                    raise AssertionError('unexpected start event or truncated creation events')
+                row['events'] = parsed
+                if {event['id'] for event in parsed if event.get('Action') == 'create' and event.get('Type') == 'container'} != set(ids):
+                    raise AssertionError('creation events are incomplete')
+                row['passed'] = True
+            finally:
+                command(compose + ['down', '--timeout', '2'])
+                row['cleanup'] = not command(compose + ['ps', '--all', '--quiet'])[1].strip()
+                if not row['cleanup']:
+                    raise RuntimeError('created containers remain')
+            result['load_to_created_seconds'] = result['image_load_seconds'] + row['create_seconds']
+            result['passed'] = True
+            return result
         for index in range(warm_count + 1):
             row = {
                 "scenario": "first-use" if index == 0 else "warm",

@@ -69,6 +69,29 @@ class CreateProfileTests(unittest.TestCase):
         for row in result["containers"]:
             self.assertEqual(sum(row["host_exclusive_coverage_ns"].values()), row["owner_elapsed_ns"])
 
+    def test_creation_client_correlation_and_duration_are_required(self):
+        root = Path(__file__).resolve().parents[1] / "docs/qa/startup-profile"
+        identities = json.loads((root / "container-create/identities.json").read_text())
+        data = json.loads((root / "live/receipts/shared-1-detail.json").read_text())
+        original = m.analyze(data, identities)
+        comparison = data['startup_comparison']
+        comparison['measurement'] = 'creation-only'
+        comparison['client_latency_scope'] = 'independent observer clock'
+        cold = next(row for row in comparison['samples'] if row['scenario'] == 'first-use')
+        with self.assertRaisesRegex(ValueError, 'correlation incomplete'):
+            m.analyze(data, identities)
+        cold['client_requests'] = [
+            {'container_id': row['container_id'], 'client_start_ns': 0,
+             'client_end_ns': row['owner_elapsed_ns'] + 100,
+             'client_elapsed_ns': row['owner_elapsed_ns'] + 100}
+            for row in original['containers']]
+        result = m.analyze(data, identities)
+        self.assertEqual(result['schedule']['host_owner_envelope_ns'], original['schedule']['host_owner_envelope_ns'])
+        self.assertTrue(all(row['client_elapsed_minus_owner_ns'] == 100 for row in result['containers']))
+        cold['client_requests'][0]['client_elapsed_ns'] = -1
+        with self.assertRaisesRegex(ValueError, 'invalid client duration'):
+            m.analyze(data, identities)
+
     def test_guest_memory_sampling_loss_is_explicit(self):
         root = Path(__file__).resolve().parents[1] / "docs/qa/startup-profile/live/receipts"
         data = json.loads((root / "shared-1-detail.json").read_text())
