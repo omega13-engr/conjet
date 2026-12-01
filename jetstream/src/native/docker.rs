@@ -30,6 +30,7 @@ mod registry_tls;
 mod request;
 mod restart_policy;
 mod swarm;
+mod timing;
 mod volume;
 mod websocket;
 mod workload_copy;
@@ -765,6 +766,11 @@ fn wait_for_native(
 ) -> anyhow::Result<Terminal> {
     const TRANSITION_TIMEOUT: Duration = Duration::from_secs(32);
     const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);
+    let mut execution = Some(timing::Span::new(
+        &item.container.id,
+        generation,
+        "execution_confirmation_wait",
+    ));
     let mut state = std::mem::take(&mut admission.state);
     let peer = &mut admission.peer;
     let began = admission.began;
@@ -794,6 +800,9 @@ fn wait_for_native(
                 || now < admitted + TRANSITION_TIMEOUT,
             "native guest startup remained unresolved"
         );
+        if state["exec"] == "confirmed" {
+            drop(execution.take());
+        }
         if requested == 0 && item.container.healthcheck.is_some() && state["phase"] == "running" {
             awaiting_health = false;
             health::probe(owner, item, generation, &handle);
@@ -2935,7 +2944,15 @@ impl Owner {
         if name.is_some_and(|name| !request::name(name)) {
             return Err(Rejected::bad("invalid container name"));
         }
+        let id = match restored {
+            Some((id, _)) => id.to_owned(),
+            None => hex(&random::<32>()
+                .map_err(|_| Rejected::internal("cannot allocate container identity"))?),
+        };
+        let _create = timing::Span::new(&id, 0, "create_total");
+        let queue = timing::Span::new(&id, 0, "create_ledger_wait");
         let mut ledger = self.ledger.lock().unwrap();
+        drop(queue);
         if ledger.active.len() >= CONTAINERS || ledger.poisoned || ledger.closing {
             return Err(Rejected(
                 409,
@@ -2954,11 +2971,6 @@ impl Owner {
                 ));
             }
         }
-        let id = match restored {
-            Some((id, _)) => id.to_owned(),
-            None => hex(&random::<32>()
-                .map_err(|_| Rejected::internal("cannot allocate container identity"))?),
-        };
         let name = name.unwrap_or(&id[..12]).to_owned();
         let requested_image = config["Image"].clone();
         if let Some((_, record)) = restored {
@@ -2967,6 +2979,7 @@ impl Owner {
         if let Some(host) = config.get_mut("HostConfig") {
             request::default_memory_swap(host);
         }
+        let mounts = timing::Span::new(&id, 0, "mount_preparation");
         let host = &config["HostConfig"];
         let volume_config;
         let (bind, mount) = if host["Binds"].is_null() && host["Mounts"].is_null() {
@@ -3030,6 +3043,7 @@ impl Owner {
                 .map(|mount| self.volume_mount(mount, &id, false, false))
                 .transpose()?
         };
+        drop(mounts);
         let networks = network::configured(
             &config,
             &self.built_in_bridge,
@@ -3062,6 +3076,7 @@ impl Owner {
                 "loopback port publication requires a private bridge",
             ));
         }
+        let image = timing::Span::new(&id, 0, "image_preparation");
         let mut spec =
             if !networks.is_empty() || mount.is_some() || bind.is_some() || source.is_some() {
                 let mut process = config.clone();
@@ -3104,6 +3119,7 @@ impl Owner {
             } else {
                 self.process(&ledger, &config)?
             };
+        drop(image);
         let volume = if let Some(expected) = worker_config {
             if spec["image_digest"] != expected || spec["uid"] != 0 || spec["gid"] != 0 {
                 return Err(Rejected::bad(
@@ -3292,7 +3308,7 @@ impl Owner {
         }
         let item = Arc::new(Item {
             container: Container {
-                id,
+                id: id.clone(),
                 name: Mutex::new(name),
                 config,
                 spec,
@@ -3399,7 +3415,18 @@ impl Owner {
     }
 
     fn start(self: &Arc<Self>, item: &Arc<Item>) -> Result<bool, Rejected> {
+        let generation = {
+            let state = item.state();
+            if state.started {
+                state.generation.saturating_add(1)
+            } else {
+                state.generation
+            }
+        };
+        let _start = timing::Span::new(&item.container.id, generation, "start_response");
+        let queue = timing::Span::new(&item.container.id, generation, "container_control_wait");
         let _control = item.control.lock().unwrap();
+        drop(queue);
         {
             let state = item.state();
             if state.started && state.terminal.is_none() && state.error.is_none() && !state.removed
@@ -3409,7 +3436,9 @@ impl Owner {
         }
         self.wait_for_namespace_donors(item)?;
         self.submit(item, false)?;
+        let network = timing::Span::new(&item.container.id, generation, "network_readiness");
         Self::wait_for_network_start(item)?;
+        drop(network);
         if !namespace::Request::parse(&item.container.config["HostConfig"])?.is_default() {
             let state = item.wait_for(
                 |state| {
@@ -4119,23 +4148,27 @@ impl Owner {
     }
 
     fn run_admitted(&self, item: &Item, generation: u64, spec: &Value) -> anyhow::Result<Terminal> {
+        let mounts = timing::Span::new(&item.container.id, generation, "bind_lease_preparation");
         let bind = item
             .container
             .bind
             .as_ref()
             .map(|bind| bind.start(self))
             .transpose()?;
+        drop(mounts);
         let bound_spec = bind.as_ref().map(|lease| {
             let mut spec = spec.clone();
             spec["binds"] = json!(lease.bindings());
             spec
         });
         let initial_files = item.state().initial_files.clone();
-        let admitted = self
-            .native
-            .lock()
-            .unwrap()
-            .begin(bound_spec.as_ref().unwrap_or(spec), &initial_files);
+        let queue = timing::Span::new(&item.container.id, generation, "guest_channel_wait");
+        let mut native = self.native.lock().unwrap();
+        drop(queue);
+        let launch = timing::Span::new(&item.container.id, generation, "guest_launch_request");
+        let admitted = native.begin(bound_spec.as_ref().unwrap_or(spec), &initial_files);
+        drop(launch);
+        drop(native);
         let initial_files_pending = !initial_files.is_empty();
         drop(initial_files);
         if admitted.as_ref().is_err_and(namespace_rejection) {

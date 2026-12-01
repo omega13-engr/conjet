@@ -111,7 +111,7 @@ def qualify(args, root, report, token_server=None):
            'DOCKER_HOST': host, 'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
            'CONJET_DISABLE_MENU_BAR_APP': '1', 'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
     if args.chum_mem_project:
-        env['CONJET_READ_ONLY_BIND_DIRECTORY'] = str((args.chum_mem_project / 'infra/migrations').resolve(strict=True))
+        env['CONJET_TRACE_STARTUP'] = '1'
     if token_server is not None:
         env['CONJET_NATIVE_QUALIFICATION'] = f'compatibility-registry:{token_server.server_port}'
     lost_reply = None
@@ -224,6 +224,9 @@ def qualify(args, root, report, token_server=None):
     before = production()
     proc = None
     try:
+        if args.chum_mem_project:
+            call('approve-migrations', [tools / 'conjet', 'profile', 'share', 'add',
+                 (args.chum_mem_project / 'infra/migrations').resolve(strict=True), '--read-only'])
         with (root / 'daemon.log').open('w') as log:
             proc = subprocess.Popen([daemon, '--serve'], env=env, stdout=log, stderr=log)
         deadline = time.monotonic() + 10
@@ -232,6 +235,21 @@ def qualify(args, root, report, token_server=None):
                 raise RuntimeError('private daemon did not start')
             time.sleep(0.05)
         adapter_pid = start()
+        if args.chum_mem_project:
+            LAUNCH['stop_owned'](proc, control, tools, report, request_timeout=4, wait_timeout=2)
+            with (root / 'daemon.log').open('a') as log:
+                proc = subprocess.Popen([daemon, '--serve'], env=env, stdout=log, stderr=log)
+            deadline = time.monotonic() + remaining_case_timeout(10)
+            while not control.is_socket():
+                if proc.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError('private daemon did not restart')
+                time.sleep(0.02)
+            adapter_pid = start()
+            result = call('retained-migrations', [tools / 'conjet', 'profile', 'share', 'list', '--json'])
+            expected = [{'path': str((args.chum_mem_project / 'infra/migrations').resolve(strict=True)), 'readOnly': True}]
+            if json.loads(result.stdout) != expected:
+                raise RuntimeError('approved migration folder did not survive daemon restart')
+            report['persisted_share_after_daemon_restart'] = True
         if args.identity_only or args.compatibility_profile or args.direct_egress_ip:
             client = DockerConnection(endpoint, root, production_sockets(args.docker), adapter_pid)
             report['identity'] = client.capture(core)
@@ -650,6 +668,16 @@ def qualify(args, root, report, token_server=None):
                 raise RuntimeError('cleanup or production verification failed')
         finally:
             logs = home / 'logs'
+            timing_log = logs / 'native-docker.stderr.log'
+            if timing_log.is_file():
+                report['startup_timings'] = []
+                for line in timing_log.read_text(errors='replace').splitlines():
+                    try:
+                        row = json.loads(line)
+                        if row.get('kind') == 'conjet_startup_timing':
+                            report['startup_timings'].append(row)
+                    except ValueError:
+                        pass
             report['runtime_logs'] = {file.name: file.read_text(errors='replace')[-20000:]
                                       for file in [root / 'daemon.log', *logs.glob('native-*.log'), *logs.glob('native-*.jsonl')]
                                       if file.is_file()}
@@ -710,7 +738,7 @@ def main():
         registry_context = reserve_registry() if with_registry else nullcontext()
         with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
               registry_context as token_server):
-            with (preparation_deadline(300, cleanup_reserve=35) if args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project else nullcontext()):
+            with (preparation_deadline(180 if args.chum_mem_project else 300, cleanup_reserve=35) if args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project else nullcontext()):
                 qualify(args, Path(root), report, token_server)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)

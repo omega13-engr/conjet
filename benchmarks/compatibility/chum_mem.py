@@ -1,6 +1,9 @@
 """Live checks for the four-service ChumMem Compose project on a private engine."""
 
 import hashlib
+import http.client
+import socket
+import threading
 import json
 import os
 import shutil
@@ -43,6 +46,50 @@ def exercise(project: Path, docker, report):
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.load(response)
 
+    # Observe readiness independently of Compose's progress labels and wait loop.
+    stopped = threading.Event()
+    origin = time.monotonic_ns()
+    startup = report["startup_observations"] = {"clock": "host_monotonic", "readiness": {}, "health": []}
+    endpoint = report["endpoint"].removeprefix("unix://")
+    class Connection(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX)
+            self.sock.settimeout(0.2)
+            self.sock.connect(endpoint)
+    def inspect(path):
+        client = Connection("localhost", timeout=0.2)
+        try:
+            client.request("GET", path)
+            response = client.getresponse()
+            return json.loads(response.read(1024 * 1024)) if response.status == 200 else None
+        finally:
+            client.close()
+    def observe():
+        prior = {}
+        while not stopped.is_set():
+            for label, url in [("api", "http://127.0.0.1:63001/ready"), ("web", "http://127.0.0.1:63000/")]:
+                if label not in startup["readiness"]:
+                    try:
+                        with urllib.request.urlopen(url, timeout=0.2) as response:
+                            if response.status == 200:
+                                startup["readiness"][label] = time.monotonic_ns() - origin
+                    except (OSError, ValueError):
+                        pass
+            try:
+                for container in inspect("/containers/json?all=1") or []:
+                    identity = container["Id"]
+                    detail = inspect("/containers/" + identity + "/json") or {}
+                    state = detail.get("State", {})
+                    observed = (state.get("Status"), state.get("Health", {}).get("Status"), state.get("OOMKilled"))
+                    if prior.get(identity) != observed and len(startup["health"]) < 4096:
+                        startup["health"].append({"container_id": identity, "elapsed_ns": time.monotonic_ns()-origin,
+                            "status":observed[0], "health":observed[1], "oom_killed":observed[2], "docker_started_at":state.get("StartedAt")})
+                        prior[identity] = observed
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            stopped.wait(0.05)
+    observer = threading.Thread(target=observe, name="chummem-startup-observer")
+    observer.start()
     try:
         compose(
             "services-up",
@@ -55,6 +102,11 @@ def exercise(project: Path, docker, report):
             "--wait-timeout",
             "60",
         )
+        startup["compose_ready_ns"] = time.monotonic_ns() - origin
+        stopped.set()
+        observer.join(timeout=2)
+        if observer.is_alive():
+            raise RuntimeError("startup observer did not stop")
         for label, url in [
             ("ready", "http://127.0.0.1:63001/ready"),
             ("web", "http://127.0.0.1:63000/"),
@@ -298,5 +350,9 @@ def exercise(project: Path, docker, report):
         compose("service-errors", "logs", "--no-color", "--tail", "60", checked=False)
         raise
     finally:
+        stopped.set()
+        observer.join(timeout=2)
+        if observer.is_alive():
+            raise RuntimeError("startup observer cleanup failed")
         compose("service-state", "ps", "--all", checked=False)
         compose("services-down", "down", "--volumes", "--timeout", "2")
