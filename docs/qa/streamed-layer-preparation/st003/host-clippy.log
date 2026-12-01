@@ -1,0 +1,98 @@
+    Checking cfg-if v1.0.4
+    Checking typenum v1.20.1
+    Checking libc v0.2.186
+    Checking subtle v2.6.1
+    Checking memchr v2.8.2
+    Checking zerocopy v0.8.66
+    Checking itoa v1.0.18
+    Checking utf8parse v0.2.2
+    Checking serde_core v1.0.228
+    Checking anstyle-parse v1.0.0
+    Checking bitflags v2.13.0
+    Checking simd-adler32 v0.3.10
+    Checking colorchoice v1.0.5
+    Checking getrandom v0.3.4
+    Checking cpufeatures v0.2.17
+    Checking errno v0.3.14
+    Checking anstyle v1.0.14
+    Checking adler2 v2.0.1
+    Checking generic-array v0.14.7
+    Checking is_terminal_polyfill v1.70.2
+    Checking rand_core v0.9.5
+    Checking anstyle-query v1.1.5
+    Checking miniz_oxide v0.9.1
+    Checking rustix v1.1.4
+    Checking aho-corasick v1.1.5
+    Checking anstream v1.0.0
+    Checking getrandom v0.4.3
+    Checking filetime v0.2.30
+    Checking sha2-asm v0.6.4
+    Checking block-buffer v0.10.4
+    Checking crypto-common v0.1.7
+    Checking thiserror v2.0.18
+    Checking zmij v1.0.21
+    Checking crc32fast v1.5.5
+    Checking digest v0.10.7
+    Checking fastrand v2.4.1
+    Checking strsim v0.11.1
+    Checking bytes v1.12.2
+    Checking regex-syntax v0.8.11
+    Checking once_cell v1.21.4
+    Checking clap_lex v1.1.0
+    Checking hmac v0.12.1
+    Checking tempfile v3.27.0
+    Checking sha2 v0.10.9
+    Checking http v1.5.0
+    Checking clap_builder v4.6.0
+    Checking serde v1.0.228
+    Checking flate2 v1.1.11
+    Checking serde_json v1.0.150
+    Checking sha1 v0.10.7
+    Checking tar v0.4.46
+    Checking anyhow v1.0.102
+    Checking httparse v1.10.1
+    Checking utf-8 v0.7.6
+    Checking log v0.4.35
+   Compiling jetstream v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/jetstream)
+    Checking data-encoding v2.11.1
+    Checking base64 v0.22.1
+    Checking memmap2 v0.9.10
+    Checking conjet-launch-service v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/guest/launch-service)
+    Checking regex-automata v0.4.18
+    Checking clap v4.6.1
+    Checking ppv-lite86 v0.2.21
+    Checking rand_chacha v0.9.0
+    Checking rand v0.9.5
+error: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> guest/launch-service/src/server.rs:733:14
+    |
+733 |             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |              ^^^^^^^^^^^^
+    |
+    = note: `-D deprecated` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(deprecated)]`
+help: replace the use of the deprecated method
+    |
+733 -             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+733 +             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |
+
+    Checking tungstenite v0.28.0
+error: using `chunks_exact` with a constant chunk size
+  --> guest/launch-service/src/handshake.rs:87:63
+   |
+87 |     for (byte, pair) in bytes.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+   |                                                               ^^^^^^^^^^^^^^^
+   |
+help: consider using `as_chunks::<2>()` instead
+  --> guest/launch-service/src/handshake.rs:87:63
+   |
+87 |     for (byte, pair) in bytes.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+   |                                                               ^^^^^^^^^^^^^^^
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+   = note: `-D clippy::chunks-exact-to-as-chunks` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::chunks_exact_to_as_chunks)]`
+
+    Checking regex v1.13.1
+error: could not compile `conjet-launch-service` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...

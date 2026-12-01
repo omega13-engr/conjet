@@ -73,6 +73,7 @@ impl Server {
                     crate::wire::IMAGE_UPLOAD_CAPABILITY,
                     crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
                     crate::layer_store::CAPABILITY,
+                    crate::wire::LAYER_PREPARE_CAPABILITY,
                 ];
             }
             if fresh.has_layers() && fresh.is_oci() {
@@ -88,6 +89,7 @@ impl Server {
                     crate::wire::IMAGE_UPLOAD_CAPABILITY,
                     crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
                     crate::layer_store::CAPABILITY,
+                    crate::wire::LAYER_PREPARE_CAPABILITY,
                 ];
             }
             if fresh.has_core_admission() {
@@ -266,6 +268,18 @@ impl Server {
                     "deadline_exceeded",
                     "fixture wait expired",
                 )?;
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if frame.kind == Kind::LayerPrepare
+                && self.fresh.as_ref().is_some_and(|fresh| fresh.has_layers())
+            {
+                self.fresh.as_ref().unwrap().prepare_layer_stream(
+                    frame,
+                    &mut stream,
+                    &boot_id,
+                    lease.as_ref().expect("fixture lease").id,
+                )?;
+                continue;
             }
             #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
             if frame.kind == Kind::ImageUpload

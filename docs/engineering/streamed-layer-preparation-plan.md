@@ -95,8 +95,8 @@ If blobs must remain for export/recovery, tee compressed bytes to bounded disk s
 publish them under the same verified transaction rather than silently dropping functionality.
 Evidence: protocol tests, one shared and one unique diagnostic, exact image identities.
 Source: registry upload, guest peer/wire, layer service and store.
-Review: pending.
-Next Action: implement negotiated path after extractor semantics pass.
+Review: implementation, focused protocol/store tests and shared/unique live diagnostics passed; [evidence](../qa/streamed-layer-preparation/st003/README.md). Live fault injection and older-peer matrix remain explicit ST-004 qualification gaps.
+Next Action: ST-004 memory/recovery attribution before final acceptance.
 
 ### ST-004 — Diagnose memory and recovery before acceptance
 Description: demonstrate bounded preparation memory and recoverable publication.
@@ -144,7 +144,7 @@ once measurements meet this contract; document exact residual gaps instead of re
 
 ## INPROGRESS
 
-ST-003: next increment; ST-001 and ST-002 implementation/evidence are committed separately.
+ST-004: memory/recovery qualification; ST-003 implementation and normal-path evidence are ready, with fault/compatibility gaps explicitly retained.
 
 ## UNDERREVIEW
 

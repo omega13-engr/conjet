@@ -172,6 +172,30 @@ impl Timings {
         self.publication_ns += other.publication_ns;
     }
 }
+pub(crate) struct Preparation<'a> {
+    pub parent: Option<&'a str>,
+    pub diff_id: &'a str,
+    pub blob: &'a str,
+    pub media_type: &'a str,
+    pub config: &'a str,
+}
+
+struct Tee<'a, R> {
+    source: R,
+    file: &'a mut File,
+    received: &'a std::cell::Cell<u64>,
+}
+impl<R: Read> Read for Tee<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let count = self.source.read(bytes)?;
+        self.received.set(self.received.get() + count as u64);
+        let operation = ProfileOperation::new("stream_blob_write");
+        self.file.write_all(&bytes[..count])?;
+        operation.success(count as u64);
+        Ok(count)
+    }
+}
+
 pub struct Store {
     root: PathBuf,
     used: Arc<AtomicU64>,
@@ -735,11 +759,10 @@ impl Store {
         Ok(true)
     }
 
-    fn checked_tree(&self, chain: &str, config: &str) -> anyhow::Result<Option<Tree>> {
+    fn checked_snapshot(&self, chain: &str) -> anyhow::Result<bool> {
         if !self.owned_snapshot(chain)? {
-            return Ok(None);
+            return Ok(false);
         }
-        let tree = self.tree(chain, config)?;
         ensure!(
             self.snapshot(chain)?.join("layer-local-v2").try_exists()?
                 == (self.receipt(chain)?.version == DELTA_VERSION)
@@ -754,7 +777,51 @@ impl Store {
                 .is_dir(),
             "committed snapshot root is missing"
         );
-        Ok(Some(tree))
+        Ok(true)
+    }
+
+    fn checked_tree(&self, chain: &str, config: &str) -> anyhow::Result<Option<Tree>> {
+        if !self.checked_snapshot(chain)? {
+            return Ok(None);
+        }
+        Ok(Some(self.tree(chain, config)?))
+    }
+
+    /// Validate each logical history segment once, while retaining every
+    /// ancestor's ownership, marker, root and receipt checks. A checkpoint starts
+    /// a new segment; older deltas are still validated rather than skipped.
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) fn contains_history(&self, chain: &str, config: &str) -> anyhow::Result<bool> {
+        if !self.owned_snapshot(chain)? {
+            return Ok(false);
+        }
+        let profile = ProfileSpan::new("history_reuse_validation", chain, false);
+        let mut current = Some(chain.to_owned());
+        let mut validate_segment = true;
+        let mut expected_depth = None;
+        let mut count = 0;
+        while let Some(identity) = current {
+            count += 1;
+            ensure!(count <= 64, "snapshot ancestry exceeds bound");
+            ensure!(
+                self.checked_snapshot(&identity)?,
+                "missing history ancestor"
+            );
+            let receipt = self.receipt(&identity)?;
+            ensure!(
+                expected_depth.is_none_or(|depth| depth == receipt.depth),
+                "history depth mismatch"
+            );
+            expected_depth = Some(receipt.depth - 1);
+            if validate_segment {
+                self.tree(&identity, config)?;
+            }
+            validate_segment = receipt.version == VERSION;
+            current = receipt.parent;
+        }
+        ensure!(expected_depth == Some(0), "incomplete snapshot ancestry");
+        profile.items_success(count);
+        Ok(true)
     }
 
     pub fn contains(&self, chain: &str, config: &str) -> anyhow::Result<bool> {
@@ -770,6 +837,43 @@ impl Store {
         config: &str,
         check: &impl Fn() -> anyhow::Result<()>,
     ) -> anyhow::Result<String> {
+        self.prepare_input(
+            Preparation {
+                parent,
+                diff_id,
+                blob,
+                media_type,
+                config,
+            },
+            check,
+            None,
+        )
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) fn prepare_stream(
+        &self,
+        preparation: Preparation<'_>,
+        source: &mut dyn Read,
+        size: u64,
+        check: &impl Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<String> {
+        self.prepare_input(preparation, check, Some((source, size)))
+    }
+
+    fn prepare_input(
+        &self,
+        preparation: Preparation<'_>,
+        check: &impl Fn() -> anyhow::Result<()>,
+        incoming: Option<(&mut dyn Read, u64)>,
+    ) -> anyhow::Result<String> {
+        let Preparation {
+            parent,
+            diff_id,
+            blob,
+            media_type,
+            config,
+        } = preparation;
         check()?;
         let started = Instant::now();
         let mut timings = Timings::default();
@@ -777,6 +881,7 @@ impl Store {
         let profile = ProfileSpan::new("prepare_layer", &chain, true);
         let lookup = ProfileSpan::new("snapshot_lookup", &chain, false);
         if self.contains(&chain, config)? {
+            ensure!(incoming.is_none(), "stream reservation already published");
             ProfileOperation::new("layer_reused").success(0);
             lookup.success(0);
             profile.success(0);
@@ -808,15 +913,46 @@ impl Store {
         let payloads = transaction.path().join("payloads");
         fs::create_dir(&payloads)?;
         let mut snapshot_charge = self.charge();
-        let source = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.blob(blob)?)?;
-        let metadata = source.metadata()?;
-        ensure!(
-            metadata.is_file() && metadata.len() <= packed::BYTE_LIMIT,
-            "invalid layer blob"
-        );
+        let mut blob_charge = self.charge();
+        let mut retained = if incoming.is_some() {
+            Some(
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(transaction.path().join("stream-blob"))?,
+            )
+        } else {
+            None
+        };
+        let received = std::cell::Cell::new(0);
+        let (source, compressed_size): (Box<dyn Read + '_>, u64) =
+            if let Some((source, size)) = incoming {
+                ensure!(
+                    size > 0 && size <= packed::BYTE_LIMIT,
+                    "invalid layer stream size"
+                );
+                blob_charge.reserve(size)?;
+                (
+                    Box::new(Tee {
+                        source: source.take(size),
+                        file: retained.as_mut().unwrap(),
+                        received: &received,
+                    }),
+                    size,
+                )
+            } else {
+                let source = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(self.blob(blob)?)?;
+                let metadata = source.metadata()?;
+                ensure!(
+                    metadata.is_file() && metadata.len() <= packed::BYTE_LIMIT,
+                    "invalid layer blob"
+                );
+                (Box::new(source), metadata.len())
+            };
         let streaming = ProfileSpan::new("stream_decode_extract", &chain, true);
         let (entries, size) = crate::layer_stream::extract(
             source,
@@ -824,14 +960,20 @@ impl Store {
                 blob,
                 diff_id,
                 media_type,
-                size: metadata.len(),
+                size: compressed_size,
                 depth,
                 config,
             },
             &payloads,
             check,
             &mut |bytes| snapshot_charge.reserve(bytes),
-        )?;
+        )
+        .with_context(|| {
+            format!(
+                "layer extraction failed: received={} declared={compressed_size}",
+                received.get()
+            )
+        })?;
         streaming.success(size);
         check()?;
         let apply_profile = ProfileSpan::new("history_apply", &chain, false);
@@ -1042,6 +1184,46 @@ impl Store {
         fs::remove_dir_all(&payloads)?;
         extraction_profile.items_success(extraction_records.len() as u64);
         timings.extraction_ns = extraction.elapsed().as_nanos() as u64;
+        if let Some(file) = retained {
+            check()?;
+            let publish = ProfileSpan::new("stream_blob_sync_publish", blob, true);
+            file.sync_all()?;
+            let staged = transaction.path().join("stream-blob");
+            match fs::hard_link(&staged, self.blob(blob)?) {
+                Ok(()) => blob_charge.commit(),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    // Another ancestry can publish the same blob concurrently.
+                    // Verify that immutable destination before reusing it.
+                    let mut existing = OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NOFOLLOW)
+                        .open(self.blob(blob)?)?;
+                    ensure!(
+                        existing.metadata()?.is_file()
+                            && existing.metadata()?.len() == compressed_size,
+                        "existing stream blob length differs"
+                    );
+                    let mut hash = Sha256::new();
+                    let mut buffer = [0; 64 * 1024];
+                    loop {
+                        check()?;
+                        let size = existing.read(&mut buffer)?;
+                        if size == 0 {
+                            break;
+                        }
+                        hash.update(&buffer[..size]);
+                    }
+                    ensure!(
+                        hex(&hash.finalize()) == suffix(blob)?,
+                        "existing stream blob digest differs"
+                    );
+                }
+                Err(error) => return Err(error.into()),
+            }
+            fs::remove_file(staged)?;
+            File::open(self.root.join("blobs"))?.sync_all()?;
+            publish.success(compressed_size);
+        }
         let sync_profile = ProfileSpan::new("snapshot_sync", &chain, true);
         let synchronization = Instant::now();
         let directory = File::open(transaction.path())?;
@@ -1351,6 +1533,185 @@ mod tests {
                 b"data"
             );
         }
+        assert!(store.contains_history(&chain, CONFIG).unwrap());
+        let mut ancestor = chain.clone();
+        while store.receipt(&ancestor).unwrap().depth > 2 {
+            ancestor = store.receipt(&ancestor).unwrap().parent.unwrap();
+        }
+        let snapshot = store.snapshot(&ancestor).unwrap();
+        let marker = snapshot.join(if cfg!(target_os = "linux") {
+            "layer-local-v3"
+        } else {
+            "layer-local-v2"
+        });
+        fs::rename(&marker, snapshot.join("held-marker")).unwrap();
+        assert!(store.contains(&chain, CONFIG).unwrap());
+        assert!(store.contains_history(&chain, CONFIG).is_err());
+        fs::rename(snapshot.join("held-marker"), marker).unwrap();
+        let receipt_path = snapshot.join("receipt.json");
+        let original = fs::read(&receipt_path).unwrap();
+        let mut corrupt: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        corrupt["delta"]["file1"]["mode"] = serde_json::json!(0o7777);
+        fs::write(&receipt_path, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(store.contains_history(&chain, CONFIG).is_err());
+        fs::write(receipt_path, original).unwrap();
+        assert!(store.contains_history(&chain, CONFIG).unwrap());
+    }
+
+    #[test]
+    fn streamed_snapshot_retains_verified_blob_and_does_not_consume_next_frame() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let bytes = archive(&[("file", b'0', "streamed")]);
+        let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        let mut framed = bytes.clone();
+        framed.extend_from_slice(b"NEXT-FRAME");
+        struct Slow {
+            source: io::Cursor<Vec<u8>>,
+            largest: usize,
+        }
+        impl Read for Slow {
+            fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+                self.largest = self.largest.max(bytes.len());
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                let count = bytes.len().min(127);
+                self.source.read(&mut bytes[..count])
+            }
+        }
+        let mut input = Slow {
+            source: io::Cursor::new(framed),
+            largest: 0,
+        };
+        let chain = store
+            .prepare_stream(
+                Preparation {
+                    parent: None,
+                    diff_id: &digest,
+                    blob: &digest,
+                    media_type: TAR,
+                    config: CONFIG,
+                },
+                &mut input,
+                bytes.len() as u64,
+                &|| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(input.source.position(), bytes.len() as u64);
+        assert!(input.largest <= 64 * 1024);
+        assert_eq!(fs::read(store.blob(&digest).unwrap()).unwrap(), bytes);
+        assert_eq!(
+            store.blob(&digest).unwrap().metadata().unwrap().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(logical_file(&store, &chain, "file"), b"streamed");
+        assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
+        assert_eq!(
+            store.used.load(Ordering::Acquire),
+            allocated(&store.root).unwrap()
+        );
+    }
+
+    #[test]
+    fn streamed_snapshot_failures_release_staging_and_quota_without_publication() {
+        for fault in 0..5 {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::open(temp.path().join("store")).unwrap();
+            let bytes = archive(&[("file", b'0', "streamed")]);
+            let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+            let wrong = format!("sha256:{}", "a".repeat(64));
+            let mut input = io::Cursor::new(if fault == 0 {
+                bytes[..bytes.len() - 1].to_vec()
+            } else {
+                bytes.clone()
+            });
+            let calls = std::cell::Cell::new(0);
+            let check = || {
+                calls.set(calls.get() + 1);
+                ensure!(fault != 3 || calls.get() < 12, "injected cancellation");
+                Ok(())
+            };
+            if fault == 4 {
+                store.used.store(DISK_LIMIT - 1, Ordering::Release);
+            }
+            assert!(
+                store
+                    .prepare_stream(
+                        Preparation {
+                            parent: None,
+                            diff_id: if fault == 1 { &wrong } else { &digest },
+                            blob: if fault == 2 { &wrong } else { &digest },
+                            media_type: TAR,
+                            config: CONFIG
+                        },
+                        &mut input,
+                        bytes.len() as u64,
+                        &check
+                    )
+                    .is_err()
+            );
+            assert_eq!(store.root.join("snapshots").read_dir().unwrap().count(), 0);
+            assert_eq!(store.root.join("blobs").read_dir().unwrap().count(), 0);
+            assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
+            assert_eq!(
+                store.used.load(Ordering::Acquire),
+                if fault == 4 { DISK_LIMIT - 1 } else { 0 }
+            );
+        }
+    }
+
+    #[test]
+    fn streamed_duplicate_blob_on_distinct_parents_has_one_durable_charge() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let mut parents = Vec::new();
+        for value in ["one", "two"] {
+            let blob = put(&store, &archive(&[("base", b'0', value)]));
+            parents.push(
+                store
+                    .prepare(None, &blob, &blob, TAR, CONFIG, &|| Ok(()))
+                    .unwrap(),
+            );
+        }
+        let bytes = archive(&[("file", b'0', "shared")]);
+        let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = parents
+                .iter()
+                .map(|parent| {
+                    let store = &store;
+                    let bytes = &bytes;
+                    let digest = &digest;
+                    scope.spawn(move || {
+                        let mut input = io::Cursor::new(bytes);
+                        store
+                            .prepare_stream(
+                                Preparation {
+                                    parent: Some(parent),
+                                    diff_id: digest,
+                                    blob: digest,
+                                    media_type: TAR,
+                                    config: CONFIG,
+                                },
+                                &mut input,
+                                bytes.len() as u64,
+                                &|| Ok(()),
+                            )
+                            .unwrap()
+                    })
+                })
+                .collect();
+            let chains: Vec<_> = jobs.into_iter().map(|job| job.join().unwrap()).collect();
+            assert_ne!(chains[0], chains[1]);
+            for chain in chains {
+                assert_eq!(logical_file(&store, &chain, "file"), b"shared");
+            }
+        });
+        assert_eq!(fs::read(store.blob(&digest).unwrap()).unwrap(), bytes);
+        assert_eq!(
+            store.used.load(Ordering::Acquire),
+            allocated(&store.root).unwrap()
+        );
+        assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
     }
 
     #[test]

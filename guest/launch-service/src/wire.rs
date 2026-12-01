@@ -31,6 +31,30 @@ impl ImageUpload {
             && self.offset.checked_add(self.length as u64).is_some()
     }
 }
+pub const LAYER_PREPARE_CAPABILITY: &str = "native_verified_layer_stream_v1";
+pub const LAYER_STREAM_BUFFER: usize = 64 * 1024;
+// Includes decoder history, bounded gzip optional headers, and payload scratch.
+pub const LAYER_STREAM_RESERVATION: usize = 512 * 1024;
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerPrepare {
+    pub boot_id: String,
+    pub manifest: String,
+    pub index: usize,
+    pub budget_ms: u64,
+    pub profile: bool,
+}
+impl LayerPrepare {
+    pub fn valid(&self) -> bool {
+        self.index < 64
+            && (1..=30_000).contains(&self.budget_ms)
+            && self
+                .manifest
+                .strip_prefix("sha256:")
+                .is_some_and(|value| crate::handshake::unhex::<32>(value).is_ok())
+    }
+}
+
 pub const EXEC_OUTPUT_LIMIT: usize = 256 * 1024;
 pub const EXEC_STDIN_LIMIT: usize = 4096;
 pub const EXEC_STREAM_CHUNK: usize = 8192;
@@ -147,6 +171,7 @@ pub enum Kind {
     ContainerExport = 42,
     ImageCopy = 43,
     ImageUpload = 44,
+    LayerPrepare = 45,
 }
 
 impl TryFrom<u8> for Kind {
@@ -199,6 +224,7 @@ impl TryFrom<u8> for Kind {
             42 => Ok(ContainerExport),
             43 => Ok(ImageCopy),
             44 => Ok(ImageUpload),
+            45 => Ok(LayerPrepare),
             _ => Err(WireError::BadHeader),
         }
     }
@@ -518,6 +544,30 @@ mod tests {
 #[cfg(test)]
 mod image_upload_bounds_tests {
     use super::*;
+    #[test]
+    fn layer_stream_headers_keep_frame_bound_and_validate_identity_index_deadline() {
+        assert_eq!(Kind::try_from(45).unwrap(), Kind::LayerPrepare);
+        assert_eq!(MAX_PAYLOAD, 16_384);
+        let mut request = LayerPrepare {
+            boot_id: "b".repeat(32),
+            manifest: format!("sha256:{}", "a".repeat(64)),
+            index: 63,
+            budget_ms: 30_000,
+            profile: false,
+        };
+        assert!(request.valid());
+        request.index = 64;
+        assert!(!request.valid());
+        request.index = 0;
+        request.budget_ms = 30_001;
+        assert!(!request.valid());
+        request.budget_ms = 0;
+        assert!(!request.valid());
+        request.budget_ms = 1;
+        request.manifest = "sha256:bad".into();
+        assert!(!request.valid());
+    }
+
     #[test]
     fn binary_image_kind_preserves_released_ids_and_versions_its_capability() {
         assert_eq!(Kind::try_from(41).unwrap(), Kind::ProcessList);

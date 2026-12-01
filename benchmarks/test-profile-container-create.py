@@ -21,6 +21,16 @@ class CreateProfileTests(unittest.TestCase):
         )
         self.assertEqual(totals, {"unattributed": 2, "rpc": 6, "drain": 2})
 
+    def test_streaming_overlap_is_partitioned_once(self):
+        totals, _ = m.partition([
+            span(0, 20, 1, "streamed_transfer_preparation"),
+            span(2, 14, 2, "stream_payload_send"),
+            span(14, 20, 2, "stream_verified_ack"),
+        ], 0, 20, lambda r: r["stage"])
+        self.assertEqual(totals, {"streamed_transfer_preparation": 2,
+                                  "stream_payload_send": 12, "stream_verified_ack": 6})
+        self.assertEqual(sum(totals.values()), 20)
+
     def test_aggregate_envelope_does_not_fill_wall(self):
         totals, _ = m.partition(
             [span(0, 100, 2, "hash", "aggregate")], 0, 100, lambda r: r["stage"]

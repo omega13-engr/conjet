@@ -81,6 +81,7 @@ pub(super) struct Connection {
     pub(super) large_image_chunks: bool,
     pub(super) binary_image_upload: bool,
     pub(super) layer_store: bool,
+    pub(super) streamed_layers: bool,
     pub(super) health_timeout_output: bool,
     stream: Stream,
 }
@@ -140,6 +141,63 @@ fn transfer_image_chunk(
     Ok(reply)
 }
 
+fn transfer_layer_stream(
+    stream: &mut (impl Read + Write),
+    id: RequestId,
+    request: &conjet_launch_service::wire::LayerPrepare,
+    expected_chain: &str,
+    file: &mut impl Read,
+    size: u64,
+) -> anyhow::Result<Value> {
+    ensure!(
+        request.valid() && size > 0 && size <= conjet_launch_service::oci::packed::BYTE_LIMIT,
+        "invalid streamed preparation bounds"
+    );
+
+    Frame::write(&mut *stream, Kind::LayerPrepare, id, request)?;
+    let ready: Value = Frame::read(&mut *stream)?.expect(Kind::LayerPrepare, id)?;
+    ensure!(
+        ready["chain"] == expected_chain,
+        "streamed layer staging identity differs"
+    );
+    match ready["state"].as_str() {
+        Some("prepared") => return Ok(ready),
+        Some("local") => ensure!(ready["size"] == 0, "invalid local layer staging reply"),
+        Some("ready") => {
+            ensure!(
+                ready["size"].as_u64() == Some(size),
+                "streamed layer staging size differs"
+            );
+            let payload =
+                super::docker::timing::Span::new(expected_chain, 0, "stream_payload_send")
+                    .bytes(size);
+            let mut buffer = [0; conjet_launch_service::wire::LAYER_STREAM_BUFFER];
+            let mut sent = 0;
+            while sent < size {
+                let length = (size - sent).min(buffer.len() as u64) as usize;
+                file.read_exact(&mut buffer[..length]).with_context(|| {
+                    format!("layer source read failed after {sent}/{size} bytes")
+                })?;
+                stream.write_all(&buffer[..length]).with_context(|| {
+                    format!("layer payload send failed after {sent}/{size} bytes")
+                })?;
+                sent += length as u64;
+            }
+            drop(payload);
+        }
+        _ => bail!("invalid streamed preparation staging state"),
+    }
+    let _completion = super::docker::timing::Span::new(expected_chain, 0, "stream_verified_ack");
+    let reply: Value = Frame::read(&mut *stream)
+        .context("awaiting streamed layer verified acknowledgement")?
+        .expect(Kind::LayerPrepare, id)?;
+    ensure!(
+        reply["state"] == "prepared" && reply["chain"] == expected_chain,
+        "invalid streamed preparation acknowledgement"
+    );
+    Ok(reply)
+}
+
 #[cfg(test)]
 mod image_upload_tests {
     use super::*;
@@ -162,6 +220,66 @@ mod image_upload_tests {
             Ok(())
         }
     }
+    #[test]
+    fn streamed_layer_requires_correlated_staging_and_verified_completion() {
+        let chain = format!("sha256:{}", "b".repeat(64));
+        let request = conjet_launch_service::wire::LayerPrepare {
+            boot_id: "c".repeat(32),
+            manifest: format!("sha256:{}", "a".repeat(64)),
+            index: 0,
+            budget_ms: 1000,
+            profile: false,
+        };
+        for fault in 0..10 {
+            let id = [1; 16];
+            let mut replies = Vec::new();
+            let state = match fault {
+                6 => "bad",
+                7 => "local",
+                8 => "prepared",
+                _ => "ready",
+            };
+            Frame::write(&mut replies, Kind::LayerPrepare, if fault == 9 { [2;16] } else { id }, &json!({"state":state,"chain":if fault == 1 { "wrong" } else { &chain }, "size":if fault==2 {4} else if fault==7 {0} else {3}})).unwrap();
+            if fault != 3 && fault != 8 {
+                Frame::write(
+                    &mut replies,
+                    Kind::LayerPrepare,
+                    if fault == 4 { [2; 16] } else { id },
+                    &json!({"state":"prepared","chain":if fault == 5 { "wrong" } else { &chain }}),
+                )
+                .unwrap();
+            }
+            let mut duplex = Duplex {
+                replies: Cursor::new(replies),
+                sent: Vec::new(),
+            };
+            let result = transfer_layer_stream(
+                &mut duplex,
+                id,
+                &request,
+                &chain,
+                &mut Cursor::new(b"abc"),
+                3,
+            );
+            assert_eq!(result.is_ok(), matches!(fault, 0 | 7 | 8), "fault {fault}");
+            let mut sent = Cursor::new(duplex.sent);
+            let _: conjet_launch_service::wire::LayerPrepare = Frame::read(&mut sent)
+                .unwrap()
+                .expect(Kind::LayerPrepare, id)
+                .unwrap();
+            let mut bytes = Vec::new();
+            sent.read_to_end(&mut bytes).unwrap();
+            assert_eq!(
+                bytes.as_slice(),
+                if matches!(fault, 0 | 3 | 4 | 5) {
+                    b"abc".as_slice()
+                } else {
+                    b"".as_slice()
+                }
+            );
+        }
+    }
+
     #[test]
     fn binary_upload_preserves_bytes_and_requires_both_correlated_acknowledgements() {
         use conjet_launch_service::wire::{IMAGE_UPLOAD_LIMIT, ImageUpload};
@@ -341,6 +459,10 @@ impl Connection {
                 .capabilities
                 .iter()
                 .any(|value| value == COPY_DOWNLOAD_CAPABILITY),
+            streamed_layers: hello
+                .capabilities
+                .iter()
+                .any(|value| value == conjet_launch_service::wire::LAYER_PREPARE_CAPABILITY),
             layer_store: hello
                 .capabilities
                 .iter()
@@ -376,6 +498,48 @@ impl Connection {
         let id = random()?;
         Frame::write(&mut self.stream, kind, id, body)?;
         Frame::read(&mut self.stream)?.expect(response, id)
+    }
+
+    pub(super) fn prepare_layer_stream(
+        &mut self,
+        manifest: &str,
+        index: usize,
+        expected_chain: &str,
+        file: &mut impl Read,
+        size: u64,
+        deadline: Instant,
+    ) -> anyhow::Result<Value> {
+        ensure!(
+            self.streamed_layers,
+            "peer has no verified layer stream capability"
+        );
+        let now = Instant::now();
+        let budget_ms = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(30_000) as u64;
+        ensure!(budget_ms > 0, "layer stream deadline elapsed");
+        let request = conjet_launch_service::wire::LayerPrepare {
+            boot_id: self.boot.clone(),
+            manifest: manifest.to_owned(),
+            index,
+            budget_ms,
+            profile: super::docker::timing::profiling(),
+        };
+        self.stream
+            .deadline(Some(deadline.min(now + Duration::from_secs(31))));
+        let result = transfer_layer_stream(
+            &mut self.stream,
+            random()?,
+            &request,
+            expected_chain,
+            file,
+            size,
+        );
+        if result.is_err() {
+            self.disconnect();
+        }
+        result
     }
 
     pub(super) fn upload_image_chunk(

@@ -135,7 +135,7 @@ def analyze(data, identities):
         manifests = {
             r["container_id"]
             for r in descendants
-            if r["stage"] == "guest_layer_preparation"
+            if r["stage"] in ("guest_layer_preparation", "guest_layer_finalize")
         }
         require(len(manifests) == 1, "missing/ambiguous manifest correlation")
         exclusive, segments = partition(
@@ -273,6 +273,7 @@ def analyze(data, identities):
         owner_entry_deltas_ns=[
             b["start_ns"] - a["start_ns"] for a, b in itertools.pairwise(creates)
         ],
+        streaming_overlap_caveat="streamed_transfer_preparation includes overlapping transfer and guest work; stream_payload_send includes backpressure; stream_verified_ack can include final preparation. Guest durations are independent nested evidence, never additive to host coverage. guest_layer_finalize is only the final install/bind RPC; old guest_layer_preparation retains its old meaning.",
         caveat="Owner entries proxy server-side arrivals after parsing; Compose send times are absent. CLI-minus-envelope is a duration difference, not clock alignment or exclusive HTTP cost.",
     )
     return {
@@ -293,6 +294,10 @@ def timeline(result, maximum=None):
         "upload_payload_write": "#0284c7",
         "upload_completion_ack": "#93c5fd",
         "guest_layer_preparation": "#16a34a",
+        "guest_layer_finalize": "#15803d",
+        "streamed_transfer_preparation": "#0f766e",
+        "stream_payload_send": "#0891b2",
+        "stream_verified_ack": "#14b8a6",
         "profile_drain": "#a855f7",
         "create_ledger_wait": "#dc2626",
         "mount_preparation": "#f59e0b",

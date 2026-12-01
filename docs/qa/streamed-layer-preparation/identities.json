@@ -1,0 +1,14 @@
+{
+  "sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246": "pgvector/pgvector:pg18",
+  "sha256:09fc14d6003e28f56e62dd9d0c5266da6d496f96595d00f888fc3de208a8772c": "chum-mem-api:latest",
+  "sha256:7f05ff90b7c5b8cfa9054726a7770d53ae9147dda1efdb90c64c9a2ae89b1ee6": "chum-mem-worker:latest",
+  "sha256:620212ff5b502e4c0f5fab542b33c3b17f43071e12c0c7b267dc06d9a020b9e9": "chum-mem-web:latest",
+  "sha256:ea8fef61b3c440eb7c7fa799c6f33b546e2a0a7698bbfcd90ef834dde3c07350": "pgvector/pgvector:pg18",
+  "sha256:8b854a5372f6858af41dea2df7bb25fc71a87f4698b45b802f6c918a5c7f2cc4": "chum-mem-api:latest",
+  "sha256:2ee542c3872de73c4e9b7ae71da10380093a83c2b4383fa951edd4bfb53ab784": "chum-mem-worker:latest",
+  "sha256:fc2a4f25140540ed4e70b9af3e3513ff7bed0d258b82b06f29ac8cec665793a3": "chum-mem-web:latest",
+  "sha256:c2a07124299fa513df63062fb9b36912ca2129ce06bdcd61b2e2a668790a15f4": "pgvector/pgvector:pg18",
+  "sha256:70847683a124358cdf3b9b074f56b85ed9f2bd6b9e38afbc644f40eb32f83fba": "chum-mem-api:latest",
+  "sha256:9d698a712a6128cd3e2ef9917fa64d4707244205a21d8c01d342b3522b495d69": "chum-mem-worker:latest",
+  "sha256:e8ffafb54cefdb768c530ea44659539062d50e3670fdb96113883bd538091ae1": "chum-mem-web:latest"
+}

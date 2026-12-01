@@ -168,6 +168,141 @@ impl Service {
         );
         Ok(transfer)
     }
+    pub(crate) fn prepare_stream(
+        &self,
+        request: &crate::wire::LayerPrepare,
+        owner: ConnectionId,
+        id: crate::wire::RequestId,
+        stream: &mut crate::socket::Stream,
+        check: &impl Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Value> {
+        use crate::wire::{Frame, Kind};
+        check()?;
+        ensure!(request.valid(), "invalid streamed preparation request");
+        let _pin = checked_lock(|| self.maintenance.try_read(), check)?;
+        let metadata = crate::startup_profile::Span::new(
+            "stream_metadata_validation",
+            &request.manifest,
+            false,
+        );
+        let manifest: Value = serde_json::from_slice(&self.metadata(&request.manifest)?)?;
+        ensure!(
+            manifest["schemaVersion"] == 2,
+            "invalid OCI manifest version"
+        );
+        let config = manifest["config"]["digest"]
+            .as_str()
+            .context("missing config digest")?;
+        let config_bytes = self.metadata(config)?;
+        ensure!(
+            manifest["config"]["size"].as_u64() == Some(config_bytes.len() as u64),
+            "config size differs"
+        );
+        let config_value: Value = serde_json::from_slice(&config_bytes)?;
+        ensure!(
+            config_value["os"] == "linux"
+                && config_value["architecture"] == "arm64"
+                && config_value["rootfs"]["type"] == "layers",
+            "invalid OCI platform or rootfs"
+        );
+        let layers = manifest["layers"].as_array().context("missing layers")?;
+        let diffs = config_value["rootfs"]["diff_ids"]
+            .as_array()
+            .context("missing DiffIDs")?;
+        ensure!(
+            !layers.is_empty()
+                && layers.len() <= 64
+                && layers.len() == diffs.len()
+                && request.index < layers.len(),
+            "invalid layer history"
+        );
+        let mut parent = None;
+        for diff in &diffs[..request.index] {
+            parent = Some(crate::layer_store::snapshot_chain(
+                parent.as_deref(),
+                diff.as_str().context("invalid DiffID")?,
+                config,
+            )?);
+        }
+        let layer = &layers[request.index];
+        let blob = layer["digest"].as_str().context("missing layer digest")?;
+        let size = layer["size"].as_u64().context("missing layer size")?;
+        let media = layer["mediaType"]
+            .as_str()
+            .context("missing layer media type")?;
+        ensure!(
+            size > 0 && size <= crate::oci::packed::BYTE_LIMIT,
+            "invalid layer size"
+        );
+        ensure!(
+            matches!(
+                media,
+                "application/vnd.oci.image.layer.v1.tar"
+                    | "application/vnd.oci.image.layer.v1.tar+gzip"
+                    | "application/vnd.docker.image.rootfs.diff.tar.gzip"
+            ),
+            "unsupported layer encoding"
+        );
+        let diff = diffs[request.index].as_str().context("invalid DiffID")?;
+        let chain = crate::layer_store::snapshot_chain(parent.as_deref(), diff, config)?;
+        ensure!(
+            self.state
+                .lock()
+                .unwrap()
+                .leases
+                .get(&owner)
+                .is_some_and(|pins| [request.manifest.as_str(), config, blob]
+                    .iter()
+                    .all(|digest| pins.contains(*digest))),
+            "streamed content was not queried"
+        );
+        metadata.success(0);
+        let ticket = self
+            .jobs
+            .acquire(
+                &format!("snapshot:{chain}"),
+                crate::wire::LAYER_STREAM_RESERVATION,
+                Instant::now() + std::time::Duration::from_millis(request.budget_ms),
+                &|| check().map_err(|error| error.to_string()),
+                &admission,
+            )
+            .map_err(anyhow::Error::msg)?;
+        let mut received_bytes = 0;
+        let mut timings = crate::layer_store::Timings::default();
+        match ticket {
+            Ticket::Shared(result) => ensure!(
+                result == chain && self.store.contains(&chain, config)?,
+                "shared streamed snapshot differs"
+            ),
+            Ticket::Owner(reservation) => {
+                let result = (|| -> anyhow::Result<String> {
+                    if self.store.contains(&chain, config)? {
+                        crate::startup_profile::Operation::new("layer_reused").success(0);
+                        return Ok(chain.clone());
+                    }
+                    let local = self.store.has_blob(blob, size)?;
+                    Frame::write(&mut *stream, Kind::LayerPrepare, id, &json!({"state":if local { "local" } else { "ready" }, "size":if local { 0 } else { size }, "chain":chain}))?;
+                    if local {
+                        self.store.prepare(parent.as_deref(), diff, blob, media, config, check)
+                    } else {
+                        crate::startup_profile::Operation::new("stream_reserved_bytes").success(crate::wire::LAYER_STREAM_RESERVATION as u64);
+                        let result = self.store.prepare_stream(crate::layer_store::Preparation { parent: parent.as_deref(), diff_id: diff, blob, media_type: media, config }, stream, size, check);
+                        if result.is_ok() { received_bytes = size; }
+                        result
+                    }
+                })().map_err(|error| format!("{error:#}"));
+                if result.is_ok() {
+                    timings = self.store.take_timings(&chain);
+                }
+                reservation.finish(result).map_err(anyhow::Error::msg)?;
+            }
+        }
+        check()?;
+        Ok(
+            json!({"state":"prepared", "chain":chain, "received_bytes":received_bytes, "timings":timings}),
+        )
+    }
+
     pub fn owns(&self, id: &str, owner: ConnectionId) -> bool {
         self.transfer(id, owner).is_ok()
     }
@@ -397,6 +532,17 @@ impl Service {
                     !layers.is_empty() && layers.len() <= 64 && layers.len() == diffs.len(),
                     "invalid layer history"
                 );
+                let mut expected = None;
+                for diff in diffs {
+                    expected = Some(crate::layer_store::snapshot_chain(
+                        expected.as_deref(),
+                        diff.as_str().context("invalid DiffID")?,
+                        config,
+                    )?);
+                }
+                let ready = self
+                    .store
+                    .contains_history(expected.as_deref().context("empty history")?, config)?;
                 let mut timings = crate::layer_store::Timings::default();
                 let mut parent: Option<String> = None;
                 for (layer, diff) in layers.iter().zip(diffs) {
@@ -410,12 +556,12 @@ impl Service {
                         .context("invalid layer encoding")?;
                     let chain =
                         crate::layer_store::snapshot_chain(parent.as_deref(), diff, config)?;
-                    if !self.store.contains(&chain, config)? {
+                    if !ready && !self.store.contains(&chain, config)? {
                         match self
                             .jobs
                             .acquire(
                                 &format!("snapshot:{chain}"),
-                                128 * 1024,
+                                crate::wire::LAYER_STREAM_RESERVATION,
                                 deadline,
                                 &|| check().map_err(|e| e.to_string()),
                                 &admission,
@@ -431,8 +577,10 @@ impl Service {
                                     .store
                                     .prepare(parent.as_deref(), diff, blob, media, config, &check)
                                     .map_err(|e| format!("{e:#}"));
+                                if result.is_ok() {
+                                    timings.add(self.store.take_timings(&chain));
+                                }
                                 reservation.finish(result).map_err(anyhow::Error::msg)?;
-                                timings.add(self.store.take_timings(&chain));
                             }
                         }
                     }

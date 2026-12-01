@@ -4260,6 +4260,84 @@ impl FreshFixture {
         }
     }
 
+    pub(crate) fn prepare_layer_stream(
+        &self,
+        frame: Frame,
+        stream: &mut Stream,
+        boot: &str,
+        connection: ConnectionId,
+    ) -> Result<(), WireError> {
+        let request: crate::wire::LayerPrepare = frame.decode()?;
+        if request.boot_id != boot || !request.valid() {
+            return write_error(
+                stream,
+                frame.id,
+                "malformed",
+                "invalid streamed layer request",
+            );
+        }
+        let end = Instant::now() + Duration::from_millis(request.budget_ms);
+        stream.deadline(Some(end));
+        let fd = stream.as_raw_fd();
+        let check = || -> anyhow::Result<()> {
+            anyhow::ensure!(
+                Instant::now() < end,
+                "streamed preparation deadline elapsed"
+            );
+            anyhow::ensure!(!self.ledger.lock().unwrap().closing, "guest is draining");
+            let mut event = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let result = unsafe { libc::poll(&mut event, 1, 0) };
+            anyhow::ensure!(
+                result >= 0
+                    && event.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0,
+                "streamed preparation disconnected"
+            );
+            Ok(())
+        };
+        let correlation = format!(
+            "{}:{}",
+            crate::handshake::hex(&connection),
+            crate::handshake::hex(&frame.id)
+        );
+        let profile =
+            crate::startup_profile::Scope::with_devices(request.profile, correlation.clone());
+        let phase =
+            crate::startup_profile::Span::new("streamed_layer_request", &request.manifest, true);
+        let service = self.layers.as_ref().expect("negotiated layer store");
+        let mut result = service.prepare_stream(&request, connection, frame.id, stream, &check);
+        if result.is_ok() {
+            phase.success(0);
+        } else {
+            drop(phase);
+        }
+        if let Some(report) = profile.finish(result.is_ok()) {
+            let summary = service.save_profile(connection, report);
+            if let Ok(reply) = &mut result {
+                reply["profile"] = summary;
+            }
+        }
+        match result {
+            Ok(reply) => Frame::write(stream, Kind::LayerPrepare, frame.id, &reply),
+            Err(error) => {
+                // No attempt to parse another frame after an incomplete body.
+                // Diagnostics contain identities/counts, never archive payload.
+                eprintln!(
+                    "layer_stream_failed request={correlation} index={} error={error:#}",
+                    request.index
+                );
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                Err(
+                    io::Error::other(format!("streamed layer preparation failed: {error:#}"))
+                        .into(),
+                )
+            }
+        }
+    }
+
     pub(crate) fn image_upload(
         &self,
         frame: Frame,

@@ -1,0 +1,26 @@
+# ST-003 — negotiated streamed preparation
+
+Capability `native_verified_layer_stream_v1` uses wire kind 45 without changing the control-frame limit. The authenticated guest verifies manifest/config metadata and binds layer size, compressed digest, DiffID and parent history before accepting a payload. Existing preparation admission remains capped at two workers. The fixed reader/payload scratch reservation is 512 KiB per admitted preparation, including bounded gzip optional headers; metadata remains separately entry/receipt/history bounded. This reservation is not a measured process RSS peak. Host sends use 64 KiB buffers with socket backpressure and the remaining absolute image deadline. Older peers retain the upload/install path.
+
+The guest tees compressed bytes into a private mode-0600 file while validating and extracting. Only after both digests, archive semantics and the constructed root pass can a complete blob be durably published, followed by the snapshot. A crash may leave a complete unreferenced blob; no partial snapshot is exposed. Concurrent publication of the same blob on distinct ancestry verifies the winning immutable destination and charges it once. An early error closes the connection; the implementation never interprets remaining payload as a new control frame. Errors report request identity, layer index, phase context and received/declared byte counts without archive payloads.
+
+29 focused layer/wire cases passed in 5.132 s, three wire-boundary cases in 0.464 s, two host protocol cases in 0.457 s, and eight analyzer cases in 0.301 s, all including cleanup. Coverage includes slow fragmented reads, preserved next-frame bytes, wrong lengths/digests, cancellation, quota failure, duplicate blob publication/quota accounting, mode-0600 retained blobs, correlated staging/completion and rejection of malformed replies. A library-target filter initially selected zero host protocol tests; that receipt is explicitly excluded and the correct CLI target passed. Host/Linux optimized builds and staging passed. Strict guest Clippy is blocked by the pre-existing `exec_fixture::execute` argument count. Host Clippy is blocked in the dependency by pre-existing `core_admission::fetch_update` deprecation and `handshake::chunks_exact` findings under Rust 1.100, before reaching binary linting. Receipts are retained; no checks were suppressed. Live old-peer matrix, mid-frame failure injection, actual ENOSPC and forced-interruption qualification remain ST-004 work, not claims made from these focused tests.
+
+The first shared diagnostic passed but cold Compose was 20.402 s. Its trace recorded 4.217 s of finalization across four creates. Source inspection found repeated prefix reconstruction after streamed preparation. Finalization now validates each logical history segment once while retaining ownership, format markers, roots and receipts for every ancestor, including segments before checkpoints. Regression coverage corrupts both an old ancestor marker and its receipt. The final shared diagnostic recorded 2.017 s of finalization; these are summed request durations, not a critical-path causal estimate.
+
+| Diagnostic | Cold Compose | Complete fixture including cleanup | Sampled aggregate peak RSS | Host trace records |
+|---|---:|---:|---:|---:|
+| Shared | 18.074 s | 35.841 s | 3,005,169,664 bytes | 744 |
+| Unique | 15.460 s | 34.197 s | 5,278,466,048 bytes | 313 |
+
+Both passed with production unchanged, owned children reaped, cleanup complete, no OOM flags, and zero host trace drops/write errors. These are single diagnostic samples, not final performance claims. Unique RSS is still about 4.916 GiB; the original baseline's median was 3.954 GiB. Memory attribution and comparability remain open.
+
+Shared extraction hashes 321,317,203 compressed bytes and 1,010,710,528 decoded bytes. Unique extraction hashes 1,143,623,680 bytes in each domain. The separate layer-upload hash pass is absent; only 31,894 / 4,169 metadata bytes use the old upload hash. Retained compressed bytes and regular payload writes are counted separately. The unique archive exactly matches retained baseline SHA-256 `49af78eda23e60ed03037385fcde91aa8e4b88c2bb43dfb056b2019f97c4cb9d`. The extended identity map adds config IDs verified against that archive and the CP-005 container report; it does not weaken identity validation.
+
+`streamed_transfer_preparation` spans reception plus guest work. Its child `stream_payload_send` includes backpressure, and `stream_verified_ack` can include remaining preparation. These host intervals are partitioned once. Guest totals remain independent nested evidence, never summed onto the host timeline. `guest_layer_finalize` names only the final install/bind RPC; the old `guest_layer_preparation` label retains its previous meaning on fallback. API entry/parsing and response serialization/write are still uninstrumented; no independent clocks are aligned.
+
+![Shared host-only timeline](shared.svg)
+
+![Unique host-only timeline](unique.svg)
+
+No application UI changed. ST-004 memory/recovery and ST-005 repeated matched profiles remain open, as do the historical EOF and CP-005 durability gaps. Successful diagnostics do not resolve those failures.

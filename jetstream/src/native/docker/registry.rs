@@ -89,6 +89,9 @@ impl LayerPlan {
         for digest in missing {
             remaining(deadline)?;
             let digest = digest.as_str().context("invalid missing blob identity")?;
+            if peer.streamed_layers && digest != self.manifest && digest != self.config {
+                continue;
+            }
             let (path, size) = blobs
                 .get(digest)
                 .context("guest requested unknown content")?;
@@ -143,7 +146,54 @@ impl LayerPlan {
             }
             result?;
         }
-        let _prepare = super::timing::Span::new(&self.manifest, 0, "guest_layer_preparation");
+        if peer.streamed_layers {
+            let layers = self.receipt["layers"]
+                .as_array()
+                .context("missing receipt layers")?;
+            let diffs = self.receipt["diff_ids"]
+                .as_array()
+                .context("missing receipt DiffIDs")?;
+            ensure!(layers.len() == diffs.len(), "receipt layer count differs");
+            let mut parent = None;
+            for (index, (layer, diff)) in layers.iter().zip(diffs).enumerate() {
+                remaining(deadline)?;
+                let digest = layer.as_str().context("invalid receipt layer")?;
+                let chain = conjet_launch_service::layer_store::snapshot_chain(
+                    parent.as_deref(),
+                    diff.as_str().context("invalid receipt DiffID")?,
+                    &self.config,
+                )?;
+                let (path, size) = blobs.get(digest).context("missing local layer")?;
+                let mut file = oci_stage::open_bounded(&self.root, path, *size)?;
+                let combined =
+                    super::timing::Span::new(&self.manifest, 0, "streamed_transfer_preparation");
+                let reply = peer.prepare_layer_stream(
+                    &self.manifest,
+                    index,
+                    &chain,
+                    &mut file,
+                    *size,
+                    deadline,
+                )?;
+                drop(combined.bytes(reply["received_bytes"].as_u64().unwrap_or(0)));
+                super::timing::guest(&self.manifest, &reply["timings"]);
+                image::drain_profile(peer, &reply, &self.manifest, &json!("layer_stream_prepare"))?;
+                parent = Some(chain);
+            }
+            ensure!(
+                parent.as_deref() == Some(self.chain.as_str()),
+                "streamed final chain differs"
+            );
+        }
+        let _prepare = super::timing::Span::new(
+            &self.manifest,
+            0,
+            if peer.streamed_layers {
+                "guest_layer_finalize"
+            } else {
+                "guest_layer_preparation"
+            },
+        );
         let reply = image::image_request(
             peer,
             json!({"action":"layer_install","manifest":self.manifest}),
