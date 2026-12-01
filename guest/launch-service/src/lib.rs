@@ -57,6 +57,7 @@ mod security;
 pub mod server;
 pub mod socket;
 pub mod spec;
+pub mod startup_profile;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod volume_copy;
 pub mod volume_disk;

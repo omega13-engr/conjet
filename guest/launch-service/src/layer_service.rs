@@ -22,10 +22,14 @@ fn checked_lock<T>(
     attempt: impl Fn() -> TryLockResult<T>,
     check: &impl Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<T> {
+    let profile = crate::startup_profile::Span::new("coordination_wait", "", false);
     loop {
         check()?;
         match attempt() {
-            Ok(guard) => return Ok(guard),
+            Ok(guard) => {
+                profile.success(0);
+                return Ok(guard);
+            }
             Err(TryLockError::WouldBlock) => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -44,6 +48,8 @@ pub(crate) struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Action {
+    #[serde(rename = "layer_profile_read")]
+    ProfileRead { page: usize },
     #[serde(rename = "layer_prune")]
     Prune,
     #[serde(rename = "layer_query")]
@@ -70,6 +76,7 @@ struct Blob {
     size: u64,
 }
 struct Transfer {
+    profiling: bool,
     owner: ConnectionId,
     digest: String,
     size: u64,
@@ -90,6 +97,7 @@ pub(crate) struct Service {
     state: Mutex<State>,
     maintenance: RwLock<()>,
     publication: Mutex<()>,
+    profiles: Mutex<BTreeMap<ConnectionId, Vec<Value>>>,
 }
 impl Service {
     pub fn open() -> anyhow::Result<Self> {
@@ -99,6 +107,7 @@ impl Service {
             state: Mutex::default(),
             maintenance: RwLock::new(()),
             publication: Mutex::new(()),
+            profiles: Mutex::default(),
         })
     }
     pub fn used_bytes(&self) -> u64 {
@@ -109,6 +118,7 @@ impl Service {
         self.store.bindings()
     }
     pub fn disconnect(&self, owner: ConnectionId) {
+        self.profiles.lock().unwrap().remove(&owner);
         let removed = {
             let mut state = self.state.lock().unwrap();
             state.leases.remove(&owner);
@@ -123,6 +133,25 @@ impl Service {
                 .collect::<Vec<_>>()
         };
         drop(removed);
+    }
+    pub fn save_profile(
+        &self,
+        owner: ConnectionId,
+        report: crate::startup_profile::Report,
+    ) -> Value {
+        let request = report.request.clone();
+        let Ok(pages) = report.pages() else {
+            return json!({"request":request,"lost":true});
+        };
+        let mut profiles = self.profiles.lock().unwrap();
+        // At most 16 reports, each capped at 512 KiB of serialized row payload.
+        if profiles.len() >= 16 && !profiles.contains_key(&owner) {
+            return json!({"request":request,"lost":true});
+        }
+        let replaced = profiles.contains_key(&owner);
+        let count = pages.len();
+        profiles.insert(owner, pages);
+        json!({"request":request,"pages":count,"lost":replaced})
     }
     fn transfer(&self, id: &str, owner: ConnectionId) -> anyhow::Result<Arc<Mutex<Transfer>>> {
         let transfer = self
@@ -173,10 +202,19 @@ impl Service {
         let transfer = self.transfer(id, owner)?;
         let mut transfer = transfer.lock().unwrap();
         ensure!(offset == transfer.written, "layer transfer offset changed");
+        let scope =
+            crate::startup_profile::Scope::start(transfer.profiling, format!("{id}:{offset}"));
+        let span = crate::startup_profile::Span::new("upload_write", &transfer.digest, true);
         transfer.charge.reserve(bytes.len() as u64)?;
         transfer.file.write_all(bytes)?;
         transfer.written += bytes.len() as u64;
-        Ok(json!({"offset":transfer.written}))
+        let mut reply = json!({"offset":transfer.written});
+        span.success(bytes.len() as u64);
+        drop(transfer);
+        if let Some(report) = scope.finish(true) {
+            reply["profile"] = self.save_profile(owner, report);
+        }
+        Ok(reply)
     }
 
     pub fn handle(
@@ -189,6 +227,15 @@ impl Service {
         withdraw: impl Fn(&str) -> anyhow::Result<()>,
     ) -> anyhow::Result<Value> {
         check()?;
+        if let Action::ProfileRead { page } = request.operation {
+            let mut profiles = self.profiles.lock().unwrap();
+            let pages = profiles.get(&owner).context("profile unavailable")?;
+            let value = pages.get(page).context("invalid profile page")?.clone();
+            if page + 1 == pages.len() {
+                profiles.remove(&owner);
+            }
+            return Ok(value);
+        }
         if matches!(&request.operation, Action::Prune) {
             let _exclusive = checked_lock(|| self.maintenance.try_write(), &check)?;
             ensure!(
@@ -288,6 +335,7 @@ impl Service {
                 state.transfers.insert(
                     transfer,
                     Arc::new(Mutex::new(Transfer {
+                        profiling: crate::startup_profile::enabled(),
                         owner,
                         digest,
                         size,
@@ -408,7 +456,7 @@ impl Service {
                     json!({"state":"installed","config_digest":config,"chain":chain,"timings":timings}),
                 )
             }
-            Action::Remove { .. } | Action::Prune => unreachable!(),
+            Action::Remove { .. } | Action::Prune | Action::ProfileRead { .. } => unreachable!(),
         }
     }
     fn metadata(&self, digest: &str) -> anyhow::Result<Vec<u8>> {

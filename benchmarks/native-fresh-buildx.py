@@ -165,8 +165,13 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
     env = {'HOME': str(home), 'CONJET_HOME': str(home), 'DOCKER_CONFIG': str(config),
            'DOCKER_HOST': host, 'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
            'CONJET_DISABLE_MENU_BAR_APP': '1', 'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
-    if chum_mem_project:
+    report['startup_trace_mode'] = args.startup_tracing
+    if args.service_images:
+        report['service_archive_sha256'] = digest(args.service_images)
+    if chum_mem_project and args.startup_tracing != 'off':
         env['CONJET_TRACE_STARTUP'] = '1'
+    if chum_mem_project and args.startup_tracing == 'detail':
+        env['CONJET_PROFILE_STARTUP'] = '1'
     if token_server is not None:
         env['CONJET_NATIVE_QUALIFICATION'] = f'compatibility-registry:{token_server.server_port}'
     lost_reply = None
@@ -902,11 +907,17 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                 timing_log = logs / 'native-docker.stderr.log'
                 if timing_log.is_file():
                     report['startup_timings'] = []
+                    report['startup_profiles'] = []
+                    report['startup_trace_footers'] = []
                     for line in timing_log.read_text(errors='replace').splitlines():
                         try:
                             row = json.loads(line)
                             if row.get('kind') == 'conjet_startup_timing':
                                 report['startup_timings'].append(row)
+                            elif row.get('kind') == 'conjet_startup_profile':
+                                report['startup_profiles'].append(row)
+                            elif row.get('kind') == 'conjet_startup_trace_footer':
+                                report['startup_trace_footers'].append(row)
                         except ValueError:
                             pass
                 report['runtime_logs'] = {file.name: file.read_text(errors='replace')[-20000:]
@@ -938,6 +949,8 @@ def main(argv=None, *, production_snapshot=production):
                         help='qualify live cancellation and concurrent create/prune after startup')
     parser.add_argument('--layer-store-qa', action='store_true',
                         help='qualify snapshot restart and application data after startup measurements')
+    parser.add_argument('--startup-tracing', choices=('off', 'coarse', 'detail'), default='coarse',
+                        help='select opt-in startup instrumentation without changing the binary')
     parser.add_argument('--startup-warm-samples', type=int, choices=range(11),
                         help='Measure one fresh-engine startup then this many initialized-volume restarts')
     parser.add_argument('--service-images', type=lambda path: Path(path).resolve(strict=True),

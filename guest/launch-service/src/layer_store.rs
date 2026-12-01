@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::handshake::{hex, unhex};
 use crate::layer_format::{self, Entry, Tree};
 use crate::oci::{Kind, Root, packed};
+use crate::startup_profile::{Operation as ProfileOperation, Span as ProfileSpan};
 
 pub const CAPABILITY: &str = "native_oci_layer_store_v1";
 const RECEIPT_LIMIT: u64 = 64 * 1024 * 1024;
@@ -82,11 +83,14 @@ struct Receipt {
 
 impl Receipt {
     fn tree(self, config: &str) -> anyhow::Result<Tree> {
+        let tree_profile = ProfileSpan::new("parent_tree_reconstruction", config, false);
+        let metadata = ProfileSpan::new("parent_metadata_validation", config, false);
         let root = Root {
             config_digest: config.to_owned(),
             records: self.root.records,
         }
         .validate_disk_metadata()?;
+        metadata.items_success(root.records.len() as u64);
         let mut tree = Tree::new();
         let mut links = Vec::new();
         let mut files = 0;
@@ -132,6 +136,7 @@ impl Receipt {
                 .clone();
             tree.insert(path, entry);
         }
+        tree_profile.items_success(tree.len() as u64);
         Ok(tree)
     }
 }
@@ -439,6 +444,7 @@ impl Store {
             size > 0 && size <= packed::BYTE_LIMIT,
             "layer blob exceeds bound"
         );
+        let profile = ProfileSpan::new("blob_commit", digest, true);
         let mut charge = self.charge();
         charge.reserve(size)?;
         let destination = self.blob(digest)?;
@@ -449,20 +455,29 @@ impl Store {
         while remaining > 0 {
             check()?;
             let length = remaining.min(buffer.len() as u64) as usize;
+            let read = ProfileOperation::new("spool_read");
             source.read_exact(&mut buffer[..length])?;
+            read.success(length as u64);
+            let write = ProfileOperation::new("blob_write");
             staged.write_all(&buffer[..length])?;
+            write.success(length as u64);
+            let hashing = ProfileOperation::new("sha256_update");
             hash.update(&buffer[..length]);
+            hashing.success(length as u64);
             remaining -= length as u64;
         }
         ensure!(
             hex(&hash.finalize()) == suffix(digest)?,
             "layer blob digest mismatch"
         );
+        let sync = ProfileSpan::new("blob_sync_publish", digest, true);
         staged.as_file().sync_all()?;
         check()?;
         staged.persist_noclobber(destination).map_err(|e| e.error)?;
         charge.commit();
         File::open(self.root.join("blobs"))?.sync_all()?;
+        sync.success(0);
+        profile.success(size);
         Ok(())
     }
 
@@ -476,7 +491,9 @@ impl Store {
             file.metadata()?.is_file() && file.metadata()?.len() <= RECEIPT_LIMIT,
             "snapshot receipt exceeds bound"
         );
+        let read = ProfileOperation::new("receipt_read_parse");
         let receipt: Receipt = serde_json::from_reader(BufReader::new(file))?;
+        read.success(0);
         ensure!(
             receipt.version == VERSION
                 && (1..=64).contains(&receipt.depth)
@@ -525,9 +542,16 @@ impl Store {
         let started = Instant::now();
         let mut timings = Timings::default();
         let chain = snapshot_chain(parent, diff_id, config)?;
+        let profile = ProfileSpan::new("prepare_layer", &chain, true);
+        let lookup = ProfileSpan::new("snapshot_lookup", &chain, false);
         if self.contains(&chain, config)? {
+            ProfileOperation::new("layer_reused").success(0);
+            lookup.success(0);
+            profile.success(0);
             return Ok(chain);
         }
+        lookup.success(0);
+        let parent_profile = ProfileSpan::new("parent_receipt_and_tree", &chain, true);
         let (mut tree, depth) = if let Some(parent) = parent {
             ensure!(self.contains(parent, config)?, "missing parent snapshot");
             let receipt = self.receipt(parent)?;
@@ -536,7 +560,9 @@ impl Store {
         } else {
             (Tree::new(), 0)
         };
+        parent_profile.items_success(tree.len() as u64);
         ensure!(depth < 64, "snapshot history exceeds bound");
+        let inherited_profile = ProfileSpan::new("inherited_index", &chain, false);
         // Map inherited payloads back to one immutable parent inode. This
         // retains hardlinks without copying unchanged bytes or mutating parents.
         let inherited: BTreeMap<_, _> = tree
@@ -544,6 +570,7 @@ impl Store {
             .filter(|(_, e)| e.kind == Kind::File)
             .map(|(path, e)| ((e.layer, e.data.start, e.data.end), path.clone()))
             .collect();
+        inherited_profile.items_success(inherited.len() as u64);
         let transaction = tempfile::tempdir_in(self.root.join("staging"))?;
         let mut decoded = tempfile::tempfile_in(transaction.path())?;
         let mut decoded_charge = self.charge();
@@ -557,6 +584,7 @@ impl Store {
             source.metadata()?.is_file() && source.metadata()?.len() <= packed::BYTE_LIMIT,
             "invalid layer blob"
         );
+        let hash_profile = ProfileSpan::new("stored_blob_hash", &chain, true);
         let mut hash = Sha256::new();
         copy_checked(
             &mut source,
@@ -570,12 +598,16 @@ impl Store {
             hex(&hash.finalize()) == suffix(blob)?,
             "committed blob digest mismatch"
         );
+        hash_profile.success(0);
         source.rewind()?;
+        let decode_profile = ProfileSpan::new("decode_spool_diffid", &chain, true);
         let mut reader: Box<dyn Read> = match media_type {
             "application/vnd.oci.image.layer.v1.tar" => Box::new(source),
             "application/vnd.oci.image.layer.v1.tar+gzip"
             | "application/vnd.docker.image.rootfs.diff.tar.gzip" => {
-                Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(source)))
+                Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(
+                    crate::startup_profile::Reader(source, "compressed_read"),
+                )))
             }
             _ => anyhow::bail!("unsupported layer media type"),
         };
@@ -592,11 +624,17 @@ impl Store {
             hex(&hash.finalize()) == suffix(diff_id)?,
             "layer DiffID mismatch"
         );
+        decode_profile.success(size);
         decoded.rewind()?;
+        let parse_profile = ProfileSpan::new("archive_parse", &chain, true);
         let entries =
             layer_format::archive(&mut decoded, size, depth, packed::RECORD_LIMIT, config)?;
+        parse_profile.items_success(entries.len() as u64);
         check()?;
+        let apply_profile = ProfileSpan::new("history_apply", &chain, false);
         layer_format::apply(&mut tree, entries, packed::RECORD_LIMIT)?;
+        apply_profile.items_success(tree.len() as u64);
+        let metadata_profile = ProfileSpan::new("root_metadata_validation", &chain, false);
         let root = Root {
             config_digest: config.to_owned(),
             records: layer_format::records(&tree)
@@ -604,7 +642,9 @@ impl Store {
                 .collect(),
         }
         .validate_disk_metadata()?;
+        metadata_profile.items_success(root.records.len() as u64);
         timings.validation_ns = started.elapsed().as_nanos() as u64;
+        let extraction_profile = ProfileSpan::new("filesystem_construction", &chain, true);
         let extraction = Instant::now();
         let image = transaction.path().join("root");
         fs::create_dir(&image)?;
@@ -612,6 +652,17 @@ impl Store {
         for record in &root.records {
             check()?;
             let target = image.join(&record.path);
+            let operation = ProfileOperation::new(if crate::startup_profile::enabled() {
+                match record.kind {
+                    Kind::Directory => "mkdir",
+                    Kind::Symlink => "symlink",
+                    Kind::Hardlink => "explicit_hardlink",
+                    Kind::File if tree[&record.path].layer < depth => "inherited_hardlink",
+                    Kind::File => "new_file_copy",
+                }
+            } else {
+                "disabled"
+            });
             match record.kind {
                 Kind::Directory => fs::create_dir(&target)?,
                 Kind::Symlink => {
@@ -665,6 +716,7 @@ impl Store {
                     }
                 }
             }
+            operation.success(0);
         }
         // Set directory permissions after descendants; never chmod/chown an
         // inherited regular inode shared with an already committed snapshot.
@@ -707,7 +759,9 @@ impl Store {
         // Its bytes are validation scratch, not part of the committed snapshot.
         drop(decoded);
         drop(decoded_charge);
+        extraction_profile.items_success(tree.len() as u64);
         timings.extraction_ns = extraction.elapsed().as_nanos() as u64;
+        let sync_profile = ProfileSpan::new("snapshot_sync", &chain, true);
         let synchronization = Instant::now();
         let directory = File::open(transaction.path())?;
         #[cfg(target_os = "linux")]
@@ -719,6 +773,7 @@ impl Store {
         }
         #[cfg(not(target_os = "linux"))]
         directory.sync_all()?;
+        sync_profile.success(0);
         timings.sync_ns = synchronization.elapsed().as_nanos() as u64;
         check()?;
         let destination = self.snapshot(&chain)?;
@@ -727,16 +782,20 @@ impl Store {
             "snapshot reservation was not exclusive"
         );
         let publication = Instant::now();
+        let publication_profile = ProfileSpan::new("atomic_publication", &chain, true);
         fs::rename(transaction.path(), destination)?;
         snapshot_charge.commit();
         File::open(self.root.join("snapshots"))?.sync_all()?;
         timings.publication_ns = publication.elapsed().as_nanos() as u64;
         self.timings.lock().unwrap().insert(chain.clone(), timings);
+        publication_profile.success(0);
+        profile.success(0);
         Ok(chain)
     }
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
+    let profile = ProfileOperation::new("receipt_serialize_sync");
     let mut file = File::create_new(path)?;
     serde_json::to_writer(&mut file, value)?;
     ensure!(
@@ -744,6 +803,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
         "snapshot metadata exceeds bound"
     );
     file.sync_all()?;
+    profile.success(0);
     Ok(())
 }
 
@@ -759,7 +819,9 @@ fn copy_checked(
     let mut buffer = [0; 64 * 1024];
     loop {
         check()?;
+        let read_profile = ProfileOperation::new("read_or_decode");
         let length = source.read(&mut buffer)?;
+        read_profile.success(length as u64);
         if length == 0 {
             return Ok(copied);
         }
@@ -770,12 +832,17 @@ fn copy_checked(
         if let Some(charge) = charge.as_mut() {
             charge.reserve(length as u64)?;
         }
+        let hash_profile = ProfileOperation::new("sha256_update");
         hash.update(&buffer[..length]);
+        hash_profile.success(length as u64);
+        let write_profile = ProfileOperation::new("write");
         target.write_all(&buffer[..length])?;
+        write_profile.success(length as u64);
     }
 }
 
 fn owner(path: &Path, record: &crate::oci::Record) -> anyhow::Result<()> {
+    let profile = ProfileOperation::new("ownership_permissions");
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -794,6 +861,7 @@ fn owner(path: &Path, record: &crate::oci::Record) -> anyhow::Result<()> {
     if record.kind != Kind::Symlink {
         fs::set_permissions(path, fs::Permissions::from_mode(record.mode))?;
     }
+    profile.success(0);
     Ok(())
 }
 

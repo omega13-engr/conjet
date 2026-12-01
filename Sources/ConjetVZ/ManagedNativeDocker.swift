@@ -315,8 +315,10 @@ final class ManagedNativeDocker {
 
     private func process(_ options: [String], stdout: URL, stderrName: String) throws -> ConjetCoreRustVMMRun {
         var environment = ["PATH": "/usr/bin:/bin"]
-        if ProcessInfo.processInfo.environment["CONJET_TRACE_STARTUP"] == "1" {
-            environment["CONJET_TRACE_STARTUP"] = "1"
+        for name in ["CONJET_TRACE_STARTUP", "CONJET_PROFILE_STARTUP"] {
+            if ProcessInfo.processInfo.environment[name] == "1" {
+                environment[name] = "1"
+            }
         }
         return try ConjetCoreRustVMMRun(
             executable: executable, arguments: scoped(options), stdoutPath: stdout.path,

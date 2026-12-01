@@ -113,6 +113,7 @@ impl LayerPlan {
                     let length = (*size - offset).min(buffer.len() as u64) as usize;
                     file.read_exact(&mut buffer[..length])?;
                     let reply = peer.upload_image_chunk(&transfer, offset, &buffer[..length])?;
+                    image::drain_profile(peer, &reply, digest, &json!("layer_upload"))?;
                     offset += length as u64;
                     ensure!(
                         reply["offset"].as_u64() == Some(offset),

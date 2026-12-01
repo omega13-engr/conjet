@@ -604,6 +604,7 @@ fn serve_endpoint(
     for handler in handlers {
         let _ = handler.join();
     }
+    timing::footer();
     gateway_cleanup
         .map_err(|Rejected(_, error)| anyhow::anyhow!("default BuildKit shutdown: {error}"))?;
     result.context("native Docker listener stopped")
@@ -3471,7 +3472,14 @@ impl Owner {
         file: &fs::File,
         platforms: &[archive::Platform],
     ) -> Result<Vec<u8>, Rejected> {
+        let _import = timing::Span::new("", 0, "docker_load");
+        let detail = timing::Detail::new("docker_load");
+        let request_profile =
+            conjet_launch_service::startup_profile::Span::new("import_request", "", false);
+        let wait =
+            conjet_launch_service::startup_profile::Span::new("import_ledger_wait", "", false);
         let mut ledger = self.ledger.lock().unwrap();
+        wait.success(0);
         // Archive import publishes host content and tags under the ledger lock.
         // Existing containers retain their immutable image config and guest root.
         if ledger.poisoned || ledger.closing {
@@ -3548,6 +3556,8 @@ impl Owner {
                     .map(|manifest| format!("{}@{manifest}", archive::LOCAL)),
             );
         }
+        request_profile.success(0);
+        detail.success();
         Ok(response)
     }
 

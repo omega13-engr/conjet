@@ -5,15 +5,18 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::docker::timing::Span;
-use anyhow::{ensure, Context};
+use anyhow::{Context, ensure};
 use base64::Engine;
 use clap::Args;
 use conjet_launch_service::handshake::{hex, unhex};
-use conjet_launch_service::layer_format::{apply, archive, records, Tree};
-use conjet_launch_service::oci::{self, packed, Root};
+use conjet_launch_service::layer_format::{Tree, apply, archive, records};
+use conjet_launch_service::oci::{self, Root, packed};
+use conjet_launch_service::startup_profile::{
+    Operation as ProfileOperation, Reader as ProfileReader, Span as ProfileSpan,
+};
 use flate2::read::MultiGzDecoder;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub(super) const METADATA_LIMIT: usize = 64 * 1024;
@@ -258,8 +261,12 @@ impl<W: Write> DigestWriter<W> {
 
 impl<W: Write> Write for DigestWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let write = ProfileOperation::new("spool_write");
         let written = self.output.write(bytes)?;
+        write.success(written as u64);
+        let hash = ProfileOperation::new("diffid_hash");
         self.hash.update(&bytes[..written]);
+        hash.success(written as u64);
         Ok(written)
     }
 
@@ -284,10 +291,14 @@ fn disk_layer(
         &layout.join("blobs/sha256").join(digest),
         descriptor.size as u64,
     )?;
+    let blob_hash = ProfileSpan::new("blob_hash", &descriptor.digest, false);
     ensure!(
         digest_file(&mut source, descriptor.size as u64)? == digest,
         "OCI blob digest mismatch"
     );
+    blob_hash.success(descriptor.size as u64);
+    let source = ProfileReader(source, "source_read");
+    let decode = ProfileSpan::new("decode_spool_diffid", &descriptor.digest, false);
     let _decode = Span::new(&descriptor.digest, 0, "layer_decompression_diffid")
         .bytes(descriptor.size as u64);
     let mut output = tempfile::tempfile_in(workspace)?;
@@ -309,6 +320,7 @@ fn disk_layer(
     );
     let diff_id = verified.finish();
     output.rewind()?;
+    decode.success(size);
     Ok((output, size, diff_id))
 }
 
@@ -424,9 +436,12 @@ pub(super) fn publish_layer_receipt(
     output: &Path,
 ) -> anyhow::Result<()> {
     let _publish = Span::new(manifest_digest, 0, "layer_receipt_publication");
+    let profile = super::docker::timing::Detail::new(manifest_digest);
+    let metadata = ProfileSpan::new("manifest_config_validation", manifest_digest, false);
     let parent = output.parent().context("missing image output parent")?;
     let staged = tempfile::tempdir_in(parent)?;
     let (manifest, mut receipt) = verify_metadata(layout, manifest_digest)?;
+    metadata.success(0);
     let mut compressed = DISK_COMPRESSED_BUDGET;
     let mut budget = packed::BYTE_LIMIT;
     let mut tree = Tree::new();
@@ -440,6 +455,7 @@ pub(super) fn publish_layer_receipt(
             "uncompressed OCI diff ID mismatch"
         );
         budget -= size;
+        let profile_parse = ProfileSpan::new("archive_parse", &descriptor.digest, false);
         let parse = Span::new(&descriptor.digest, 0, "layer_archive_parse").bytes(size);
         let entries = archive(
             &mut BufReader::new(&mut layer),
@@ -449,8 +465,12 @@ pub(super) fn publish_layer_receipt(
             &manifest.config.digest,
         )?;
         drop(parse);
+        profile_parse.items_success(entries.len() as u64);
+        let apply_profile = ProfileSpan::new("history_apply", &descriptor.digest, false);
         apply(&mut tree, entries, packed::RECORD_LIMIT)?;
+        apply_profile.items_success(tree.len() as u64);
     }
+    let metadata = ProfileSpan::new("root_metadata_validation", manifest_digest, false);
     let unpacked: u64 = records(&tree)
         .filter_map(|(_, entry)| entry)
         .map(|entry| entry.data.end - entry.data.start)
@@ -460,6 +480,8 @@ pub(super) fn publish_layer_receipt(
         records: records(&tree).map(|(record, _)| record).collect(),
     }
     .validate_disk_metadata()?;
+    metadata.items_success(tree.len() as u64);
+    let publication = ProfileSpan::new("receipt_serialize_sync_publish", manifest_digest, false);
     receipt["layer_store_version"] = json!(1);
     receipt["package_encoding"] = json!(oci::PackageEncoding::DiskV2);
     receipt["rootfs_entries"] = json!(tree.len());
@@ -475,6 +497,8 @@ pub(super) fn publish_layer_receipt(
         return Err(io::Error::last_os_error()).context("cannot publish layer receipt");
     }
     let _ = staged.keep();
+    publication.success(0);
+    profile.success();
     Ok(())
 }
 

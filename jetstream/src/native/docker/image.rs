@@ -3,18 +3,18 @@ use std::io::{self, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{ensure, Context};
+use anyhow::{Context, ensure};
 use base64::Engine;
 use clap::Args;
 use conjet_launch_service::handshake::{hex, random, unhex};
-use conjet_launch_service::oci::{packed, PackageEncoding, Root};
+use conjet_launch_service::oci::{PackageEncoding, Root, packed};
 use conjet_launch_service::wire::Kind;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::archive::ImageTimestamp;
 use super::image_time::from_system_time;
-use super::{admission_lock, client, private_directory, Rejected, CHUNK};
+use super::{CHUNK, Rejected, admission_lock, client, private_directory};
 
 pub(super) fn id_prefix(reference: &str) -> Option<&str> {
     let digest = reference.strip_prefix("sha256:").unwrap_or(reference);
@@ -980,9 +980,10 @@ mod tests {
         let saved = Tags::load(&root).unwrap();
         assert_eq!(saved.resolve(&tagged), second);
         assert_eq!(saved.resolve(&first), first);
-        assert!(tags
-            .insert("127.0.0.1:0/fixture/canary", "mutable", second)
-            .is_err());
+        assert!(
+            tags.insert("127.0.0.1:0/fixture/canary", "mutable", second)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1109,15 +1110,68 @@ pub(in crate::native) fn install(options: InstallOptions, root: &Path) -> anyhow
 
 pub(super) fn image_request(
     peer: &mut client::Connection,
-    operation: Value,
+    mut operation: Value,
     budget_ms: u64,
 ) -> anyhow::Result<Value> {
-    Ok(peer.exchange(
+    let profiling = super::timing::profiling()
+        && operation["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("layer_") && action != "layer_profile_read");
+    if profiling {
+        operation["profile"] = json!(true);
+    }
+    let reply = peer.exchange(
         Kind::Image,
         Kind::Image,
         &json!({"boot_id":peer.boot, "budget_ms":budget_ms, "operation":operation}),
         Duration::from_millis(budget_ms + 1000),
-    )?)
+    )?;
+    if profiling {
+        let subject = operation["manifest"]
+            .as_str()
+            .or_else(|| operation["digest"].as_str())
+            .or_else(|| operation["transfer"].as_str())
+            .unwrap_or("maintenance");
+        drain_profile(peer, &reply, subject, &operation["action"])?;
+    }
+    Ok(reply)
+}
+
+pub(super) fn drain_profile(
+    peer: &mut client::Connection,
+    reply: &Value,
+    subject: &str,
+    action: &Value,
+) -> anyhow::Result<()> {
+    if super::timing::profiling() {
+        let summary = &reply["profile"];
+        let pages = summary["pages"].as_u64().unwrap_or(0);
+        super::timing::profile_page(
+            "guest_link",
+            subject,
+            json!({"action":action,"summary":summary}),
+        );
+        if pages > 0 && pages <= 128 {
+            let _drain = super::timing::Span::new(subject, 0, "profile_drain");
+            for page in 0..pages {
+                let value = peer.exchange(
+                    Kind::Image,
+                    Kind::Image,
+                    &json!({"boot_id":peer.boot,"budget_ms":1000,
+                        "operation":{"action":"layer_profile_read","page":page}}),
+                    Duration::from_millis(2000),
+                )?;
+                ensure!(
+                    value["page"] == page
+                        && value["pages"] == pages
+                        && value["metadata"]["request"] == summary["request"],
+                    "profile page correlation differs"
+                );
+                super::timing::profile_page("guest", subject, value);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn install_reader(

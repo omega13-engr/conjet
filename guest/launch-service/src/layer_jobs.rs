@@ -56,6 +56,7 @@ impl Jobs {
         check: &impl Fn() -> Result<(), String>,
         admission: &impl Fn() -> usize,
     ) -> Result<Ticket, String> {
+        let profile = crate::startup_profile::Span::new("reservation_wait", key, false);
         if bytes > BUFFER_BYTES {
             return Err("preparation buffer exceeds aggregate limit".into());
         }
@@ -68,7 +69,11 @@ impl Jobs {
                 loop {
                     let wait = remaining(deadline, check)?;
                     if let Some(result) = result.as_ref() {
-                        return result.clone().map(Ticket::Shared);
+                        let result = result.clone().map(Ticket::Shared);
+                        if result.is_ok() {
+                            profile.success(0);
+                        }
+                        return result;
                     }
                     result = job.changed.wait_timeout(result, wait).unwrap().0;
                 }
@@ -79,6 +84,7 @@ impl Jobs {
                 let job = Arc::new(Job::default());
                 state.active.insert(key.to_owned(), job.clone());
                 state.buffers += bytes;
+                profile.success(0);
                 return Ok(Ticket::Owner(Reservation {
                     jobs: self.clone(),
                     job,

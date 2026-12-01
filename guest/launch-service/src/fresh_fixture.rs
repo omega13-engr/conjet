@@ -4373,9 +4373,23 @@ impl FreshFixture {
         stream: &mut Stream,
         boot: &str,
         connection: ConnectionId,
+        profiling: bool,
     ) -> Result<(), WireError> {
         use anyhow::{Context, ensure};
-        let outcome = (|| -> anyhow::Result<Value> {
+        let profile = crate::startup_profile::Scope::with_devices(
+            profiling,
+            if profiling {
+                format!(
+                    "{}:{}",
+                    crate::handshake::hex(&connection),
+                    crate::handshake::hex(&frame.id)
+                )
+            } else {
+                String::new()
+            },
+        );
+        let phase = crate::startup_profile::Span::new("layer_request", boot, true);
+        let mut outcome = (|| -> anyhow::Result<Value> {
             let service = self.layers.as_ref().context("layer store is unavailable")?;
             let request: crate::layer_service::Request = frame.decode()?;
             ensure!(request.boot_id == boot, "stale layer-store generation");
@@ -4439,6 +4453,19 @@ impl FreshFixture {
                 },
             )
         })();
+        if outcome.is_ok() {
+            phase.success(0);
+        } else {
+            drop(phase);
+        }
+        if let Some(report) = profile.finish(outcome.is_ok())
+            && let Some(service) = &self.layers
+        {
+            let summary = service.save_profile(connection, report);
+            if let Ok(value) = &mut outcome {
+                value["profile"] = summary;
+            }
+        }
         stream.deadline(Some(Instant::now() + Duration::from_secs(2)));
         match outcome {
             Ok(value) => Frame::write(stream, Kind::Image, frame.id, &value),
@@ -4468,13 +4495,14 @@ impl FreshFixture {
         connection: ConnectionId,
     ) -> Result<(), WireError> {
         if frame.kind == Kind::Image
-            && frame.decode::<Value>().is_ok_and(|value| {
-                value["operation"]["action"]
-                    .as_str()
-                    .is_some_and(|action| action.starts_with("layer_"))
-            })
+            && let Ok(value) = frame.decode::<Value>()
+            && value["operation"]["action"]
+                .as_str()
+                .is_some_and(|action| action.starts_with("layer_"))
         {
-            return self.layer_operation(&frame, stream, boot, connection);
+            let profiling = value["operation"]["profile"].as_bool().unwrap_or(false)
+                && value["operation"]["action"] != "layer_profile_read";
+            return self.layer_operation(&frame, stream, boot, connection, profiling);
         }
         let reply = self.operation(&frame, boot, connection);
         if let Some(dropped) = &self.lost_exec_reply

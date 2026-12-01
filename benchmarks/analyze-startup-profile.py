@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Validate loss accounting and summarize detailed startup profiles, offline only.
+
+CPU/elapsed differences are observed off-CPU time, not an I/O attribution.
+Aggregate envelopes and nested phase totals must never be added as wall coverage.
+"""
+
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def analyze(data):
+    require(
+        all(data.get(k) for k in ("passed", "runtime_cleanup", "production_unchanged")),
+        "fixture not qualified",
+    )
+    require(data.get("startup_trace_mode") == "detail", "not a detailed trace")
+    profiles = data["startup_profiles"]
+    footers = data["startup_trace_footers"]
+    require(footers, "missing trace footer")
+    require(len({f["process"] for f in footers}) == len(footers), "duplicate footer")
+    require(
+        all(
+            f["dropped"] == f["write_errors"] == 0 and f["attempted"] == f["emitted"]
+            for f in footers
+        ),
+        "trace loss",
+    )
+    require(
+        sum(f["emitted"] for f in footers)
+        == len(profiles) + len(data["startup_timings"]),
+        "trace count mismatch",
+    )
+    groups, links = defaultdict(list), {}
+    for record in profiles:
+        domain, page = record["domain"], record["profile"]
+        if domain == "guest_link":
+            summary = page["summary"]
+            require(
+                summary and not summary["lost"], "missing or overwritten guest report"
+            )
+            request = summary["request"]
+            require(request not in links, "duplicate guest request")
+            links[request] = summary["pages"]
+        else:
+            require(domain in ("host", "guest"), "unknown profile domain")
+            groups[domain, page["metadata"]["request"]].append(page)
+    stages = defaultdict(
+        lambda: {
+            "rows": 0,
+            "elapsed_ns": 0,
+            "cpu_ns": 0,
+            "count": 0,
+            "bytes": 0,
+            "items": 0,
+            "failed": 0,
+        }
+    )
+    device_observations = []
+    cpu_over_wall = 0
+    for (domain, request), pages in groups.items():
+        meta = pages[0]["metadata"]
+        count = pages[0]["pages"]
+        require(
+            meta["version"] == 1 and meta["clock"] == "os_monotonic",
+            "unsupported profile schema",
+        )
+        require(
+            all(
+                meta[k] == 0
+                for k in ("dropped", "stack_errors", "device_sample_errors")
+            ),
+            "profile loss or sampling error",
+        )
+        require(meta["outcome"] == "ok", "failed profile request")
+        require(
+            len(pages) == count
+            and sorted(p["page"] for p in pages) == list(range(count)),
+            "missing or duplicate page",
+        )
+        require(
+            all(p["metadata"] == meta and p["pages"] == count for p in pages),
+            "page metadata mismatch",
+        )
+        if domain == "guest":
+            require(links.pop(request, None) == count, "guest correlation missing")
+        rows = [r for p in pages for r in p["rows"]]
+        require(len(rows) == meta["emitted"], "row count mismatch")
+        ids = {r["id"] for r in rows}
+        require(len(ids) == len(rows), "duplicate row id")
+        for row in rows:
+            require(row["parent"] == 0 or row["parent"] in ids, "missing parent")
+            require(row["kind"] in ("span", "aggregate", "sample"), "unknown row kind")
+            require(row["end_ns"] >= row["start_ns"] >= 0, "invalid interval")
+            require(
+                all(
+                    row[k] >= 0
+                    for k in ("elapsed_ns", "count", "bytes", "items", "failed")
+                ),
+                "negative counter",
+            )
+            if row["kind"] != "sample":
+                require(
+                    row["cpu_ns"] is not None and row["cpu_ns"] >= 0,
+                    "missing thread CPU",
+                )
+                cpu_over_wall += row["cpu_ns"] > row["elapsed_ns"]
+                stage = stages[f"{domain}/{row['kind']}/{row['stage']}"]
+                stage["rows"] += 1
+                for key in (
+                    "elapsed_ns",
+                    "cpu_ns",
+                    "count",
+                    "bytes",
+                    "items",
+                    "failed",
+                ):
+                    stage[key] += row[key]
+            if domain == "guest" and (row["device_before"] or row["device_after"]):
+                device_observations.append(
+                    {
+                        k: row[k]
+                        for k in (
+                            "stage",
+                            "start_ns",
+                            "end_ns",
+                            "device_before",
+                            "device_after",
+                        )
+                    }
+                )
+    require(not links, "undrained guest reports")
+    require(
+        any(k.startswith("guest/") for k in stages)
+        and any(k.startswith("host/") for k in stages),
+        "missing host or guest detail",
+    )
+    peaks = defaultdict(int)
+    for observation in device_observations:
+        for side in ("device_before", "device_after"):
+            for device, counters in (observation[side] or {}).items():
+                require(len(counters) >= 11, "short disk stats")
+                peaks[device] = max(peaks[device], counters[8])
+    require(peaks, "no guest disk observations")
+    return {
+        "requests": len(groups),
+        "records": len(profiles),
+        "stages": dict(sorted(stages.items())),
+        "observed_outstanding_max": dict(peaks),
+        "device_observations": device_observations,
+        "cpu_over_elapsed_rows": cpu_over_wall,
+        "limitations": [
+            "Nested spans and aggregates overlap; totals are not additive wall contributions.",
+            "Aggregate first/last timestamps are envelopes, not contiguous intervals.",
+            "Elapsed minus thread CPU is off-CPU time; its cause is unclassified.",
+            "Disk counters are guest-wide; 50ms samples and endpoints can miss peaks.",
+            "No phase-correlated HVF exit, wakeup or kernel scheduler counters.",
+        ],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("receipt", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    args.output.write_text(
+        json.dumps(analyze(json.loads(args.receipt.read_text())), indent=2) + "\n"
+    )
+
+
+if __name__ == "__main__":
+    main()
