@@ -9,7 +9,9 @@ pub const MAX_PAYLOAD: usize = 16_384;
 // Peers without this capability continue using the original 8 KiB writes.
 pub const IMAGE_CHUNK_CAPABILITY: &str = "native_image_chunk_11k_v1";
 pub const IMAGE_CHUNK_BYTES: usize = 11 * 1024;
-pub const IMAGE_UPLOAD_CAPABILITY: &str = "native_image_binary_4m_v1";
+// v2 assigns ImageUpload to 44; v1 used 41, now the released ProcessList ID.
+// Negotiate the new capability so either older peer uses bounded JSON writes.
+pub const IMAGE_UPLOAD_CAPABILITY: &str = "native_image_binary_4m_v2";
 pub const IMAGE_UPLOAD_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -33,10 +35,32 @@ pub const EXEC_OUTPUT_LIMIT: usize = 256 * 1024;
 pub const EXEC_STDIN_LIMIT: usize = 4096;
 pub const EXEC_STREAM_CHUNK: usize = 8192;
 pub const EXEC_STREAM_BUDGET_MS: u64 = 30_000;
+pub const EXEC_STREAM_NO_DEADLINE: u64 = 0;
 // Only the verified BuildKit control command may request this session budget.
-// Ordinary exec retains EXEC_STREAM_BUDGET_MS and owned disconnect cancellation.
+// Streamed execs with a PTY may instead run until the process exits.
 pub const BUILDKIT_EXEC_BUDGET_MS: u64 = 3_600_000;
 pub const EXEC_STREAM_INPUT: usize = 4096;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecConsole {
+    pub id: String,
+    pub size: Option<[u16; 2]>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct TopProcess {
+    pub pid: u32,
+    pub ppid: u32,
+    pub uid: u32,
+    pub command: String,
+    pub arguments: String,
+    pub state: String,
+    pub cpu: u64,
+    pub started: u64,
+    pub cpu_seconds: u64,
+    pub terminal: String,
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct CgroupUsage {
@@ -70,6 +94,7 @@ pub const IMAGE_STORAGE_FULL: &str = "image_storage_full";
 pub const COPY_LIMIT: u64 = 16 * 1024 * 1024;
 pub const COPY_DOWNLOAD_CAPABILITY: &str = "native_copy_download_v1";
 pub const COPY_UPLOAD_CAPABILITY: &str = "native_copy_upload_v1";
+pub const HEALTH_TIMEOUT_OUTPUT_CAPABILITY: &str = "native_health_timeout_output_v1";
 const HEADER_SIZE: usize = 28;
 const MAGIC: [u8; 4] = *b"CJLS";
 
@@ -118,7 +143,10 @@ pub enum Kind {
     ExecResize = 38,
     DialDatagram = 39,
     HostGateway = 40,
-    ImageUpload = 41,
+    ProcessList = 41,
+    ContainerExport = 42,
+    ImageCopy = 43,
+    ImageUpload = 44,
 }
 
 impl TryFrom<u8> for Kind {
@@ -167,7 +195,10 @@ impl TryFrom<u8> for Kind {
             38 => Ok(ExecResize),
             39 => Ok(DialDatagram),
             40 => Ok(HostGateway),
-            41 => Ok(ImageUpload),
+            41 => Ok(ProcessList),
+            42 => Ok(ContainerExport),
+            43 => Ok(ImageCopy),
+            44 => Ok(ImageUpload),
             _ => Err(WireError::BadHeader),
         }
     }
@@ -487,6 +518,15 @@ mod tests {
 #[cfg(test)]
 mod image_upload_bounds_tests {
     use super::*;
+    #[test]
+    fn binary_image_kind_preserves_released_ids_and_versions_its_capability() {
+        assert_eq!(Kind::try_from(41).unwrap(), Kind::ProcessList);
+        assert_eq!(Kind::try_from(42).unwrap(), Kind::ContainerExport);
+        assert_eq!(Kind::try_from(43).unwrap(), Kind::ImageCopy);
+        assert_eq!(Kind::try_from(44).unwrap(), Kind::ImageUpload);
+        assert_eq!(IMAGE_UPLOAD_CAPABILITY, "native_image_binary_4m_v2");
+    }
+
     #[test]
     fn binary_image_headers_bound_allocations_offsets_and_deadlines() {
         let mut request = ImageUpload {

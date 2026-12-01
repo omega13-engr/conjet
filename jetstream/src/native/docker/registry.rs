@@ -12,21 +12,31 @@ use std::time::{Duration, Instant};
 use anyhow::{ensure, Context};
 use conjet_launch_service::handshake::unhex;
 use conjet_launch_service::oci::PackageEncoding;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::public_registry::{DOCKER_LIST, DOCKER_MANIFEST, IMAGE_INDEX, IMAGE_MANIFEST};
 use super::{
-    archive, client, image, private_directory, public_registry, registry_auth, request, STOP,
+    archive, client, image, private_directory, public_registry, registry_auth, request, Rejected,
+    STOP,
 };
 use crate::native::oci_stage;
 
 const MAX_STORED: u64 = 256 * 1024 * 1024;
 const MAX_DISK_STORED: u64 = 16 * 1024 * 1024 * 1024;
-const MAX_IMAGES: usize = 16;
+pub(super) const MAX_IMAGES: usize = 16;
+pub(super) const MAX_INDEXES: usize = 64;
 const MAX_HEADERS: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
 const METADATA: usize = oci_stage::METADATA_LIMIT;
 const LAYERS: usize = oci_stage::LAYER_BUDGET;
+const INDEX_CHAIN_HEADER: &[u8] = b"conjet-native-index-chain-1\n";
+const INDEX_PROOF_LIMIT: usize =
+    INDEX_CHAIN_HEADER.len() + archive::MAX_INDEX_CHAIN * (4 + METADATA);
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct NotFound(&'static str);
+
 const STORE_VERSION: &[u8] = b"conjet-native-image-store-1\n";
 
 pub(super) struct Store {
@@ -79,11 +89,13 @@ struct Download<'a> {
     deadline: Instant,
     token: Option<public_registry::Token>,
     local: Option<LocalAuth<'a>>,
+    hub: Option<&'a registry_auth::Credentials>,
 }
 
 struct LocalAuth<'a> {
     credentials: &'a registry_auth::Credentials,
     authorization: Option<String>,
+    identity_token: Option<String>,
 }
 
 fn incomplete_entry(name: &str) -> bool {
@@ -98,6 +110,16 @@ pub(super) struct Image {
     fresh_index: Option<NewIndex>,
 }
 
+impl Image {
+    pub(super) fn target(&self) -> &str {
+        self.metadata
+            .reference
+            .rsplit_once('@')
+            .expect("immutable image reference")
+            .1
+    }
+}
+
 struct NewIndex {
     proof: PathBuf,
     downloaded_manifest: Option<String>,
@@ -109,6 +131,66 @@ fn suffix(digest: &str) -> anyhow::Result<&str> {
         .context("expected an immutable SHA-256 digest")?;
     unhex::<32>(value)?;
     Ok(value)
+}
+
+pub(super) fn index_child(root: &Path, digest: &str) -> anyhow::Result<Option<String>> {
+    Ok(read_index_proof(root, digest)?.map(|(manifest, _)| manifest))
+}
+
+fn read_index_proof(
+    root: &Path,
+    digest: &str,
+) -> anyhow::Result<Option<(String, Vec<archive::IndexBlob>)>> {
+    let proof = root.join("indexes").join(suffix(digest)?);
+    if !proof.try_exists()? {
+        return Ok(None);
+    }
+    let bytes = oci_stage::read_bounded(root, &proof, INDEX_PROOF_LIMIT)?;
+    let mut children = BTreeMap::new();
+    let root = if let Some(mut chain) = bytes.strip_prefix(INDEX_CHAIN_HEADER) {
+        let root = read_proof_member(&mut chain)?.to_vec();
+        while !chain.is_empty() {
+            let blob = read_proof_member(&mut chain)?;
+            ensure!(
+                children.len() < archive::MAX_INDEX_CHAIN - 1
+                    && children
+                        .insert(archive::digest(blob), blob.to_vec())
+                        .is_none(),
+                "invalid nested OCI index proof chain"
+            );
+        }
+        root
+    } else {
+        bytes
+    };
+    let (manifest, chain) = archive::resolve_index(
+        archive::IndexBlob {
+            digest: digest.to_owned(),
+            bytes: root,
+        },
+        |digest| Ok(children.remove(digest)),
+    )?;
+    ensure!(
+        children.is_empty(),
+        "OCI index proof has unrelated nested indexes"
+    );
+    Ok(Some((manifest.digest, chain)))
+}
+
+fn read_proof_member<'a>(chain: &mut &'a [u8]) -> anyhow::Result<&'a [u8]> {
+    let (length, rest) = chain
+        .split_at_checked(4)
+        .context("missing OCI index proof length")?;
+    let length = u32::from_be_bytes(length.try_into()?) as usize;
+    ensure!(
+        (1..=METADATA).contains(&length),
+        "invalid OCI index proof length"
+    );
+    let (blob, next) = rest
+        .split_at_checked(length)
+        .context("truncated OCI index proof")?;
+    *chain = next;
+    Ok(blob)
 }
 
 fn package_encoding(receipt: &Value) -> anyhow::Result<PackageEncoding> {
@@ -262,21 +344,7 @@ impl Store {
         let (authority, repository) = name
             .split_once('/')
             .context("native pull requires the allowlisted registry")?;
-        let origin = if self
-            .tls
-            .as_ref()
-            .is_some_and(|trust| trust.allows(authority))
-        {
-            Origin::Tls(authority)
-        } else {
-            Origin::Loopback(
-                [self.registry, self.owned_registry]
-                    .into_iter()
-                    .flatten()
-                    .find(|address| authority == address.to_string())
-                    .context("image is outside the frozen public pins and allowlisted registry")?,
-            )
-        };
+        let origin = self.scoped_origin(authority)?;
         ensure!(
             repository.len() <= 200
                 && repository.split('/').all(|part| {
@@ -291,6 +359,24 @@ impl Store {
             "native pull requires a valid repository at the allowlisted registry"
         );
         Ok((origin, repository))
+    }
+
+    fn scoped_origin<'a>(&self, authority: &'a str) -> anyhow::Result<Origin<'a>> {
+        if self
+            .tls
+            .as_ref()
+            .is_some_and(|trust| trust.allows(authority))
+        {
+            Ok(Origin::Tls(authority))
+        } else {
+            Ok(Origin::Loopback(
+                [self.registry, self.owned_registry]
+                    .into_iter()
+                    .flatten()
+                    .find(|address| authority == address.to_string())
+                    .context("image is outside the frozen public pins and allowlisted registry")?,
+            ))
+        }
     }
 
     pub(super) fn tagged<'a>(&self, reference: &'a str) -> anyhow::Result<Tagged<'a>> {
@@ -385,6 +471,7 @@ impl Store {
     }
 
     fn recover(&self) -> anyhow::Result<()> {
+        let tags = super::image::Tags::load(&self.root)?;
         for entry in self.root.join("indexes").read_dir()? {
             let entry = entry?;
             ensure!(entry.file_type()?.is_file(), "invalid index proof type");
@@ -396,9 +483,9 @@ impl Store {
             }
             let digest = format!("sha256:{name}");
             suffix(&digest)?;
-            let bytes = oci_stage::read_bounded(&self.root, &entry.path(), METADATA)?;
-            let child = public_registry::verified_manifest(&bytes, &digest)?;
-            if !self.path(&child.digest)?.try_exists()? {
+            let child =
+                index_child(&self.root, &digest)?.context("missing recovered index proof")?;
+            if !self.path(&child)?.try_exists()? && tags.removed_platform(&child).is_none() {
                 fs::remove_file(entry.path())?;
             }
         }
@@ -431,7 +518,7 @@ impl Store {
         for entry in self.root.join("indexes").read_dir()? {
             let metadata = entry?.metadata()?;
             ensure!(
-                metadata.is_file() && metadata.len() <= METADATA as u64,
+                metadata.is_file() && metadata.len() <= INDEX_PROOF_LIMIT as u64,
                 "invalid index proof cache entry"
             );
             bytes = bytes.saturating_add(metadata.len());
@@ -470,15 +557,13 @@ impl Store {
             .strip_prefix(archive::LOCAL)
             .and_then(|reference| reference.strip_prefix('@'))
         {
-            return self.get_manifest(reference, manifest);
+            let selected = self.resolve_manifest(manifest)?;
+            return self.get_manifest(reference, &selected);
         }
         let name = self.reference(reference)?;
-        let proof = self.root.join("indexes").join(suffix(name.manifest)?);
-        if proof.try_exists()? {
-            let bytes = oci_stage::read_bounded(&self.root, &proof, METADATA)?;
-            let resolved = public_registry::verified_manifest(&bytes, name.manifest)?;
-            let mut image =
-                self.get_manifest(&name.canonical(&resolved.digest), &resolved.digest)?;
+        let manifest = self.resolve_manifest(name.manifest)?;
+        if manifest.as_ref() != name.manifest {
+            let mut image = self.get_manifest(&name.canonical(&manifest), &manifest)?;
             if let Some(image) = &mut image {
                 image.metadata.reference = name.canonical(name.manifest);
             }
@@ -487,13 +572,49 @@ impl Store {
         self.get_manifest(reference, name.manifest)
     }
 
-    fn get_manifest(&self, reference: &str, manifest: &str) -> anyhow::Result<Option<Image>> {
+    fn resolve_manifest<'a>(&self, digest: &'a str) -> anyhow::Result<Cow<'a, str>> {
+        Ok(index_child(&self.root, digest)?.map_or(Cow::Borrowed(digest), Cow::Owned))
+    }
+
+    pub(super) fn uses_manifest(&self, reference: &str, manifest: &str) -> anyhow::Result<bool> {
+        Ok(self.manifest_for_reference(reference)? == manifest)
+    }
+
+    pub(super) fn manifest_for_reference<'a>(
+        &self,
+        reference: &'a str,
+    ) -> anyhow::Result<Cow<'a, str>> {
+        let (_, digest) = reference
+            .rsplit_once('@')
+            .context("missing referenced manifest")?;
+        self.resolve_manifest(digest)
+    }
+
+    pub(super) fn get_manifest(
+        &self,
+        reference: &str,
+        manifest: &str,
+    ) -> anyhow::Result<Option<Image>> {
         let path = self.path(manifest)?;
         if !path.try_exists()? {
             return Ok(None);
         }
         let receipt = self.receipt(manifest)?;
-        let metadata = request::Image::new(reference.to_owned(), receipt.clone())?;
+        let (repository, target) = reference
+            .rsplit_once('@')
+            .context("image reference must be pinned")?;
+        let mut metadata = if target == manifest {
+            request::Image::new(reference.to_owned(), receipt.clone())?
+        } else {
+            ensure!(
+                self.resolve_manifest(target)? == manifest,
+                "image index differs from staged manifest"
+            );
+            request::Image::new(format!("{repository}@{manifest}"), receipt.clone())?
+        };
+        if target != manifest {
+            metadata.reference = reference.to_owned();
+        }
         Ok(Some(Image {
             metadata,
             receipt,
@@ -501,6 +622,56 @@ impl Store {
             fresh_manifest: false,
             fresh_index: None,
         }))
+    }
+
+    pub(super) fn verified_indexes(
+        &self,
+        target: &str,
+        manifest: &str,
+    ) -> anyhow::Result<Vec<archive::IndexBlob>> {
+        let (selected, indexes) =
+            read_index_proof(&self.root, target)?.context("missing OCI index proof")?;
+        ensure!(
+            selected == manifest,
+            "image index proof differs from staged manifest"
+        );
+        Ok(indexes)
+    }
+
+    pub(super) fn index_descriptors(
+        &self,
+        target: &str,
+        manifest: &str,
+    ) -> anyhow::Result<(Value, Vec<Value>)> {
+        let indexes = self.verified_indexes(target, manifest)?;
+        let root = &indexes[0];
+        let (media, mut pending) = root.descriptors()?;
+        let descriptor = json!({"mediaType":media, "digest":target, "size":root.bytes.len()});
+        let mut nested: BTreeMap<_, _> = indexes[1..]
+            .iter()
+            .map(|blob| (blob.digest.as_str(), blob))
+            .collect();
+        let mut manifests = Vec::new();
+        pending.reverse();
+        while let Some(child) = pending.pop() {
+            match child["mediaType"].as_str() {
+                Some(IMAGE_MANIFEST | DOCKER_MANIFEST) => {
+                    ensure!(
+                        child["digest"].as_str().is_some_and(request::digest)
+                            && child["size"].as_u64().is_some_and(|size| size > 0),
+                        "invalid manifest descriptor in image index"
+                    );
+                    manifests.push(child);
+                }
+                Some(IMAGE_INDEX | DOCKER_LIST) => {
+                    if let Some(blob) = child["digest"].as_str().and_then(|id| nested.remove(id)) {
+                        pending.extend(blob.descriptors()?.1.into_iter().rev());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok((descriptor, manifests))
     }
 
     pub(super) fn list(
@@ -544,21 +715,43 @@ impl Store {
         Ok(images)
     }
 
-    pub(super) fn add_size_summary(&self, image: &Image, info: &mut Value) -> anyhow::Result<()> {
+    pub(super) fn add_image_metadata(
+        &self,
+        image: &Image,
+        info: &mut Value,
+        mut content_sizes: Option<&mut BTreeMap<String, u64>>,
+    ) -> anyhow::Result<()> {
         let bytes = oci_stage::blob(&self.root, &image.manifest, METADATA)?;
         let manifest: Value = serde_json::from_slice(&bytes)?;
+        let config = self.image_config(image)?;
+        if let Some(created) = config.get("created").filter(|created| created.is_string()) {
+            info["Created"] = created.clone();
+        }
+        if let Some(labels) = config["config"]
+            .get("Labels")
+            .filter(|labels| labels.is_object())
+        {
+            info["Config"]["Labels"] = labels.clone();
+        }
         let mut content = 0;
         for digest in Self::references(&image.receipt)? {
             let path = self.root.join("blobs/sha256").join(suffix(&digest)?);
-            content += oci_stage::open_bounded(&self.root, &path, MAX_DISK_STORED)?
+            let size = oci_stage::open_bounded(&self.root, &path, MAX_DISK_STORED)?
                 .metadata()?
                 .len();
+            content += size;
+            if let Some(sizes) = content_sizes.as_deref_mut() {
+                sizes.insert(digest, size);
+            }
         }
         let encoding = package_encoding(&image.receipt)?;
         let package = self.path(&image.manifest)?.join(package_name(encoding));
         let unpacked = oci_stage::open_bounded(&self.root, &package, encoding.byte_limit())?
             .metadata()?
             .len();
+        if let Some(sizes) = content_sizes {
+            sizes.insert(format!("package:{}", image.manifest), unpacked);
+        }
         let total = content + unpacked;
         let platform = serde_json::json!({"os":"linux","architecture":"arm64"});
         info["Size"] = Value::from(total);
@@ -574,6 +767,17 @@ impl Store {
     pub(super) fn image_config(&self, image: &Image) -> anyhow::Result<Value> {
         let bytes = oci_stage::blob(&self.root, &image.metadata.config_digest, METADATA)?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub(super) fn image_record_time(
+        &self,
+        image: &Image,
+    ) -> anyhow::Result<archive::ImageTimestamp> {
+        let receipt = self.path(&image.manifest)?.join("receipt.json");
+        let file = oci_stage::open_bounded(&self.root, &receipt, METADATA as u64)?;
+        Ok(super::image_time::from_system_time(
+            file.metadata()?.modified()?,
+        ))
     }
 
     pub(super) fn root(&self) -> &Path {
@@ -608,26 +812,87 @@ impl Store {
     pub(super) fn import(&self, images: Vec<archive::Import<'_>>) -> anyhow::Result<Vec<String>> {
         let mut manifests = Vec::new();
         let mut created = Vec::new();
-        for image in images {
-            match self.publish_blobs(&image.manifest, image.blobs) {
-                Ok(Some(blobs)) => {
+        let result = (|| {
+            for image in images {
+                if let Some(blobs) = self.publish_blobs(&image.manifest, image.blobs)? {
                     created.extend(blobs);
-                    manifests.push(image.manifest);
+                    manifests.push(image.manifest.clone());
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    for manifest in &manifests {
-                        fs::remove_dir_all(self.path(manifest)?)
-                            .context("cannot roll back a Docker archive image")?;
+                if !image.indexes.is_empty() {
+                    if let Some(proof) =
+                        self.publish_archive_index(&image.manifest, &image.indexes)?
+                    {
+                        created.push(proof);
+                        File::open(self.root.join("indexes"))?.sync_all()?;
                     }
-                    for path in created {
-                        fs::remove_file(path).context("cannot roll back a Docker archive blob")?;
-                    }
-                    return Err(error);
                 }
             }
+            Ok::<_, anyhow::Error>(())
+        })();
+        if let Err(error) = result {
+            for manifest in &manifests {
+                fs::remove_dir_all(self.path(manifest)?)
+                    .context("cannot roll back a Docker archive image")?;
+            }
+            for path in created {
+                fs::remove_file(path).context("cannot roll back a Docker archive blob or index")?;
+            }
+            return Err(error);
         }
         Ok(manifests)
+    }
+
+    fn publish_archive_index(
+        &self,
+        manifest: &str,
+        chain: &[archive::IndexBlob],
+    ) -> anyhow::Result<Option<PathBuf>> {
+        let indexes = self.root.join("indexes");
+        let root = &chain[0];
+        let target = &root.digest;
+        let proof = indexes.join(suffix(target)?);
+        if proof.try_exists()? {
+            self.verified_indexes(target, manifest)?;
+            return Ok(None);
+        }
+        // Flat proofs retain their raw format. Publish the whole nested chain
+        // atomically so recovery never observes a partially written path.
+        let bytes = if chain.len() == 1 {
+            Cow::Borrowed(root.bytes.as_slice())
+        } else {
+            let mut bytes = INDEX_CHAIN_HEADER.to_vec();
+            for blob in chain {
+                bytes.extend_from_slice(&(blob.bytes.len() as u32).to_be_bytes());
+                bytes.extend_from_slice(&blob.bytes);
+            }
+            Cow::Owned(bytes)
+        };
+        ensure!(
+            bytes.len() <= INDEX_PROOF_LIMIT
+                && indexes.read_dir()?.count() < MAX_INDEXES
+                && self.free_bytes()? >= bytes.len() as u64,
+            "native archive index cache capacity exceeded"
+        );
+        let mut pending = tempfile::NamedTempFile::new_in(indexes)?;
+        pending.write_all(&bytes)?;
+        pending.as_file().sync_all()?;
+        pending.persist_noclobber(&proof)?;
+        Ok(Some(proof))
+    }
+
+    pub(super) fn remove_index(&self, target: &str) -> anyhow::Result<()> {
+        let name = suffix(target)?;
+        let directory = self.root.join("indexes");
+        let proof = directory.join(name);
+        fs::remove_file(&proof).context("cannot remove image index proof")?;
+        File::open(directory)?.sync_all()?;
+
+        let blob = self.root.join("blobs/sha256").join(name);
+        if blob.try_exists()? && !self.inventory()?.contains(target) {
+            fs::remove_file(&blob).context("cannot remove cached image index")?;
+            File::open(blob.parent().expect("OCI blob directory"))?.sync_all()?;
+        }
+        Ok(())
     }
 
     pub(super) fn seed_layout(
@@ -777,19 +1042,23 @@ impl Store {
         &mut self,
         reference: &str,
         credentials: Option<&registry_auth::Credentials>,
-    ) -> anyhow::Result<Image> {
-        if credentials.is_none() {
-            if let Some(image) = self.get(reference)? {
-                return Ok(image);
+    ) -> anyhow::Result<(Image, bool)> {
+        let name = self.reference(reference)?;
+        let scoped = !matches!(name.origin, Origin::Public);
+        let reference = name.canonical(name.manifest);
+        if !scoped && credentials.is_none() {
+            if let Some(image) = self.get(&reference)? {
+                return Ok((image, false));
             }
         }
-        let name = self.reference(reference)?;
         let mut download = self.download(name.origin, credentials)?;
-        if download.local.is_some() {
+        if scoped {
+            // Prove this repository's binding even when another alias already
+            // materialized the manifest and layers in the shared store.
             let mut proof = Vec::new();
             self.receive_scoped(
                 name.origin,
-                &name.repository,
+                Some(&name.repository),
                 &format!("/v2/{}/manifests/{}", name.repository, name.manifest),
                 false,
                 METADATA,
@@ -797,11 +1066,17 @@ impl Store {
                 &mut proof,
             )?;
             public_registry::verified_manifest(&proof, name.manifest)?;
-            if let Some(image) = self.get(reference)? {
-                return Ok(image);
+            if let Some(image) = self.get(&reference)? {
+                return Ok((image, true));
             }
         }
-        self.prepare_digest(reference, name, download)
+        let missing = !self
+            .root
+            .join("blobs/sha256")
+            .join(suffix(name.manifest)?)
+            .try_exists()?;
+        self.prepare_digest(&reference, name, download)
+            .map(|image| (image, scoped || missing))
     }
 
     fn prepare_digest(
@@ -821,7 +1096,8 @@ impl Store {
             let proof = self.root.join("indexes").join(suffix(name.manifest)?);
             if resolved.digest != name.manifest {
                 ensure!(
-                    proof.try_exists()? || self.root.join("indexes").read_dir()?.count() < 64,
+                    proof.try_exists()?
+                        || self.root.join("indexes").read_dir()?.count() < MAX_INDEXES,
                     "native registry index cache capacity exceeded"
                 );
             }
@@ -884,7 +1160,7 @@ impl Store {
             let mut raw = Vec::new();
             self.receive_scoped(
                 tagged.origin,
-                &tagged.repository,
+                Some(&tagged.repository),
                 &format!("/v2/{}/manifests/{}", tagged.repository, tagged.tag),
                 false,
                 METADATA,
@@ -905,7 +1181,8 @@ impl Store {
             return self.prepare_digest(&reference, name, download);
         }
         let repository = &tagged.repository;
-        let token = public_registry::Token::acquire(repository, download.deadline)?;
+        let token =
+            public_registry::Token::acquire_scoped(repository, download.hub, download.deadline)?;
         let resolved = token.resolve(repository, tagged.tag, download.deadline)?;
         if repository.as_ref() == "moby/buildkit" && tagged.tag == "buildx-stable-1" {
             ensure!(
@@ -915,13 +1192,18 @@ impl Store {
             );
         }
         download.token = Some(token);
-        let reference = format!("{}@{}", tagged.name, resolved.digest);
+        let manifest = resolved.index_digest.as_deref().unwrap_or(&resolved.digest);
+        let reference = format!("{}@{manifest}", tagged.name);
         let name = Reference {
             repository: repository.clone(),
-            manifest: &resolved.digest,
+            manifest,
             origin: Origin::Public,
         };
-        let image = self.prepare_reference(&reference, &name, Some(resolved.size), download)?;
+        let image = if resolved.index_digest.is_some() {
+            self.prepare_digest(&reference, name, download)?
+        } else {
+            self.prepare_reference(&reference, &name, Some(resolved.size), download)?
+        };
         self.resolved_public
             .insert(resolved.digest, repository.to_string());
         Ok(image)
@@ -964,12 +1246,205 @@ impl Store {
         Ok(encoded.len())
     }
 
+    pub(super) fn authenticate(
+        &self,
+        credentials: &registry_auth::Credentials,
+    ) -> Result<String, Rejected> {
+        self.authenticate_using(credentials, |credentials| {
+            public_registry::Token::authenticate(
+                credentials,
+                Instant::now() + Duration::from_secs(15),
+            )
+        })
+    }
+
+    fn authenticate_using(
+        &self,
+        credentials: &registry_auth::Credentials,
+        hub_exchange: impl FnOnce(&registry_auth::Credentials) -> anyhow::Result<()>,
+    ) -> Result<String, Rejected> {
+        let address = credentials
+            .server_address()
+            .unwrap_or("https://index.docker.io/v1/");
+        if registry_auth::is_hub_address(address) {
+            if !self.public.enabled() {
+                return Err(Rejected::bad("public registry authentication is disabled"));
+            }
+            credentials
+                .validate_hub_origin()
+                .map_err(|_| Rejected::bad("invalid Docker Hub credentials"))?;
+            hub_exchange(credentials).map_err(|error| {
+                if error.is::<registry_auth::Unauthorized>() {
+                    Rejected(401, "registry authentication failed".into())
+                } else {
+                    Rejected::internal("Docker Hub login could not be completed")
+                }
+            })?;
+            return Ok(String::new());
+        }
+        let authority = address
+            .strip_prefix("https://")
+            .or_else(|| address.strip_prefix("http://"))
+            .unwrap_or(address);
+        let authority = authority.strip_suffix('/').unwrap_or(authority);
+        let origin = self.scoped_origin(authority).map_err(|_| {
+            Rejected::bad("registry authentication requires an approved private origin")
+        })?;
+        let mut access = self
+            .download(origin, Some(credentials))
+            .map_err(|_| Rejected::bad("invalid credentials for the selected private origin"))?;
+        access.deadline = Instant::now() + Duration::from_secs(15);
+        self.receive_scoped(
+            origin,
+            None,
+            "/v2/",
+            false,
+            16 * 1024,
+            &mut access,
+            &mut io::sink(),
+        )
+        .map_err(|error| {
+            if error.is::<registry_auth::Unauthorized>() {
+                Rejected(401, "registry authentication failed".into())
+            } else {
+                Rejected::internal("private registry login could not be completed")
+            }
+        })?;
+        Ok(access
+            .local
+            .and_then(|auth| auth.identity_token)
+            .unwrap_or_default())
+    }
+
+    pub(super) fn inspect_distribution(
+        &self,
+        reference: &str,
+        credentials: Option<&registry_auth::Credentials>,
+    ) -> Result<Value, Rejected> {
+        let (name, digest) = match reference.rsplit_once('@') {
+            Some((name, digest)) => {
+                suffix(digest).map_err(|error| Rejected::bad(error.to_string()))?;
+                (name, Some(digest))
+            }
+            None => (reference, None),
+        };
+        let target = self
+            .tagged(name)
+            .map_err(|error| Rejected::bad(error.to_string()))?;
+        let result = (|| {
+            let mut access = self.download(target.origin, credentials)?;
+            access.deadline = Instant::now() + Duration::from_secs(15);
+            if matches!(target.origin, Origin::Public) {
+                access.token = Some(public_registry::Token::acquire_scoped(
+                    &target.repository,
+                    access.hub,
+                    access.deadline,
+                )?);
+            }
+            let mut fetch = |kind, reference, bound| {
+                let mut bytes = Vec::new();
+                if let Some(token) = &access.token {
+                    token.download(
+                        &target.repository,
+                        kind,
+                        reference,
+                        bound,
+                        access.deadline,
+                        &mut bytes,
+                    )?;
+                } else {
+                    self.receive_scoped(
+                        target.origin,
+                        Some(&target.repository),
+                        &format!("/v2/{}/{kind}/{reference}", target.repository),
+                        kind == "blobs",
+                        bound,
+                        &mut access,
+                        &mut bytes,
+                    )?;
+                }
+                Ok::<_, anyhow::Error>(bytes)
+            };
+            let bytes = fetch("manifests", digest.unwrap_or(target.tag), METADATA)?;
+            let manifest_digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+            ensure!(
+                digest.is_none_or(|expected| expected == manifest_digest),
+                "registry manifest digest mismatch"
+            );
+            let manifest: Value = serde_json::from_slice(&bytes)?;
+            ensure!(
+                manifest["schemaVersion"] == 2,
+                "unsupported registry schema version"
+            );
+            let media = manifest["mediaType"].as_str().unwrap_or(DOCKER_MANIFEST);
+            let platforms = match media {
+                DOCKER_LIST => Some(
+                    manifest["manifests"]
+                        .as_array()
+                        .context("registry manifest list lacks descriptors")?
+                        .iter()
+                        .map(|entry| distribution_platform(&entry["platform"]))
+                        .collect::<Vec<_>>(),
+                ),
+                DOCKER_MANIFEST => {
+                    let config = &manifest["config"];
+                    let digest = config["digest"]
+                        .as_str()
+                        .context("registry manifest lacks config digest")?;
+                    let digest_hex = suffix(digest)?;
+                    let size = config["size"]
+                        .as_u64()
+                        .filter(|size| (1..=METADATA as u64).contains(size))
+                        .context("registry manifest config size exceeds its bound")?
+                        as usize;
+                    let bytes = fetch("blobs", digest, size)?;
+                    ensure!(
+                        bytes.len() == size
+                            && format!("{:x}", Sha256::digest(&bytes)) == digest_hex,
+                        "registry config digest or size differs"
+                    );
+                    let config: Value = serde_json::from_slice(&bytes)?;
+                    let platform = distribution_platform(&config);
+                    (platform["os"] != "" || platform["architecture"] != "")
+                        .then_some(vec![platform])
+                }
+                IMAGE_INDEX | IMAGE_MANIFEST => None,
+                _ => anyhow::bail!("unsupported registry manifest media type"),
+            };
+            Ok(json!({
+                "Descriptor": {"mediaType": media, "digest": manifest_digest, "size": bytes.len()},
+                "Platforms": platforms,
+            }))
+        })();
+        result.map_err(|error: anyhow::Error| {
+            if error.is::<registry_auth::Unauthorized>() {
+                Rejected(401, "registry authentication failed".into())
+            } else if error.is::<NotFound>() {
+                Rejected(404, "registry resource not found".into())
+            } else {
+                Rejected::internal(format!("{error:#}"))
+            }
+        })
+    }
+
     fn download<'a>(
         &self,
         origin: Origin<'_>,
         credentials: Option<&'a registry_auth::Credentials>,
     ) -> anyhow::Result<Download<'a>> {
-        let local = if let Some(credentials) = credentials {
+        let hub = if matches!(origin, Origin::Public) {
+            credentials
+        } else {
+            None
+        };
+        if let Some(credentials) = hub {
+            ensure!(
+                self.public.enabled(),
+                "public registry authentication is disabled"
+            );
+            credentials.validate_hub_origin()?;
+        }
+        let local = if let Some(credentials) = credentials.filter(|_| hub.is_none()) {
             match origin {
                 Origin::Loopback(address) => credentials.validate_origin(address)?,
                 Origin::Tls(authority) => credentials.validate_tls_origin(authority)?,
@@ -980,6 +1455,7 @@ impl Store {
             Some(LocalAuth {
                 credentials,
                 authorization: credentials.bearer_header(),
+                identity_token: None,
             })
         } else {
             None
@@ -995,6 +1471,7 @@ impl Store {
             deadline: Instant::now() + Duration::from_secs(seconds),
             token: None,
             local,
+            hub,
         })
     }
 
@@ -1077,6 +1554,11 @@ impl Store {
         self.reference(reference).map(|_| ())
     }
 
+    pub(super) fn canonical_reference(&self, reference: &str) -> anyhow::Result<String> {
+        let name = self.reference(reference)?;
+        Ok(name.canonical(name.manifest))
+    }
+
     fn receive(
         &self,
         name: &Reference,
@@ -1101,8 +1583,9 @@ impl Store {
         let size = match name.origin {
             Origin::Public => {
                 if download.token.is_none() {
-                    download.token = Some(public_registry::Token::acquire(
+                    download.token = Some(public_registry::Token::acquire_scoped(
                         &name.repository,
+                        download.hub,
                         download.deadline,
                     )?);
                 }
@@ -1121,7 +1604,7 @@ impl Store {
             }
             origin => self.receive_scoped(
                 origin,
-                &name.repository,
+                Some(&name.repository),
                 &format!("/v2/{}/{kind}/{digest}", name.repository),
                 kind == "blobs",
                 bound,
@@ -1144,7 +1627,7 @@ impl Store {
     fn receive_scoped(
         &self,
         origin: Origin<'_>,
-        repository: &str,
+        repository: Option<&str>,
         path: &str,
         redirects: bool,
         bound: usize,
@@ -1179,15 +1662,39 @@ impl Store {
                         .as_mut()
                         .filter(|value| value.authorization.is_none())
                         .ok_or(registry_auth::Unauthorized)?;
-                    let basic = response
+                    let challenge = response
                         .challenge
                         .as_deref()
-                        .and_then(|value| value.split_ascii_whitespace().next())
-                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"));
-                    if !basic {
-                        return Err(registry_auth::Unauthorized.into());
-                    }
-                    let header = auth.credentials.basic_header()?;
+                        .ok_or(registry_auth::Unauthorized)?;
+                    let token_authority = trust.token_authority(authority);
+                    let (header, identity_token) = match registry_auth::Challenge::parse_https(
+                        challenge,
+                        token_authority,
+                        repository,
+                    )
+                    .map_err(|_| registry_auth::Unauthorized)?
+                    {
+                        registry_auth::Challenge::Basic => (auth.credentials.basic_header()?, None),
+                        registry_auth::Challenge::Bearer { request_target } => {
+                            let login = repository.is_none();
+                            let tokens = self.https_token(
+                                trust,
+                                token_authority,
+                                &request_target,
+                                auth.credentials,
+                                login,
+                                download.deadline,
+                            )?;
+                            let identity_token = if login {
+                                tokens.identity_token.or_else(|| {
+                                    auth.credentials.identity_token().map(str::to_owned)
+                                })
+                            } else {
+                                None
+                            };
+                            (tokens.authorization, identity_token)
+                        }
+                    };
                     response = trust.get(
                         authority,
                         path,
@@ -1200,16 +1707,64 @@ impl Store {
                     )?;
                     if response.status == 200 {
                         auth.authorization = Some(header);
+                        auth.identity_token = identity_token;
                     }
                 }
                 if matches!(response.status, 401 | 403) {
                     return Err(registry_auth::Unauthorized.into());
+                }
+                if response.status == 404 {
+                    return Err(NotFound("HTTPS registry request failed").into());
                 }
                 ensure!(response.status == 200, "HTTPS registry request failed");
                 Ok(response.bytes)
             }
             Origin::Public => anyhow::bail!("public registry requires pinned transport"),
         }
+    }
+
+    fn https_token(
+        &self,
+        trust: &super::registry_tls::Trust,
+        authority: &str,
+        request_target: &str,
+        credentials: &registry_auth::Credentials,
+        login: bool,
+        deadline: Instant,
+    ) -> anyhow::Result<registry_auth::TokenResponse> {
+        let (status, raw) = if let Some(token) = credentials.identity_token() {
+            let (path, query) = request_target
+                .split_once('?')
+                .context("HTTPS token request is missing service parameters")?;
+            let form = registry_auth::refresh_form(query, token);
+            trust.post_token(authority, path, &form, deadline, &self.root)?
+        } else {
+            let path = if login {
+                Cow::Owned(format!(
+                    "{request_target}&offline_token=true&client_id=docker"
+                ))
+            } else {
+                Cow::Borrowed(request_target)
+            };
+            let basic = credentials.basic_header()?;
+            let mut raw = Vec::new();
+            let response = trust.get(
+                authority,
+                &path,
+                Some(&basic),
+                false,
+                16 * 1024,
+                deadline,
+                &self.root,
+                &mut raw,
+            )?;
+            (response.status, raw)
+        };
+        if matches!(status, 401 | 403) {
+            return Err(registry_auth::Unauthorized.into());
+        }
+        ensure!(status == 200, "HTTPS registry token request failed");
+        registry_auth::token_response(&raw)
     }
 
     pub(super) fn ensure_guest(
@@ -1359,6 +1914,25 @@ impl Store {
     }
 }
 
+fn distribution_platform(value: &Value) -> Value {
+    let mut platform = json!({
+        "architecture": value["architecture"].as_str().unwrap_or_default(),
+        "os": value["os"].as_str().unwrap_or_default(),
+    });
+    for key in ["variant", "os.version"] {
+        if let Some(field) = value[key].as_str().filter(|field| !field.is_empty()) {
+            platform[key] = json!(field);
+        }
+    }
+    if let Some(features) = value["os.features"]
+        .as_array()
+        .filter(|features| !features.is_empty())
+    {
+        platform["os.features"] = json!(features);
+    }
+    platform
+}
+
 pub(super) fn remaining(deadline: Instant) -> anyhow::Result<Duration> {
     ensure!(
         !STOP.load(Ordering::Acquire),
@@ -1371,7 +1945,7 @@ pub(super) fn remaining(deadline: Instant) -> anyhow::Result<Duration> {
 
 fn receive_local(
     address: SocketAddr,
-    repository: &str,
+    repository: Option<&str>,
     path: &str,
     bound: usize,
     download: &mut Download<'_>,
@@ -1405,14 +1979,7 @@ fn receive_local(
                     local_request(address, &request_target, Some(&basic), deadline)?;
                 let mut raw = Vec::new();
                 token_response.read(16 * 1024, deadline, &mut raw)?;
-                let document: Value = serde_json::from_slice(&raw)
-                    .map_err(|_| anyhow::anyhow!("invalid registry token response"))?;
-                let token = document["token"]
-                    .as_str()
-                    .or_else(|| document["access_token"].as_str())
-                    .filter(|value| registry_auth::valid_token(value))
-                    .context("registry token response is missing a usable bearer token")?;
-                format!("Bearer {token}")
+                registry_auth::token_authorization(&raw)?
             }
         };
         response = local_request(address, path, Some(&header), deadline)?;
@@ -1439,6 +2006,9 @@ impl LocalResponse {
     ) -> anyhow::Result<u64> {
         if matches!(self.status, 401 | 403) {
             return Err(registry_auth::Unauthorized.into());
+        }
+        if self.status == 404 {
+            return Err(NotFound("registry request failed").into());
         }
         ensure!(self.status == 200, "registry request failed");
         let length = self
@@ -1545,6 +2115,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hub_login_routes_credentials_and_preserves_failures() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store =
+            Store::open(root.clone(), root.parent().unwrap(), None, true, &json!({})).unwrap();
+        let credentials = registry_auth::Credentials::from_json(
+            br#"{"username":"synthetic-user","password":"synthetic-token","serveraddress":"https://index.docker.io/v1/"}"#,
+        ).unwrap();
+        assert_eq!(
+            store.authenticate_using(&credentials, |_| Ok(())).unwrap(),
+            ""
+        );
+        let error = store
+            .authenticate_using(&credentials, |_| Err(registry_auth::Unauthorized.into()))
+            .unwrap_err();
+        assert_eq!(error.0, 401);
+        let error = store
+            .authenticate_using(&credentials, |_| anyhow::bail!("synthetic-secret"))
+            .unwrap_err();
+        assert_eq!(error.0, 500);
+        assert!(!error.1.contains("synthetic-secret"));
+        let download = store.download(Origin::Public, Some(&credentials)).unwrap();
+        assert!(download.hub.is_some());
+        assert!(download.local.is_none());
+        let wrong = registry_auth::Credentials::from_json(br#"{"username":"u","password":"p","serveraddress":"https://index.docker.io.evil/v1/"}"#).unwrap();
+        assert!(store
+            .authenticate_using(&wrong, |_| panic!("untrusted origin reached Hub"))
+            .is_err());
+        assert!(store.download(Origin::Public, Some(&wrong)).is_err());
+        drop(store);
+        let disabled = Store::open(
+            root.clone(),
+            root.parent().unwrap(),
+            None,
+            false,
+            &json!({}),
+        )
+        .unwrap();
+        assert!(disabled
+            .authenticate_using(&credentials, |_| panic!("disabled Hub exchange"))
+            .is_err());
+    }
+
+    #[test]
     fn tagged_pulls_distinguish_trusted_hub_and_allowlisted_loopback() {
         use std::os::unix::fs::PermissionsExt;
         let temporary = tempfile::tempdir().unwrap();
@@ -1578,7 +2194,15 @@ mod tests {
 
     #[test]
     fn index_identity_survives_reopen_and_rejects_changed_proof() {
-        use sha2::{Digest, Sha256};
+        check_index_recovery(false);
+    }
+
+    #[test]
+    fn nested_index_identity_survives_reopen_and_rejects_changed_proof() {
+        check_index_recovery(true);
+    }
+
+    fn check_index_recovery(nested: bool) {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -1596,12 +2220,22 @@ mod tests {
         let store = open();
         let child = format!("sha256:{}", "b".repeat(64));
         let config = format!("sha256:{}", "c".repeat(64));
-        let index = serde_json::to_vec(&serde_json::json!({"schemaVersion":2,
+        let inner = serde_json::to_vec(&serde_json::json!({"schemaVersion":2,
             "mediaType":"application/vnd.oci.image.index.v1+json", "manifests":[{
                 "mediaType":"application/vnd.oci.image.manifest.v1+json", "digest":child,"size":512,
                 "platform":{"os":"linux","architecture":"arm64"}}]}))
         .unwrap();
-        let pinned = format!("sha256:{:x}", Sha256::digest(&index));
+        let index = if nested {
+            serde_json::to_vec(
+                &json!({"schemaVersion":2, "mediaType":IMAGE_INDEX, "manifests":[{
+                "mediaType":IMAGE_INDEX, "digest":archive::digest(&inner), "size":inner.len(),
+                "platform":{"os":"linux","architecture":"arm64"}}]}),
+            )
+            .unwrap()
+        } else {
+            inner.clone()
+        };
+        let pinned = archive::digest(&index);
         let path = store.path(&child).unwrap();
         fs::create_dir(&path).unwrap();
         fs::write(
@@ -1613,11 +2247,44 @@ mod tests {
         )
         .unwrap();
         let proof = root.join("indexes").join(suffix(&pinned).unwrap());
-        fs::write(&proof, &index).unwrap();
+        if nested {
+            fs::write(path.join(package_name(PackageEncoding::Json)), b"fixture").unwrap();
+            let chain = [
+                archive::IndexBlob {
+                    digest: pinned.clone(),
+                    bytes: index.clone(),
+                },
+                archive::IndexBlob {
+                    digest: archive::digest(&inner),
+                    bytes: inner.clone(),
+                },
+            ];
+            assert_eq!(
+                store.publish_archive_index(&child, &chain).unwrap(),
+                Some(proof.clone())
+            );
+        } else {
+            fs::write(&proof, &index).unwrap();
+        }
         let reference = format!("postgres:16-alpine@{pinned}");
         let check = |store: &Store| {
             let image = store.get(&reference).unwrap().unwrap();
             assert_eq!(image.manifest, child);
+            let recorded = store.get_manifest(&reference, &child).unwrap().unwrap();
+            assert_eq!(recorded.metadata.reference, reference);
+            let (descriptor, summaries) = store.index_descriptors(&pinned, &child).unwrap();
+            assert_eq!(descriptor["digest"], pinned);
+            assert_eq!(descriptor["size"], index.len());
+            assert_eq!(summaries[0]["digest"], child);
+            let chain = store.verified_indexes(&pinned, &child).unwrap();
+            assert_eq!(chain.len(), if nested { 2 } else { 1 });
+            assert_eq!(chain.last().unwrap().bytes, inner);
+            assert!(store.index_descriptors(&pinned, &config).is_err());
+            assert!(store.uses_manifest(&reference, &child).unwrap());
+            assert!(store
+                .uses_manifest(&format!("127.0.0.1:9000/fixture@{child}"), &child)
+                .unwrap());
+            assert!(!store.uses_manifest(&reference, &config).unwrap());
             assert_eq!(
                 image.metadata.reference,
                 format!("docker.io/library/postgres@{pinned}")
@@ -1627,13 +2294,26 @@ mod tests {
         drop(store);
         let store = open();
         check(&store);
-        fs::write(&proof, [index.as_slice(), b" "].concat()).unwrap();
+        let mut changed = fs::read(&proof).unwrap();
+        if nested {
+            *changed.last_mut().unwrap() = b' ';
+        } else {
+            changed.push(b' ');
+        }
+        fs::write(&proof, changed).unwrap();
+        assert!(store.uses_manifest(&reference, &child).is_err());
+        assert!(store.get_manifest(&reference, &child).is_err());
+        assert!(store.index_descriptors(&pinned, &child).is_err());
         assert!(store
             .get(&reference)
             .err()
             .unwrap()
             .to_string()
-            .contains("digest mismatch"));
+            .contains(if nested {
+                "lacks an available"
+            } else {
+                "digest mismatch"
+            }));
     }
 
     #[test]

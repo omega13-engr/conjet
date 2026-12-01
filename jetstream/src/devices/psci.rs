@@ -11,6 +11,7 @@ pub enum PsciError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
 pub enum PsciFunction {
     Version = 0x8400_0000,
     CpuSuspend32 = 0x8400_0001,

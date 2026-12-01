@@ -1,0 +1,60 @@
+--- a/fs/fuse/dev.c
++++ b/fs/fuse/dev.c
+@@ -18,0 +19 @@
++#include <linux/fsnotify.h>
+@@ -1892,0 +1894,50 @@
++/* Conjet native-bind ABI v1. Private opcode, scoped to this FUSE connection.
++ * No pathname lookup, file writes, permission changes or global event injector.
++ * ino=kind=0 probes support; regular nodes accept delete, modify or move only.
++ */
++#define FUSE_NOTIFY_CONJET_INODE 0x434a
++
++static int fuse_notify_conjet_inode(struct fuse_conn *fc, unsigned int size,
++				   struct fuse_copy_state *cs)
++{
++	struct { __u64 ino; __u32 kind; __u32 reserved; } event;
++	struct inode *inode;
++	int err = -EINVAL;
++
++	if (size != sizeof(event))
++		goto finish;
++	err = fuse_copy_one(cs, &event, sizeof(event));
++	if (err)
++		goto finish;
++	fuse_copy_finish(cs);
++	if (event.reserved)
++		return -EINVAL;
++	if (!event.ino && !event.kind)
++		return 0;
++	if (event.ino <= FUSE_ROOT_ID || event.kind < 1 || event.kind > 3)
++		return -EINVAL;
++
++	down_read(&fc->killsb);
++	inode = fuse_ilookup(fc, event.ino, NULL);
++	err = -ENOENT;
++	if (!inode)
++		goto unlock;
++	err = -EINVAL;
++	if (!S_ISREG(inode->i_mode))
++		goto put;
++	fuse_invalidate_attr(inode);
++	if (event.kind == 1)
++		fsnotify_inoderemove(inode);
++	else
++		fsnotify_inode(inode, event.kind == 2 ? FS_MODIFY : FS_MOVE_SELF);
++	err = 0;
++put:
++	iput(inode);
++unlock:
++	up_read(&fc->killsb);
++	return err;
++finish:
++	fuse_copy_finish(cs);
++	return err;
++}
++
+@@ -1899 +1950,3 @@
+-	switch (code) {
++	switch ((unsigned int)code) {
++	case FUSE_NOTIFY_CONJET_INODE:
++		return fuse_notify_conjet_inode(fc, size, cs);

@@ -15,6 +15,7 @@ use super::{Item, Owner, Rejected, BACKEND, PLATFORM};
 
 const MAX_HEADERS: usize = 16384;
 const MAX_BODY: usize = 16384;
+const MAX_REJECTED_UPLOAD_BODY: usize = 256 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(38);
@@ -23,10 +24,12 @@ const ARCHIVE_READ_TIMEOUT: Duration = Duration::from_secs(60);
 struct Request {
     method: String,
     path: String,
+    route_start: usize,
     query: BTreeMap<String, String>,
     raw_query: String,
     create_options: BTreeMap<String, Vec<String>>,
     image_names: Vec<String>,
+    image_platforms: Vec<super::archive::Platform>,
     body: Vec<u8>,
     archive: Option<File>,
     close: bool,
@@ -36,9 +39,15 @@ struct Request {
     registry_auth: Option<super::registry_auth::Credentials>,
 }
 
+impl Request {
+    fn route(&self) -> &str {
+        &self.path[self.route_start..]
+    }
+}
+
 type Result<T> = std::result::Result<T, Rejected>;
 
-fn decode(value: &str) -> Result<String> {
+pub(super) fn decode(value: &str) -> Result<String> {
     let mut bytes = Vec::with_capacity(value.len());
     let mut rest = value.as_bytes();
     while let Some((byte, tail)) = rest.split_first() {
@@ -201,6 +210,41 @@ mod framing_tests {
     }
 
     #[test]
+    fn newer_api_routes_are_scoped_before_parsing_bodies_or_upgrades() {
+        let (mut reader, _client) =
+            request(b"POST /v1.57/volumes/create HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}");
+        let parsed = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(parsed.path, "/v1.57/volumes/create");
+        assert_eq!(parsed.route(), "/volumes/create");
+        assert_eq!(parsed.body, b"{}");
+
+        let (mut reader, _client) = request(b"GET /v1.57/images/json?manifests=1 HTTP/1.1\r\n\r\n");
+        let parsed = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(parsed.route(), "/images/json");
+        assert_eq!(parsed.query["manifests"], "1");
+
+        for start in [
+            "POST /v1.57/session",
+            "PUT /v1.57/volumes/local",
+            "POST /v1.57/images/json",
+            "GET /v1.57/containers/json",
+            "GET /v1.999/volumes",
+        ] {
+            let (mut reader, _client) = request(format!("{start} HTTP/1.1\r\n").as_bytes());
+            assert!(
+                matches!(parse(&mut reader, None), Err(Rejected(400, _))),
+                "{start}"
+            );
+        }
+
+        let (mut reader, _client) =
+            request(b"POST /v1.44/v1.44/session HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+        let parsed = parse(&mut reader, None).unwrap().unwrap();
+        assert_eq!(parsed.route(), "/v1.44/session");
+        assert!(parsed.buildkit_upgrade.is_none());
+    }
+
+    #[test]
     fn buildkit_hijack_accepts_only_a_bodyless_h2c_upgrade() {
         let (mut reader, _client) = request(
             b"POST /v1.44/session HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nContent-Length: 0\r\n\r\nPRI * HTTP/2.0",
@@ -264,6 +308,37 @@ mod framing_tests {
             b"POST /volumes/create HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\n{}\r\n0\r\n\r\n",
         );
         assert!(matches!(parse(&mut reader, None), Err(Rejected(400, _))));
+    }
+
+    #[test]
+    fn invalid_image_load_platform_consumes_a_small_sent_body() {
+        let (mut reader, _client) = request(b"POST /v1.57/images/load?platform=%5B%5D HTTP/1.1\r\nContent-Length: 4\r\n\r\nbodyGET /_ping HTTP/1.1\r\n\r\n");
+        assert!(
+            matches!(parse(&mut reader, None), Err(Rejected(400, message))
+            if message.contains("OCI image platform object"))
+        );
+        assert_eq!(parse(&mut reader, None).unwrap().unwrap().path, "/_ping");
+    }
+
+    #[test]
+    fn invalid_image_load_platform_rejects_before_waiting_for_large_or_expected_body() {
+        for headers in [
+            format!("Content-Length: {}", MAX_REJECTED_UPLOAD_BODY + 1),
+            "Content-Length: 4\r\nExpect: 100-continue".into(),
+            "Transfer-Encoding: chunked".into(),
+        ] {
+            let bytes =
+                format!("POST /v1.57/images/load?platform=%7Bbad HTTP/1.1\r\n{headers}\r\n\r\n");
+            let (mut reader, _client) = request(bytes.as_bytes());
+            let Rejected(status, message) = parse(&mut reader, None)
+                .err()
+                .expect("invalid image load must be rejected");
+            assert_eq!(
+                (status, message.as_str()),
+                (400, "invalid JSON OCI image platform"),
+                "{headers}"
+            );
+        }
     }
 
     #[test]
@@ -409,6 +484,59 @@ fn anonymous_registry_auth(encoded: &str) -> bool {
         .is_some_and(|fields| fields.values().all(|value| value.is_null() || value == ""))
 }
 
+fn route_start(method: &str, path: &str) -> Result<usize> {
+    let Some((version, _)) = path[1..].split_once('/') else {
+        return Ok(0);
+    };
+    if !version.strip_prefix('v').is_some_and(|number| {
+        number
+            .bytes()
+            .all(|byte| byte == b'.' || byte.is_ascii_digit())
+    }) {
+        return Ok(0);
+    }
+    let offset = 1 + version.len();
+    match version {
+        "v1.44" => Ok(offset),
+        "v1.57" if supports_v157(method, &path[offset..]) => Ok(offset),
+        "v1.57" => Err(Rejected::bad("Docker API 1.57 operation is not supported")),
+        _ => Err(Rejected::bad(
+            "this native endpoint negotiates Docker API 1.44",
+        )),
+    }
+}
+
+fn image_platform_route(method: &str, path: &str) -> bool {
+    match (method, path) {
+        ("POST", "/images/load") | ("GET", "/images/get") => true,
+        ("DELETE", path) => path
+            .strip_prefix("/images/")
+            .is_some_and(|name| !name.is_empty()),
+        ("GET", path) => path.strip_prefix("/images/").is_some_and(|name| {
+            ["/get", "/history"].iter().any(|suffix| {
+                name.strip_suffix(suffix)
+                    .is_some_and(|image| !image.is_empty())
+            })
+        }),
+        _ => false,
+    }
+}
+
+fn supports_v157(method: &str, path: &str) -> bool {
+    if image_platform_route(method, path) {
+        return true;
+    }
+    match (method, path) {
+        ("GET", "/volumes" | "/images/json") | ("POST", "/volumes/create" | "/volumes/prune") => {
+            true
+        }
+        ("GET" | "DELETE", _) => path
+            .strip_prefix("/volumes/")
+            .is_some_and(|name| !name.is_empty() && !name.contains('/')),
+        _ => false,
+    }
+}
+
 fn parse(
     reader: &mut BufReader<UnixStream>,
     archive_root: Option<&Path>,
@@ -431,22 +559,24 @@ fn parse(
         return Err(Rejected::bad("expected an origin-form request target"));
     }
     let (path, raw_query) = target.split_once('?').unwrap_or((target, ""));
-    let load = method == "POST" && matches!(path, "/v1.44/images/load" | "/images/load");
-    let build = method == "POST" && matches!(path, "/v1.44/build" | "/build");
+    let route_start = route_start(method, path)?;
+    let route = &path[route_start..];
+    let load = method == "POST" && route == "/images/load";
+    let build = method == "POST" && route == "/build";
     let copy = method == "PUT"
-        && path
-            .strip_prefix("/v1.44")
-            .unwrap_or(path)
+        && route
             .strip_prefix("/containers/")
             .and_then(|route| route.strip_suffix("/archive"))
             .is_some_and(super::request::name);
     let push = method == "POST"
-        && path
-            .strip_prefix("/v1.44")
-            .unwrap_or(path)
+        && route
             .strip_prefix("/images/")
             .is_some_and(|path| path.ends_with("/push"));
-    let pull = method == "POST" && matches!(path, "/v1.44/images/create" | "/images/create");
+    let pull = method == "POST" && route == "/images/create";
+    let inspect_distribution = method == "GET"
+        && route
+            .strip_prefix("/distribution/")
+            .is_some_and(|path| path.ends_with("/json"));
     let spooled = load || copy || build;
     let accepts_body = matches!(method, "POST" | "PUT");
     let body_limit = if load {
@@ -455,7 +585,7 @@ fn parse(
         super::workload_copy::UPLOAD_LIMIT
     } else if build {
         super::build_api::CONTEXT_LIMIT
-    } else if method == "PUT" && super::swarm::task_files(path).is_some() {
+    } else if method == "PUT" && super::swarm::task_files(route).is_some() {
         32 * 1024
     } else {
         MAX_BODY
@@ -467,16 +597,14 @@ fn parse(
     let mut connection_upgrade = false;
     let mut tcp_upgrade = false;
     let mut websocket_upgrade = false;
-    let mut buildkit_upgrade = super::buildkit_hijack::Endpoint::parse(method, path)
+    let mut buildkit_upgrade = super::buildkit_hijack::Endpoint::parse(method, route)
         .map(super::buildkit_hijack::Upgrade::new);
     let mut websocket_key = None;
     let mut websocket_version = None;
     let mut push_auth = false;
     let mut registry_auth = None;
     let websocket_route = method == "GET"
-        && path
-            .strip_prefix("/v1.44")
-            .unwrap_or(path)
+        && route
             .strip_prefix("/containers/")
             .is_some_and(|path| path.ends_with("/attach/ws"));
     loop {
@@ -497,7 +625,7 @@ fn parse(
             }
             push_auth = true;
         }
-        if pull && key.eq_ignore_ascii_case("x-registry-auth") {
+        if (pull || inspect_distribution) && key.eq_ignore_ascii_case("x-registry-auth") {
             if registry_auth.is_some() {
                 return Err(Rejected::bad(
                     "duplicate Docker registry authentication header",
@@ -588,14 +716,24 @@ fn parse(
     };
     let mut query = BTreeMap::new();
     let mut image_names = Vec::new();
-    let save = method == "GET" && matches!(path, "/v1.44/images/get" | "/images/get");
+    let mut image_platforms = Vec::new();
+    let collect_platforms = path.starts_with("/v1.57/") && image_platform_route(method, route);
+    let platform_parameter = if method == "DELETE" {
+        "platforms"
+    } else {
+        "platform"
+    };
+    let history = route.ends_with("/history");
+    let mut history_platform_seen = false;
+    let save = method == "GET" && route == "/images/get";
     let mut create_options = BTreeMap::<String, Vec<String>>::new();
-    let create = (method == "POST").then(|| path.strip_prefix("/v1.44").unwrap_or(path));
+    let create = (method == "POST").then_some(route);
     for pair in raw_query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let key = decode(key)?;
         let value = decode(&value.replace('+', " "))?;
         let duplicated = create == Some("/networks/create")
+            || (create == Some("/commit") && key == "changes")
             || (create == Some("/containers/create")
                 && !matches!(key.as_str(), "name" | "platform"));
         if save && matches!(key.as_str(), "names" | "names[]") {
@@ -603,6 +741,35 @@ fn parse(
                 return Err(Rejected::bad("invalid Docker image save names"));
             }
             image_names.push(value);
+        } else if collect_platforms && key == platform_parameter {
+            if history {
+                if history_platform_seen {
+                    continue;
+                }
+                history_platform_seen = true;
+                if value.is_empty() {
+                    continue;
+                }
+            }
+            let platform = if value.trim_start().starts_with('{') {
+                serde_json::from_str(&value)
+                    .map_err(|_| Rejected::bad("invalid JSON OCI image platform"))
+            } else {
+                Err(Rejected::bad("expected a JSON OCI image platform object"))
+            };
+            match platform {
+                Ok(platform) => image_platforms.push(platform),
+                Err(error) => {
+                    // A client that has started a small upload must be able to
+                    // finish writing before we close with the query error.
+                    if load && !expect && !chunked {
+                        if let Some(count) = size.filter(|size| *size <= MAX_REJECTED_UPLOAD_BODY) {
+                            copy_body(reader, &mut io::sink(), count, deadline)?;
+                        }
+                    }
+                    return Err(error);
+                }
+            }
         } else if duplicated {
             create_options.entry(key).or_default().push(value);
         } else if query.insert(key, value).is_some() {
@@ -653,10 +820,12 @@ fn parse(
     Ok(Some(Request {
         method: method.into(),
         path: path.into(),
+        route_start,
         query,
         raw_query: raw_query.to_owned(),
         create_options,
         image_names,
+        image_platforms,
         body,
         archive,
         close,
@@ -739,8 +908,10 @@ impl Reply {
 enum Action {
     Reply(Reply),
     Build(File, super::build_api::Options),
+    Pull(String),
     Archive(File),
     WorkloadArchive(String, Option<File>),
+    ContainerExport(Arc<Item>),
     Wait(Arc<Item>, String, u64),
     Attach {
         item: Arc<Item>,
@@ -811,21 +982,7 @@ fn verify_create_options(body: &Value, query: &BTreeMap<String, Vec<String>>) ->
 fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
     let method = request.method.as_str();
     let query = &request.query;
-    let mut path = request.path.as_str();
-    if let Some((version, rest)) = path[1..].split_once('/') {
-        if version.starts_with('v')
-            && version[1..]
-                .bytes()
-                .all(|byte| byte == b'.' || byte.is_ascii_digit())
-        {
-            if version != "v1.44" {
-                return Err(Rejected::bad(
-                    "this native endpoint supports Docker API 1.44",
-                ));
-            }
-            path = &path[path.len() - rest.len() - 1..];
-        }
-    }
+    let path = request.route();
     if let Some(swarm) = &owner.swarm {
         if super::swarm::route(method, path) {
             let target = if request.raw_query.is_empty() {
@@ -876,6 +1033,18 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 "ConjetContainerCapacity":super::CONTAINERS,
             }),
         ),
+        ("POST", "/auth") => {
+            if !query.is_empty() {
+                return Err(Rejected::bad("invalid registry authentication request"));
+            }
+            let credentials = super::registry_auth::Credentials::from_json(&request.body)
+                .map_err(|_| Rejected::bad("invalid registry authentication fields"))?;
+            let identity_token = owner.authenticate_registry(&credentials)?;
+            Reply::json(
+                200,
+                json!({"Status": "Login Succeeded", "IdentityToken": identity_token}),
+            )
+        }
         ("GET", "/info") if query.is_empty() => {
             let containers = owner.ledger.lock().unwrap().active.clone();
             let (mut running, mut paused, mut stopped) = (0, 0, 0);
@@ -888,7 +1057,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             }
             let mut info = json!({
                 "SystemTime":super::events::daemon_time()?,
-                "OSType":"linux","Architecture":"aarch64","NCPU":super::super::session::NATIVE_VCPU_COUNT,"MemTotal":owner.memory_bytes,
+                "OSType":"linux","Architecture":"aarch64","NCPU":owner.vcpu_count,"MemTotal":owner.memory_bytes,
                 "Containers":containers.len(),"ContainersRunning":running,
                 "ContainersPaused":paused,"ContainersStopped":stopped,"Driver":BACKEND,
                 "ExperimentalBuild":false,
@@ -1057,6 +1226,9 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 .map_err(|_| Rejected::bad("invalid Docker volume request"))?;
             Reply::json(201, super::volume::create(owner, &body)?)
         }
+        ("POST", "/volumes/prune") if query.keys().all(|key| key == "filters") => {
+            Reply::json(200, super::volume::prune(owner, query.get("filters"))?)
+        }
         (_, _) if path.starts_with("/volumes/") => {
             let name = decode(&path["/volumes/".len()..])?;
             match method {
@@ -1122,10 +1294,22 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 .archive
                 .as_ref()
                 .ok_or_else(|| Rejected::bad("missing Docker archive upload"))?;
+            let data = match owner.load_archive(archive, &request.image_platforms) {
+                Ok(data) => data,
+                Err(Rejected(_, message)) if request.path.starts_with("/v1.57/") => {
+                    let mut data = serde_json::to_vec(&json!({
+                        "error": message, "errorDetail": {"message": message},
+                    }))
+                    .map_err(|_| Rejected::internal("cannot report image load error"))?;
+                    data.push(b'\n');
+                    data
+                }
+                Err(error) => return Err(error),
+            };
             Reply {
                 status: 200,
                 content_type: "application/json",
-                data: owner.load_archive(archive)?,
+                data,
                 attributed: false,
             }
         }
@@ -1133,45 +1317,129 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             if !query.is_empty() || request.image_names.is_empty() || !request.body.is_empty() {
                 return Err(Rejected::bad("invalid Docker image save options"));
             }
-            return Ok(Action::Archive(owner.save_archives(&request.image_names)?));
+            return Ok(Action::Archive(
+                owner.save_archives(&request.image_names, &request.image_platforms)?,
+            ));
         }
         ("GET", _) if path.starts_with("/images/") && path.ends_with("/get") => {
             if !query.is_empty() || !request.body.is_empty() {
                 return Err(Rejected::bad("unsupported image save option"));
             }
-            return Ok(Action::Archive(
-                owner.save_archives(&[image_reference(path, "/get")?])?,
-            ));
+            return Ok(Action::Archive(owner.save_archives(
+                &[image_reference(path, "/get")?],
+                &request.image_platforms,
+            )?));
         }
         ("GET", "/images/json") => {
-            if query
-                .keys()
-                .any(|key| !matches!(key.as_str(), "filters" | "all" | "digests"))
-            {
+            let modern = request.path.starts_with("/v1.57/");
+            if query.keys().any(|key| match key.as_str() {
+                "filters" | "all" | "digests" | "shared-size" => false,
+                "manifests" | "identity" => !modern,
+                _ => true,
+            }) {
                 return Err(Rejected::bad("unsupported image list option"));
+            }
+            let flag = |key| parse_boolean(query.get(key)).unwrap_or(false);
+            let options = super::image_summary::Options {
+                modern,
+                manifests: modern && flag("manifests"),
+                identity: modern && flag("identity"),
+                shared_size: flag("shared-size"),
+            };
+            if options.identity && !options.manifests {
+                return Err(Rejected::bad(
+                    "conflicting options: identity requires manifests=1",
+                ));
             }
             let filters = super::discovery::parse_filters(query.get("filters"))?;
             if filters.is_empty() {
-                return Ok(Action::Reply(Reply::json(200, owner.list_images()?)));
+                let images = owner.list_images(&[], &[], None, options)?;
+                return Ok(Action::Reply(Reply::json(
+                    200,
+                    json!(super::image_summary::render(images, options)),
+                )));
             }
-            let reference = filters
-                .get("reference")
-                .filter(|names| filters.len() == 1 && names.len() == 1)
+            if filters.keys().any(|filter| {
+                !matches!(
+                    filter.as_str(),
+                    "label" | "label!" | "dangling" | "reference" | "before" | "since" | "until"
+                )
+            }) {
+                return Err(Rejected::bad("unsupported Docker image list filter"));
+            }
+            let values = |key| filters.get(key).map_or(&[][..], Vec::as_slice);
+            let dangling = filters
+                .get("dangling")
+                .map(|values| {
+                    super::discovery::boolean_filter(values)
+                        .ok_or_else(|| Rejected::bad("invalid Docker image dangling filter"))
+                })
+                .transpose()?;
+            let until = super::image_time::until(values("until"))?;
+            let inventory = owner.list_images(values("before"), values("since"), until, options)?;
+            let required = values("label");
+            let excluded = values("label!");
+            let references = filters.get("reference");
+            let mut matched = Vec::new();
+            for mut entry in inventory {
+                let image = &mut entry.info;
+                if dangling.is_some_and(|value| value != super::discovery::image_is_dangling(image))
+                    || !super::discovery::image_labels_match(required, excluded, &image["Labels"])
+                {
+                    continue;
+                }
+                if let Some(patterns) = references {
+                    let mut count = 0;
+                    for field in ["RepoTags", "RepoDigests"] {
+                        let aliases = image[field].as_array_mut().expect("image aliases");
+                        aliases.retain(|alias| {
+                            alias.as_str().is_some_and(|alias| {
+                                patterns.iter().any(|pattern| {
+                                    super::discovery::image_reference_match(pattern, alias)
+                                })
+                            })
+                        });
+                        count += aliases.len();
+                    }
+                    if count == 0 {
+                        continue;
+                    }
+                }
+                matched.push(entry);
+            }
+            // Older stores can represent a cached registry digest without a
+            // digest record. Retain discovery of that exact pinned reference.
+            let exact_cached_digest = references
+                .filter(|names| {
+                    !modern && !options.shared_size && filters.len() == 1 && names.len() == 1
+                })
                 .map(|names| names[0].as_str())
-                .filter(|name| !name.contains(['*', '?', '[', ']', '\\']))
-                .ok_or_else(|| Rejected::bad("image listing requires one exact reference"))?;
+                .filter(|name| {
+                    name.rsplit_once('@')
+                        .is_some_and(|(_, digest)| super::request::digest(digest))
+                });
+            let Some(reference) = exact_cached_digest.filter(|_| matched.is_empty()) else {
+                return Ok(Action::Reply(Reply::json(
+                    200,
+                    json!(super::image_summary::render(matched, options)),
+                )));
+            };
             let images = match owner.inspect_image(reference) {
                 Ok(mut image) => {
-                    let tag = super::image::Tags::key(reference);
-                    image["RepoTags"]
-                        .as_array_mut()
-                        .expect("image tag inventory")
-                        .retain(|name| name.as_str() == Some(tag.as_ref()));
+                    Owner::finish_image_summary(&mut image);
+                    image["RepoTags"] = json!([]);
                     image["RepoDigests"]
                         .as_array_mut()
                         .expect("image digest inventory")
                         .retain(|name| name.as_str() == Some(reference));
-                    vec![image]
+                    if image["RepoDigests"]
+                        .as_array()
+                        .is_some_and(|digests| !digests.is_empty())
+                    {
+                        vec![image]
+                    } else {
+                        Vec::new()
+                    }
                 }
                 Err(Rejected(404, _)) => Vec::new(),
                 Err(error) => return Err(error),
@@ -1188,7 +1456,11 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             }
             Reply::json(
                 200,
-                owner.image_history(&image_reference(path, "/history")?)?,
+                owner.image_history(
+                    &image_reference(path, "/history")?,
+                    &request.image_platforms,
+                    request.path.starts_with("/v1.57/"),
+                )?,
             )
         }
         ("POST", _) if path.starts_with("/images/") && path.ends_with("/tag") => {
@@ -1227,6 +1499,61 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             let filters = super::discovery::parse_filters(query.get("filters"))?;
             Reply::json(200, owner.prune_images(filters)?)
         }
+        ("POST", "/commit") => {
+            if query.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "container" | "repo" | "tag" | "pause" | "author" | "comment"
+                )
+            }) {
+                return Err(Rejected::bad("unsupported native container commit option"));
+            }
+            let name = query
+                .get("container")
+                .ok_or_else(|| Rejected::bad("commit requires a container"))?;
+            let item = owner.lookup(name)?;
+            let config = if request.body.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice::<Value>(&request.body)
+                    .map_err(|_| Rejected::bad("invalid commit container configuration"))?
+            };
+            if !config.is_null() && !config.is_object() {
+                return Err(Rejected::bad("invalid commit container configuration"));
+            }
+            let options = super::commit::Options {
+                repository: query
+                    .get("repo")
+                    .map(String::as_str)
+                    .filter(|repo| !repo.is_empty()),
+                tag: query.get("tag").map_or("latest", String::as_str),
+                pause: query.get("pause").is_none() || parse_boolean(query.get("pause"))?,
+                author: query.get("author").map_or("", String::as_str),
+                message: query.get("comment").map_or("", String::as_str),
+                changes: request
+                    .create_options
+                    .get("changes")
+                    .map_or(&[], Vec::as_slice),
+                config,
+            };
+            Reply::json(201, owner.commit_container(&item, options)?)
+        }
+        ("GET", _) if path.starts_with("/distribution/") && path.ends_with("/json") => {
+            if !query.is_empty() || !request.body.is_empty() {
+                return Err(Rejected::bad("invalid distribution inspect request"));
+            }
+            let path = path
+                .strip_prefix("/distribution/")
+                .expect("distribution route");
+            let reference = path
+                .strip_suffix("/json")
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| Rejected::bad("missing Docker image reference"))?;
+            Reply::json(
+                200,
+                owner.inspect_distribution(&decode(reference)?, request.registry_auth.as_ref())?,
+            )
+        }
         ("POST", "/images/create") => {
             if query
                 .keys()
@@ -1253,25 +1580,27 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                         format!("{from}{separator}{tag}")
                     },
                 );
-            let mut reply = Reply::json(
-                200,
-                owner.pull_image(&reference, request.registry_auth.as_ref())?,
-            );
-            reply.data.push(b'\n');
-            reply
+            return Ok(Action::Pull(reference));
         }
         ("DELETE", _) if path.starts_with("/images/") => {
             if query
                 .keys()
                 .any(|key| !matches!(key.as_str(), "force" | "noprune"))
-                || !disabled(query.get("force"))
             {
-                return Err(Rejected::bad("forced image removal is unsupported"));
+                return Err(Rejected::bad("unsupported image removal option"));
             }
-            Reply::json(
-                200,
-                owner.remove_image(&decode(&path["/images/".len()..])?)?,
-            )
+            let name = decode(&path["/images/".len()..])?;
+            let force = parse_boolean(query.get("force"))?;
+            let prune = !parse_boolean(query.get("noprune"))?;
+            let result = if request.image_platforms.is_empty() {
+                owner.remove_image(&name, force, prune)?
+            } else {
+                if !force {
+                    return Err(Rejected::bad("platform removal requires force"));
+                }
+                owner.remove_image_platforms(&name, &request.image_platforms)?
+            };
+            Reply::json(200, result)
         }
         (_, _) if path.starts_with("/exec/") => {
             let (id, operation) = path["/exec/".len()..]
@@ -1336,6 +1665,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
         ));
     }
     let allowed_query: &[&str] = match (method, action) {
+        ("GET", "top") => &["ps_args"],
         ("HEAD" | "GET", "archive") => &["path"],
         ("PUT", "archive") => &["path", "noOverwriteDirNonDir", "copyUIDGID"],
         ("POST", "attach") | ("GET", "attach/ws") => {
@@ -1414,6 +1744,10 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
         ("POST", "rename") => {
             let name = query
                 .get("name")
+                .map(|name| {
+                    let name = name.trim();
+                    name.strip_prefix('/').unwrap_or(name)
+                })
                 .filter(|name| super::request::name(name))
                 .ok_or_else(|| Rejected::bad("invalid Docker container name"))?;
             owner.rename(&item, name)?;
@@ -1561,8 +1895,29 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             drop(state);
             return Ok(Action::Logs(item, enabled, generation, follow, tail));
         }
+        ("GET", "export") => return Ok(Action::ContainerExport(item)),
+        ("GET", "top") => Reply::json(
+            200,
+            super::process_list::top(
+                owner,
+                &item,
+                query.get("ps_args").map_or("", String::as_str),
+            )?,
+        ),
         ("GET", "json") => {
-            let state = item.state();
+            let mut state = item.state();
+            if state.status() == "running" && state.exec_startup != super::ExecStartup::Ready {
+                state.exec_startup = super::ExecStartup::Awaiting;
+                state = item
+                    .changed
+                    .wait_timeout_while(state, Duration::from_secs(2), |state| {
+                        !state.removed
+                            && state.status() == "running"
+                            && state.exec_startup != super::ExecStartup::Ready
+                    })
+                    .unwrap()
+                    .0;
+            }
             if state.removed {
                 return Err(Rejected(404, "container was removed".into()));
             }
@@ -1585,9 +1940,15 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
                 .first()
                 .map_or("none", |attachment| attachment.network.name.as_str()));
             let specs = container.spec["argv"].as_array().expect("validated args");
+            let created = container
+                .created
+                .as_secs()
+                .try_into()
+                .map_err(|_| Rejected::internal("container creation time is out of range"))?;
+            let created = super::events::format_time(created, container.created.subsec_nanos())?;
             let mut lifecycle = json!({
                 "Status":status,"Running":matches!(status, "running" | "restarting" | "paused"),
-                "Paused":state.paused,"Restarting":state.restarting,"ExitCode":code,
+                "Paused":state.paused,"Restarting":state.restarting,"Pid":state.pid,"ExitCode":code,
                 "StartedAt":state.started_at.as_deref().unwrap_or("0001-01-01T00:00:00Z"),
                 "FinishedAt":state.finished_at.as_deref().unwrap_or("0001-01-01T00:00:00Z"),
                 "OOMKilled":state.terminal.as_ref().is_some_and(|terminal|
@@ -1600,7 +1961,8 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             let mut reply = Reply::json(
                 200,
                 json!({
-                    "Id":container.id,"Name":format!("/{}",container.name().as_str()),"Image":container.spec["image_digest"],
+                    "Id":container.id,"Name":format!("/{}",container.name().as_str()),"Image":container.image.id,
+                    "Created":created,
                     "Driver":BACKEND,"Platform":"linux","Path":specs[0],"Args":specs[1..],
                     "Mounts":container.mounts(),
                     "RestartCount":state.restart_count,
@@ -1973,7 +2335,7 @@ pub(super) fn serve(
             }
         }
         if let Some(id) =
-            super::swarm::task_files(&request.path).filter(|_| request.method == "PUT")
+            super::swarm::task_files(request.route()).filter(|_| request.method == "PUT")
         {
             let response = if !request.raw_query.is_empty() {
                 Err(Rejected::bad("unexpected internal Swarm file options"))
@@ -2019,6 +2381,25 @@ pub(super) fn serve(
                 reply.send(&mut stream, false, true)?;
                 break;
             }
+            Ok(Action::Pull(reference)) => {
+                let cancelled = || client_disconnected(&stream);
+                let result =
+                    owner.pull_image(&reference, request.registry_auth.as_ref(), cancelled);
+                if cancelled() {
+                    break;
+                }
+                let reply = match result {
+                    Ok(progress) => {
+                        let mut reply = Reply::json(200, progress);
+                        reply.data.push(b'\n');
+                        reply
+                    }
+                    Err(Rejected(status, message)) => {
+                        Reply::json(status, json!({"message": message}))
+                    }
+                };
+                reply.send(&mut stream, false, close)?;
+            }
             Ok(Action::Archive(mut spool)) => {
                 header(
                     &mut stream,
@@ -2029,6 +2410,51 @@ pub(super) fn serve(
                     ),
                 )?;
                 io::copy(&mut spool, &mut stream)?;
+                break;
+            }
+            Ok(Action::ContainerExport(item)) => {
+                let source = super::workload_copy::archive_handle(&item).and_then(|handle| {
+                    owner
+                        .scoped_peer()?
+                        .container_archive(&handle, false)
+                        .map_err(Rejected::guest)
+                });
+                let mut source = match source {
+                    Ok(source) => source,
+                    Err(Rejected(status, message)) => {
+                        Reply::json(status, json!({"message":message})).send(
+                            &mut stream,
+                            false,
+                            close,
+                        )?;
+                        if close {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                header(
+                    &mut stream,
+                    200,
+                    "Connection: close\r\nTransfer-Encoding: chunked\r\nContent-Type: application/x-tar\r\n",
+                )?;
+                use conjet_launch_service::wire::{read_exec_stream, EXEC_STREAM_CHUNK};
+                let mut buffer = [0; EXEC_STREAM_CHUNK];
+                loop {
+                    let (kind, count) = read_exec_stream(&mut source, &mut buffer)?;
+                    match kind {
+                        1 => send_log_chunk(&mut stream, true, 1, &buffer[..count])?,
+                        4 if buffer[0] == 0 => {
+                            stream.write_all(b"0\r\n\r\n")?;
+                            break;
+                        }
+                        _ => {
+                            return Err(io::Error::other(
+                                "native container export did not complete",
+                            ))
+                        }
+                    }
+                }
                 break;
             }
             Ok(Action::WorkloadArchive(stat, mut spool)) => {
@@ -2225,13 +2651,13 @@ pub(super) fn serve(
                     ),
                 );
                 if let Err(error) = sent {
-                    if matches!(start, super::exec::Start::Run(_)) {
+                    if matches!(start, super::exec::Start::Run(..)) {
                         entry.fail("native exec client disconnected before start".into());
                     }
                     return Err(error);
                 }
-                let handle = match start {
-                    super::exec::Start::Run(handle) => handle,
+                let (handle, size) = match start {
+                    super::exec::Start::Run(handle, size) => (handle, size),
                     super::exec::Start::AlreadyStarted(message) => {
                         // Docker commits the response before checking whether a
                         // non-detached exec already ran, then reports it in stdout.
@@ -2243,15 +2669,21 @@ pub(super) fn serve(
                         break;
                     }
                 };
-                if entry.stdin() {
-                    if let Err(error) = entry.run_stream(owner, &handle, &mut reader, &mut stream) {
-                        send_frame(&mut stream, 3, error.to_string().as_bytes())?;
+                if !entry.tty() || entry.stdin() || request.tcp_upgrade {
+                    if let Err(error) =
+                        entry.run_stream(owner, &handle, size, &mut reader, &mut stream)
+                    {
+                        if entry.tty() {
+                            stream.write_all(error.to_string().as_bytes())?;
+                        } else {
+                            send_frame(&mut stream, 3, error.to_string().as_bytes())?;
+                        }
                     }
                     break;
                 }
                 // Upgrade clients switch readers at the header boundary. Write
                 // the handshake before starting the guest process, as Docker does.
-                let result = entry.run(owner, handle);
+                let result = entry.run(owner, handle, size);
                 if entry.tty() {
                     stream.write_all(&result.output[0])?;
                     if let Some(error) = result.error {

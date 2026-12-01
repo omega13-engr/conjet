@@ -18,9 +18,9 @@ use sha2::{Digest, Sha256, Sha512};
 use super::client;
 use super::volume_disk::VolumeDisk;
 use crate::{HvfBootOptions, JetstreamConfig, MachineBuilder};
-use jetstream::vmm::config::BootSource;
+use jetstream::vmm::{boot::MAX_VCPU_COUNT, config::BootSource};
 
-pub(super) const NATIVE_VCPU_COUNT: u8 = 2;
+const DEFAULT_VCPU_COUNT: u8 = 2;
 pub(super) const ENDPOINT: &str = "native-launch.sock";
 pub(super) const KEY: &str = "launch.key";
 pub(super) const MANIFEST: &str = "native-session.json";
@@ -33,6 +33,9 @@ pub(super) struct Options {
     /// Existing directory in which to create a temporary private session.
     #[arg(long)]
     pub(super) scratch: PathBuf,
+    /// Guest CPU count supported by the native VMM.
+    #[arg(long, default_value_t = DEFAULT_VCPU_COUNT, value_parser = clap::value_parser!(u8).range(1..=i64::from(MAX_VCPU_COUNT)))]
+    cpus: u8,
     /// Maximum guest memory; Core continues to grow and reclaim within this ceiling.
     #[arg(long, default_value_t = 2048, value_parser = clap::value_parser!(u64).range(512..=8192))]
     memory_mib: u64,
@@ -307,6 +310,10 @@ pub(super) fn host_monotonic_ns() -> Option<u64> {
     Some(stamp.tv_sec as u64 * 1_000_000_000 + stamp.tv_nsec as u64)
 }
 
+fn default_vcpu_count() -> u8 {
+    DEFAULT_VCPU_COUNT
+}
+
 fn default_memory_mib() -> u64 {
     2048
 }
@@ -314,6 +321,8 @@ fn default_memory_mib() -> u64 {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Identity {
+    #[serde(default = "default_vcpu_count")]
+    pub(super) vcpu_count: u8,
     #[serde(default = "default_memory_mib")]
     pub(super) memory_mib: u64,
     pub(super) pid: libc::pid_t,
@@ -429,6 +438,7 @@ pub(super) fn serve(
     );
     let key = random::<32>()?;
     let identity = Identity {
+        vcpu_count: options.cpus,
         memory_mib: options.memory_mib,
         pid: std::process::id().try_into()?,
         image_digest,
@@ -461,7 +471,7 @@ pub(super) fn serve(
     let build_https_uplink = parent.is_some() && options.build_snapshot_disk;
     let machine = MachineBuilder::new(JetstreamConfig {
         memory_mib: options.memory_mib,
-        vcpu_count: NATIVE_VCPU_COUNT,
+        vcpu_count: options.cpus,
         boot_source: BootSource {
             name: if parent.is_some() {
                 "native-docker"
@@ -1085,7 +1095,7 @@ fn build_archive(
 }
 
 #[cfg(test)]
-mod memory_configuration_tests {
+mod resource_configuration_tests {
     use super::*;
     use clap::Parser;
 
@@ -1158,7 +1168,7 @@ mod memory_configuration_tests {
     }
 
     #[test]
-    fn native_memory_ceiling_is_bounded_and_retains_legacy_default() {
+    fn native_cpu_and_memory_ranges_preserve_legacy_defaults() {
         let base = [
             "probe",
             "--scratch",
@@ -1193,5 +1203,19 @@ mod memory_configuration_tests {
         let legacy: Identity =
             serde_json::from_value(json!({"pid":1,"image_digest":"test"})).unwrap();
         assert_eq!(legacy.memory_mib, 2048);
+        assert_eq!(legacy.vcpu_count, 2);
+        assert_eq!(Command::try_parse_from(base).unwrap().options.cpus, 2);
+        for cpus in ["1", "2", "3", "4"] {
+            assert_eq!(
+                Command::try_parse_from(base.into_iter().chain(["--cpus", cpus]))
+                    .unwrap()
+                    .options
+                    .cpus,
+                cpus.parse::<u8>().unwrap()
+            );
+        }
+        for cpus in ["0", "5", "255"] {
+            assert!(Command::try_parse_from(base.into_iter().chain(["--cpus", cpus])).is_err());
+        }
     }
 }

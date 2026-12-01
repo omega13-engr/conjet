@@ -71,6 +71,7 @@ impl Server {
                     crate::wire::COPY_UPLOAD_CAPABILITY,
                     crate::wire::IMAGE_CHUNK_CAPABILITY,
                     crate::wire::IMAGE_UPLOAD_CAPABILITY,
+                    crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
                 ];
             }
             if fresh.is_oci() {
@@ -84,6 +85,7 @@ impl Server {
                     crate::wire::COPY_UPLOAD_CAPABILITY,
                     crate::wire::IMAGE_CHUNK_CAPABILITY,
                     crate::wire::IMAGE_UPLOAD_CAPABILITY,
+                    crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
                 ];
             }
             if fresh.is_native() {
@@ -383,6 +385,14 @@ impl Server {
             if let Some(fresh) = &self.fresh
                 && scope == Scope::Host
                 && fresh.is_oci()
+                && frame.kind == Kind::ContainerExport
+            {
+                return fresh.serve_container_export(&frame, &boot_id, &mut stream);
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if let Some(fresh) = &self.fresh
+                && scope == Scope::Host
+                && fresh.is_oci()
                 && frame.kind == Kind::CopyDownload
             {
                 return fresh.serve_copy_download(&frame, &boot_id, &mut stream);
@@ -473,7 +483,9 @@ impl Server {
                         | Kind::Exec
                         | Kind::ExecOutput
                         | Kind::ExecResize
+                        | Kind::ProcessList
                         | Kind::Copy
+                        | Kind::ImageCopy
                         | Kind::Input
                         | Kind::Account
                         | Kind::Network

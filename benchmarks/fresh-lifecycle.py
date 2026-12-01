@@ -55,7 +55,7 @@ def file_hash(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def verify_endpoint(args):
+def verify_endpoint(args, *, kiri_executable=None):
     endpoint = args.socket
     candidate_root = endpoint.parents[4] if len(endpoint.parents) >= 5 else None
     if args.engine == 'conjet':
@@ -70,7 +70,7 @@ def verify_endpoint(args):
         root = SCRATCH / 'conjet-speedup-kiri'
         if endpoint != root / 'docker.sock' or args.config != root / 'docker-config':
             raise RuntimeError('Kiri endpoint is outside its managed session')
-        executable = REPO / '.speedup/tools/kiri-0.2.2/Kiri.app/Contents/MacOS/kiri'
+        executable = kiri_executable or REPO / '.speedup/tools/kiri-0.2.2/Kiri.app/Contents/MacOS/kiri'
         context = 'kiri-speedup'
     if current_executable(args.peer_pid) != executable.resolve(strict=True):
         raise RuntimeError('unexpected engine executable at the Docker peer PID')

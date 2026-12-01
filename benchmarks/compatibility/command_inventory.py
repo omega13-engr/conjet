@@ -1,0 +1,286 @@
+"""Freeze help from the pinned macOS clients and compare it with Docker's CLI reference."""
+
+import argparse
+import hashlib
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+
+from identity import SCRATCH, sha256
+from run import compare, selection
+
+HERE = Path(__file__).resolve().parent
+REFERENCE = 'https://docs.docker.com/reference/cli/docker/'
+CLIENTS = {
+    'docker': ('/opt/homebrew/bin/docker', ('--version',), '29.10.1',
+               'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077'),
+    'compose': ('/opt/homebrew/lib/docker/cli-plugins/docker-compose', ('compose', 'version'), '5.8.1',
+                'ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559'),
+    'buildx': ('/opt/homebrew/lib/docker/cli-plugins/docker-buildx', ('buildx', 'version'), '0.39.1',
+               '32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f'),
+}
+# Docker routes these legacy entry points through the Buildx plugin.
+FORWARDED_ALIASES = {'bake': 'buildx bake', 'builder': 'buildx', 'builder prune': 'buildx prune'}
+SECTION = re.compile(r'^([A-Z][^:]*):$')
+COMMAND = re.compile(r'^  ([a-z][a-z0-9-]*)(\*)?\s{2,}\S')
+OPTION = re.compile(r'^\s+(?:(-[\w?]),\s+)?(--[\w-]+)(?: ([^\s]+))? {2,}(.*)$')
+USAGE = re.compile(r'^\s*(?:Usage:\s*)?docker((?: [a-z][a-z0-9-]*)*)(?: |$)')
+REFERENCE_PATH = re.compile(r'^/reference/cli/docker/((?:[a-z0-9-]+/)+)$')
+
+
+class ReferenceLinks(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.commands = set()
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'a':
+            href = dict(attrs).get('href', '')
+            path = REFERENCE_PATH.fullmatch(href or '')
+            if path:
+                self.commands.add(path[1].rstrip('/').replace('/', ' '))
+
+
+def parse_help(help_text):
+    commands = {}
+    options = {}
+    aliases = set()
+    section = None
+    last = None
+    for line in help_text.splitlines():
+        if match := SECTION.fullmatch(line):
+            section = match[1]
+            last = None
+        elif not line:
+            last = None
+        elif section and section.endswith('Commands'):
+            if match := COMMAND.match(line):
+                commands[match[1]] = bool(match[2])
+        elif section == 'Aliases':
+            for alias in line.strip().split(','):
+                alias = alias.strip()
+                if alias.startswith('docker '):
+                    aliases.add(alias.removeprefix('docker '))
+        elif section and (section.endswith('Options') or section.endswith('Flags')):
+            if match := OPTION.match(line):
+                short, long, value, description = match.groups()
+                last = {'help': description}
+                if short:
+                    last['short'] = short
+                if value:
+                    last['value_type'] = value
+                options[long] = last
+            elif last is not None and line.startswith('    '):
+                last['help'] += ' ' + line.strip()
+    return commands, sorted(aliases), options
+
+
+def collect(root, html):
+    config = root / 'config'
+    plugins = config / 'cli-plugins'
+    plugins.mkdir(parents=True)
+    docker = CLIENTS['docker'][0]
+    for name, (path, _, _, digest) in CLIENTS.items():
+        if sha256(Path(path)) != digest:
+            raise ValueError(f'{name} client does not match the frozen SHA-256')
+        if name != 'docker':
+            (plugins / ('docker-' + name)).symlink_to(path)
+    env = {'HOME': str(root), 'DOCKER_CONFIG': str(config), 'TMPDIR': str(root),
+           'PATH': '/usr/bin:/bin', 'LANG': 'C', 'TERM': 'dumb', 'BUILDX_EXPERIMENTAL': '1'}
+    deadline = time.monotonic() + 250
+
+    def cli(*args):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('command inventory collection exceeded 250 seconds')
+        return subprocess.run([docker, '--host', f'unix://{root}/unused.sock', *args],
+                              cwd=root, env=env, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=min(5, remaining))
+
+    versions = {}
+    for name, (_, arguments, version, digest) in CLIENTS.items():
+        result = cli(*arguments)
+        if result.returncode or not re.search(rf'\bv?{re.escape(version)}\b', result.stdout):
+            raise ValueError(f'unexpected {name} version response: {result.stdout.strip()}')
+        versions[name] = {'version': version, 'sha256': digest, 'reported': result.stdout.strip()}
+
+    rows = {}
+    documented = ReferenceLinks(html).commands
+    if not {'container exec', 'compose exec', 'buildx build'} <= documented:
+        raise ValueError('Docker CLI reference is missing expected commands')
+    pending = {'', 'system dial-stdio', *documented}
+    while pending:
+        key = min(pending)
+        pending.remove(key)
+        if key in rows:
+            continue
+        result = cli(*key.split(), '--help')
+        sanitized = result.stdout.replace(str(root), '<scratch>')
+        commands, aliases, options = parse_help(sanitized)
+        usage = next((match[1].strip() for line in sanitized.splitlines()
+                      if (match := USAGE.match(line))), None)
+        # Cobra may return success and the parent's help for arbitrary suffixes.
+        available = (result.returncode == 0 and usage is not None
+                     and (key == usage or key in aliases or FORWARDED_ALIASES.get(key) == usage))
+        if available and usage != key:
+            aliases = sorted(set(aliases) | {key, usage})
+        rows[key] = {'canonical_usage': usage,
+                     'advertised_children': sorted(commands) if available else [],
+                     'aliases': aliases if available else [],
+                     'options': options if available else {},
+                     'documented': key in documented, 'help_exit': result.returncode,
+                     'status': 'available' if available else 'help unavailable'}
+        if available:
+            pending.update(' '.join((key, child)).strip() for child, plugin in commands.items()
+                           if key == usage and (not plugin or child in CLIENTS))
+            pending.update(aliases)
+    return {
+        'clients': versions,
+        'reference': {'url': REFERENCE, 'commands_sha256': hashlib.sha256(
+            '\n'.join(sorted(documented)).encode()).hexdigest()},
+        'settings': {'BUILDX_EXPERIMENTAL': '1'},
+        'commands': dict(sorted(rows.items())),
+    }
+
+
+def coverage(commands, mapping, case_ids, runtime=None):
+    runtime = runtime or {}
+    contracts = {}
+    for command, node in commands.items():
+        name = command or 'docker'
+        available = node['status'] == 'available'
+        if not available or not node['advertised_children']:
+            contracts[name] = available
+        for flag in node['options']:
+            contracts[f'{name} {flag}'] = available
+    if extra := mapping.keys() - contracts.keys():
+        raise ValueError(f'coverage points outside the frozen help: {sorted(extra)}')
+    rows = {}
+    for key, available in contracts.items():
+        row = mapping.get(key)
+        if row is not None:
+            if (not available or set(row) != {'case', 'owner', 'prerequisite', 'assertion'}
+                    or row['case'] not in case_ids or not all(
+                        isinstance(value, str) and value.strip() for value in row.values())):
+                raise ValueError(f'invalid behavioral mapping for {key}')
+            result = runtime.get(row['case'], {'status': 'untested', 'latest_receipt': None})
+            rows[key] = {**row, **result}
+        else:
+            rows[key] = {'status': 'unmapped' if available else 'blocked', 'latest_receipt': None}
+    return rows
+
+
+def package_artifacts(app):
+    core = app / 'Contents/Resources/ConjetTools/ConjetCoreVMM'
+    return {
+        'app': sha256(app / 'Contents/MacOS/Conjet'),
+        'engine': sha256(core / 'Conjet Core'),
+        'guest': sha256(core / 'conjet-launchd-linux-arm64'),
+        'kernel': sha256(core / 'NativeCore/Image'),
+    }
+
+
+def verify_comparison(file, artifacts):
+    if file != file.resolve() or not file.is_relative_to(SCRATCH):
+        raise ValueError('use canonical ExternalSSD comparison paths')
+    receipt = json.loads(file.read_text())
+    if 'error' in receipt:
+        raise ValueError(f"comparison failed before verification: {receipt['error']}")
+    lanes = {}
+    for name in ('candidate', 'reference'):
+        source = receipt['receipts'][name]
+        path = Path(source['path'])
+        if path != path.resolve() or not path.is_relative_to(SCRATCH):
+            raise ValueError('use canonical ExternalSSD launcher receipt paths')
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != source['sha256']:
+            raise ValueError(f'launcher receipt hash changed: {path}')
+        lanes[name] = json.loads(raw)
+    verified = compare(receipt['profile'], **lanes)
+    if verified['artifacts']['candidate'] != artifacts:
+        raise ValueError(f'comparison belongs to a different optimized app: {file}')
+    return verified
+
+
+def runtime_results(app, receipts):
+    artifacts = package_artifacts(app)
+    results = {}
+    for file in receipts:
+        verified = verify_comparison(file, artifacts)
+        for case, row in verified['cases'].items():
+            result = {'status': 'passed' if row['passed'] else 'failed',
+                      'latest_receipt': str(file)}
+            observations = [row[lane].get('observation') for lane in ('candidate', 'reference')]
+            if all(isinstance(observation, dict) for observation in observations):
+                left, right = (observation.get('engine_api_version') for observation in observations)
+                if isinstance(left, str) and left and left == right:
+                    result['engine_api_version'] = left
+            results[case] = result
+    return artifacts, results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--reference-html', type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--write', type=Path, help='write a new inventory snapshot')
+    mode.add_argument('--check', action='store_true', help='compare with the checked-in snapshot')
+    mode.add_argument('--check-coverage', type=Path, metavar='RECEIPT',
+                      help='report mappings and fail while any discovered contract is unmapped or blocked')
+    parser.add_argument('--app', type=Path, help='optimized app to match against the comparison receipts')
+    parser.add_argument('--comparison', type=Path, action='append', default=[],
+                        help='include a verified comparison receipt, in observation order')
+    args = parser.parse_args()
+    if (args.app or args.comparison) and not args.check_coverage:
+        parser.error('runtime receipts require --check-coverage')
+    if (args.comparison and args.app is None) or (
+        args.app and (args.app.resolve() != args.app or not args.app.is_relative_to(SCRATCH))
+    ):
+        parser.error('runtime receipts require a canonical ExternalSSD app path')
+    if args.check_coverage:
+        evidence = args.check_coverage
+        if evidence.resolve() != evidence or not evidence.is_relative_to(SCRATCH):
+            parser.error('write mapping evidence under ExternalSSD scratch')
+        commands = json.loads((HERE / 'command-inventory.json').read_text())
+        mapping = json.loads((HERE / 'command-coverage.json').read_text())
+        artifacts, runtime = None, {}
+        if args.app:
+            try:
+                artifacts, runtime = runtime_results(args.app, args.comparison)
+            except (ValueError, OSError, KeyError) as error:
+                parser.error(str(error))
+        rows = coverage(commands['commands'], mapping, {case['id'] for case in selection('all')}, runtime)
+        counts = {status: sum(row['status'] == status for row in rows.values())
+                  for status in ('unmapped', 'blocked', 'untested', 'failed', 'passed')}
+        with evidence.open('x') as stream:
+            json.dump({'inventory': commands['clients'], 'candidate_artifacts': artifacts,
+                       'counts': counts, 'rows': rows}, stream, indent=2)
+            stream.write('\n')
+        print(json.dumps(counts))
+        incomplete = counts['unmapped'] or counts['blocked']
+        if args.app:
+            incomplete = incomplete or counts['untested'] or counts['failed']
+        return int(bool(incomplete))
+    if args.reference_html is None:
+        parser.error('--reference-html is required when collecting help')
+    with TemporaryDirectory(dir=SCRATCH, prefix='cli-inventory-') as scratch:
+        payload = collect(Path(scratch), args.reference_html.read_text())
+    encoded = json.dumps(payload, sort_keys=True, indent=2) + '\n'
+    if args.check:
+        if (HERE / 'command-inventory.json').read_text() != encoded:
+            parser.error('discovered CLI inventory differs from the frozen snapshot')
+        rows = payload['commands']
+        print(f'Frozen help matches for {len(rows)} command paths. Behavioral coverage is tracked separately.')
+    else:
+        with args.write.open('x') as stream:
+            stream.write(encoded)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

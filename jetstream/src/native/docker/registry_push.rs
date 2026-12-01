@@ -114,6 +114,10 @@ fn upload_paths(
     location: &str,
     digest: &str,
 ) -> anyhow::Result<(String, String)> {
+    ensure!(
+        location.len() <= 8192 && !location.contains('#'),
+        "invalid registry upload location"
+    );
     let location = if let Some(rest) = location.strip_prefix("http://") {
         let (authority, suffix) = rest.split_once('/').context("malformed upload location")?;
         ensure!(
@@ -121,37 +125,57 @@ fn upload_paths(
             "registry changed upload authority"
         );
         format!("/{suffix}")
-    } else {
+    } else if location.starts_with('/') {
         location.to_owned()
+    } else {
+        // The initiation request ends in a slash, so a relative handle
+        // resolves against that same repository's upload collection.
+        format!("{prefix}{location}")
     };
     let (path, query) = location.split_once('?').unwrap_or((&location, ""));
     let upload = path
         .strip_prefix(prefix)
         .context("registry changed upload repository")?;
+    let decoded = super::http::decode(upload)
+        .map_err(|_| anyhow::anyhow!("invalid registry upload session encoding"))?;
     ensure!(
-        upload.len() == 36
+        !decoded.is_empty()
+            && upload.len() <= 512
+            && !matches!(decoded.as_str(), "." | "..")
+            && decoded.bytes().all(uri_segment_byte)
             && upload
                 .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-'),
+                .all(|byte| uri_segment_byte(byte) || byte == b'%'),
         "invalid registry upload session ID",
     );
-    ensure!(
-        query.is_empty()
-            || query.strip_prefix("_state=").is_some_and(|value| {
-                !value.is_empty()
-                    && value.len() <= 4096
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-%=~".contains(&byte))
-            }),
-        "invalid registry upload query",
-    );
+    ensure!(query.len() <= 4096, "invalid registry upload query");
+    for field in query.split('&').filter(|field| !field.is_empty()) {
+        let (key, value) = field.split_once('=').unwrap_or((field, ""));
+        let decoded_key = super::http::decode(&key.replace('+', " "))
+            .map_err(|_| anyhow::anyhow!("invalid registry upload query key"))?;
+        let decoded_value = super::http::decode(value)
+            .map_err(|_| anyhow::anyhow!("invalid registry upload query value"))?;
+        ensure!(
+            !decoded_key.is_empty()
+                && !decoded_key.eq_ignore_ascii_case("digest")
+                && !decoded_key.chars().any(char::is_control)
+                && !decoded_value.chars().any(char::is_control)
+                && field
+                    .bytes()
+                    .all(|byte| uri_segment_byte(byte) || b"%/?".contains(&byte)),
+            "invalid registry upload query",
+        );
+    }
     let complete = if query.is_empty() {
         format!("{path}?digest={digest}")
     } else {
         format!("{location}&digest={digest}")
     };
     Ok((location, complete))
+}
+
+fn uri_segment_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte)
 }
 
 pub(super) struct Upload<'a> {
@@ -288,11 +312,27 @@ mod tests {
         let (abandon, commit) = upload_paths(address, prefix, &absolute, &digest).unwrap();
         assert_eq!(abandon, location);
         assert_eq!(commit, format!("{location}&digest={digest}"));
+        let (abandon, commit) = upload_paths(
+            address,
+            prefix,
+            "opaque.Registry_~42?cursor=first%2Fpart&generation=2",
+            &digest,
+        )
+        .unwrap();
+        assert_eq!(
+            abandon,
+            format!("{prefix}opaque.Registry_~42?cursor=first%2Fpart&generation=2")
+        );
+        assert_eq!(commit, format!("{abandon}&digest={digest}"));
         for wrong in [
             format!("http://127.0.0.1:41901{location}"),
             format!("{location}&digest=wrong"),
             format!("/v2/fixture/other/blobs/uploads/{id}"),
             format!("{prefix}../{id}"),
+            format!("{prefix}%2E%2E"),
+            format!("{prefix}opaque%2Fpart"),
+            format!("{location}&di%67est=wrong"),
+            format!("{location}#fragment"),
         ] {
             assert!(upload_paths(address, prefix, &wrong, &digest).is_err());
         }

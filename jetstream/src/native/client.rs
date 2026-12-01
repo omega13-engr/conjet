@@ -15,7 +15,8 @@ use conjet_launch_service::spec::{
     ExecOverrides, LaunchRequest, LaunchSpec, NATIVE_LIMITS, WORKLOAD_GID, WORKLOAD_UID,
 };
 use conjet_launch_service::wire::{
-    Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT, COPY_UPLOAD_CAPABILITY,
+    ExecConsole, Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT,
+    COPY_UPLOAD_CAPABILITY, HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -79,6 +80,7 @@ pub(super) struct Connection {
     pub(super) copy_upload: bool,
     pub(super) large_image_chunks: bool,
     pub(super) binary_image_upload: bool,
+    pub(super) health_timeout_output: bool,
     stream: Stream,
 }
 
@@ -339,6 +341,10 @@ impl Connection {
                 .capabilities
                 .iter()
                 .any(|value| value == COPY_UPLOAD_CAPABILITY),
+            health_timeout_output: hello
+                .capabilities
+                .iter()
+                .any(|value| value == HEALTH_TIMEOUT_OUTPUT_CAPABILITY),
             stream,
         })
     }
@@ -380,6 +386,26 @@ impl Connection {
 
     pub(super) fn disconnect(&self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    pub(super) fn container_archive(
+        mut self,
+        handle: &Value,
+        commit: bool,
+    ) -> anyhow::Result<Stream> {
+        let deadline = Instant::now() + Duration::from_secs(32);
+        let result = self.exchange(
+            Kind::ContainerExport,
+            Kind::ContainerExport,
+            &json!({"handle":handle,"budget_ms":30000,"commit":commit}),
+            Duration::from_secs(2),
+        )?;
+        ensure!(
+            result["accepted"] == true,
+            "invalid container export acknowledgement"
+        );
+        self.stream.deadline(Some(deadline));
+        Ok(self.stream)
     }
 
     pub(super) fn copy_download(
@@ -486,11 +512,16 @@ impl Connection {
         argv: &[String],
         overrides: &ExecOverrides,
         budget_ms: u64,
+        console: Option<&ExecConsole>,
     ) -> anyhow::Result<Stream> {
-        let deadline = Instant::now() + Duration::from_millis(budget_ms) + Duration::from_secs(5);
+        let deadline = (budget_ms != conjet_launch_service::wire::EXEC_STREAM_NO_DEADLINE)
+            .then(|| Instant::now() + Duration::from_millis(budget_ms) + Duration::from_secs(5));
         let mut request = json!({"handle":handle,"argv":argv,"budget_ms":budget_ms});
         if !overrides.is_empty() {
             request["overrides"] = json!(overrides);
+        }
+        if let Some(console) = console {
+            request["console"] = json!(console);
         }
         let response = self.exchange(
             Kind::ExecStream,
@@ -502,7 +533,7 @@ impl Connection {
             response["attached"] == true,
             "invalid native exec stream acknowledgement"
         );
-        self.stream.deadline(Some(deadline));
+        self.stream.deadline(deadline);
         Ok(self.stream)
     }
 
@@ -831,6 +862,7 @@ fn execute(
         network: "none".into(),
         network_alias: None,
         secondary_network_alias: None,
+        tertiary_network_alias: None,
         network_alias_project: None,
         bridge_ipam: None,
         additional_networks: Vec::new(),

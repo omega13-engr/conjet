@@ -188,7 +188,10 @@ Use the release artifacts from the environment runbook for the matched
 native Docker/Kiri lane. The orchestrator holds the comparison lock,
 alternates order over five independent pairs and verifies launcher cleanup.
 Keep builds and other suites outside the measured sessions. Smaller sample
-counts are pilots.
+counts are pilots. Each engine has a 300-second wall deadline including
+setup and cleanup. Set `--kiri-app` to use the existing pinned bundle from
+another checkout. The paired launcher scopes Kiri settings, logs, and the
+local CA to an ExternalSSD home.
 
 ```sh
 python3 benchmarks/native-docker-comparison.py --all-pairs \

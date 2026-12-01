@@ -15,12 +15,15 @@ import subprocess
 import tempfile
 import time
 import urllib.request
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
 from compatibility.bounded_disk import NativeDisk
+from compatibility.cases.registry_auth_fixture import Server as RegistryServer
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
+from compatibility.cases.registry_push_fixture import push_registry
+from compatibility.deadline import record_cold_lane_deferral
 from compatibility.egress import diagnose as diagnose_egress
 from compatibility.egress import public_ipv4
 from compatibility.host_gateway import native_fixture as host_gateway_fixture
@@ -28,12 +31,16 @@ from compatibility.identity import DockerConnection, production_sockets
 from compatibility.lost_reply import configure_native, native_probe
 from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
+from compatibility.native_cold import NATIVE_CASES
+from compatibility.native_cold import run_case as run_cold_case
 from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.release_rehearsal import rehearse, verify_native_witness
 from compatibility.run import (
+    CleanupDeadline,
     preparation_deadline,
+    profile_argument,
     record_lane,
     remaining_case_timeout,
     selection,
@@ -96,7 +103,44 @@ def pull_boundary(path):
         return {'status': reply.status, 'body': reply.read(65536).decode()}
 
 
-def qualify(args, root, report, token_server=None):
+def load_chum_mem_services(receipts, docker, report):
+    expected = {'api', 'worker', 'web'}
+    images = {}
+    archives = []
+    for path in receipts:
+        archive = path.with_suffix('.images.tar')
+        if any(not candidate.is_relative_to(SCRATCH) or not candidate.is_file()
+               or candidate.resolve(strict=True) != candidate for candidate in (path, archive)):
+            raise RuntimeError('ChumMem image receipts and archives must be canonical ExternalSSD files')
+        built = json.loads(path.read_text())
+        fields = ('chum_mem_source', 'sha256', 'app_version',
+                  'configured_cpu_count', 'configured_memory_mib')
+        found = built.get('chum_mem_built_images', {})
+        if (not all(built.get(key) is True for key in ('passed', 'runtime_cleanup', 'production_unchanged'))
+                or built.get('timed_out')
+                or not 0 < built.get('elapsed_seconds', 0) <= 300
+                or any(built.get(field) != report[field] for field in fields)
+                or not isinstance(found, dict) or not found
+                or found.keys() - expected or found.keys() & images.keys()
+                or digest(archive) != built.get('chum_mem_archive_sha256')):
+            raise RuntimeError(f'ChumMem source-build receipt does not match this integration run: {path.name}')
+        archives.append(archive)
+        images.update(found)
+    if images.keys() != expected:
+        raise RuntimeError('ChumMem integration requires source-built API, worker and web images')
+    for index, archive in enumerate(archives):
+        docker(f'load-source-built-images-{index}', 'image', 'load', '-i', archive, timeout=45)
+    for name, image in images.items():
+        found = docker(f'loaded-source-image-{name}', 'image', 'inspect',
+                       '--format', '{{.Id}}', f'chum-mem-{name}').stdout.strip()
+        if found != image:
+            raise RuntimeError(f'loaded ChumMem {name} does not match its source-build image digest')
+    report['chum_mem_loaded_images'] = images
+    report['chum_mem_build_receipts'] = {str(path): digest(path) for path in receipts}
+
+
+def qualify(args, root, report, token_server=None, work_deadline=None, enter_cleanup=None,
+            *, production_snapshot=production):
     app = root / 'Conjet.app'
     shutil.copytree(args.app, app, symlinks=True)
     tools = app / 'Contents/Resources/ConjetTools'
@@ -106,6 +150,11 @@ def qualify(args, root, report, token_server=None):
     config = root / 'docker'
     plugins = config / 'cli-plugins'
     tmp = root / 'tmp'
+    chum_mem_project = args.chum_mem_project
+    if chum_mem_project and not args.service_images:
+        from compatibility.chum_mem import stage_source
+        stage_source(chum_mem_project, root / 'chum-mem-source', report)
+        chum_mem_project = root / 'chum-mem-source'
     for path in (home, plugins, tmp):
         path.mkdir(parents=True, mode=0o700)
     for key in ('buildx', 'compose'):
@@ -116,7 +165,7 @@ def qualify(args, root, report, token_server=None):
     env = {'HOME': str(home), 'CONJET_HOME': str(home), 'DOCKER_CONFIG': str(config),
            'DOCKER_HOST': host, 'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
            'CONJET_DISABLE_MENU_BAR_APP': '1', 'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
-    if args.chum_mem_project:
+    if chum_mem_project:
         env['CONJET_TRACE_STARTUP'] = '1'
     if token_server is not None:
         env['CONJET_NATIVE_QUALIFICATION'] = f'compatibility-registry:{token_server.server_port}'
@@ -130,12 +179,13 @@ def qualify(args, root, report, token_server=None):
         configure_pressure(env)
     ports_selected = args.compatibility_profile and any(
         case['id'] == 'DC-055' for case in selection(args.compatibility_profile))
-    if args.memory_mib != 2048 or ports_selected:
+    if args.cpus != 2 or args.memory_mib != 2048 or ports_selected:
         (home / 'config.toml').write_text(
-            f'[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\ndisk_gib = 16\ncpus = 2\nmemory_mib = {args.memory_mib}\nbackend = "hvf-experimental"\n')
+            f'[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\ndisk_gib = 16\ncpus = {args.cpus}\nmemory_mib = {args.memory_mib}\nbackend = "hvf-experimental"\n')
     if ports_selected:
         with (home / 'config.toml').open('a') as configuration:
             configuration.write('\n[network]\nbind_policy = "docker-strict"\n')
+    report['configured_cpu_count'] = args.cpus
     report['configured_memory_mib'] = args.memory_mib
     report['endpoint'] = host
     report['app_version'] = plistlib.loads(
@@ -146,9 +196,15 @@ def qualify(args, root, report, token_server=None):
 
     command_logs = args.evidence.with_suffix('.logs')
     command_logs.mkdir(mode=0o700)
+    cleaning = False
 
     def call(label, argv, *, checked=True, timeout=180, updates=None):
         then = time.monotonic()
+        if work_deadline is not None and not cleaning:
+            available = work_deadline - then
+            if available <= 0:
+                raise TimeoutError(f'work deadline elapsed before {label}')
+            timeout = min(timeout, available)
         stdout_path = command_logs / f'{label}.stdout'
         stderr_path = command_logs / f'{label}.stderr'
         failure = None
@@ -227,12 +283,12 @@ def qualify(args, root, report, token_server=None):
             raise RuntimeError('private Docker socket does not belong to the staged Core')
         return pid
 
-    before = production()
+    before = production_snapshot()
     proc = None
     try:
         if args.chum_mem_project:
             call('approve-migrations', [tools / 'conjet', 'profile', 'share', 'add',
-                 (args.chum_mem_project / 'infra/migrations').resolve(strict=True), '--read-only'])
+                 (chum_mem_project / 'infra/migrations').resolve(strict=True), '--read-only'])
         with (root / 'daemon.log').open('w') as log:
             proc = subprocess.Popen([daemon, '--serve'], env=env, stdout=log, stderr=log)
         deadline = time.monotonic() + 10
@@ -252,7 +308,7 @@ def qualify(args, root, report, token_server=None):
                 time.sleep(0.02)
             adapter_pid = start()
             result = call('retained-migrations', [tools / 'conjet', 'profile', 'share', 'list', '--json'])
-            expected = [{'path': str((args.chum_mem_project / 'infra/migrations').resolve(strict=True)), 'readOnly': True}]
+            expected = [{'path': str((chum_mem_project / 'infra/migrations').resolve(strict=True)), 'readOnly': True}]
             if json.loads(result.stdout) != expected:
                 raise RuntimeError('approved migration folder did not survive daemon restart')
             report['persisted_share_after_daemon_restart'] = True
@@ -264,22 +320,94 @@ def qualify(args, root, report, token_server=None):
         server = docker('docker-version', 'version', '--format', '{{json .}}')
         if 'Conjet Native OCI' not in server.stdout:
             raise RuntimeError('expected the packaged Native Docker engine')
-        capacity = docker('configured-capacity', 'info', '--format', '{{.MemTotal}}')
-        if int(capacity.stdout.strip()) != args.memory_mib * 1024 * 1024:
-            raise RuntimeError('Docker API reports a different guest memory ceiling')
+        capacity = docker('configured-capacity', 'info', '--format', '{{.NCPU}} {{.MemTotal}}')
+        reported = tuple(map(int, capacity.stdout.split()))
+        if reported != (args.cpus, args.memory_mib * 1024 * 1024):
+            raise RuntimeError(f'Docker API reports different guest capacity: {reported}')
         docker('buildx-version', 'buildx', 'version')
         docker('compose-version', 'compose', 'version')
-        if args.chum_mem_project and getattr(args, 'startup_warm_samples', None) is not None:
+        if chum_mem_project and getattr(args, 'startup_warm_samples', None) is not None:
             from compatibility.first_use_startup import measure
             result = report['startup_comparison'] = {}
             measure(
                 {'name':'native', 'endpoint':endpoint, 'config':config, 'peer_pid':adapter_pid},
-                args.chum_mem_project, args.service_images, args.startup_warm_samples, result)
+                chum_mem_project, args.service_images, args.startup_warm_samples, result)
             report['passed'] = report['startup_comparison']['passed']
             return
-        if args.chum_mem_project:
-            from compatibility.chum_mem import exercise
-            docker('load-services', 'load', '-i', args.service_images)
+        if chum_mem_project:
+            from compatibility.chum_mem import (
+                build_fresh,
+                exercise,
+                import_codex_session,
+                pull_dependencies,
+                restore_migration_directory_modes,
+            )
+            from compatibility.terminal import terminal
+
+            def probe_shell(command, settings):
+                script = (
+                    'printf "ready:%s\\n" "$(stty size)"; '
+                    'IFS= read -r line; printf "input:%s\\n" "$line"; exit 37'
+                )
+                argv = [args.docker, '--config', config, '--context', 'cjb', *command,
+                        'exec', 'api', '/bin/sh', '-c', script]
+                with terminal(argv, {**env, **settings}, root) as tty:
+                    tty.read_until(b'ready:24 80\r\n')
+                    os.write(tty.fd, b'chum-mem-pty\n')
+                    tty.read_until(b'input:chum-mem-pty\r\n')
+                    status = tty.process.wait(timeout=remaining_case_timeout(5))
+                    if status != 37:
+                        raise AssertionError(f'ChumMem interactive exec exited {status}, expected 37')
+
+            def capture_dashboard():
+                screenshots = args.evidence.with_suffix('.screenshots')
+                screenshots.mkdir(mode=0o700)
+                screenshot = screenshots / 'chum-mem-dashboard.png'
+                node = shutil.which('node')
+                if not node:
+                    raise RuntimeError('Node is required for the ChumMem dashboard browser check')
+                captured = call('chum-dashboard-screenshot', [
+                    node, HERE / 'compatibility/chum_mem_dashboard.mjs', root / 'obscura',
+                    screenshot, 'http://127.0.0.1:63000',
+                ], timeout=24)
+                count = json.loads(captured.stdout)['renderedSessions']
+                if not screenshot.is_file() or screenshot.stat().st_size <= 8 or count < 2:
+                    raise RuntimeError('ChumMem dashboard did not render both verified sessions')
+                report['chum_mem_dashboard_screenshot'] = str(screenshot)
+                report['chum_mem_dashboard_rendered_sessions'] = count
+
+            def probe_codex_import(project_id):
+                return import_codex_session(args.chum_mem_project / 'scripts/import-sessions.ts',
+                                            root, project_id, call, report)
+
+            def restart_chum_mem_runtime():
+                LAUNCH['daemon_request'](control, proc.pid, 'vm-stop',
+                                        timeout=remaining_case_timeout(30))
+                new_pid = start()
+                if new_pid == adapter_pid:
+                    raise RuntimeError('ChumMem runtime restart did not replace the Docker peer')
+                report['chum_mem_runtime_restart'] = {'before': adapter_pid, 'after': new_pid}
+
+            if args.chum_mem_service_receipt:
+                load_chum_mem_services(args.chum_mem_service_receipt, docker, report)
+                pull_dependencies(chum_mem_project, docker)
+            elif args.service_images:
+                docker('load-services', 'load', '-i', args.service_images)
+            else:
+                build_fresh(chum_mem_project, docker, report, args.chum_mem_build_service)
+            if args.chum_mem_build_service:
+                if args.export_chum_mem_images:
+                    archive = root / 'source-built-images.tar'
+                    tags = [f'chum-mem-{name}' for name in report['chum_mem_built_images']]
+                    docker('save-source-built-images', 'image', 'save', '-o', archive, *tags, timeout=45)
+                    checksum = digest(archive)
+                    os.link(archive, args.evidence.with_suffix('.images.tar'))
+                    report['chum_mem_archive_sha256'] = checksum
+                report['passed'] = True
+                return
+            if not args.service_images:
+                restore_migration_directory_modes(args.chum_mem_project / 'infra/migrations',
+                                                  chum_mem_project / 'infra/migrations')
             ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[0])
             def guest_memory(label):
                 observation = call(label, [core, 'native', '--experimental', 'memory',
@@ -292,7 +420,11 @@ def qualify(args, root, report, token_server=None):
                 else:
                     report.setdefault('guest_pressure', {})[label] = {'unavailable': True}
             guest_memory('guest-memory-before')
-            exercise(args.chum_mem_project, docker, report)
+            exercise(chum_mem_project, docker, report,
+                     probe_shell=probe_shell if not args.service_images else None,
+                     capture_dashboard=capture_dashboard if not args.service_images else None,
+                     import_codex=probe_codex_import if not args.service_images else None,
+                     restart_runtime=restart_chum_mem_runtime if not args.service_images else None)
             guest_memory('guest-memory-after')
             report['passed'] = True
             return
@@ -338,9 +470,21 @@ def qualify(args, root, report, token_server=None):
                     report['case_abort_cleanup'] = state
                     return state
 
-                auth_registry = partial(token_registry, token_server) if token_server else None
+                @contextmanager
+                def auth_registry(config, layers, *, manifest_gate=None, push=False):
+                    # The daemon authorizes one port for this lane. A fixture
+                    # owns its server and workers without closing that reservation.
+                    with RegistryServer(token_server.server_address, None, bind_and_activate=False) as server:
+                        server.socket.close()
+                        server.socket = token_server.socket.dup()
+                        server.server_name, server.server_port = token_server.server_name, token_server.server_port
+                        fixture = push_registry(server) if push else token_registry(
+                            server, config, layers, manifest_gate=manifest_gate,
+                        )
+                        with fixture as active:
+                            yield active
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
-                                   restart_engine=restart_engine, auth_registry=auth_registry,
+                                   restart_engine=restart_engine, auth_registry=auth_registry if token_server else None,
                                    lost_reply=lost_reply, tls_registry=tls_fixture(home, report),
                                    mixed_pressure=mixed_pressure_fixture(),
                                    host_gateway=host_gateway_fixture(report),
@@ -648,75 +792,84 @@ def qualify(args, root, report, token_server=None):
             raise RuntimeError('direct build returned an unexpected image')
         report['passed'] = True
     finally:
-        ready_path = home / 'logs/native-boot.jsonl'
-        if ready_path.is_file() and 'case_abort_cleanup' not in report:
-            try:
-                ready = json.loads(ready_path.read_text().splitlines()[-1])
-                session = Path(ready['session'])
-                if session.parent != home / 'run' or LAUNCH['processes']().get(ready['pid']) != core:
-                    raise RuntimeError('diagnostic session ownership changed')
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-                    channel.settimeout(3)
-                    channel.connect(str(session / 'memory-control.sock'))
-                    if channel.getsockopt(0, 2) != ready['pid']:
-                        raise RuntimeError('diagnostic memory controller ownership changed')
-                    channel.sendall(b'{"command":"metrics"}\n')
-                    with channel.makefile('rb') as stream:
-                        report['final_memory_metrics'] = json.loads(stream.readline(65536))
-                call('final-native-status', [core, 'native', '--experimental', 'status', '--session', session], checked=False)
-            except (OSError, ValueError, KeyError, RuntimeError) as error:
-                report['diagnostic_error'] = str(error)
-        serial = next(iter(home.glob("run/cn-*/serial.log")), None)
-        if serial and serial.is_file():
-            with serial.open('rb') as stream:
-                stream.seek(max(0, serial.stat().st_size - 65536))
-                report['guest_serial_tail'] = stream.read(65536).decode(errors='replace')
+        cleaning = True
+        if enter_cleanup is not None:
+            enter_cleanup()
         try:
-            try:
-                if proc is not None:
-                    LAUNCH['stop_owned'](proc, control, tools, report)
-            finally:
-                LAUNCH['stop_owned'](None, control, core.parent, report)
-            leftovers = [path for path in LAUNCH['processes']().values() if path.is_relative_to(app)]
-            if leftovers or endpoint.is_socket() or control.is_socket():
-                raise RuntimeError(f'private runtime leaked processes or sockets: {leftovers}')
-            boot_log = home / 'logs/native-boot.jsonl'
-            if boot_log.is_file():
-                records = [json.loads(line) for line in boot_log.read_text().splitlines()]
-                shutdown = next((record for record in reversed(records)
-                                 if record.get('event') == 'shutdown'), {})
-                report['shutdown'] = shutdown
-                if shutdown.get('guest_cleanup') != 'complete' or shutdown.get('reclaim_failures') != 0:
-                    raise RuntimeError('Core did not verify a clean guest shutdown')
-            report['runtime_cleanup'] = not any(
-                key in report for key in ('forced_cleanup', 'graceful_stop_error'))
-            report['production_unchanged'] = production() == before
-            if not report['runtime_cleanup'] or not report['production_unchanged']:
-                raise RuntimeError('cleanup or production verification failed')
+            ready_path = home / 'logs/native-boot.jsonl'
+            if (ready_path.is_file() and 'case_abort_cleanup' not in report
+                    and remaining_case_timeout(40) >= 40):
+                try:
+                    ready = json.loads(ready_path.read_text().splitlines()[-1])
+                    session = Path(ready['session'])
+                    if session.parent != home / 'run' or LAUNCH['processes']().get(ready['pid']) != core:
+                        raise RuntimeError('diagnostic session ownership changed')
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                        channel.settimeout(3)
+                        channel.connect(str(session / 'memory-control.sock'))
+                        if channel.getsockopt(0, 2) != ready['pid']:
+                            raise RuntimeError('diagnostic memory controller ownership changed')
+                        channel.sendall(b'{"command":"metrics"}\n')
+                        with channel.makefile('rb') as stream:
+                            report['final_memory_metrics'] = json.loads(stream.readline(65536))
+                    call('final-native-status', [core, 'native', '--experimental', 'status', '--session', session], checked=False)
+                except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    report['diagnostic_error'] = str(error)
+            serial = next(iter(home.glob("run/cn-*/serial.log")), None)
+            if serial and serial.is_file():
+                with serial.open('rb') as stream:
+                    stream.seek(max(0, serial.stat().st_size - 65536))
+                    report['guest_serial_tail'] = stream.read(65536).decode(errors='replace')
         finally:
-            logs = home / 'logs'
-            timing_log = logs / 'native-docker.stderr.log'
-            if timing_log.is_file():
-                report['startup_timings'] = []
-                for line in timing_log.read_text(errors='replace').splitlines():
-                    try:
-                        row = json.loads(line)
-                        if row.get('kind') == 'conjet_startup_timing':
-                            report['startup_timings'].append(row)
-                    except ValueError:
-                        pass
-            report['runtime_logs'] = {file.name: file.read_text(errors='replace')[-20000:]
-                                      for file in [root / 'daemon.log', *logs.glob('native-*.log'), *logs.glob('native-*.jsonl')]
-                                      if file.is_file()}
+            try:
+                try:
+                    if proc is not None:
+                        LAUNCH['stop_owned'](proc, control, tools, report,
+                                            request_timeout=remaining_case_timeout(20),
+                                            wait_timeout=remaining_case_timeout(4))
+                finally:
+                    LAUNCH['stop_owned'](None, control, core.parent, report)
+                leftovers = [path for path in LAUNCH['processes']().values() if path.is_relative_to(app)]
+                if leftovers or endpoint.is_socket() or control.is_socket():
+                    raise RuntimeError(f'private runtime leaked processes or sockets: {leftovers}')
+                boot_log = home / 'logs/native-boot.jsonl'
+                if boot_log.is_file():
+                    records = [json.loads(line) for line in boot_log.read_text().splitlines()]
+                    shutdown = next((record for record in reversed(records)
+                                     if record.get('event') == 'shutdown'), {})
+                    report['shutdown'] = shutdown
+                    if shutdown.get('guest_cleanup') != 'complete' or shutdown.get('reclaim_failures') != 0:
+                        raise RuntimeError('Core did not verify a clean guest shutdown')
+                report['runtime_cleanup'] = not any(
+                    key in report for key in ('forced_cleanup', 'graceful_stop_error'))
+                report['production_unchanged'] = production_snapshot() == before
+                if not report['runtime_cleanup'] or not report['production_unchanged']:
+                    raise RuntimeError('cleanup or production verification failed')
+            finally:
+                logs = home / 'logs'
+                timing_log = logs / 'native-docker.stderr.log'
+                if timing_log.is_file():
+                    report['startup_timings'] = []
+                    for line in timing_log.read_text(errors='replace').splitlines():
+                        try:
+                            row = json.loads(line)
+                            if row.get('kind') == 'conjet_startup_timing':
+                                report['startup_timings'].append(row)
+                        except ValueError:
+                            pass
+                report['runtime_logs'] = {file.name: file.read_text(errors='replace')[-20000:]
+                                          for file in [root / 'daemon.log', *logs.glob('native-*.log'), *logs.glob('native-*.jsonl')]
+                                          if file.is_file()}
 
 
-def main():
+def main(argv=None, *, production_snapshot=production):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', required=True, type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument('--evidence', required=True, type=Path)
     for key in ('docker', 'buildx', 'compose'):
         parser.add_argument(f'--{key}', required=True, type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument('--cpus', type=int, default=2, choices=range(1, 5))
     parser.add_argument('--memory-mib', type=int, default=2048, choices=range(512, 8193))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--expect-baseline', action='store_true')
@@ -725,7 +878,7 @@ def main():
     mode.add_argument('--build-network', action='store_true')
     mode.add_argument('--cache-exec', action='store_true')
     mode.add_argument('--build-cache', action='store_true')
-    mode.add_argument('--compatibility-profile', choices=('single-host', 'swarm', 'advanced', 'all'))
+    mode.add_argument('--compatibility-profile', type=profile_argument, metavar='PROFILE_OR_CASES')
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
@@ -733,6 +886,12 @@ def main():
                         help='Measure one fresh-engine startup then this many initialized-volume restarts')
     parser.add_argument('--service-images', type=lambda path: Path(path).resolve(strict=True),
                         help='Docker archive of the four application images for --chum-mem-project')
+    parser.add_argument('--chum-mem-build-service', choices=('api', 'worker', 'web'), action='append',
+                        help='build the selected service from cold source without starting the stack')
+    parser.add_argument('--export-chum-mem-images', action='store_true',
+                        help='retain a Docker archive alongside a source-build receipt')
+    parser.add_argument('--chum-mem-service-receipt', type=Path, action='append',
+                        help='load source-built services from a successful receipt and its adjacent archive')
     mode.add_argument('--runtime-only', action='store_true')
     mode.add_argument('--relay-only', action='store_true')
     mode.add_argument('--postgres-only', action='store_true')
@@ -740,17 +899,35 @@ def main():
     mode.add_argument('--expect-private-build-unavailable', action='store_true')
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
-    args = parser.parse_args()
-    if args.startup_warm_samples is not None and not args.chum_mem_project:
-        parser.error('--startup-warm-samples requires --chum-mem-project')
-    if bool(args.service_images) != bool(args.chum_mem_project):
-        parser.error('--chum-mem-project and --service-images must be supplied together')
+    args = parser.parse_args(argv)
+    if args.service_images and not args.chum_mem_project:
+        parser.error('--service-images requires --chum-mem-project')
+    if args.chum_mem_build_service:
+        if not args.chum_mem_project or args.service_images or args.chum_mem_service_receipt:
+            parser.error('--chum-mem-build-service requires a source-only --chum-mem-project run')
+        if len(set(args.chum_mem_build_service)) != len(args.chum_mem_build_service):
+            parser.error('--chum-mem-build-service requires distinct services')
+    if args.export_chum_mem_images and not args.chum_mem_build_service:
+        parser.error('--export-chum-mem-images requires --chum-mem-build-service')
+    if args.chum_mem_service_receipt and (not args.chum_mem_project or args.service_images):
+        parser.error('--chum-mem-service-receipt replaces --service-images in a ChumMem integration run')
+    if args.startup_warm_samples is not None and (not args.chum_mem_project or not args.service_images):
+        parser.error('--startup-warm-samples requires --chum-mem-project and --service-images')
     if args.upgrade_baseline and not args.compatibility_profile:
         parser.error('--upgrade-baseline requires a compatibility profile containing DC-079')
     args.evidence = args.evidence.resolve()
     if not args.evidence.is_relative_to(SCRATCH) or args.evidence.exists():
         parser.error('choose a new evidence file under ExternalSSD scratch')
+    if (args.compatibility_profile in NATIVE_CASES and not args.upgrade_baseline
+            and args.cpus == 2 and args.memory_mib == 2048):
+        return run_cold_case(args, LAUNCH, production_snapshot)
+    if args.compatibility_profile or args.chum_mem_project:
+        cases = selection(args.compatibility_profile) if args.compatibility_profile else [
+            {'id': 'ChumMem'},
+        ]
+        return record_cold_lane_deferral(args.evidence, 'Conjet', cases)
     report = {'calls': {}, 'passed': False}
+    chum_mem_started = time.monotonic() if args.chum_mem_project else None
 
     def interrupt(signum, _):
         raise KeyboardInterrupt(signal.Signals(signum).name)
@@ -765,21 +942,34 @@ def main():
             with preparation_deadline(240, cleanup_reserve=35):
                 rehearse(args.upgrade_baseline, args.app, args.docker, LAUNCH, peer_pid, production, report)
             report['case_setup_seconds'] = {'DC-079': time.monotonic() - started}
-        with_registry = profile and any(case['id'] == 'DC-036' for case in selection(profile))
+        with_registry = profile and any(case['id'] in {'DC-036', 'DC-091', 'DC-096', 'DC-097', 'DC-107'} for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
-        preparation = (preparation_deadline(180 if args.chum_mem_project else 300, cleanup_reserve=35)
-                       if args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project
-                       else nullcontext())
-        with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
-              registry_context as token_server, preparation):
-            qualify(args, Path(root), report, token_server)
+        bounded_lane = args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project
+        # Leave room for writing the receipt and removing the temporary profile.
+        wall_seconds, cleanup_reserve = 295, 35
+        started = chum_mem_started if chum_mem_started is not None else time.monotonic()
+        work_deadline = started + wall_seconds - cleanup_reserve if bounded_lane else None
+        deadline = preparation_deadline(wall_seconds, cleanup_reserve) if bounded_lane else nullcontext()
+        with (deadline as enter_cleanup,
+              tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
+              registry_context as token_server):
+            qualify(args, Path(root), report, token_server, work_deadline, enter_cleanup,
+                    production_snapshot=production_snapshot)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)
         report['passed'] = False
+        if chum_mem_started is not None:
+            report['timed_out'] = isinstance(error, (subprocess.TimeoutExpired, TimeoutError, CleanupDeadline))
         raise
     finally:
+        if chum_mem_started is not None:
+            elapsed = time.monotonic() - chum_mem_started
+            report.update(elapsed_seconds=elapsed, wall_budget_seconds=300)
+            if elapsed > 300:
+                report['passed'] = False
+                report['timed_out'] = True
         args.evidence.write_text(json.dumps(report, indent=2) + '\n')
-    return int(args.compatibility_profile is not None and not report['passed'])
+    return int(bool(args.compatibility_profile or args.chum_mem_project) and not report['passed'])
 
 
 if __name__ == '__main__':

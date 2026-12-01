@@ -19,6 +19,8 @@ const CA_LIMIT: u64 = 64 * 1024;
 #[serde(deny_unknown_fields)]
 struct RegistryTrust {
     authorities: BTreeMap<String, String>,
+    #[serde(default)]
+    token_authorities: BTreeMap<String, String>,
     proxy: Option<SocketAddrV4>,
 }
 
@@ -63,6 +65,7 @@ const ACCEPT: &str = concat!(
 
 pub struct Trust {
     authorities: BTreeMap<String, Vec<u8>>,
+    token_authorities: BTreeMap<String, String>,
     proxy: Option<SocketAddrV4>,
 }
 
@@ -124,6 +127,12 @@ pub struct Reply {
     pub bytes: u64,
 }
 
+#[derive(Clone, Copy)]
+enum RequestData<'a> {
+    Get(Option<&'a str>),
+    TokenForm(&'a str),
+}
+
 impl Trust {
     pub fn load(profile: &Path, file: &Path) -> anyhow::Result<Self> {
         ensure!(
@@ -162,11 +171,12 @@ impl Trust {
             );
             authorities.insert(authority, certificate);
         }
-        Self::new(authorities, config.proxy)
+        Self::new(authorities, config.token_authorities, config.proxy)
     }
 
     fn new(
         authorities: BTreeMap<String, Vec<u8>>,
+        token_authorities: BTreeMap<String, String>,
         proxy: Option<SocketAddrV4>,
     ) -> anyhow::Result<Self> {
         ensure!(
@@ -175,14 +185,30 @@ impl Trust {
             "invalid registry trust authorities"
         );
         ensure!(
+            token_authorities.iter().all(|(registry, issuer)| {
+                authorities.contains_key(registry) && authorities.contains_key(issuer)
+            }),
+            "registry token authority requires two approved HTTPS authorities"
+        );
+        ensure!(
             proxy.is_none_or(|proxy| proxy.ip().is_loopback() && proxy.port() != 0),
             "invalid approved registry proxy"
         );
-        Ok(Self { authorities, proxy })
+        Ok(Self {
+            authorities,
+            token_authorities,
+            proxy,
+        })
     }
 
     pub fn allows(&self, origin: &str) -> bool {
         self.authorities.contains_key(origin)
+    }
+
+    pub fn token_authority<'a>(&'a self, registry: &'a str) -> &'a str {
+        self.token_authorities
+            .get(registry)
+            .map_or(registry, String::as_str)
     }
 
     pub fn get(
@@ -203,7 +229,13 @@ impl Trust {
         };
         let mut authorization = authorization;
         let location;
-        let mut response = self.request(&target, authorization, bound, deadline, storage)?;
+        let mut response = self.request(
+            &target,
+            RequestData::Get(authorization),
+            bound,
+            deadline,
+            storage,
+        )?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             ensure!(allow_redirect, "trusted registry response may not redirect");
             location = response
@@ -218,7 +250,13 @@ impl Trust {
             if target.authority != origin {
                 authorization = None;
             }
-            response = self.request(&target, authorization, bound, deadline, storage)?;
+            response = self.request(
+                &target,
+                RequestData::Get(authorization),
+                bound,
+                deadline,
+                storage,
+            )?;
             ensure!(
                 !matches!(response.status, 301 | 302 | 303 | 307 | 308),
                 "registry redirect limit exceeded"
@@ -235,15 +273,50 @@ impl Trust {
         );
         Ok(Reply {
             status: response.status,
-            challenge: response.challenge,
+            // A blob mirror may serve bytes, but it cannot negotiate
+            // credentials for the configured registry.
+            challenge: response.challenge.filter(|_| target.authority == origin),
             bytes,
         })
+    }
+
+    pub fn post_token(
+        &self,
+        authority: &str,
+        path: &str,
+        form: &str,
+        deadline: Instant,
+        storage: &Path,
+    ) -> anyhow::Result<(u16, Vec<u8>)> {
+        const LIMIT: usize = 16 * 1024;
+        ensure!(valid_path(path), "invalid trusted token path");
+        let target = Destination { authority, path };
+        let response = self.request(
+            &target,
+            RequestData::TokenForm(form),
+            LIMIT,
+            deadline,
+            storage,
+        )?;
+        let mut bytes = Vec::new();
+        if response.status == 200 {
+            response
+                .body
+                .reopen()?
+                .take(LIMIT as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            ensure!(
+                bytes.len() <= LIMIT,
+                "HTTPS token response exceeds its byte bound"
+            );
+        }
+        Ok((response.status, bytes))
     }
 
     fn request(
         &self,
         target: &Destination<'_>,
-        authorization: Option<&str>,
+        data: RequestData<'_>,
         bound: usize,
         deadline: Instant,
         storage: &Path,
@@ -295,25 +368,49 @@ impl Trust {
             .arg("--output")
             .arg(body.path())
             .args(["--write-out", "%{http_code}", "--url", &endpoint]);
-        if let Some(value) = authorization {
-            ensure!(
-                value.len() <= 8192 && value.bytes().all(|part| (0x20..=0x7e).contains(&part)),
-                "invalid private registry authorization"
-            );
-            command.args(["--header", "@-"]).stdin(Stdio::piped());
-        } else {
-            command.stdin(Stdio::null());
+        match data {
+            RequestData::Get(Some(value)) => {
+                ensure!(
+                    value.len() <= 8192 && value.bytes().all(|part| (0x20..=0x7e).contains(&part)),
+                    "invalid private registry authorization"
+                );
+                command.args(["--header", "@-"]).stdin(Stdio::piped());
+            }
+            RequestData::TokenForm(form) => {
+                ensure!(
+                    form.len() <= 8192,
+                    "registry token form exceeds its byte bound"
+                );
+                command
+                    .args([
+                        "--header",
+                        "Content-Type: application/x-www-form-urlencoded",
+                        "--data-binary",
+                        "@-",
+                    ])
+                    .stdin(Stdio::piped());
+            }
+            RequestData::Get(None) => {
+                command.stdin(Stdio::null());
+            }
         }
         let mut child = command
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()?;
-        if let Some(value) = authorization {
+        if !matches!(data, RequestData::Get(None)) {
             let sent = child
                 .stdin
                 .take()
-                .context("missing registry authorization pipe")
-                .and_then(|mut pipe| Ok(writeln!(pipe, "Authorization: {value}")?));
+                .context("missing registry request pipe")
+                .and_then(|mut pipe| {
+                    match data {
+                        RequestData::Get(Some(value)) => writeln!(pipe, "Authorization: {value}")?,
+                        RequestData::TokenForm(form) => pipe.write_all(form.as_bytes())?,
+                        RequestData::Get(None) => unreachable!(),
+                    }
+                    Ok(())
+                });
             if let Err(error) = sent {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -454,6 +551,34 @@ mod tests {
         write("registry.pem");
         std::fs::write(&ca, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
         assert!(Trust::load(&profile, &config).is_err());
+    }
+
+    #[test]
+    fn only_an_explicit_registry_mapping_can_select_a_separate_token_authority() {
+        let registry = "registry.example.test:5443";
+        let issuer = "auth.example.test:7443";
+        let mirror = "mirror.example.test:6443";
+        let authorities = BTreeMap::from([
+            (registry.into(), vec![]),
+            (issuer.into(), vec![]),
+            (mirror.into(), vec![]),
+        ]);
+        let default = Trust::new(authorities.clone(), BTreeMap::new(), None).unwrap();
+        assert_eq!(default.token_authority(registry), registry);
+
+        let routing = BTreeMap::from([(registry.into(), issuer.into())]);
+        let trust = Trust::new(authorities.clone(), routing, None).unwrap();
+        assert_eq!(trust.token_authority(registry), issuer);
+        assert_eq!(trust.token_authority(mirror), mirror);
+
+        for (from, to) in [
+            ("unknown.example.test:5443", issuer),
+            (registry, "auth.example.test"),
+            (registry, "auth.example.test:7444"),
+        ] {
+            let routing = BTreeMap::from([(from.into(), to.into())]);
+            assert!(Trust::new(authorities.clone(), routing, None).is_err());
+        }
     }
 
     #[test]

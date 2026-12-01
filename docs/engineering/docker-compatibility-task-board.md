@@ -1,9 +1,468 @@
 # Expanded Docker compatibility task board
 
+> Current execution limit is 15 seconds per case per engine, including setup and cleanup. This supersedes earlier duration instructions below. Preserve historical receipts and longer-duration contracts, and mark cases incomplete when the new limit prevents qualification.
+
+
 Plan: [Docker compatibility matrix](docker-compatibility-matrix-plan.md).
 
-Each of the 88 matrix cases is a separate increment. Their test methods currently fail with UNIMPLEMENTED.
-No runtime feature or compatibility result is marked complete by this planning change.
+The matrix tracks 88 baseline and 54 expanded cases. Historical
+results remain tied to their original packages and harnesses.
+The older package receipts match 110 cases. Forty-three distinct cases
+have a paired 15-second result across package revisions.
+`cold-paired-ledger-03.json` is the latest consolidated snapshot.
+DC-111 through DC-113 matched both engines on the optimized app from
+`4fbf1db`. DC-114 matched on the separate-issuer app, DC-115
+matched on the identity-refresh app, DC-116 matched on the
+health-check app, DC-117 matched on the health-event app, and DC-118
+matched on the health-timeout app. DC-119 matched on the image-list app
+and DC-120 matched on the image-time app. DC-121 matched on the image
+record-time app, DC-122 matched on the API 1.57 image-list app, and
+DC-123 matched on the registry-record app. DC-124 matched on the
+registry-alias app. DC-125 and DC-126 matched on the pull-provenance app.
+DC-127 matched on the registry-index app.
+DC-128 matched on the index-archive app.
+DC-129 matched on the OCI archive load app.
+DC-130 matched on the image platform app.
+DC-131 matched on the image-ID app.
+DC-132 matched on the image-ID lifecycle app.
+DC-133 matched on the legacy index-list app.
+DC-134 matched on the image index identity app.
+DC-135 passed on Conjet. The paired result failed because Docker Engine
+could load the nested index but could not save it.
+DC-136 matched after one restart on the container metadata app.
+DC-137 matched forced tag and unowned index removal.
+DC-138 matched force deletion and restart recovery for a stopped container.
+DC-139 matched the conflict and preservation checks for a running container.
+DC-140 matched forced deletion by authenticated repository digest.
+DC-141 matched deletion of untagged image ancestors and `noprune`.
+DC-142 matched platform deletion and recovery of the variant by archive reload.
+`compatibility-receipt-reconciliation-35.json` records the source
+packages and case budgets.
+
+## Current execution queue
+
+| Work | State | Completion evidence |
+| --- | --- | --- |
+| Cold launcher deadline | Eight cases matched in the latest consolidated ledger. Focused DC-016 and DC-109 comparisons matched afterward. | Extend bounded setup and cleanup to the remaining case families. |
+| DC-110 prune and DC-043, DC-044, DC-108, DC-109 regressions | DC-043, DC-108 and DC-110 matched the latest ledger. DC-044 matched the earlier ledger and timed out on replay. DC-109 matched with verified runtime restarts. | Reconcile DC-044 on the next consolidated run. |
+| DC-104 PID and DC-106 CPU API | Matched both engines | The same package passed PID lifecycle, both inspect aliases, guest CPU count, highest-CPU selection and live affinity change. |
+| DC-055 published TCP | Failed | Verify the LAN accept and echo in the host control before a new engine pair. Preserve both address-path assertions. |
+| Docker and Compose long non-TTY exec | DC-016 exposed and then verified a fix for canceled non-TTY execs after client close. Both engines matched framing, concurrent EOF, output draining and exit status. | Retain historical client and long-duration evidence. The changed stream path has bounded packaged coverage. |
+| Private-registry HTTPS Basic | DC-113 matched both engines | Both engines verified valid and invalid login, helper storage, trusted HTTPS digest pull, logout, pull denial and cleanup. |
+| Private-registry same-origin HTTPS Bearer | DC-111 matched both engines | Both engines passed the login and helper flow with two verified restarts and scoped trust removal. Conjet rejected the offered token redirect before contacting its target. |
+| HTTPS external token authority | DC-114 matched both engines | The configured token service received credentials, the registry received its Bearer token, and helper-backed digest pull worked until logout. |
+| Identity-token refresh | DC-115 matched both engines | The Engine returned the offline token, the helper stored it, and a scoped refresh enabled digest pull. Invalid tokens and pulls after logout were rejected. |
+| Docker Hub account and device login | Open | Map the separate account and device flows before live authentication. |
+| Volume list filter parameters | DC-108 passed on API 1.44 and 1.57 | Qualify further contracts through their mapped cases. |
+| Image summary labels and dangling selection | DC-119 matched both engines on API 1.44 | After retagging the replacement, both engines returned summary labels, selected the dangling or tagged image, and honored label negation. |
+| Image summary creation time and bounds | DC-120 matched both engines on API 1.44 | Both engines reported OCI creation seconds and intersected strict subsecond `before` and `since` bounds. |
+| Image record time cutoff | DC-121 matched both engines on API 1.44 | Both engines honored absolute and relative `until` cutoffs for retained tags, newly created aliases and a local dangling record after retagging. |
+| Image listing on API 1.57 | DC-122 matched both engines | Both engines returned newest-first local summaries, actual container counts, opt-in manifests, filtered shared size and the identity dependency error. |
+| HTTPS digest records and pull identity | DC-123 matched both engines | Both engines retained the named digest clock on repull, reported the verified repository on request, and removed the digest when it was the last reference. |
+| HTTPS digest restart and shared-content removal | DC-124 matched both engines | Both engines retained the digest clock, pull origin and local tag after restart. Removing the digest returned 404 on later lookup while the other tag remained exportable. |
+| Pull provenance after alias deletion | DC-125 matched both engines | The registry name stayed absent after restart and the local tag kept its verified repository. |
+| HTTPS tagged-pull discovery and provenance | DC-126 matched both engines | The tag appeared in explicit API 1.57 listings with opt-in pull identity. Repeating the pull preserved the original cutoff. |
+| OCI index summaries and shared package size | DC-127 matched both engines | Both engines retained the index and child as separate summaries, distinguished platform availability, and reported shared size for the selected content. |
+| Indexed image history and save | DC-128 matched both engines on API 1.44 | History uses the available platform and retains the index ID. Both save routes preserve the verified index and include a Docker compatibility manifest. |
+| Indexed OCI archive load | DC-129 matched both engines on API 1.44 | Compressed OCI-only input preserved the index and its staged platform through save and reload, with both aliases restored. |
+| Explicit image platform selection | DC-130 matched both engines on API 1.57 | ARM64 history, single-platform leaf save, repeated-platform index save, selected load and rejection paths matched. |
+| Untagged indexes and image IDs | DC-131 matched both engines | Full and short IDs work for inspect, history, tag and save. API 1.57 lists the untagged index. A digest-based export carries no tag annotations. |
+| Container creation and default removal by image ID | DC-132 matched both engines | Creating by a short ID pins the index. Removing a sibling index preserves the shared manifest. An in-use target remains protected. |
+| Legacy OCI index listing | DC-133 matched both engines on API 1.44 | Two targets sharing one staged child remain separate and retain their tags, dangling state and shared size through filters. |
+| Container counts and time-filter ambiguity | DC-134 matched both engines | Container counts track the selected manifest. API 1.44 rejects ambiguous time-filter IDs and resolves full IDs. |
+| Nested OCI image archive | DC-135 passed on Conjet. Docker Engine returned HTTP 500 on save. | Keep the failed comparison and the native round-trip receipt. Nested registry pull has separate acceptance. |
+| Invalid image-load platform response | DC-130 passed on the repaired Conjet app | The malformed platform upload received HTTP 400. Focused checks confirmed bounded body handling and early rejection for large and `100-continue` requests. |
+| Container recovery by short index ID | DC-136 matched both engines | The container kept its image ID, original request and creation time after a restart with a colliding index. Deletion of the pinned index returned 409. |
+| Forced tag and unowned index removal | DC-137 matched both engines | A named alias preserves other owners. Forced ID removal deletes all aliases of the unused index and retains shared content for its sibling. |
+| Forced index removal while a container is stopped | DC-138 matched both engines | The image disappeared from lookup and list. The existing container kept its identity and ran after the engine restarted. |
+| Forced index removal while a container is running | DC-139 matched both engines | HTTP 409 identifies the running container conflict. The tag and index stay visible, and the same container still accepts exec. |
+| Forced removal by qualified registry digest | DC-140 matched both engines | Same-repository tags at the selected target are removed. Other repositories and different targets stay available. |
+| Commit ancestry and deletion | DC-141 matched both engines | Default deletion prunes the untagged parent. `noprune` preserves it, and the tagged base stays available. |
+| Platform-qualified image deletion | DC-142 matched both engines | Both index names persist across restart, the removed manifest is unavailable, and archive reload restores it. |
+| Explicit Engine API versions | Open | Map each operation and field to an actual versioned observation on both engines. |
+| Health-check startup and history | DC-116 matched both engines on API 1.44. DC-068 passed on the same Conjet app. | Startup failures preserved a zero streak, regular failures counted and a successful probe restored health. Compose waited for the right states and blocked failed dependencies. |
+| Health status events | DC-117 matched both engines on API 1.44 | Every status change replayed in order with the right actor. Additional probes in the same state produced no duplicate events. |
+| Health-check timeout and cleanup | DC-118 matched both engines on API 1.44 | Both engines kept the probe output and configured duration, reaped the timed-out PID, and recovered health in the same container. |
+| Container rename API | DC-103 matched for name validation, live implicit bridge DNS, rename event identity, and bounded event history. DC-112 matched for live rename with explicit bridge aliases. | Cover overlay endpoint rename and retain aliases in older records that lack provenance. |
+| Remaining CLI, Engine, Compose, Buildx and protocol rows | Open | Triage each frozen row by confirmed defect, missing fixture, missing mapping or prerequisite. Retain an operation identifier and evidence for each disposition. |
+| Final optimized package, ChumMem, ARTEX and Core memory | Open | Reconcile the full baseline and expanded denominator on one exact bundle. Retain the long-duration, external and project blockers with their receipts. |
+
+## Resumed implementation review
+
+### Volume filtering and prune
+
+- **Title** Local volume selection and reclamation
+- **Description** Match named and anonymous volume filtering and protect referenced data.
+- **Is blocked by task** Cold launcher deadline for paired qualification.
+- **Acceptance Criteria** DC-043, DC-044 and DC-108 through DC-110 match the reference without losing referenced or unrelated volumes.
+- **Problem and Evidence** Volume prune and the driver, dangling and name list filters were missing. A present empty exclusion set must exclude all selected volumes.
+- **Approach** Use the container ledger and serialize measured guest removal with mount ownership.
+- **Evidence** Nine focused discovery and volume tests passed. DC-043, DC-044, DC-108, DC-109 and DC-110 matched the pinned Docker reference. DC-109 verified data and labels after replacement of Core and dockerd.
+- **Source** `6e8ff92`, `test_volume_prune.py` and `test_volume_api_v157.py`.
+- **Review** Checked the pinned Moby filter and prune semantics and the optimized ARM64 guest build.
+- **Next Action** Carry the verified restart comparison into the next consolidated ledger.
+
+### Registry authentication
+
+- **Title** Scoped HTTPS registry login and pull
+- **Description** Exchange credentials at the registry or its configured HTTPS issuer and request only repository pull scope.
+- **Is blocked by task** Docker Hub account and device login require their own qualification.
+- **Acceptance Criteria** Both engines pass trusted TLS login, helper-backed pull, logout and credential failure handling.
+- **Problem and Evidence** An approved private HTTPS registry that challenged for Bearer authentication failed before its token exchange.
+- **Approach** Validate the challenge against the per-registry issuer, keep blob mirror requests separate and prohibit token redirects.
+- **Evidence** DC-111 matched in 7.859 seconds on Conjet and 13.432 on Docker. DC-113 matched in 6.416 and 13.561 seconds. DC-114 matched in 6.663 and 13.915 seconds. DC-115 matched in 6.161 and 14.273 seconds. Each run included runtime and fixture cleanup.
+- **Source** `d4784d3`, `b817dd5`, DC-036 through DC-038, DC-107, DC-111 and DC-113 through DC-115.
+- **Review** Verified exact authority, pull-only normalization, error handling and secret delivery through a pipe.
+- **Next Action** Map Docker Hub account and device-login contracts separately from the scoped registry flow.
+
+### Attached exec
+
+- **Title** Long-running attached non-TTY Docker exec
+- **Description** Stream stdout and stderr independently while preserving terminal exit status.
+- **Is blocked by task** Cold launcher deadline and the full-duration observation requirement.
+- **Acceptance Criteria** Pinned clients preserve split output, stdin EOF, inspect status, disconnect behavior and slot cleanup.
+- **Problem and Evidence** Buffered and streaming paths capped otherwise ordinary attached commands at two and 30 seconds.
+- **Approach** Reuse the continuous stream, observe disconnect independently of backpressured stdin and wake blocked guest input during cleanup.
+- **Evidence** The original app returned exit 125 after attachment closed. The repaired app matched Docker in the expanded DC-016, including two concurrent stdin EOF checks and exit 23 after a disconnected command wrote output and a file. Both runtimes cleaned up.
+- **Source** `9eec3d3`, DC-004, DC-016, DC-089 and DC-105.
+- **Review** Checked stdout and stderr framing, half-close, error propagation and cancellation.
+- **Next Action** Preserve the separate long-duration contract and the historical official-client receipts.
+
+### Health-check startup and history
+
+- **Title** Health-check timing and inspect history
+- **Description** Use the startup interval and grace period, then report probe outcomes and regular retries.
+- **Is blocked by task** Explicit API 1.57 qualification remains open.
+- **Acceptance Criteria** Both engines apply startup grace and then regular retry accounting, recover after a success, and retain five timestamped inspect results.
+- **Problem and Evidence** The prior app rejected `StartInterval` with HTTP 400. Its health monitor also emitted an empty probe history.
+- **Approach** Schedule checks from guest readiness and update the failure streak according to the probe start time. Retain bounded output and exit status in the health state.
+- **Evidence** DC-116 matched in 5.880 seconds on Conjet and 13.350 on Docker. Three focused unit tests passed. The full DC-068 Compose fixture passed on the same Conjet app in 9.883 seconds. DC-117 matched in 5.154 and 13.774 seconds and the same Conjet app passed the DC-116 regression.
+- **Source** `test_health_check.py`, `test_health_events.py`, DC-116 and DC-117.
+- **Review** Checked the pinned Moby startup timer, retry threshold and health log shape.
+- **Next Action** Qualify the health-check exec startup allowance and additional API versions. Retain the historical DC-068 reference comparison until the full reference fixture fits the current deadline.
+
+### Health-check timeout and cleanup
+
+- **Title** Health-probe timeout diagnostics
+- **Description** Retain output captured before the timeout and report the configured duration.
+- **Is blocked by task** A distinct startup allowance and explicit API 1.57 coverage remain open.
+- **Acceptance Criteria** Both engines report exit code -1 with retained output, reap the timed-out probe, and recover the same container after a successful probe.
+- **Problem and Evidence** The guest returned a generic exec deadline error that replaced captured probe output.
+- **Approach** Negotiate an optional timeout-output reply and reuse the existing buffered exec result after cleanup.
+- **Evidence** DC-118 matched in 5.436 seconds on Conjet and 14.173 on Docker. DC-117 passed in 5.335 seconds with the new host and earlier guest.
+- **Source** DC-118 and `cold-compare-dc-118-health-timeout-25.json`.
+- **Review** Checked timeout output, guest capability fallback, and preservation of the ordinary exec reply.
+- **Next Action** Qualify time spent starting a probe separately from time spent executing it.
+
+### Image summary labels and dangling selection
+
+- **Title** Image metadata and filters after tag replacement
+- **Description** Return top-level labels on image summaries and filter by tag ownership and negated labels.
+- **Is blocked by task** Image time filters and API 1.57 qualification remain open.
+- **Acceptance Criteria** An unfiltered or exact-reference listing includes image labels. Moving a tag leaves the retained local image discoverable as dangling, and label negation selects the matching replacement.
+- **Problem and Evidence** The previous app omitted labels from two list paths and rejected dangling and negated-label filters.
+- **Approach** Share summary label projection and distinguish local archive references from named repository digests.
+- **Evidence** DC-119 matched in 4.787 seconds on Conjet and 13.075 on Docker. Both focused discovery tests passed.
+- **Source** DC-119 and `cold-compare-dc-119-image-list-26.json`.
+- **Review** Checked tag selection and filter semantics against pinned Moby and preserved volume filter assertions.
+- **Next Action** Retain the verified DC-119 regression from the image-time app.
+
+### Image creation time and bounds
+
+- **Title** Image summary creation time and strict bounds
+- **Description** Report OCI creation seconds and apply `before` and `since` image anchors.
+- **Is blocked by task** No blocker for the recorded API 1.44 case.
+- **Acceptance Criteria** Both engines return creation seconds, intersect strict subsecond bounds, resolve a tag and an image ID, and handle missing or undated anchors.
+- **Problem and Evidence** The previous app omitted summary `Created` and rejected both filters.
+- **Approach** Read OCI configuration metadata and intersect the earliest upper and latest lower timestamp bounds.
+- **Evidence** DC-120 matched in 4.936 seconds on Conjet and 13.017 on Docker. DC-119 passed on the same Conjet app in 3.968 seconds. All three runs verified cleanup.
+- **Source** DC-120 and `cold-compare-dc-120-image-time-27.json`.
+- **Review** Checked time-zone offsets, subsecond comparisons, tag and ID anchors, and exact-reference summaries.
+- **Next Action** Retain the verified DC-120 regression from the image record-time app.
+
+### Image record time cutoff
+
+- **Title** Image list `until` on local records
+- **Description** Apply the cutoff to tag and dangling creation times.
+- **Is blocked by task** No blocker for the recorded local image case.
+- **Acceptance Criteria** Both engines honor absolute and relative cutoffs and filter aliases independently. A local image left dangling after retagging uses its new record time.
+- **Problem and Evidence** The previous app rejected `until`. Docker's source and the live fixture distinguish record creation from the OCI timestamp.
+- **Approach** Persist tag and dangling timestamps in the existing atomic tag snapshot. Import the legacy snapshot clock as an upper bound for old tags.
+- **Evidence** DC-121 matched in 4.387 seconds on Conjet and 13.426 on Docker. DC-120 and DC-119 passed with verified cleanup on the same Conjet app.
+- **Source** DC-121 and `cold-compare-dc-121-image-until-28.json`.
+- **Review** Verified unchanged-tag time, alias replacement, the clock on a newly dangling record and legacy snapshot migration.
+- **Next Action** Retain the verified HTTPS digest case alongside DC-121.
+
+### Explicit API 1.57 image summaries
+
+- **Title** Versioned local image summaries and manifests
+- **Description** Admit `GET /v1.57/images/json` and project its summary and optional per-manifest data.
+- **Is blocked by task** Build and signature provenance and multi-platform index projections need independent fixtures.
+- **Acceptance Criteria** Both engines return ordered local summaries, correct counts and manifest container IDs, shared bytes over the filtered set, and a dependency error for identity without manifests.
+- **Problem and Evidence** The previous package rejected the explicit API route with HTTP 400.
+- **Approach** Reuse the image inventory and filter results. Project the versioned schema with real container IDs and shared OCI content sizes.
+- **Evidence** DC-122 matched in 4.615 seconds on Conjet and 12.442 on Docker. DC-119 through DC-121 passed on the same Conjet app.
+- **Source** DC-122 and `cold-compare-dc-122-v157-versioned-29.json`.
+- **Review** Verified scoped version routing, manifest option dependency, retained legacy list behavior and actual image container ownership.
+- **Next Action** Qualify the remaining identity origins and multi-platform index projections.
+
+### HTTPS digest record clock and pull origin
+
+- **Title** Durable registry digests and verified pull identity
+- **Description** List the real repository digest and persist the time of first registration.
+- **Is blocked by task** No blocker for the recorded HTTPS digest case.
+- **Acceptance Criteria** A verified HTTPS digest appears in both API versions, keeps its original cutoff on repull, exposes its origin on request, and disappears after removal of the last reference.
+- **Problem and Evidence** The previous app listed private digest pulls at the local archive address and omitted pull identity.
+- **Approach** Verify scoped manifest bindings and save alias clocks and provenance in the tag snapshot.
+- **Evidence** DC-123 matched in 5.621 seconds on Conjet and 12.070 on Docker. The focused snapshot reopen test passed.
+- **Source** `cold-compare-dc-123-origin-final-30.json` and `registry-record-bounds-unit-30.json`.
+- **Review** Checked registry scope, removal ownership, metadata validation, and opt-in identity projection.
+- **Next Action** Retain the post-pull restart and shared-content evidence from DC-124.
+
+### HTTPS digest restart and shared-content removal
+
+- **Title** Remove a registry name while another tag retains the image
+- **Description** Use persistent name ownership for registry digest lookups and retain local tag access to shared content.
+- **Is blocked by task** No blocker for the recorded shared-content removal case.
+- **Acceptance Criteria** The digest cutoff and pull origin survive restart. Removing the registry digest hides that name and leaves the other tag available for inspect and export.
+- **Problem and Evidence** The prior app returned HTTP 200 when inspecting the deleted registry digest after a post-pull restart.
+- **Approach** Record which manifests have managed names and preserve remaining tag targets in the same snapshot update that removes the digest alias.
+- **Evidence** DC-124 matched in 6.682 seconds on Conjet and 13.943 on Docker, including two verified restarts. DC-123 and DC-121 passed on the same Conjet app.
+- **Source** `cold-compare-dc-124-registry-alias-31.json` and `registry-alias-unit-31.json`.
+- **Review** Checked the retained content path, registry-specific lookups, saved tag timestamps and legacy snapshots.
+- **Next Action** Retain the post-deletion restart evidence from DC-125.
+
+### Retained and tagged pull provenance
+
+- **Title** Persist verified source repositories for staged image content
+- **Description** Preserve pull identity through name removal, restart and repeat pulls.
+- **Is blocked by task** Build and signature identity and nested index projections need separate fixtures.
+- **Acceptance Criteria** A retained local tag still exposes its origin after the digest name is deleted and the engine restarts. A verified HTTPS tag is discoverable and keeps its cutoff on repull.
+- **Problem and Evidence** The previous app erased origin metadata with the digest alias and omitted HTTPS tags from summary listings.
+- **Approach** Keep pull metadata by manifest, use staged manifests to group tags, and validate tag names before publishing a new clock.
+- **Evidence** DC-125 matched in 7.070 and 13.794 seconds. DC-126 matched in 5.461 and 13.232 seconds. DC-123 and DC-124 passed on the same Conjet app.
+- **Source** `cold-compare-dc-125-provenance-32.json` and `cold-compare-dc-126-provenance-32.json`.
+- **Review** Checked snapshot migration, content removal, alias-independent retention and the unchanged tag clock.
+- **Next Action** Qualify remaining image identity fields and nested index projections.
+
+### OCI index summaries and shared package size
+
+- **Title** Preserve index and child targets over shared staged content
+- **Description** Show the OCI index descriptor and both platform descriptors in the API 1.57 list.
+- **Is blocked by task** Nested indexes, attestations and platform-specific actions need separate validation.
+- **Acceptance Criteria** An ARM64-pulled index lists its available ARM64 child and unavailable AMD64 child. A direct child pull produces a distinct row with shared size.
+- **Problem and Evidence** An index appeared under the staged config ID. The initial projection fix still omitted the shared unpacked package from `SharedSize`.
+- **Approach** Verify the saved index binding, group aliases by target digest, and count shared CAS blobs and packages over the selected summaries.
+- **Evidence** DC-127 matched in 5.725 seconds on Conjet and 13.145 on Docker. The proof-validation tests and DC-122 regression passed.
+- **Source** `cold-compare-dc-127-registry-index-shared-33.json` and `registry-index-unit-33.json`.
+- **Review** Checked original descriptors, unavailable child size, alias independence, shared size and the persisted index proof.
+- **Next Action** Qualify nested indexes, attestations and platform-specific image actions.
+
+### Indexed OCI archive load
+
+- **Title** Preserve a named OCI index through load and save.
+- **Description** Load a gzip-compressed OCI archive and use its original target for restored tags.
+- **Dependencies** Nested indexes and untagged index discovery have separate acceptance.
+- **Acceptance criteria** Restore both aliases, verify available content and preserve the partial index across the save and reload.
+- **Failure** The prior app returned HTTP 400 for the missing Docker compatibility manifest.
+- **Implementation** Verify descriptor sizes and digests before publishing staged content and index proofs. Retain proofs when their selected manifest is still tagged.
+- **Evidence** DC-129 matched in 4.250 seconds on Conjet and 12.866 on Docker. The DC-122 legacy load regression and four Rust checks passed.
+- **Receipts** `cold-compare-dc-129-index-load-35.json` and `index-load-unit-35.json`.
+- **Review** Checked bounded metadata, alias conflicts, blob hashing, partial publication rollback and ownership of shared content.
+- **Next action** Qualify image-ID lookup and nested indexes.
+
+### Explicit platforms for history, save and load
+
+- **Title** Use OCI platform selectors on API 1.57 image operations.
+- **Description** Read, save and load available Linux ARM64 content under explicit platform selection.
+- **Dependencies** Nested indexes and multiple locally staged architectures have separate acceptance.
+- **Acceptance criteria** History identifies the original index, one-platform save targets the selected manifest, and repeated-platform save preserves the partial index. Load rejects unavailable selections before publishing tags.
+- **Failure** The earlier package rejected the versioned routes before reading the platform option.
+- **Implementation** Decode platform objects on the versioned routes and check them against the staged image or archive before using it.
+- **Evidence** DC-130 matched in 4.339 seconds on Conjet and 12.900 on Docker. DC-129 and three Rust HTTP checks passed.
+- **Receipts** `cold-compare-dc-130-platform-36.json` and `image-platform-unit-36-final.json`.
+- **Review** Checked repeated query handling, routing boundaries, missing-platform errors, archive identity and API 1.44 behavior.
+- **Next action** Qualify image-ID container creation and removal.
+
+### Image IDs and untagged indexes
+
+- **Title** Resolve published image targets by full and short image ID.
+- **Description** Address untagged OCI indexes for inspect, history, tag and save.
+- **Dependencies** Forced image deletion and short-ID collisions have separate acceptance.
+- **Acceptance criteria** Resolve the index ID, list it on API 1.57 and preserve its identity in archives. Saving by ID omits tag names, and a missing ID returns 404.
+- **Failure** Import succeeded, but inspect by the raw digest returned HTTP 404.
+- **Implementation** Persist untagged targets alongside tags and resolve only staged, independently addressable targets.
+- **Evidence** DC-131 matched in 4.317 seconds on Conjet and 12.830 on Docker. DC-128 and three focused Rust checks passed.
+- **Receipts** `cold-compare-dc-131-image-id-37.json` and `image-id-unit-37.json`.
+- **Review** Checked precedence for tags, digest proof verification, target and leaf identity, and archive naming.
+- **Next action** Qualify forced image deletion and restoration after create by short ID.
+
+### Container creation and shared image removal by ID
+
+- **Title** Create by image ID and delete an unused index over shared content.
+- **Description** Keep the Docker index identity on the container and protect the materialized guest image when targets share it.
+- **Dependencies** Forced removal and restarting a container created by short ID need separate runtime coverage.
+- **Acceptance criteria** Create by short ID, inspect the index ID, remove the unused sibling index, and reject deletion of the target in use until its container is removed.
+- **Failure** Container create returned HTTP 400 because the short ID entered the registry reference path.
+- **Implementation** Resolve a verified immutable image before staging. Use the target for image ownership and retain the selected manifest until no target needs it.
+- **Evidence** DC-132 matched in 4.483 seconds on Conjet and 12.903 on Docker. DC-109 and three Rust checks passed.
+- **Receipts** `cold-compare-dc-132-image-id-lifecycle-38.json` and `image-id-lifecycle-unit-38.json`.
+- **Review** Checked saved container references, exact conflict attribution, shared manifest ownership and index-proof removal.
+- **Next action** Qualify short-ID collisions and forced deletion as separate assertions.
+
+### Legacy OCI index listing
+
+- **Title** List distinct shared OCI index targets on API 1.44.
+- **Description** Expose the original index identity and legacy field shape in image summaries.
+- **Dependencies** Nested index traversal has separate acceptance.
+- **Acceptance criteria** Distinguish a tagged index and a dangling sibling, apply exact and wildcard filters, and report their shared size.
+- **Failure** API 1.44 grouped both targets under the staged config ID.
+- **Implementation** Group published targets before filtering and run version-aware summary projection.
+- **Evidence** DC-133 matched in 4.324 seconds on Conjet and 13.894 on Docker. DC-119, DC-127 and two focused Rust checks passed.
+- **Receipts** `cold-compare-dc-133-legacy-index-list-39.json` and `legacy-index-list-unit-39.json`.
+- **Review** Checked target separation, older cached digest lookup, reference filters and the API field boundary.
+- **Next action** Qualify nested index traversal.
+
+### Manifest counts and time-filter identity
+
+- **Title** Use exact manifest and index identities in image listing.
+- **Description** Attribute containers to the selected manifest and resolve time-filter IDs through the common image resolver.
+- **Dependencies** Nested index traversal and forced image deletion have separate acceptance.
+- **Acceptance criteria** Count the same container on indexes sharing its selected manifest. Keep a different manifest with the same config separate. Return 404 for a colliding short ID in both time filters and accept both full IDs.
+- **Failure** The old list counted distinct manifests together and returned 200 for ambiguous time-filter anchors.
+- **Implementation** Retain the manifest digest alongside the container's index identity and reuse the verified local image resolver for filter anchors.
+- **Evidence** DC-134 matched in 4.600 seconds on Conjet and 12.777 on Docker. DC-120, DC-122 and three Rust checks passed.
+- **Receipts** `cold-compare-dc-134-index-identity-40.json` and `image-index-identity-unit-40.json`.
+- **Review** Checked persistent reference reconstruction, shared-manifest behavior, config identity fallback and exact ID lookup.
+- **Next action** Qualify nested index traversal and restart recovery for containers created by short ID.
+
+### Nested OCI image archive
+
+- **Title** Load and save OCI archives containing a nested index.
+- **Description** Preserve the selected index chain across image metadata, export and recovery.
+- **Dependencies** A verified Linux ARM64 leaf, existing OCI archive bounds and the pinned reference engine.
+- **Acceptance criteria** Preserve root identity, list the descendant manifests, keep their availability, and save and reload the original index bytes.
+- **Failure** The previous app returned HTTP 400 because the root lacked a direct ARM64 manifest.
+- **Implementation** Verify the selected descriptor chain and publish it atomically. Reuse it for listing, history and export.
+- **Evidence** DC-135 passed on Conjet in 4.655 seconds. Docker Engine passed the metadata assertions and failed on save in 12.674 seconds. DC-129 passed in 3.825 seconds. Four focused Rust checks and bundle signature validation passed.
+- **Receipts** `cold-compare-dc-135-nested-index-41.json` and `nested-index-unit-final-41.json`.
+- **Review** Checked root and child digest binding, cache accounting, old flat proofs, cleanup and exact archive bytes.
+- **Next action** Qualify registry traversal separately.
+
+### Invalid image-load platform response
+
+- **Title** Deliver HTTP 400 for a malformed platform query during a small fixed-length upload.
+- **Description** Keep the socket open long enough for the client's pending upload to finish.
+- **Dependencies** The API 1.57 image-load handler and the existing HTTP read deadline.
+- **Acceptance criteria** DC-130 completes and observes HTTP 400. Large and `100-continue` requests receive early rejection.
+- **Failure** Conjet closed the socket before the fixture finished writing its request body.
+- **Implementation** Discard at most 256 KiB of declared upload bytes within the request deadline before returning the query error.
+- **Evidence** DC-130 passed in 3.915 seconds, with verified cleanup. Three focused Rust checks and strict bundle signature validation passed.
+- **Receipts** `cold-native-dc-130-image-load-rejection-42.json` and `image-load-rejection-unit-final-42.json`.
+- **Review** Checked request length, malformed framing, the deadline, and preservation of the invalid-query response.
+- **Next action** Qualify forced image deletion by alias and index ID.
+
+### Short index ID and container creation time across restart
+
+- **Title** Preserve a container's pinned image and creation instant across an engine restart.
+- **Description** Recover a created container by its saved full index even when the requested prefix has become ambiguous.
+- **Dependencies** Existing persistent container records, indexed OCI archive load and a verified restart.
+- **Acceptance criteria** Keep the original full image ID in inspect and list, retain the original short ID and creation timestamp, reject the ambiguous prefix, and protect the pinned index from deletion.
+- **Failure** The previous app omitted `Created` from inspect, stopping the baseline case before restart.
+- **Implementation** Persist fractional seconds for new records and use the existing UTC formatter. Preserve the previous time for records created before the change.
+- **Evidence** DC-136 passed in 5.508 seconds on Conjet and 12.138 on Docker. Both verified one restart and cleanup. Two focused Rust checks and strict bundle signature validation passed.
+- **Receipts** `cold-compare-dc-136-short-id-restart-43.json`, `short-id-restart-unit-43.json` and `schema-inventory-23.json`.
+- **Review** Checked legacy record loading, valid fractional range, list timestamp representation, retained index identity and exact fixture reuse.
+- **Next action** Verify forced removal across aliases and active container references separately.
+
+### Forced tag and unowned index removal
+
+- **Title** Honor forced image removal by alias and by unowned index ID.
+- **Description** Delete references by immutable target while preserving the shared ARM64 manifest for other index owners.
+- **Dependencies** Image-ID resolution, atomic tag metadata and staged image ownership.
+- **Acceptance criteria** Untag one alias, force-delete an unused index with multiple tags, preserve the sibling, untag an index that a container still owns, and delete the index once its last alias is unowned.
+- **Failure** The prior app returned HTTP 400 for the force option.
+- **Implementation** Route forced deletion to the existing ID ownership and shared-content removal logic where the reference is eligible.
+- **Evidence** DC-137 matched in 4.503 seconds on Conjet and 12.790 on Docker. DC-132 passed in 3.686 seconds. Both focused Rust tests and bundle signature validation passed.
+- **Receipts** `cold-compare-dc-137-force-image-44.json` and `force-image-unit-44.json`.
+- **Review** Checked exact index ownership, shared manifests, alias-specific and all-alias responses, and the default conflict.
+- **Next action** Verify the hard conflict for forced ID removal while the container is running.
+
+### Forced index deletion and stopped-container recovery
+
+- **Title** Force-delete an index that a stopped container owns.
+- **Description** Withdraw its public references and preserve the existing container's verified content across engine restart.
+- **Dependencies** Persistent image metadata, container recovery and ownership-aware cleanup.
+- **Acceptance criteria** Default deletion conflicts. Force deletion hides the image while the existing container preserves its ID and runs after restart.
+- **Failure** The previous app returned HTTP 409 for both deletion modes.
+- **Implementation** Record the removed index and manifest in the atomic image snapshot. Restore the pinned identity for saved containers and collect the content after the last owner releases it.
+- **Evidence** DC-138 passed in 5.436 seconds on Conjet and 13.916 on Docker. DC-137 passed in 3.995 seconds. Two focused Rust checks and strict bundle signature verification passed.
+- **Receipts** `cold-compare-dc-138-retained-image-45.json` and `retained-image-unit-45.json`.
+- **Review** Checked visibility by ID and qualified reference, startup recovery, shared manifest ownership and collection after container removal.
+- **Next action** Verify qualified digest removal and ancestor pruning.
+
+### Forced index removal conflict for running containers
+
+- **Title** Identify the running container that blocks forced image deletion.
+- **Description** Preserve its image references and permit continued execution.
+- **Dependencies** Exact index ID ownership and live container state.
+- **Acceptance criteria** Return HTTP 409 with the running-container reason, preserve the tag and index, execute inside the existing container after rejection, and delete the image after container removal.
+- **Failure** The baseline returned HTTP 409 without identifying the running state. The first reference fixture timed out during container removal.
+- **Implementation** Check the lifecycle of each owner before modifying references. The revised probe exits after the successful exec.
+- **Evidence** DC-139 matched in 4.931 seconds on Conjet and 12.164 on Docker. DC-138 passed in 5.363 seconds with one restart. Both cases verified cleanup.
+- **Receipts** `cold-compare-dc-139-running-image-46.json` and `cold-native-dc-138-running-image-regression-46.json`.
+- **Review** Checked the lifecycle lock order and the separation between hard conflict and stopped-image retention.
+- **Next action** Verify ancestor pruning after deletion.
+
+### Forced deletion by qualified registry digest
+
+- **Title** Honor repository and target scope for forced digest deletion.
+- **Description** Remove the qualified name and tags at that target in the same repository. Keep other owners and report the target when the image itself is removed.
+- **Dependencies** Authenticated digest records, canonical tag keys and exact target ownership.
+- **Acceptance criteria** Delete the requested digest and its same-target repository tags, preserve both controls, and delete the target when the final reference is removed.
+- **Failure** Conjet removed the digest reference alone and left same-target tags in that repository.
+- **Implementation** Match the repository and immutable target, reuse image ID removal for the final unused reference, and retain the index identity when another tag is rebased.
+- **Evidence** DC-140 matched in 6.075 seconds on Conjet and 12.437 on Docker. DC-124 passed in 6.194 seconds. Both focused Rust checks and strict bundle signature verification passed.
+- **Receipts** `cold-compare-dc-140-force-qualified-digest-47.json` and `force-qualified-digest-unit-47.json`.
+- **Review** Checked the repository boundary, immutable target scope, alias rebasing, and publication before removal of in-memory registry records.
+- **Next action** Verify platform-qualified image deletion.
+
+### Commit ancestry and image deletion
+
+- **Title** Prune untagged ancestors by default and preserve them on request.
+- **Description** Track the exact parent of locally committed images and use it during image deletion.
+- **Dependencies** Commit snapshots, immutable image storage and shared-content ownership.
+- **Acceptance criteria** Inspect reports the committed target and its parent. Default deletion removes the untagged parent, and `noprune` preserves it.
+- **Failure** Conjet could issue the archive request before guest startup completed. Its deletion path also had no stored commit ancestry.
+- **Implementation** Wait for guest archive readiness, persist parent links with tag metadata, and follow eligible parent records after deletion.
+- **Evidence** DC-141 matched in 5.457 seconds on Conjet and 12.797 on Docker. DC-140 passed in 5.502 seconds. Two metadata tests and strict bundle signature verification passed.
+- **Receipts** `cold-compare-dc-141-ancestor-prune-48.json` and `ancestor-prune-unit-48.json`.
+- **Review** Checked exact image target selection, bounded ancestry, tag and container ownership, and metadata reload.
+- **Next action** Verify image removal with explicit platform selectors.
+
+### Platform-qualified image deletion
+
+- **Title** Delete a staged platform while preserving OCI image indexes.
+- **Description** Apply API 1.57 `platforms` selection to a shared ARM64 manifest.
+- **Dependencies** Verified OCI index proofs, durable tag metadata, and content reclamation.
+- **Acceptance criteria** Require force, reject malformed and absent selections, keep both index aliases after deletion and restart, and restore platform availability on archive load.
+- **Failure** The previous app rejected the versioned request before it could evaluate the platform.
+- **Implementation** Persist withdrawal by manifest digest, retain index metadata and pinned container data, and clear the withdrawal on load or pull.
+- **Evidence** DC-142 matched in 5.521 seconds on Conjet and 12.103 on Docker. DC-130 passed in 3.618 seconds and DC-132 passed in 4.051 seconds on the same app. Two metadata tests and strict bundle signature verification passed.
+- **Receipts** `cold-compare-dc-142-platform-delete-49.json`, `platform-delete-unit-49.json` and `schema-inventory-29.json`.
+- **Review** Checked shared content ownership, restart recovery, preservation of legacy tag snapshots, and separation of API 1.44 and API 1.57 evidence.
+- **Next action** Qualify container retention after platform withdrawal and selection across multiple staged platforms.
+
+### Prioritized operation inventory
+
+| Family | Existing assertions and open work |
+| --- | --- |
+| Build, cache and import | DC-060 through DC-066 cover Dockerfile input, cache invalidation and transfer, outputs, concurrent builds and Bake. The ARTEX frontend tasks below describe separate gaps. |
+| Images | DC-035 through DC-042 and DC-090 through DC-098 cover reference selection, registry TLS and push, archive round-trip, ownership and cancellation. DC-119 through DC-122 cover labels, time filters and explicit 1.57 local summaries. DC-123 through DC-126 cover HTTPS discovery, provenance, restarts and alias removal. DC-127 covers index and child summaries and shared sizes. DC-128 covers indexed history and exports. DC-129 covers compressed OCI load and named index round-trip. DC-130 covers explicit API 1.57 platform options for history, save and load with one staged platform. DC-131 covers untagged indexes and inspect, history, tag and save by ID. DC-132 covers container creation and non-forced shared index removal by ID. DC-133 covers legacy OCI index listing and filters. DC-134 covers manifest-based counts and ambiguous time-filter IDs. DC-135 covers the native nested OCI archive round trip. DC-137 through DC-142 cover forced tag, target, digest and platform removal and ancestry pruning. Build and signature provenance, nested registry indexes, selection across multiple staged platforms and container retention after platform withdrawal remain open. |
+| DNS, published ports and service networking | DC-051 through DC-059 cover project and application DNS, network mutation and external paths. DC-055 fails at the host accept boundary. DC-103 and DC-112 cover generated and explicit aliases during bridge rename. |
+| Mounts, volumes and persistence | DC-007, DC-008, DC-043 through DC-050 and DC-108 through DC-110 cover existing persistence, mount and volume assertions. Custom drivers, multiple mounts and additional API versions still need explicit contracts. |
+| Exec, logs, health and lifecycle | DC-004, DC-009 through DC-018, DC-068, DC-071 and DC-089 cover core assertions. Live and historical logs, concurrent cancellation and additional health fields need exact operation mappings. |
+| CLI plugins and API rows | The current command, schema and protocol receipts enumerate each unmapped, blocked or mapped row. Positive managed-plugin coverage needs an isolated plugin with a real volume data path. Optional plugins need pinned executables and applicable service access. |
 
 ## INPROGRESS
 
@@ -37,7 +496,8 @@ Next Action: Review the isolated increment and complete DC-BUILD-002 onward.
 
 ## DONE
 
-No expanded compatibility case is qualified yet.
+DC-104, DC-106, DC-108, DC-109 and DC-110 have matching bounded cold receipts
+for the resumed package. See [Docker command compatibility status](docker-command-compatibility-status.md).
 
 ## BACKLOG
 

@@ -2001,15 +2001,17 @@ impl ReleaseOperations for HvfReleaseOperations<'_> {
     }
 
     fn restore_mapping(&mut self) -> Result<(), String> {
-        self.reclaimer
-            .vm
-            .map_memory(
+        unsafe {
+            // SAFETY: GuestMemory owns this checked backing range for the mapping lifetime;
+            // the VM lifecycle coordinates guest access and unmapping.
+            self.reclaimer.vm.map_memory(
                 self.host_address,
                 self.address,
                 self.size,
                 self.reclaimer.flags,
             )
-            .map_err(|e| e.to_string())
+        }
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -2140,10 +2142,12 @@ impl GuestMemoryReclaimer for HvfGuestMemoryReclaimer {
                 }
 
                 if guest_mapping_detached {
-                    if let Err(error) =
+                    if let Err(error) = unsafe {
+                        // SAFETY: GuestMemory owns this checked backing range for the mapping lifetime;
+                        // the VM lifecycle coordinates guest access and unmapping.
                         self.vm
                             .map_memory(host_address, chunk.start, size, self.flags)
-                    {
+                    } {
                         eprintln!(
                             "fatal HVF remap failure after memory reclaim at 0x{:x}+{}: {}",
                             chunk.start, size, error
@@ -2199,10 +2203,12 @@ impl GuestMemoryReclaimer for HvfGuestMemoryReclaimer {
                         continue;
                     }
                 };
-                match self
-                    .vm
-                    .map_memory(host_address, chunk.start, size, self.flags)
-                {
+                match unsafe {
+                    // SAFETY: GuestMemory owns this checked backing range for the mapping lifetime;
+                    // the VM lifecycle coordinates guest access and unmapping.
+                    self.vm
+                        .map_memory(host_address, chunk.start, size, self.flags)
+                } {
                     Ok(()) => report.restored_bytes += chunk.size,
                     Err(error) => {
                         eprintln!(
@@ -2443,12 +2449,16 @@ impl HvfBootRunner {
             }
         };
 
-        if let Err(error) = vm.map_memory(
-            vm_state.memory.as_ptr(),
-            self.plan.ram_base,
-            vm_state.memory.len(),
-            HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC,
-        ) {
+        if let Err(error) = unsafe {
+            // SAFETY: GuestMemory owns this checked backing range for the mapping lifetime;
+            // the VM lifecycle coordinates guest access and unmapping.
+            vm.map_memory(
+                vm_state.memory.as_ptr(),
+                self.plan.ram_base,
+                vm_state.memory.len(),
+                HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC,
+            )
+        } {
             stage(&mut stages, "hv_vm_map", false, describe_hvf_error(&error));
             return self.finish(
                 false,
@@ -5288,8 +5298,12 @@ mod tests {
         let base = 0x4000_0000;
         let vm = Arc::new(Vm::create().unwrap());
         let flags = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
-        vm.map_memory(memory.as_ptr(), base, memory.len(), flags)
-            .unwrap();
+        unsafe {
+            // SAFETY: GuestMemory owns this checked backing range for the mapping lifetime;
+            // the VM lifecycle coordinates guest access and unmapping.
+            vm.map_memory(memory.as_ptr(), base, memory.len(), flags)
+        }
+        .unwrap();
         let reclaimer = HvfGuestMemoryReclaimer {
             vm: vm.clone(),
             flags,
@@ -5353,8 +5367,12 @@ mod tests {
         let memory = GuestMemory::anonymous(size + 2 * page).unwrap();
         let vm = Arc::new(Vm::create().unwrap());
         let flags = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
-        vm.map_memory(memory.as_ptr(), base, memory.len(), flags)
-            .unwrap();
+        unsafe {
+            // SAFETY: GuestMemory owns this checked backing range for the mapping lifetime;
+            // the VM lifecycle coordinates guest access and unmapping.
+            vm.map_memory(memory.as_ptr(), base, memory.len(), flags)
+        }
+        .unwrap();
         // ldr w2,[x0]; str w1,[x0]; hvc #0
         for (index, instruction) in [0xb940_0002u32, 0xb900_0001, 0xd400_0002]
             .iter()

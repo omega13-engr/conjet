@@ -30,7 +30,7 @@ impl Endpoint {
         if method != "POST" {
             return None;
         }
-        match path.strip_prefix("/v1.44").unwrap_or(path) {
+        match path {
             "/grpc" => Some(Self::Control),
             "/session" => Some(Self::Session),
             _ => None,

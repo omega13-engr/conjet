@@ -1,0 +1,234 @@
+"""Run one bounded case against the packaged native engine."""
+
+from contextlib import suppress
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+
+from .deadline import CASE_WALL_SECONDS
+from .identity import DockerConnection, SCRATCH, production_sockets, sha256
+from .registry_tls_lane import native_fixture as tls_fixture
+from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
+
+
+# Review fixture operations and teardown before adding cases to this lane.
+API_CASES = {'DC-001', 'DC-002', 'DC-003', 'DC-129', 'DC-130', 'DC-131', 'DC-132', 'DC-133', 'DC-134', 'DC-135', 'DC-136', 'DC-137', 'DC-138', 'DC-139', 'DC-141', 'DC-142'}
+IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108',
+               'DC-109', 'DC-110', 'DC-112', 'DC-116', 'DC-117', 'DC-118', 'DC-119', 'DC-120', 'DC-121', 'DC-122'}
+NATIVE_IMAGE_CASES = IMAGE_CASES | {'DC-068', 'FIX-005', 'FIX-002', 'FIX-006', 'FIX-007', 'FIX-008'}
+RESTART_CASE = 'DC-109'
+TLS_BASIC_CASE = 'DC-113'
+TLS_BASIC_CASES = {TLS_BASIC_CASE, 'DC-123', 'DC-124', 'DC-125', 'DC-126', 'DC-140'}
+TLS_REFRESH_CASE = 'DC-115'
+TLS_INDEX_CASES = {'DC-127', 'DC-128'}
+TLS_ISSUER_CASES = {'DC-114', TLS_REFRESH_CASE}
+TLS_AUTH_CASES = {'DC-111'} | TLS_INDEX_CASES | TLS_BASIC_CASES | TLS_ISSUER_CASES
+NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES
+RESTART_CASES = {RESTART_CASE, 'DC-136', 'DC-138', 'DC-142'} | TLS_AUTH_CASES
+
+
+def session_members(sessions):
+    listing = subprocess.run(['/bin/ps', '-axo', 'pid='], text=True, capture_output=True,
+                             timeout=remaining_case_timeout(1), check=True)
+    members = []
+    for value in listing.stdout.split():
+        pid = int(value)
+        with suppress(ProcessLookupError):
+            if os.getsid(pid) in sessions:
+                members.append(pid)
+    return members
+
+
+def stop_session(process, control, request, report):
+    if process.poll() is None and control.is_socket():
+        try:
+            request(control, process.pid, 'stop', timeout=remaining_case_timeout(1.5))
+            # Wake the server so it can leave accept after its stop response.
+            with suppress(FileNotFoundError, ConnectionRefusedError), socket.socket(socket.AF_UNIX) as wake:
+                wake.settimeout(remaining_case_timeout(0.2))
+                wake.connect(str(control))
+            process.wait(timeout=remaining_case_timeout(0.75))
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+            report['graceful_stop_error'] = str(error)
+    members = session_members({process.pid})
+    if members:
+        report['forced_cleanup'] = True
+        # Freeze all process groups in this private session before terminating
+        # the observed members. Swift can start tar in another process group.
+        for action in (signal.SIGSTOP, signal.SIGKILL):
+            for pid in session_members({process.pid}):
+                with suppress(ProcessLookupError):
+                    if os.getsid(pid) == process.pid:
+                        os.kill(pid, action)
+    process.wait(timeout=remaining_case_timeout(0.5))
+    while session_members({process.pid}):
+        if remaining_case_timeout(1) <= 0.005:
+            raise CleanupDeadline('native daemon session still has live descendants')
+        time.sleep(0.005)
+    report['children_reaped'] = True
+
+
+def run_case(args, launch, production_snapshot):
+    if not SCRATCH.parents[1].is_mount():
+        raise RuntimeError('ExternalSSD is not mounted')
+
+    def interrupt(signum, _frame):
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        return qualify(args, launch, production_snapshot)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def qualify(args, launch, production_snapshot):
+    started = time.monotonic()
+    profile = args.compatibility_profile
+    # User-approved finite-batch exception; all other cases keep 15 seconds.
+    wall_budget = 60 if profile == 'FIX-008' else CASE_WALL_SECONDS
+    cleanup_seconds = 4
+    work_end = started + wall_budget - cleanup_seconds
+    report = {'passed': False, 'engine': 'Conjet', 'profile': profile,
+              'started': False, 'wall_budget_seconds': wall_budget}
+    work_phase = 'production snapshot'
+    try:
+        with preparation_deadline(wall_budget, cleanup_seconds, started=started) as enter_cleanup:
+            before = production_snapshot()
+            root = None
+            try:
+                with TemporaryDirectory(dir=SCRATCH, prefix='cq-') as temporary:
+                    root = Path(temporary)
+                    app = root / 'Conjet.app'
+                    tools = app / 'Contents/Resources/ConjetTools'
+                    daemon = tools / 'conjetd'
+                    core = tools / 'ConjetCoreVMM/Conjet Core'
+                    home = root / 'h'
+                    config = root / 'docker'
+                    plugins = config / 'cli-plugins'
+                    tmp = root / 'tmp'
+                    control = home / 'run/conjetd.sock'
+                    endpoint = control.with_name('docker.sock')
+                    process = None
+                    try:
+                        work_phase = 'package setup'
+                        shutil.copytree(args.app, app, symlinks=True)
+                        for directory in (home, plugins, tmp):
+                            directory.mkdir(parents=True, mode=0o700)
+                        for key in ('buildx', 'compose'):
+                            (plugins / f'docker-{key}').symlink_to(getattr(args, key))
+                        report['app_executable_sha256'] = sha256(app / 'Contents/MacOS/Conjet')
+                        report['native_artifacts'] = {'NativeCore/Image': sha256(core.parent / 'NativeCore/Image')}
+                        report['sha256'] = {path.name: sha256(path) for path in
+                                            (core, core.with_name('conjet-launchd-linux-arm64'))}
+                        if profile == 'FIX-008':
+                            report['sha256']['conjet-buildkit-bridge'] = sha256(core.with_name('conjet-buildkit-bridge'))
+                        forbidden = production_sockets(args.docker)
+                        env = {'HOME': str(home), 'CONJET_HOME': str(home), 'DOCKER_CONFIG': str(config),
+                               'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
+                               'CONJET_DISABLE_MENU_BAR_APP': '1',
+                               'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
+                        work_phase = 'native daemon startup'
+                        # Retain the process handle before a cancellation can
+                        # unwind the spawn. The daemon uses signal-based shutdown
+                        # through its control socket and does not use SIGALRM.
+                        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                        try:
+                            with (root / 'daemon.log').open('w') as output:
+                                process = subprocess.Popen([daemon, '--serve'], env=env, stdout=output,
+                                                           stderr=output, start_new_session=True)
+                            report['started'] = True
+                            report['daemon_session_pid'] = process.pid
+                        finally:
+                            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                        while not control.is_socket():
+                            if process.poll() is not None:
+                                raise RuntimeError('private daemon exited before creating its control socket')
+                            time.sleep(0.01)
+
+                        def vm_request(command):
+                            timeout = min(remaining_case_timeout(15), work_end - time.monotonic())
+                            if timeout <= 0:
+                                raise TimeoutError('no time remains for the native VM operation')
+                            launch['daemon_request'](control, process.pid, command, timeout=timeout)
+
+                        def start_vm():
+                            vm_request('vm-start')
+                            with socket.socket(socket.AF_UNIX) as probe:
+                                probe.settimeout(remaining_case_timeout(1))
+                                probe.connect(str(endpoint))
+                                peer = probe.getsockopt(0, 2)
+                            if os.getsid(peer) != process.pid:
+                                raise RuntimeError('Docker endpoint is not owned by the private daemon session')
+                            return DockerConnection(endpoint, root, forbidden, peer)
+
+                        def restart_vm():
+                            vm_request('vm-stop')
+                            return start_vm()
+
+                        work_phase = 'native VM startup'
+                        connection = start_vm()
+                        report['identity'] = connection.capture(core)
+                        if report['identity']['version'].get('platform') != 'Conjet Native OCI':
+                            raise RuntimeError('expected the packaged native Docker engine')
+                        work_phase = 'API fixture'
+                        report['compatibility'] = record_lane(
+                            profile, connection, core, report['identity'],
+                            seed_alpine=profile in NATIVE_IMAGE_CASES,
+                            restart_engine=restart_vm if profile in RESTART_CASES else None,
+                            tls_registry=(tls_fixture(home, report, basic=profile in TLS_BASIC_CASES,
+                                                      separate_issuer=profile in TLS_ISSUER_CASES,
+                                                      identity_refresh=profile == TLS_REFRESH_CASE,
+                                                      index=profile in TLS_INDEX_CASES)
+                                          if profile in TLS_AUTH_CASES else None),
+                            work_deadline=work_end,
+                        )
+                    finally:
+                        enter_cleanup()
+                        if process is not None:
+                            stop_session(process, control, launch['daemon_request'], report)
+                            report['isolated_processes_gone'] = not any(
+                                path.is_relative_to(root) for path in launch['processes']().values())
+                            boot = home / 'logs/native-boot.jsonl'
+                            if boot.is_file():
+                                records = [json.loads(line) for line in boot.read_text().splitlines()]
+                                report['shutdown'] = next((row for row in reversed(records)
+                                                           if row.get('event') == 'shutdown'), {})
+            finally:
+                report['scratch_removed'] = root is None or not root.exists()
+                report['production_unchanged'] = production_snapshot() == before
+    except (Exception, CleanupDeadline, KeyboardInterrupt) as error:
+        report['error'] = f'{type(error).__name__}: {error}'
+        report['timed_out'] = isinstance(error, (TimeoutError, subprocess.TimeoutExpired, CleanupDeadline))
+        report['timeout_phase' if report['timed_out'] else 'failure_phase'] = work_phase
+    elapsed = time.monotonic() - started
+    report['elapsed_seconds'] = elapsed
+    report['timed_out'] = report.get('timed_out', False) or elapsed > wall_budget
+    shutdown = report.get('shutdown', {})
+    report['runtime_cleanup'] = all(report.get(key) is True for key in
+                                    ('children_reaped', 'isolated_processes_gone', 'scratch_removed'))
+    report['runtime_cleanup'] &= (not report.get('forced_cleanup') and not report.get('graceful_stop_error')
+                                  and shutdown.get('guest_cleanup') == 'complete'
+                                  and shutdown.get('reclaim_failures') == 0)
+    lane = report.get('compatibility', {})
+    row = lane.get('cases', {}).get(profile)
+    if row is not None:
+        row['fixture_elapsed_seconds'] = row['elapsed_seconds']
+        if row.get('timed_out'):
+            report['timed_out'] = True
+            report.setdefault('timeout_phase', row.get('timeout_phase', 'API fixture'))
+        row.update(elapsed_seconds=elapsed, wall_budget_seconds=wall_budget,
+                   timed_out=report['timed_out'])
+        row['passed'] &= (report['runtime_cleanup'] and report.get('production_unchanged') is True
+                          and not report['timed_out'] and 'error' not in report)
+        report['passed'] = row['passed'] and lane['endpoint_verified_after']
+    with args.evidence.open('x') as stream:
+        json.dump(report, stream, indent=2)
+        stream.write('\n')
+    return 0 if report['passed'] else 1

@@ -24,6 +24,8 @@ pub(super) struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) replacement_name: Option<String>,
     pub(super) created: u64,
+    #[serde(default)]
+    pub(super) created_nanos: u32,
     pub(super) config: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) inherited_volume: Option<volume::InheritedVolume>,
@@ -95,6 +97,10 @@ pub(super) fn load(root: &Path) -> anyhow::Result<Records> {
             "invalid saved initial files"
         );
         ensure!(
+            record.created_nanos < 1_000_000_000,
+            "invalid saved container creation timestamp"
+        );
+        ensure!(
             record
                 .exit_code
                 .is_none_or(|code| (0..=255).contains(&code))
@@ -141,6 +147,7 @@ mod tests {
             name: "owned".into(),
             replacement_name: None,
             created: 17,
+            created_nanos: 123_456_789,
             config: json!({"Image":"tag:local"}),
             inherited_volume: None,
             initial_files: Vec::new(),
@@ -157,9 +164,29 @@ mod tests {
         let restored = load(&root).unwrap().remove(&id).unwrap();
         assert_eq!(restored.name, "owned");
         assert_eq!(restored.config["Image"], "tag:local");
+        assert_eq!(
+            super::super::events::format_time(
+                restored.created.try_into().unwrap(),
+                restored.created_nanos
+            )
+            .unwrap(),
+            "1970-01-01T00:00:17.123456789Z"
+        );
         assert_eq!(restored.generation, 2);
         assert_eq!(restored.exit_code, Some(143));
         assert!(restored.inherited_volume.is_none());
+
+        let mut legacy = serde_json::to_value(&records).unwrap();
+        legacy[&id].as_object_mut().unwrap().remove("created_nanos");
+        atomic_write(&root, FILE, &serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let restored_legacy = load(&root).unwrap().remove(&id).unwrap();
+        assert_eq!(
+            (restored_legacy.created, restored_legacy.created_nanos),
+            (17, 0)
+        );
+        legacy[&id]["created_nanos"] = json!(1_000_000_000);
+        atomic_write(&root, FILE, &serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(load(&root).is_err());
 
         records.insert("1".repeat(64), restored);
         save(&root, &records).unwrap();
@@ -179,6 +206,7 @@ mod tests {
                 name: "dependent".into(),
                 replacement_name: None,
                 created: 17,
+                created_nanos: 0,
                 config: json!({"Image":"tag:local","HostConfig":{"VolumesFrom":["removed:ro"]}}),
                 inherited_volume: Some(volume::InheritedVolume {
                     mount: conjet_launch_service::spec::VolumeMount {

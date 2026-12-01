@@ -17,6 +17,36 @@ from support import API, alpine, container, exec_command
 
 
 class CompatibilityTests(unittest.TestCase):
+    def test_reported_cpu_count(self):
+        session = self.compatibility
+        status, raw = session.request('GET', API + '/info')
+        self.assertEqual(status, 200, raw)
+        count = json.loads(raw)['NCPU']
+        self.assertIs(type(count), int)
+        self.assertGreater(count, 0)
+        name = 'conjet-cpu-count-' + uuid.uuid4().hex[:12]
+        with alpine(self, session) as image, container(self, session, name, {
+            'Image': image, 'Cmd': ['/bin/sleep', '45'],
+            'HostConfig': {'NetworkMode': 'none', 'CpusetCpus': str(count - 1)},
+        }) as (path, _):
+            self.assertEqual(session.request('POST', path + '/start')[0], 204)
+            result = exec_command(self, session, path,
+                                  ['/bin/busybox', 'grep', '-c', '^processor', '/proc/cpuinfo'])
+            self.assertEqual(result, (0, f'{count}\n'.encode(), b''))
+            def affinity(cpu):
+                code, stdout, stderr = exec_command(
+                    self, session, path,
+                    ['/bin/busybox', 'grep', '^Cpus_allowed_list:', '/proc/self/status'])
+                self.assertEqual((code, stderr), (0, b''))
+                self.assertEqual(stdout.split(), [b'Cpus_allowed_list:', str(cpu).encode()])
+
+            affinity(count - 1)
+            code, raw = session.request('POST', path + '/update', {'CpusetCpus': '0'})
+            self.assertEqual(code, 200, raw)
+            affinity(0)
+        session.record({'engine_cpu_count': count, 'guest_count_matches': True,
+                        'last_cpu_available': True, 'running_affinity_update': True})
+
     def test_version_negotiation(self):
         'DC-001: Negotiate supported API versions; reject unsupported versions without mutation.'
         session = self.compatibility

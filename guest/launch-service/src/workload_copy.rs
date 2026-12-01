@@ -3,6 +3,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -13,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::image_store::ConnectionId;
 use crate::wire::COPY_LIMIT;
 
+pub(crate) mod export;
 mod tree;
 
 const CHUNK: usize = 8192;
@@ -224,6 +226,8 @@ pub(crate) struct UploadSpec {
     tree: bool,
     #[serde(default)]
     copy_uid_gid: bool,
+    #[serde(default)]
+    owned_base: Option<String>,
 }
 
 pub(crate) struct Upload {
@@ -314,6 +318,43 @@ fn destination(parent: &File, name: &CString) -> io::Result<bool> {
     }
 }
 
+fn open_owned_upload_parent(root: &File, base: &str, path: &str) -> io::Result<File> {
+    const DIRECTORY: i32 = libc::O_PATH | libc::O_DIRECTORY;
+    if !valid_path(path) {
+        return Err(rejected());
+    }
+    let relative = Path::new(path).strip_prefix(base).map_err(|_| rejected())?;
+    let mut parent = open_beneath(root, base, DIRECTORY, true)?;
+    for part in relative {
+        let part = part.to_str().ok_or_else(rejected)?;
+        let child = format!("/{part}");
+        parent = match open_beneath(&parent, &child, DIRECTORY, true) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let creator = parent.metadata()?.uid();
+                if !(crate::spec::UID_BASE..crate::spec::UID_BASE + crate::spec::ID_MAP_WIDTH)
+                    .contains(&creator)
+                {
+                    return Err(rejected());
+                }
+                let leaf = CString::new(part)?;
+                let created = with_filesystem_owner(creator, || {
+                    crate::security::checked(unsafe {
+                        libc::mkdirat(parent.as_raw_fd(), leaf.as_ptr(), 0o755)
+                    })
+                });
+                if let Err(error) = created
+                    && error.kind() != io::ErrorKind::AlreadyExists
+                {
+                    return Err(error);
+                }
+                open_beneath(&parent, &child, DIRECTORY, true)?
+            }
+            other => other?,
+        };
+    }
+    Ok(parent)
+}
+
 impl Upload {
     fn open(
         root: &File,
@@ -328,11 +369,16 @@ impl Upload {
             || spec.name.contains('/')
             || matches!(spec.name.as_str(), "" | "." | "..")
             || (spec.copy_uid_gid && spec.tree)
+            || (spec.owned_base.is_some() && !spec.copy_uid_gid)
         {
             return Err(rejected());
         }
         let name = CString::new(spec.name)?;
-        let parent = open_beneath(root, &spec.path, libc::O_PATH | libc::O_DIRECTORY, true)?;
+        let parent = if let Some(base) = &spec.owned_base {
+            open_owned_upload_parent(root, base, &spec.path)?
+        } else {
+            open_beneath(root, &spec.path, libc::O_PATH | libc::O_DIRECTORY, true)?
+        };
         if !spec.tree {
             destination(&parent, &name)?;
         }

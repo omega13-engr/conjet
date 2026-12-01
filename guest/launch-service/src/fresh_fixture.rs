@@ -116,6 +116,8 @@ struct Output {
 struct Exec {
     handle: Handle,
     budget_ms: u64,
+    #[serde(default)]
+    retain_timeout_output: bool,
     argv: Vec<String>,
     #[serde(default)]
     overrides: crate::spec::ExecOverrides,
@@ -124,7 +126,17 @@ struct Exec {
     #[serde(default)]
     console_id: Option<String>,
     #[serde(default)]
+    console_size: Option<[u16; 2]>,
+    #[serde(default)]
     stdin: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessList {
+    handle: Handle,
+    budget_ms: u64,
+    after: u32,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +157,8 @@ struct ExecStream {
     argv: Vec<String>,
     #[serde(default)]
     overrides: crate::spec::ExecOverrides,
+    #[serde(default)]
+    console: Option<crate::wire::ExecConsole>,
 }
 
 #[derive(Deserialize)]
@@ -169,11 +183,29 @@ struct ExecOutput {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ImageCopy {
+    boot_id: String,
+    digest: String,
+    budget_ms: u64,
+    operation: crate::workload_copy::Operation,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WorkloadCopy {
     boot_id: String,
     handle: Handle,
     budget_ms: u64,
     operation: crate::workload_copy::Operation,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContainerExport {
+    handle: Handle,
+    budget_ms: u64,
+    #[serde(default)]
+    commit: bool,
 }
 
 #[derive(Deserialize)]
@@ -260,10 +292,22 @@ enum NetworkOperation {
         #[serde(default)]
         scope: Option<BridgeScope>,
     },
+    ReplaceAliases {
+        handle: Handle,
+        changes: Vec<AliasChange>,
+    },
     Remove {
         #[serde(default)]
         scope: Option<BridgeScope>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AliasChange {
+    scope: BridgeScope,
+    expected: Vec<String>,
+    names: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -369,6 +413,8 @@ enum VolumeOperation {
     },
     Remove {
         name: String,
+        #[serde(default)]
+        measure: bool,
     },
     RemoveLayer {
         id: String,
@@ -376,7 +422,7 @@ enum VolumeOperation {
 }
 
 impl VolumeOperation {
-    fn execute(self) -> Reply {
+    fn execute(self, expires: Instant) -> Reply {
         use crate::volume_disk::guest as volumes;
         if !volumes::available() {
             return Err(("unsupported_option", "native volume disk is not configured"));
@@ -400,7 +446,17 @@ impl VolumeOperation {
             }
             Self::Create { name, labels } => json!(volumes::create(&name, &labels).map_err(error)?),
             Self::Inspect { name } => json!(volumes::inspect(&name).map_err(error)?),
-            Self::Remove { name } => {
+            Self::Remove {
+                name,
+                measure: true,
+            } => {
+                let bytes = volumes::remove_measured(&name, expires).map_err(error)?;
+                json!({"removed": true, "bytes": bytes})
+            }
+            Self::Remove {
+                name,
+                measure: false,
+            } => {
                 volumes::remove(&name).map_err(error)?;
                 json!({"removed": true})
             }
@@ -490,6 +546,7 @@ struct Record {
     body: [u8; 32],
     image_digest: String,
     exec_context: Option<(LaunchSpec, OwnedFd)>,
+    pid: Option<i32>,
     phase: Phase,
     revision: u64,
     exec: &'static str,
@@ -576,6 +633,11 @@ impl Record {
                 _ => "pending",
             }
         });
+        if self.phase == Phase::Running
+            && let Some(pid) = self.pid
+        {
+            state["pid"] = json!(pid);
+        }
         if let Some(trace) = &self.trace
             && (!trace.core || self.phase.terminal())
         {
@@ -665,7 +727,7 @@ struct Ledger {
     pressure_helper: Option<crate::pressure_fixture::Canary>,
     evictions: u64,
     exec_active: bool,
-    exec_terminal: Option<(Handle, String, crate::pty::Master)>,
+    exec_terminals: Vec<(Handle, String, crate::pty::Master)>,
     exec_streams: usize,
     exec_output: Option<PendingExecOutput>,
     archive_downloads: usize,
@@ -795,9 +857,13 @@ impl Ledger {
         &mut self,
         result: crate::exec_fixture::ExecResult,
         connection: ConnectionId,
+        retain_timeout_output: bool,
     ) -> Reply {
+        if result.code.is_none() && !retain_timeout_output {
+            return Err(("deadline_exceeded", "native exec exceeded its deadline"));
+        }
         let [stdout, stderr] = &result.streams;
-        let exit = result.code;
+        let exit = result.code.unwrap_or(-1);
         if stdout.bytes.len() + stderr.bytes.len() <= OUTPUT_CHUNK_LIMIT {
             return Ok((
                 Kind::Exec,
@@ -1678,6 +1744,7 @@ impl FreshFixture {
             body,
             image_digest: spec.image_digest.clone(),
             exec_context: None,
+            pid: None,
             phase: Phase::Accepted,
             revision: 1,
             exec: "pending",
@@ -2284,14 +2351,18 @@ impl FreshFixture {
                             let resolver = crate::bridge_fixture::DnsServer::workload(
                                 &target,
                                 move |owner, name| {
-                                    directory
-                                        .lock()
-                                        .expect("private bridges")
+                                    let directory = directory.lock().expect("private bridges");
+                                    let addresses = directory
                                         .iter()
                                         .flatten()
                                         .filter_map(|entry| entry.resolve_for(owner, name))
                                         .min_by_key(|(priority, _)| *priority)
-                                        .map_or_else(Vec::new, |(_, addresses)| addresses)
+                                        .map_or_else(Vec::new, |(_, addresses)| addresses);
+                                    let external = directory
+                                        .iter()
+                                        .flatten()
+                                        .any(|entry| entry.permits_external_dns(owner));
+                                    (addresses, external)
                                 },
                             )?;
                             resolvers.insert(id, resolver);
@@ -2316,12 +2387,17 @@ impl FreshFixture {
                         if oci_process.is_some() {
                             peer.set_read_timeout(None)?;
                         }
+                        let context = oci_process.as_ref().zip(descriptors.pop()).and_then(
+                            |(oci, target)| {
+                                let spec = serde_json::from_str(&oci.spec).ok()?;
+                                let pid = crate::exec_fixture::target_pid(&target).ok();
+                                Some((spec, target, pid))
+                            },
+                        );
                         self.update(&workload, |record| {
-                            if let (Some(oci), Some(target)) =
-                                (oci_process.as_ref(), descriptors.pop())
-                                && let Ok(spec) = serde_json::from_str(&oci.spec)
-                            {
+                            if let Some((spec, target, pid)) = context {
                                 record.exec_context = Some((spec, target));
+                                record.pid = pid;
                             }
                             record.exec = "confirmed";
                             record.mark("exec_confirmed");
@@ -2599,6 +2675,71 @@ impl FreshFixture {
                         .map_err(|_| ("cleanup_failed", "cannot verify bridge removal"))?;
                 }
                 return Ok((Kind::Network, json!({"removed":true})));
+            }
+            NetworkOperation::ReplaceAliases { handle, changes } => {
+                if handle.boot_id != boot
+                    || !(1..=BridgeScope::SUBNET_COUNT as usize).contains(&changes.len())
+                    || changes.iter().enumerate().any(|(index, change)| {
+                        !crate::spec::valid_network_aliases(&change.names)
+                            || !crate::spec::valid_network_aliases(&change.expected)
+                            || changes[..index]
+                                .iter()
+                                .any(|old| old.scope.subnet() == change.scope.subnet())
+                    })
+                {
+                    return Err(("unsupported_option", "invalid private bridge alias rename"));
+                }
+                let record = ledger
+                    .record_mut(&handle.workload_id)
+                    .filter(|record| {
+                        record.handle == handle
+                            && record.phase == Phase::Running
+                            && record.network_enabled
+                            && !record.buildkit_worker
+                    })
+                    .ok_or((
+                        "not_running",
+                        "rename requires the current live network workload",
+                    ))?;
+                let mut updates = Vec::with_capacity(changes.len());
+                for change in &changes {
+                    let scope = change.scope;
+                    let endpoint = record
+                        .networks
+                        .iter()
+                        .find(|entry| entry.scope == scope && entry.aliases == change.expected)
+                        .ok_or(("not_found", "expected private bridge aliases are absent"))?;
+                    // The first two Compose names carry the service sharing identity.
+                    if endpoint.alias_project.is_some()
+                        && change.names.get(..2) != endpoint.aliases.get(..2)
+                    {
+                        return Err(("unsupported_option", "cannot change shared service aliases"));
+                    }
+                    let owner = networks
+                        .get(scope.subnet() as usize)
+                        .and_then(Option::as_ref)
+                        .filter(|owner| owner.scope() == scope)
+                        .ok_or(("not_found", "expected private bridge is absent"))?;
+                    updates.push((owner, change.expected.as_slice(), change.names.as_slice()));
+                }
+                let id = crate::handshake::unhex::<16>(&handle.workload_id)
+                    .map_err(|_| ("malformed", "invalid workload ID"))?;
+                crate::bridge_fixture::NetworkOwner::replace_aliases(&updates, id).map_err(
+                    |error| match error.kind() {
+                        io::ErrorKind::AddrInUse => ("busy", "private bridge alias is occupied"),
+                        _ => ("not_found", "expected private bridge endpoint is absent"),
+                    },
+                )?;
+                for endpoint in &mut record.networks {
+                    if let Some(change) =
+                        changes.iter().find(|change| change.scope == endpoint.scope)
+                    {
+                        endpoint.aliases.clone_from(&change.names);
+                    }
+                }
+                record.revision += 1;
+                self.changed.notify_all();
+                return Ok((Kind::Network, json!({"renamed": true})));
             }
             NetworkOperation::Connect {
                 handle,
@@ -2902,10 +3043,17 @@ impl FreshFixture {
             let request: ExecStream = frame
                 .decode()
                 .map_err(|_| ("malformed", "invalid exec stream payload"))?;
+            if request.console.as_ref().is_some_and(|console| {
+                crate::handshake::unhex::<32>(&console.id).is_err()
+                    || console.size.is_some_and(|size| size.contains(&0))
+            }) {
+                return Err(("invalid_spec", "invalid exec terminal"));
+            }
             if request.handle.boot_id != boot {
                 return Err(("stale_generation", "unexpected native exec boot ID"));
             }
-            if !(1..=crate::wire::BUILDKIT_EXEC_BUDGET_MS).contains(&request.budget_ms) {
+            let continuous = request.budget_ms == crate::wire::EXEC_STREAM_NO_DEADLINE;
+            if request.budget_ms > crate::wire::BUILDKIT_EXEC_BUDGET_MS {
                 return Err(("malformed", "invalid exec stream budget"));
             }
             let mut ledger = self.ledger.lock().expect("fresh ledger");
@@ -2924,10 +3072,12 @@ impl FreshFixture {
             ledger.exec_streams += 1;
             Ok((
                 target,
-                Instant::now() + Duration::from_millis(request.budget_ms),
+                (!continuous).then(|| Instant::now() + Duration::from_millis(request.budget_ms)),
+                request.handle,
+                request.console,
             ))
         })();
-        let ((spec, pidfd, id), deadline) = match opened {
+        let ((spec, pidfd, id), deadline, handle, console) = match opened {
             Ok(opened) => opened,
             Err((code, detail)) => return write_error(stream, frame.id, code, detail),
         };
@@ -2939,10 +3089,32 @@ impl FreshFixture {
                 &json!({"attached":true}),
             )?;
             Ok::<_, WireError>(crate::exec_fixture::execute_stream(
-                pidfd, id, spec, stream, deadline,
+                pidfd,
+                id,
+                spec,
+                stream,
+                deadline,
+                console.as_ref(),
+                |master| {
+                    if let Some(console) = &console {
+                        self.ledger
+                            .lock()
+                            .expect("fresh ledger")
+                            .exec_terminals
+                            .push((handle.clone(), console.id.clone(), master.clone()));
+                    }
+                },
             ))
         })();
-        self.ledger.lock().expect("fresh ledger").exec_streams -= 1;
+        {
+            let mut ledger = self.ledger.lock().expect("fresh ledger");
+            if let Some(console) = &console {
+                ledger
+                    .exec_terminals
+                    .retain(|(current, id, _)| *current != handle || *id != console.id);
+            }
+            ledger.exec_streams -= 1;
+        }
         self.changed.notify_all();
         stream.deadline(Some(Instant::now() + Duration::from_secs(2)));
         match result? {
@@ -2989,6 +3161,82 @@ impl FreshFixture {
             )
             .expect("fresh ledger")
             .0
+    }
+
+    pub(crate) fn serve_container_export(
+        &self,
+        frame: &Frame,
+        boot: &str,
+        stream: &mut Stream,
+    ) -> Result<(), WireError> {
+        let open = || -> Result<_, Failure> {
+            let request: ContainerExport = frame
+                .decode()
+                .map_err(|_| ("malformed", "invalid container export payload"))?;
+            if request.handle.boot_id != boot {
+                return Err(("stale_generation", "unexpected container export boot ID"));
+            }
+            if !(1..=30_000).contains(&request.budget_ms) {
+                return Err(("malformed", "invalid container export budget"));
+            }
+            let deadline = Instant::now() + Duration::from_millis(request.budget_ms);
+            let mut ledger = self.ledger.lock().expect("fresh ledger");
+            if ledger.archive_downloads >= 4 {
+                return Err(("busy", "native archive streams are occupied"));
+            }
+            let (spec, pidfd) = ledger.archive_target(&request.handle)?;
+            let root = if request.commit {
+                if spec.build_snapshot.is_some() || spec.buildkit_worker {
+                    return Err(("invalid_spec", "cannot commit an internal build workload"));
+                }
+                let layer = spec.retained_layer.as_deref().ok_or((
+                    "invalid_spec",
+                    "container does not own a retained writable layer",
+                ))?;
+                crate::workload_layers::snapshot(layer, &spec.image_digest)
+            } else {
+                crate::exec_fixture::target_root(pidfd)
+            }
+            .map_err(|_| ("not_running", "cannot retain container archive root"))?;
+            ledger.archive_downloads += 1;
+            Ok((root, deadline, request.commit))
+        };
+        let (root, deadline, commit) = match open() {
+            Ok(opened) => opened,
+            Err((code, detail)) => return write_error(stream, frame.id, code, detail),
+        };
+        stream.deadline(Some(deadline));
+        let result = (|| {
+            Frame::write(
+                &mut *stream,
+                Kind::ContainerExport,
+                frame.id,
+                &json!({"accepted":true}),
+            )?;
+            match crate::workload_copy::export::stream(&root, stream, deadline, commit) {
+                Ok(()) => crate::wire::write_exec_stream(stream, 4, &[0])?,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::UnexpectedEof
+                    ) => {}
+                Err(error) => {
+                    eprintln!("native container export failed: {error}");
+                    crate::wire::write_exec_stream(
+                        stream,
+                        3,
+                        b"native container export did not complete",
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        self.ledger.lock().expect("fresh ledger").archive_downloads -= 1;
+        self.changed.notify_all();
+        result
     }
 
     pub(crate) fn serve_copy_download(
@@ -3494,7 +3742,7 @@ impl FreshFixture {
                 if guard.closing || Instant::now() >= expires {
                     return Err(("busy", "native volume registry is draining"));
                 }
-                if let VolumeOperation::Remove { name } = &request.operation
+                if let VolumeOperation::Remove { name, .. } = &request.operation
                     && guard.active().any(|record| {
                         record
                             .volume
@@ -3505,7 +3753,7 @@ impl FreshFixture {
                     return Err(("in_use", "native volume is owned by a workload"));
                 }
                 // Keep the request serialized with shutdown through its last fsync.
-                request.operation.execute()
+                request.operation.execute(expires)
             }
             Kind::BuildSnapshot if self.oci && self.core_admission => {
                 let request: BuildSnapshotRequest = parse(frame)?;
@@ -3557,6 +3805,9 @@ impl FreshFixture {
                     .console_id
                     .as_deref()
                     .is_some_and(|id| !request.tty || crate::handshake::unhex::<32>(id).is_err())
+                    || request
+                        .console_size
+                        .is_some_and(|size| !request.tty || size.contains(&0))
                 {
                     return Err(("invalid_spec", "invalid exec terminal identity"));
                 }
@@ -3581,9 +3832,13 @@ impl FreshFixture {
                 guard.exec_active = true;
                 drop(guard);
                 let publish = |master: &crate::pty::Master| {
-                    if let Some(console_id) = request.console_id {
+                    if let Some(console_id) = &request.console_id {
                         let mut guard = self.ledger.lock().expect("fresh ledger");
-                        guard.exec_terminal = Some((request.handle, console_id, master.clone()));
+                        guard.exec_terminals.push((
+                            request.handle.clone(),
+                            console_id.clone(),
+                            master.clone(),
+                        ));
                     }
                 };
                 let result = crate::exec_fixture::execute(
@@ -3591,16 +3846,23 @@ impl FreshFixture {
                     id,
                     spec,
                     request.tty,
+                    request.console_size,
                     stdin,
                     expires,
                     publish,
                 );
                 let mut guard = self.ledger.lock().expect("fresh ledger");
-                guard.exec_terminal = None;
+                if let Some(console_id) = &request.console_id {
+                    guard
+                        .exec_terminals
+                        .retain(|(handle, id, _)| *handle != request.handle || id != console_id);
+                }
                 guard.exec_active = false;
                 self.changed.notify_all();
                 match result {
-                    Ok(result) => guard.complete_exec(result, connection),
+                    Ok(result) => {
+                        guard.complete_exec(result, connection, request.retain_timeout_output)
+                    }
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => {
                         Err(("deadline_exceeded", "native exec exceeded its deadline"))
                     }
@@ -3613,6 +3875,34 @@ impl FreshFixture {
                     }
                 }
             }
+            Kind::ProcessList if self.oci => {
+                let request: ProcessList = parse(frame)?;
+                let expires = deadline(request.budget_ms)?;
+                check(&guard, &request.handle)?;
+                let (spec, _) = guard.archive_target(&request.handle)?;
+                let spec = spec.clone();
+                drop(guard);
+                let (processes, next) = crate::process_list::page(
+                    &request.handle.workload_id,
+                    &spec,
+                    request.after,
+                    expires,
+                )
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::NotFound => ("not_running", "native workload has exited"),
+                    io::ErrorKind::TimedOut => {
+                        ("deadline_exceeded", "native process list deadline exceeded")
+                    }
+                    _ => (
+                        "process_list_failed",
+                        "could not list owned workload processes",
+                    ),
+                })?;
+                Ok((
+                    Kind::ProcessList,
+                    json!({"processes":processes,"next":next}),
+                ))
+            }
             Kind::ExecResize if self.oci => {
                 let request: ExecResize = parse(frame)?;
                 let expiry = deadline(request.budget_ms)?;
@@ -3624,11 +3914,9 @@ impl FreshFixture {
                     return Err(("busy", "native exec terminal is unavailable"));
                 }
                 let (_, _, master) = guard
-                    .exec_terminal
-                    .as_ref()
-                    .filter(|(handle, id, _)| {
-                        *handle == request.handle && *id == request.console_id
-                    })
+                    .exec_terminals
+                    .iter()
+                    .find(|(handle, id, _)| *handle == request.handle && *id == request.console_id)
                     .ok_or(("not_running", "native exec terminal is not active"))?;
                 master
                     .resize(request.height, request.width)
@@ -3653,6 +3941,39 @@ impl FreshFixture {
                     ));
                 }
                 guard.read_exec_output(request, connection)
+            }
+            Kind::ImageCopy if self.oci => {
+                let request: ImageCopy = parse(frame)?;
+                if request.boot_id != boot {
+                    return Err((
+                        "stale_generation",
+                        "unexpected native image archive boot ID",
+                    ));
+                }
+                if guard.closing || Instant::now() >= deadline(request.budget_ms)? {
+                    return Err(("busy", "native image archive service is draining"));
+                }
+                if !matches!(
+                    request.operation,
+                    crate::workload_copy::Operation::Stat { .. }
+                        | crate::workload_copy::Operation::List { .. }
+                        | crate::workload_copy::Operation::Read { .. }
+                ) {
+                    return Err(("invalid_spec", "image archive is read-only"));
+                }
+                let (lower, _) = crate::sandbox_fixture::image_lower(&request.digest)
+                    .map_err(|_| ("not_found", "verified image root is unavailable"))?;
+                let root = fs::File::open(lower)
+                    .map_err(|_| ("not_found", "could not retain verified image root"))?;
+                let reply = crate::workload_copy::Store::default()
+                    .operate(&root, request.operation, connection, "", (0, 0))
+                    .map_err(|error| match error.kind() {
+                        io::ErrorKind::NotFound => {
+                            ("not_found", "image archive path was not found")
+                        }
+                        _ => ("archive_rejected", "invalid verified image archive request"),
+                    })?;
+                Ok((Kind::ImageCopy, reply))
             }
             Kind::Copy if self.oci => {
                 let request: WorkloadCopy = parse(frame)?;
