@@ -1,9 +1,9 @@
 class Conjet < Formula
   desc "Super Sonic Speed containers for macOS developers"
   homepage "https://github.com/omega13-engr/conjet"
-  url "https://github.com/omega13-engr/conjet/releases/download/conjet-v3.1.0/conjet-3.1.0-macos-arm64.dmg"
-  version "3.1.0"
-  sha256 "2c298c30c2b5dd2bb943a3d401cf08a131daff987ddb7ee22ca97a04d37e864f"
+  url "https://github.com/omega13-engr/conjet/releases/download/conjet-v3.1.3/conjet-3.1.3-macos-arm64.dmg"
+  version "3.1.3"
+  sha256 "2affec8838b6204080f8668a1dabcc1606af9d2fa08275569870e33c4fc593e7"
   head do
     url "https://github.com/omega13-engr/conjet.git", branch: "main"
     depends_on "go" => :build
@@ -39,21 +39,10 @@ class Conjet < Formula
   def install_app_bundle(app_bundle)
     appdir = prefix/"Applications"
     appdir.install app_bundle
-    strip_extended_attributes(appdir/"Conjet.app")
 
     tools = appdir/"Conjet.app/Contents/Resources/ConjetTools"
     bin.install_symlink tools/"conjet" => "conjet"
     bin.install_symlink tools/"conjetd" => "conjetd"
-  end
-
-  def post_install
-    strip_extended_attributes(prefix/"Applications/Conjet.app")
-  end
-
-  def strip_extended_attributes(path)
-    return unless path.directory?
-
-    system "/usr/bin/xattr", "-cr", path
   end
 
   def caveats
