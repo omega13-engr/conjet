@@ -2,8 +2,6 @@
 """Qualify stock Buildx and Compose against a fresh package on macOS."""
 
 import argparse
-from contextlib import nullcontext
-from functools import partial
 import hashlib
 import http.client
 import json
@@ -17,13 +15,16 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 
 from compatibility.bounded_disk import NativeDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
-from compatibility.egress import diagnose as diagnose_egress, public_ipv4
-from compatibility.identity import DockerConnection, production_sockets
+from compatibility.egress import diagnose as diagnose_egress
+from compatibility.egress import public_ipv4
 from compatibility.host_gateway import native_fixture as host_gateway_fixture
+from compatibility.identity import DockerConnection, production_sockets
 from compatibility.lost_reply import configure_native, native_probe
 from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
@@ -31,7 +32,12 @@ from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
 from compatibility.release_rehearsal import rehearse, verify_native_witness
-from compatibility.run import preparation_deadline, record_lane, remaining_case_timeout, selection
+from compatibility.run import (
+    preparation_deadline,
+    record_lane,
+    remaining_case_timeout,
+    selection,
+)
 from compatibility.vpn_proxy import native_fixture as vpn_proxy_fixture
 
 HERE = Path(__file__).resolve().parent
@@ -146,18 +152,18 @@ def qualify(args, root, report, token_server=None):
         stdout_path = command_logs / f'{label}.stdout'
         stderr_path = command_logs / f'{label}.stderr'
         failure = None
-        with stdout_path.open('w') as out, stderr_path.open('w') as err:
-            with subprocess.Popen(argv, env={**env, **(updates or {})}, stdout=out,
-                                  stderr=err, text=True, start_new_session=True) as command:
+        with (stdout_path.open('w') as out, stderr_path.open('w') as err,
+              subprocess.Popen(argv, env={**env, **(updates or {})}, stdout=out,
+                               stderr=err, text=True, start_new_session=True) as command):
+            try:
+                command.wait(timeout=remaining_case_timeout(timeout))
+            except (subprocess.TimeoutExpired, TimeoutError, KeyboardInterrupt) as error:
+                failure = error
                 try:
-                    command.wait(timeout=remaining_case_timeout(timeout))
-                except (subprocess.TimeoutExpired, TimeoutError, KeyboardInterrupt) as error:
-                    failure = error
-                    try:
-                        os.killpg(command.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    command.wait(timeout=remaining_case_timeout(10))
+                    os.killpg(command.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                command.wait(timeout=remaining_case_timeout(10))
         stdout = stdout_path.read_text(errors='replace')
         stderr = stderr_path.read_text(errors='replace')
         result = subprocess.CompletedProcess(argv, command.returncode, stdout, stderr)
@@ -266,7 +272,20 @@ def qualify(args, root, report, token_server=None):
         if args.chum_mem_project:
             from compatibility.chum_mem import exercise
             docker('load-services', 'load', '-i', args.service_images)
+            ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[0])
+            def guest_memory(label):
+                observation = call(label, [core, 'native', '--experimental', 'memory',
+                    '--session', ready['session']], checked=False)
+                if observation.returncode == 0:
+                    value = json.loads(observation.stdout)['result']
+                    report.setdefault('guest_pressure', {})[label] = {
+                        key: value.get(key) for key in
+                        ('pressure', 'available_bytes', 'prepared_floor_bytes', 'pressure_evictions')}
+                else:
+                    report.setdefault('guest_pressure', {})[label] = {'unavailable': True}
+            guest_memory('guest-memory-before')
             exercise(args.chum_mem_project, docker, report)
+            guest_memory('guest-memory-after')
             report['passed'] = True
             return
         if args.identity_only or args.compatibility_profile:
@@ -736,10 +755,12 @@ def main():
             report['case_setup_seconds'] = {'DC-079': time.monotonic() - started}
         with_registry = profile and any(case['id'] == 'DC-036' for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
+        preparation = (preparation_deadline(180 if args.chum_mem_project else 300, cleanup_reserve=35)
+                       if args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project
+                       else nullcontext())
         with (tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
-              registry_context as token_server):
-            with (preparation_deadline(180 if args.chum_mem_project else 300, cleanup_reserve=35) if args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project else nullcontext()):
-                qualify(args, Path(root), report, token_server)
+              registry_context as token_server, preparation):
+            qualify(args, Path(root), report, token_server)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)
         report['passed'] = False

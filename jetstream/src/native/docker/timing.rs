@@ -38,13 +38,20 @@ impl Drop for Span<'_> {
         let Some(started) = self.started else {
             return;
         };
-        if COUNT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < LIMIT).then_some(count + 1)
-            })
-            .is_err()
-        {
-            return;
+        let mut count = COUNT.load(Ordering::Relaxed);
+        loop {
+            if count >= LIMIT {
+                return;
+            }
+            match COUNT.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => count = actual,
+            }
         }
         let mut load = [0.0; 3];
         // getloadavg writes at most three doubles into this fixed-size buffer.

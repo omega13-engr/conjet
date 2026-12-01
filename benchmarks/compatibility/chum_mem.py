@@ -2,12 +2,12 @@
 
 import hashlib
 import http.client
-import socket
-import threading
 import json
 import os
 import shutil
+import socket
 import subprocess
+import threading
 import time
 import urllib.request
 from datetime import UTC, datetime
@@ -46,15 +46,28 @@ def exercise(project: Path, docker, report):
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.load(response)
 
+    def memory_observation(label):
+        result = compose(label, "exec", "-T", "postgres", "cat",
+                         "/proc/vmstat", "/proc/pressure/memory", checked=False)
+        lines = result.stdout.splitlines()
+        report.setdefault("guest_memory_observations", {})[label] = {
+            "elapsed_clock": "host_monotonic", "observed_ns": time.monotonic_ns(),
+            "oom_kill": next((int(line.split()[1]) for line in lines
+                              if line.startswith("oom_kill ")), None),
+            "pressure": [line for line in lines if line.startswith(("some ", "full "))],
+            "complete": result.returncode == 0,
+        }
+
     # Observe readiness independently of Compose's progress labels and wait loop.
     stopped = threading.Event()
     origin = time.monotonic_ns()
+    event_since = int(time.time())
     startup = report["startup_observations"] = {"clock": "host_monotonic", "readiness": {}, "health": []}
     endpoint = report["endpoint"].removeprefix("unix://")
     class Connection(http.client.HTTPConnection):
         def connect(self):
             self.sock = socket.socket(socket.AF_UNIX)
-            self.sock.settimeout(0.2)
+            self.sock.settimeout(self.timeout)
             self.sock.connect(endpoint)
     def inspect(path):
         client = Connection("localhost", timeout=0.2)
@@ -83,7 +96,9 @@ def exercise(project: Path, docker, report):
                     observed = (state.get("Status"), state.get("Health", {}).get("Status"), state.get("OOMKilled"))
                     if prior.get(identity) != observed and len(startup["health"]) < 4096:
                         startup["health"].append({"container_id": identity, "elapsed_ns": time.monotonic_ns()-origin,
-                            "status":observed[0], "health":observed[1], "oom_killed":observed[2], "docker_started_at":state.get("StartedAt")})
+                            "status":observed[0], "health":observed[1], "oom_killed":observed[2], "docker_started_at":state.get("StartedAt"),
+                            "probes": [{k: probe.get(k) for k in ("Start", "End", "ExitCode")}
+                                for probe in state.get("Health", {}).get("Log", [])[-5:]]})
                         prior[identity] = observed
             except (OSError, ValueError, http.client.HTTPException):
                 pass
@@ -107,6 +122,22 @@ def exercise(project: Path, docker, report):
         observer.join(timeout=2)
         if observer.is_alive():
             raise RuntimeError("startup observer did not stop")
+        # Docker event wall-clock timestamps remain separate from monotonic spans.
+        client = Connection("localhost", timeout=1)
+        try:
+            client.request("GET", f"/events?since={event_since}&until={time.time() + 0.1:.9f}")
+            response = client.getresponse()
+            if response.status != 200:
+                startup["events_unavailable"] = response.status
+            else:
+                records = response.read(1024 * 1024).splitlines()
+                startup["events"] = [{key: event.get(key) for key in
+                    ("Type", "Action", "id", "time", "timeNano")}
+                    for event in (json.loads(line) for line in records[:4096])]
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            startup["events_unavailable"] = type(error).__name__
+        finally:
+            client.close()
         for label, url in [
             ("ready", "http://127.0.0.1:63001/ready"),
             ("web", "http://127.0.0.1:63000/"),
@@ -118,6 +149,7 @@ def exercise(project: Path, docker, report):
                     )
             observations[label] = True
 
+        memory_observation("memory-ready")
         psql = shutil.which("psql")
         if not psql:
             raise RuntimeError(
@@ -345,6 +377,7 @@ def exercise(project: Path, docker, report):
         )
         verify_session()
         observations["session_survived_recreation"] = True
+        memory_observation("memory-recreated")
 
     except Exception:
         compose("service-errors", "logs", "--no-color", "--tail", "60", checked=False)
@@ -352,7 +385,9 @@ def exercise(project: Path, docker, report):
     finally:
         stopped.set()
         observer.join(timeout=2)
+        try:
+            compose("service-state", "ps", "--all", checked=False)
+        finally:
+            compose("services-down", "down", "--volumes", "--timeout", "2")
         if observer.is_alive():
             raise RuntimeError("startup observer cleanup failed")
-        compose("service-state", "ps", "--all", checked=False)
-        compose("services-down", "down", "--volumes", "--timeout", "2")
