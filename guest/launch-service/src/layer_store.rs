@@ -2245,6 +2245,64 @@ mod tests {
     }
 
     #[test]
+    fn streamed_gzip_trailer_truncation_and_member_semantics() {
+        fn gzip(bytes: &[u8]) -> Vec<u8> {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(bytes).unwrap();
+            encoder.finish().unwrap()
+        }
+        let bytes = archive(&[("file", b'0', "payload")]);
+        let diff = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        let valid = gzip(&bytes);
+        let mut members = gzip(&bytes[..512]);
+        members.extend(gzip(&bytes[512..]));
+        let mut crc = valid.clone();
+        let offset = crc.len() - 8;
+        crc[offset] ^= 1;
+        let mut length = valid.clone();
+        let offset = length.len() - 4;
+        length[offset] ^= 1;
+        let mut trailing = valid.clone();
+        trailing.push(1);
+        let mut header = valid.clone();
+        header[0] ^= 1;
+        for (input, accepted) in [
+            (valid.clone(), true),
+            (members, true),
+            (crc, false),
+            (length, false),
+            (trailing, false),
+            (header, false),
+            (valid[..valid.len() - 1].to_vec(), false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::open(temp.path().join("store")).unwrap();
+            // Match compressed identity to the corrupted bytes: rejection must
+            // come from decoder semantics, not the outer OCI digest check.
+            let blob = format!("sha256:{}", hex(&Sha256::digest(&input)));
+            let result = store.prepare_stream(
+                Preparation {
+                    parent: None,
+                    diff_id: &diff,
+                    blob: &blob,
+                    media_type: "application/vnd.oci.image.layer.v1.tar+gzip",
+                    config: CONFIG,
+                },
+                &mut input.as_slice(),
+                input.len() as u64,
+                &|| Ok(()),
+            );
+            assert_eq!(result.is_ok(), accepted);
+            assert_eq!(
+                store.root.join("snapshots").read_dir().unwrap().count(),
+                usize::from(accepted)
+            );
+            assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
+        }
+    }
+
+    #[test]
     fn gzip_diffid_and_rejected_unsafe_history_preserve_atomicity() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path().join("store")).unwrap();

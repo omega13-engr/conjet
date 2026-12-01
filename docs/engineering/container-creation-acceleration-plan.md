@@ -1,6 +1,6 @@
 # Container creation acceleration: implement, then profile
 
-Status: CC-001 complete; CC-002 candidate passed focused checks and directional paired profiles; CC-003–008 pending. Final performance acceptance remains open.
+Status: CC-001 complete; CC-002 candidate passed focused checks and directional paired profiles; CC-003 decoder candidate measured and not adopted; CC-004–008 pending. Final performance acceptance remains open.
 Branch: `feat/persistent-host-shares-compose`, PR #55; baseline `71a5d85`.
 
 ## Scope and success boundary
@@ -140,7 +140,7 @@ Is blocked by task: CC-002 decision recorded.
 Problem and Evidence: Decode/extraction remains CPU-heavy; lockfile presence does not prove backend selection.
 Approach: Explicitly select one flate2 backend for the guest. Compare zlib-rs to the resolved baseline using the same compressed blobs. Preserve stream and expansion bounds and accepted gzip/trailer semantics.
 Acceptance Criteria: Existing valid/malformed archive, trailer, truncation and expansion checks pass; decoded bytes and resulting identities match; targeted decode and total-create measurements improve before adoption. Already-selected backend means no redundant change.
-Evidence: Pending; CC-003 profile and exact feature graph.
+Evidence: [CC-003 paired diagnostics and decoder checks](../qa/container-creation-acceleration/cc003/README.md). zlib-rs reduced nested decode CPU but did not improve total create; miniz_oxide retained.
 Source: guest/launch-service/Cargo.toml; layer_stream.rs; flate2 backend documentation.
 Review: Pending.
 Next Action: Audit current selected backend, then implement one candidate.
@@ -207,7 +207,7 @@ Next Action: Inspect the remaining largest measured phase and propose the next s
 
 ## INPROGRESS
 
-CC-003: compare one Linux gzip backend; SHA candidate retained for matched final repetition.
+CC-004: bounded request-local ancestry reuse; miniz_oxide retained after CC-003.
 
 ## UNDERREVIEW
 
