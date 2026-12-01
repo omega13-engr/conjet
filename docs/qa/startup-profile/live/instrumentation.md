@@ -20,8 +20,15 @@ reservation/coordination waits, parent receipt/tree reconstruction, inherited-fi
 indexing, filesystem construction, synchronization and atomic publication.
 Repeated reads, hashes, writes, mkdir/symlink/hardlink operations, new-file copies,
 ownership/permission calls and receipt serialization carry counts and byte totals.
-Some metadata counters use items rather than bytes. Failed operations are counted;
+Some metadata counters use items rather than bytes. A zero byte field on a
+phase or filesystem-entry operation means no byte counter is attached there;
+use its enclosed read/write/hash counters for byte work. Partial bytes from a
+failed write are not reconstructed. Failed operations are counted;
 a successful request is not assumed to make every nested scope successful.
+
+The host `diffid_hash` operation label comes from a shared digest writer: beneath
+`decode_spool_diffid` it hashes decoded bytes, while beneath `import_request` it
+hashes archive blob spool writes. The parent-phase breakdown disambiguates them.
 
 Repeated operations aggregate beneath their current phase. Their first/last time
 is an envelope, not a contiguous interval. Nested operations overlap: for example,

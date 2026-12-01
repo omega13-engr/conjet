@@ -38,8 +38,17 @@ def analyze(data):
         == len(profiles) + len(data["startup_timings"]),
         "trace count mismatch",
     )
+    host_spans = {
+        row["span_id"]
+        for row in data["startup_timings"]
+        if row["clock"] == "host_monotonic"
+    }
     groups, links = defaultdict(list), {}
+    boots = set()
     for record in profiles:
+        require(
+            record.get("host_parent") in host_spans, "missing host span correlation"
+        )
         domain, page = record["domain"], record["profile"]
         if domain == "guest_link":
             summary = page["summary"]
@@ -62,6 +71,9 @@ def analyze(data):
             "items": 0,
             "failed": 0,
         }
+    )
+    nested = defaultdict(
+        lambda: {"elapsed_ns": 0, "cpu_ns": 0, "count": 0, "bytes": 0, "failed": 0}
     )
     device_observations = []
     cpu_over_wall = 0
@@ -93,9 +105,12 @@ def analyze(data):
             require(links.pop(request, None) == count, "guest correlation missing")
         rows = [r for p in pages for r in p["rows"]]
         require(len(rows) == meta["emitted"], "row count mismatch")
-        ids = {r["id"] for r in rows}
+        by_id = {r["id"]: r for r in rows}
+        ids = set(by_id)
         require(len(ids) == len(rows), "duplicate row id")
         for row in rows:
+            if domain == "guest" and row["stage"] == "layer_request":
+                boots.add(row["subject"])
             require(row["parent"] == 0 or row["parent"] in ids, "missing parent")
             require(row["kind"] in ("span", "aggregate", "sample"), "unknown row kind")
             require(row["end_ns"] >= row["start_ns"] >= 0, "invalid interval")
@@ -114,6 +129,11 @@ def analyze(data):
                 cpu_over_wall += row["cpu_ns"] > row["elapsed_ns"]
                 stage = stages[f"{domain}/{row['kind']}/{row['stage']}"]
                 stage["rows"] += 1
+                if row["kind"] == "aggregate":
+                    parent = by_id.get(row["parent"], {}).get("stage", "root")
+                    part = nested[f"{domain}/{parent}/{row['stage']}"]
+                    for key in part:
+                        part[key] += row[key]
                 for key in (
                     "elapsed_ns",
                     "cpu_ns",
@@ -137,23 +157,62 @@ def analyze(data):
                     }
                 )
     require(not links, "undrained guest reports")
+    require(len(boots) <= 1, "guest boot changed within profile")
     require(
         any(k.startswith("guest/") for k in stages)
         and any(k.startswith("host/") for k in stages),
         "missing host or guest detail",
     )
     peaks = defaultdict(int)
+    device_windows = defaultdict(list)
     for observation in device_observations:
         for side in ("device_before", "device_after"):
             for device, counters in (observation[side] or {}).items():
                 require(len(counters) >= 11, "short disk stats")
                 peaks[device] = max(peaks[device], counters[8])
+                timestamp = observation[
+                    "start_ns" if side == "device_before" else "end_ns"
+                ]
+                device_windows[device].append((timestamp, counters))
     require(peaks, "no guest disk observations")
+    disk_windows = {}
+    for device, observations in device_windows.items():
+        observations.sort(key=lambda item: item[0])
+        first_time, first = observations[0]
+        last_time, last = observations[-1]
+        indices = {
+            "reads_completed": 0,
+            "sectors_read": 2,
+            "read_ms": 3,
+            "writes_completed": 4,
+            "sectors_written": 6,
+            "write_ms": 7,
+            "io_ms": 9,
+            "weighted_io_ms": 10,
+        }
+        delta = {name: last[index] - first[index] for name, index in indices.items()}
+        require(
+            all(value >= 0 for value in delta.values()), "disk counters went backwards"
+        )
+        delta.update(
+            read_bytes=delta["sectors_read"] * 512,
+            write_bytes=delta["sectors_written"] * 512,
+        )
+        disk_windows[device] = {
+            "first_ns": first_time,
+            "last_ns": last_time,
+            "delta": delta,
+            "observed_outstanding_max": peaks[device],
+        }
+
     return {
         "requests": len(groups),
+        "guest_boot_ids": sorted(boots),
         "records": len(profiles),
         "stages": dict(sorted(stages.items())),
+        "operations_by_parent_phase": dict(sorted(nested.items())),
         "observed_outstanding_max": dict(peaks),
+        "guest_wide_disk_windows": disk_windows,
         "device_observations": device_observations,
         "cpu_over_elapsed_rows": cpu_over_wall,
         "limitations": [

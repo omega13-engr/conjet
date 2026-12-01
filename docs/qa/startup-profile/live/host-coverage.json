@@ -1,0 +1,64 @@
+{
+  "shared": {
+    "samples": [
+      {
+        "file": "shared-1-detail.json",
+        "cold_cli_create_seconds": 20.98272975,
+        "cold_create_union_seconds": 20.839852126,
+        "preparation_or_transfer_coverage_seconds": 20.673173456,
+        "create_unattributed_seconds": 0.16667867
+      },
+      {
+        "file": "shared-2-detail.json",
+        "cold_cli_create_seconds": 20.132846042,
+        "cold_create_union_seconds": 19.974395833,
+        "preparation_or_transfer_coverage_seconds": 19.900824377,
+        "create_unattributed_seconds": 0.073571456
+      },
+      {
+        "file": "shared-3-detail.json",
+        "cold_cli_create_seconds": 21.862826458,
+        "cold_create_union_seconds": 21.718528167,
+        "preparation_or_transfer_coverage_seconds": 21.648269001,
+        "create_unattributed_seconds": 0.070259166
+      }
+    ],
+    "medians": {
+      "cold_cli_create_seconds": 20.98272975,
+      "cold_create_union_seconds": 20.839852126,
+      "preparation_or_transfer_coverage_seconds": 20.673173456,
+      "create_unattributed_seconds": 0.073571456
+    }
+  },
+  "unique": {
+    "samples": [
+      {
+        "file": "unique-1-detail.json",
+        "cold_cli_create_seconds": 23.211651708,
+        "cold_create_union_seconds": 23.112557541,
+        "preparation_or_transfer_coverage_seconds": 23.027195626,
+        "create_unattributed_seconds": 0.085361915
+      },
+      {
+        "file": "unique-2-retry-detail.json",
+        "cold_cli_create_seconds": 21.740349083,
+        "cold_create_union_seconds": 21.639956374,
+        "preparation_or_transfer_coverage_seconds": 21.572934875,
+        "create_unattributed_seconds": 0.067021499
+      },
+      {
+        "file": "unique-3-detail.json",
+        "cold_cli_create_seconds": 23.343145166,
+        "cold_create_union_seconds": 23.235966833,
+        "preparation_or_transfer_coverage_seconds": 23.157679042,
+        "create_unattributed_seconds": 0.078287791
+      }
+    ],
+    "medians": {
+      "cold_cli_create_seconds": 23.211651708,
+      "cold_create_union_seconds": 23.112557541,
+      "preparation_or_transfer_coverage_seconds": 23.027195626,
+      "create_unattributed_seconds": 0.078287791
+    }
+  }
+}

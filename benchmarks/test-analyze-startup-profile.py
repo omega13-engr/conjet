@@ -51,18 +51,20 @@ def fixture():
             "profile": {"summary": {"request": "guest", "lost": False, "pages": 1}},
         }
     )
+    for record in records:
+        record["host_parent"] = 1
     return {
         "passed": True,
         "runtime_cleanup": True,
         "production_unchanged": True,
         "startup_trace_mode": "detail",
         "startup_profiles": records,
-        "startup_timings": [],
+        "startup_timings": [{"clock": "host_monotonic", "span_id": 1}],
         "startup_trace_footers": [
             {
                 "process": 1,
-                "attempted": 3,
-                "emitted": 3,
+                "attempted": 4,
+                "emitted": 4,
                 "dropped": 0,
                 "write_errors": 0,
             }
@@ -110,7 +112,7 @@ class ProfileTests(unittest.TestCase):
     def test_duplicate_page(self):
         data = fixture()
         data["startup_profiles"].append(copy.deepcopy(data["startup_profiles"][1]))
-        data["startup_trace_footers"][0].update(attempted=4, emitted=4)
+        data["startup_trace_footers"][0].update(attempted=5, emitted=5)
         with self.assertRaises(ValueError):
             m.analyze(data)
 

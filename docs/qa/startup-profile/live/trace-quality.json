@@ -1,0 +1,34 @@
+{
+  "shared": {
+    "emitted_records": [
+      919,
+      919,
+      920
+    ],
+    "dropped": 0,
+    "write_errors": 0,
+    "cpu_over_elapsed_rows": [
+      523,
+      486,
+      514
+    ],
+    "max_row_cpu_over_elapsed_ns": 2142000,
+    "failed_operations": 0
+  },
+  "unique": {
+    "emitted_records": [
+      1100,
+      1100,
+      1101
+    ],
+    "dropped": 0,
+    "write_errors": 0,
+    "cpu_over_elapsed_rows": [
+      140,
+      137,
+      136
+    ],
+    "max_row_cpu_over_elapsed_ns": 626622,
+    "failed_operations": 0
+  }
+}

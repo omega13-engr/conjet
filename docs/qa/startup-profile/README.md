@@ -1,5 +1,9 @@
 # Startup profiling audit — no optimization applied
 
+Follow-up: [measured live CPU/storage profile and trace-overhead controls](live/README.md).
+The audit below describes the earlier retained traces; its missing-instrumentation
+statements remain historical, not claims about the new live receipts.
+
 Source under investigation: `2933b71`; retained evidence published in `0fb4180`.
 This audit reprocesses all six accepted Native fixtures from
 `../oci-layer-comparison/`. It does not rerun a VM, change production, or claim a

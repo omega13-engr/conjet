@@ -1,0 +1,12 @@
+{
+  "sha256": "8e8e1136b73f831131a17674f5b373b8df24fdc4502537000b816362e17a9197",
+  "bytes": 321392640,
+  "images": {
+    "sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246": "pgvector/pgvector:pg18",
+    "sha256:09fc14d6003e28f56e62dd9d0c5266da6d496f96595d00f888fc3de208a8772c": "chum-mem-api:latest",
+    "sha256:7f05ff90b7c5b8cfa9054726a7770d53ae9147dda1efdb90c64c9a2ae89b1ee6": "chum-mem-worker:latest",
+    "sha256:620212ff5b502e4c0f5fab542b33c3b17f43071e12c0c7b267dc06d9a020b9e9": "chum-mem-web:latest"
+  },
+  "source": "read-only retained native OCI content; all blob digests verified",
+  "previous_image_ids_matched": true
+}
