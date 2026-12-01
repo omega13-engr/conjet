@@ -35,6 +35,7 @@ pub mod layer_jobs;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod layer_service;
 pub mod layer_store;
+mod layer_stream;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod layer_views;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]

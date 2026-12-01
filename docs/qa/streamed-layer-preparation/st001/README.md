@@ -1,0 +1,13 @@
+# ST-001 — bounded verified extraction from local blobs
+
+Preparation now reads the compressed blob sequentially, verifies its SHA-256 while decoding, verifies the complete decoded DiffID, and writes regular payloads once into flat private files. The same tar member policy serves the seekable and streaming parsers. Validated namespace construction links these private inodes; it does not reread a decoded spool. Length/expansion/entry/quota bounds, cancellation, ownership, merged-root validation, sync and atomic publication remain enforced. Old receipts stay readable. Host transfer still precedes preparation.
+
+23 focused layer tests passed in 2.918 s including cleanup; after adding read/write attribution, three streaming cases passed in 0.465 s. Cases cover validator equivalence, malformed trailers, concatenated archives, traversal, duplicate paths, link escape, digest and length mismatch, cancellation, expansion limit and injected EOF. Host and Linux release compilation and app staging passed. Strict Linux Clippy remains blocked by the existing eight-argument `exec_fixture::execute`; no lint was suppressed. No application UI changed; the runtime receipt and host-only timeline are the relevant visual evidence.
+
+The shared-image isolated diagnostic passed in 36.781 s including cleanup. Production was unchanged, owned children reaped, all four containers running, no OOM flags. Host tracing emitted 1,340 records with zero dropped records or write errors. The archive was reconstructed from the exact retained manifest/config/layer identities; its outer packaging hash differs and is recorded in the provenance file.
+
+Counters show 321,317,203 compressed bytes and 1,010,710,528 decoded bytes hashed by the extractor, and 990,563,490 regular payload bytes written once. The decoded spool is absent. Upload hashing remains a separate pass until ST-003. `stream_decode_extract` totals 6.897 s wall / 6.833 s thread CPU; namespace construction totals 1.536 / 1.409 s. These are nested totals across requests, not critical-path attribution. `stream_payload_file` contains reads/decoding/hashing/writes; `stream_decoded_read` contains decoder and compressed-read work. Neither can be summed with its children as exclusive time. Actual payload write calls total 0.308 s wall / 0.297 s CPU.
+
+Cold Compose was 18.882 s in this single diagnostic. No speedup is established by one sample. ST-002 semantics, ST-003 negotiated transport, ST-004 memory/recovery qualification and ST-005 repeated matched comparisons remain outstanding. CP-005 peak-RSS regression, historical EOF and live durability fault-injection gaps remain open.
+
+![ST-001 host-only container creation timeline](timeline.svg)

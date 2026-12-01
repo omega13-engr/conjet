@@ -89,12 +89,47 @@ pub fn archive(
     limit: usize,
     disk_image: &str,
 ) -> anyhow::Result<BTreeMap<String, Entry>> {
-    let mut entries = BTreeMap::new();
     let mut tar = tar::Archive::new(source);
+    let (entries, mut end) = members(
+        tar.entries_with_seek()?,
+        length,
+        layer,
+        limit,
+        disk_image,
+        |_, _| Ok(()),
+    )?;
+    ensure!(
+        length.is_multiple_of(512) && length - end >= 1024,
+        "malformed OCI tar trailer"
+    );
+    let source = tar.into_inner();
+    source.seek(SeekFrom::Start(end))?;
+    let mut buffer = [0; 8192];
+    while end < length {
+        let chunk = (length - end).min(buffer.len() as u64) as usize;
+        source.read_exact(&mut buffer[..chunk])?;
+        ensure!(
+            buffer[..chunk].iter().all(|byte| *byte == 0),
+            "malformed OCI tar trailer"
+        );
+        end += chunk as u64;
+    }
+    Ok(entries)
+}
+
+fn members<R: Read>(
+    source: tar::Entries<'_, R>,
+    length: u64,
+    layer: usize,
+    limit: usize,
+    disk_image: &str,
+    mut payload: impl FnMut(&Entry, &mut dyn Read) -> anyhow::Result<()>,
+) -> anyhow::Result<(BTreeMap<String, Entry>, u64)> {
+    let mut entries = BTreeMap::new();
     let mut end = 0;
     let mut root_seen = false;
     let mut extended = None;
-    for entry in tar.entries_with_seek()?.raw(true) {
+    for entry in source.raw(true) {
         let mut entry = entry?;
         let header = entry.header();
         let file_type = header.entry_type();
@@ -194,42 +229,77 @@ pub fn archive(
             0..0
         };
         ensure!(
-            entries.len() < limit
-                && entries
-                    .insert(
-                        path,
-                        Entry {
-                            mode,
-                            uid,
-                            gid,
-                            kind,
-                            layer,
-                            data,
-                            target
-                        }
-                    )
-                    .is_none(),
+            entries.len() < limit && !entries.contains_key(&path),
             "duplicate or too many OCI tar entries"
         );
+        let node = Entry {
+            mode,
+            uid,
+            gid,
+            kind,
+            layer,
+            data,
+            target,
+        };
+        if node.kind == Kind::File {
+            payload(&node, &mut entry)?;
+        }
+        entries.insert(path, node);
     }
     ensure!(extended.is_none(), "unattached OCI PAX header");
-    ensure!(
-        length.is_multiple_of(512) && length - end >= 1024,
-        "malformed OCI tar trailer"
-    );
-    let source = tar.into_inner();
-    source.seek(SeekFrom::Start(end))?;
+    Ok((entries, end))
+}
+
+/// Sequential counterpart of `archive`; both use exactly the same member policy.
+/// Payload callbacks must only write private flat files, never archive paths.
+pub fn archive_stream(
+    source: &mut impl Read,
+    byte_limit: u64,
+    layer: usize,
+    limit: usize,
+    disk_image: &str,
+    payload: impl FnMut(&Entry, &mut dyn Read) -> anyhow::Result<()>,
+) -> anyhow::Result<(BTreeMap<String, Entry>, u64)> {
+    struct Counted<R> {
+        source: R,
+        bytes: u64,
+    }
+    impl<R: Read> Read for Counted<R> {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.source.read(bytes)?;
+            self.bytes += n as u64;
+            Ok(n)
+        }
+    }
+    let mut tar = tar::Archive::new(Counted { source, bytes: 0 });
+    let (entries, end) = members(
+        tar.entries()?,
+        byte_limit,
+        layer,
+        limit,
+        disk_image,
+        payload,
+    )?;
+    let mut source = tar.into_inner();
+    // tar validates the first all-zero header. Inspect every remaining byte;
+    // concatenated archives and non-zero trailing data are not accepted.
     let mut buffer = [0; 8192];
-    while end < length {
-        let chunk = (length - end).min(buffer.len() as u64) as usize;
-        source.read_exact(&mut buffer[..chunk])?;
+    loop {
+        let n = source.read(&mut buffer)?;
+        ensure!(source.bytes <= byte_limit, "decoded archive exceeds bound");
+        if n == 0 {
+            break;
+        }
         ensure!(
-            buffer[..chunk].iter().all(|byte| *byte == 0),
+            buffer[..n].iter().all(|byte| *byte == 0),
             "malformed OCI tar trailer"
         );
-        end += chunk as u64;
     }
-    Ok(entries)
+    ensure!(
+        source.bytes.is_multiple_of(512) && source.bytes.saturating_sub(end) >= 1024,
+        "malformed OCI tar trailer"
+    );
+    Ok((entries, source.bytes))
 }
 
 fn parent(path: &str) -> (&str, &str) {

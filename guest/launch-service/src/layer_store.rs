@@ -2,7 +2,7 @@
 //! for a content key and pin parent chains for the complete preparation lifetime.
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -781,64 +781,34 @@ impl Store {
         };
         inherited_profile.items_success(inherited.len() as u64);
         let transaction = tempfile::tempdir_in(self.root.join("staging"))?;
-        let mut decoded = tempfile::tempfile_in(transaction.path())?;
-        let mut decoded_charge = self.charge();
+        let payloads = transaction.path().join("payloads");
+        fs::create_dir(&payloads)?;
         let mut snapshot_charge = self.charge();
-        let path = self.blob(blob)?;
-        let mut source = OpenOptions::new()
+        let source = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
+            .open(self.blob(blob)?)?;
+        let metadata = source.metadata()?;
         ensure!(
-            source.metadata()?.is_file() && source.metadata()?.len() <= packed::BYTE_LIMIT,
+            metadata.is_file() && metadata.len() <= packed::BYTE_LIMIT,
             "invalid layer blob"
         );
-        let hash_profile = ProfileSpan::new("stored_blob_hash", &chain, true);
-        let mut hash = Sha256::new();
-        copy_checked(
-            &mut source,
-            &mut io::sink(),
-            packed::BYTE_LIMIT,
-            Some(&mut hash),
+        let streaming = ProfileSpan::new("stream_decode_extract", &chain, true);
+        let (entries, size) = crate::layer_stream::extract(
+            source,
+            crate::layer_stream::Descriptor {
+                blob,
+                diff_id,
+                media_type,
+                size: metadata.len(),
+                depth,
+                config,
+            },
+            &payloads,
             check,
-            None,
+            &mut |bytes| snapshot_charge.reserve(bytes),
         )?;
-        ensure!(
-            hex(&hash.finalize()) == suffix(blob)?,
-            "committed blob digest mismatch"
-        );
-        hash_profile.success(0);
-        source.rewind()?;
-        let decode_profile = ProfileSpan::new("decode_spool_diffid", &chain, true);
-        let mut reader: Box<dyn Read> = match media_type {
-            "application/vnd.oci.image.layer.v1.tar" => Box::new(source),
-            "application/vnd.oci.image.layer.v1.tar+gzip"
-            | "application/vnd.docker.image.rootfs.diff.tar.gzip" => {
-                Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(
-                    crate::startup_profile::Reader(source, "compressed_read"),
-                )))
-            }
-            _ => anyhow::bail!("unsupported layer media type"),
-        };
-        let mut hash = Sha256::new();
-        let size = copy_checked(
-            &mut reader,
-            &mut decoded,
-            packed::BYTE_LIMIT,
-            Some(&mut hash),
-            check,
-            Some(&mut decoded_charge),
-        )?;
-        ensure!(
-            hex(&hash.finalize()) == suffix(diff_id)?,
-            "layer DiffID mismatch"
-        );
-        decode_profile.success(size);
-        decoded.rewind()?;
-        let parse_profile = ProfileSpan::new("archive_parse", &chain, true);
-        let entries =
-            layer_format::archive(&mut decoded, size, depth, packed::RECORD_LIMIT, config)?;
-        parse_profile.items_success(entries.len() as u64);
+        streaming.success(size);
         check()?;
         let apply_profile = ProfileSpan::new("history_apply", &chain, false);
         let delta = if parent.is_some()
@@ -888,7 +858,7 @@ impl Store {
                     Kind::Symlink => "symlink",
                     Kind::Hardlink => "explicit_hardlink",
                     Kind::File if tree[&record.path].layer < depth => "inherited_hardlink",
-                    Kind::File => "new_file_copy",
+                    Kind::File => "new_file_link",
                 }
             } else {
                 "disabled"
@@ -902,7 +872,6 @@ impl Store {
                 Kind::Hardlink => fs::hard_link(image.join(&record.target), &target)?,
                 Kind::File => {
                     let entry = &tree[&record.path];
-                    let length = entry.data.end - entry.data.start;
                     extents.insert(
                         record.path.clone(),
                         Extent {
@@ -922,26 +891,13 @@ impl Store {
                         );
                         fs::hard_link(source, &target)?;
                     } else {
-                        decoded.seek(SeekFrom::Start(entry.data.start))?;
-                        snapshot_charge.reserve(length)?;
-                        let mut file = File::create_new(&target)?;
-                        // The complete decoded spool already passed DiffID
-                        // verification. This exact bounded extent copy previously
-                        // computed another digest that was never consumed.
-                        ensure!(
-                            copy_checked(
-                                &mut (&mut decoded).take(length),
-                                &mut file,
-                                length,
-                                None,
-                                check,
-                                None
-                            )? == length,
-                            "truncated layer extent"
-                        );
+                        // Payload bytes were written once while both content
+                        // digests were verified. Link that private inode into the
+                        // validated namespace without another payload pass.
+                        fs::hard_link(payloads.join(entry.data.start.to_string()), &target)?;
                         owner(&target, record)?;
                         #[cfg(not(target_os = "linux"))]
-                        file.sync_all()?;
+                        File::open(&target)?.sync_all()?;
                     }
                 }
             }
@@ -998,10 +954,9 @@ impl Store {
                 + transaction.path().join("hardlinks.json").metadata()?.len(),
         )?;
         fs::set_permissions(transaction.path(), fs::Permissions::from_mode(0o711))?;
-        // Discard the anonymous decoded spool before flushing the filesystem.
-        // Its bytes are validation scratch, not part of the committed snapshot.
-        drop(decoded);
-        drop(decoded_charge);
+        // Discard private payload names; published root entries retain their
+        // inodes. Nothing from the transaction is visible before publication.
+        fs::remove_dir_all(&payloads)?;
         extraction_profile.items_success(extraction_records.len() as u64);
         timings.extraction_ns = extraction.elapsed().as_nanos() as u64;
         let sync_profile = ProfileSpan::new("snapshot_sync", &chain, true);
@@ -1082,42 +1037,6 @@ fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
     file.sync_all()?;
     profile.success(0);
     Ok(())
-}
-
-fn copy_checked(
-    source: &mut impl Read,
-    target: &mut impl Write,
-    limit: u64,
-    mut hash: Option<&mut Sha256>,
-    check: &impl Fn() -> anyhow::Result<()>,
-    mut charge: Option<&mut Charge>,
-) -> anyhow::Result<u64> {
-    let mut copied = 0u64;
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        check()?;
-        let read_profile = ProfileOperation::new("read_or_decode");
-        let length = source.read(&mut buffer)?;
-        read_profile.success(length as u64);
-        if length == 0 {
-            return Ok(copied);
-        }
-        copied = copied
-            .checked_add(length as u64)
-            .context("layer size overflow")?;
-        ensure!(copied <= limit, "layer exceeds decoded byte bound");
-        if let Some(charge) = charge.as_mut() {
-            charge.reserve(length as u64)?;
-        }
-        if let Some(hash) = hash.as_mut() {
-            let hash_profile = ProfileOperation::new("sha256_update");
-            hash.update(&buffer[..length]);
-            hash_profile.success(length as u64);
-        }
-        let write_profile = ProfileOperation::new("write");
-        target.write_all(&buffer[..length])?;
-        write_profile.success(length as u64);
-    }
 }
 
 fn owner(path: &Path, record: &crate::oci::Record) -> anyhow::Result<()> {
@@ -1335,7 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn extraction_copies_verified_extents_without_discarded_digest() {
+    fn streaming_extract_verifies_both_digests_and_writes_payload_once() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path().join("store")).unwrap();
         let bytes = archive(&[("file", b'0', "verified payload")]);
@@ -1348,7 +1267,7 @@ mod tests {
         let hashes: Vec<_> = report
             .rows
             .iter()
-            .filter(|r| r.stage == "sha256_update")
+            .filter(|r| matches!(r.stage, "compressed_sha256" | "diffid_sha256"))
             .collect();
         assert_eq!(hashes.len(), 2);
         assert_eq!(
@@ -1368,13 +1287,135 @@ mod tests {
             .collect();
         assert_eq!(
             parents,
-            std::collections::BTreeSet::from(["stored_blob_hash", "decode_spool_diffid"])
+            std::collections::BTreeSet::from(["stream_decode_extract"])
+        );
+        let writes: Vec<_> = report
+            .rows
+            .iter()
+            .filter(|r| r.stage == "stream_payload_write")
+            .collect();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].bytes, b"verified payload".len() as u64);
+        assert!(!store.snapshot(&chain).unwrap().join("payloads").exists());
+        assert!(
+            report
+                .rows
+                .iter()
+                .all(|r| !matches!(r.stage, "decode_spool_diffid" | "spool_read"))
         );
         assert_eq!(
             fs::read(store.snapshot(&chain).unwrap().join("root/file")).unwrap(),
             b"verified payload"
         );
         assert_eq!(report.stack_errors, 0);
+    }
+
+    #[test]
+    fn streaming_parser_matches_seek_validator_and_rejects_bad_archives() {
+        let bytes = archive(&[
+            ("dir", b'5', ""),
+            ("dir/alias", b'1', "dir/file"),
+            ("dir/file", b'0', "payload"),
+            ("link", b'2', "dir/file"),
+        ]);
+        let expected = layer_format::archive(
+            &mut io::Cursor::new(&bytes),
+            bytes.len() as u64,
+            0,
+            100,
+            CONFIG,
+        )
+        .unwrap();
+        let mut payload = Vec::new();
+        let (actual, count) = layer_format::archive_stream(
+            &mut bytes.as_slice(),
+            packed::BYTE_LIMIT,
+            0,
+            100,
+            CONFIG,
+            |_, reader| {
+                reader.read_to_end(&mut payload)?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(expected).unwrap(),
+            serde_json::to_value(actual).unwrap()
+        );
+        assert_eq!(count, bytes.len() as u64);
+        assert_eq!(payload, b"payload");
+        let mut nonzero = bytes.clone();
+        *nonzero.last_mut().unwrap() = 1;
+        let mut concatenated = bytes.clone();
+        concatenated.extend_from_slice(&bytes);
+        let mut traversal = bytes.clone();
+        let mut header = tar::Header::new_ustar();
+        header.as_mut_bytes().copy_from_slice(&traversal[..512]);
+        header.as_mut_bytes()[..100].fill(0);
+        header.as_mut_bytes()[..9].copy_from_slice(b"../escape");
+        header.set_cksum();
+        traversal[..512].copy_from_slice(header.as_bytes());
+        for invalid in [
+            bytes[..bytes.len() - 1].to_vec(),
+            bytes[..bytes.len() - 512].to_vec(),
+            nonzero,
+            concatenated,
+            traversal,
+            archive(&[("same", b'0', "a"), ("same", b'0', "b")]),
+            archive(&[("link", b'2', "../../escape")]),
+        ] {
+            assert!(
+                layer_format::archive_stream(
+                    &mut invalid.as_slice(),
+                    packed::BYTE_LIMIT,
+                    0,
+                    100,
+                    CONFIG,
+                    |_, reader| {
+                        io::copy(reader, &mut io::sink())?;
+                        Ok(())
+                    }
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_length_digest_and_cancellation_fail_before_publication() {
+        for fault in 0..5 {
+            let temp = tempfile::tempdir().unwrap();
+            let payloads = temp.path().join("payloads");
+            fs::create_dir(&payloads).unwrap();
+            let bytes = archive(&[("file", b'0', "payload")]);
+            let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+            let mut reserved = 0;
+            let result = crate::layer_stream::extract(
+                bytes.as_slice(),
+                crate::layer_stream::Descriptor {
+                    blob: if fault == 0 { CONFIG } else { &digest },
+                    diff_id: if fault == 1 { CONFIG } else { &digest },
+                    media_type: TAR,
+                    size: bytes.len() as u64 + if fault == 2 { 1 } else { 0 }
+                        - if fault == 3 { 1 } else { 0 },
+                    depth: 0,
+                    config: CONFIG,
+                },
+                &payloads,
+                &|| {
+                    ensure!(fault != 4, "cancelled");
+                    Ok(())
+                },
+                &mut |bytes| {
+                    reserved += bytes;
+                    Ok(())
+                },
+            );
+            assert!(result.is_err());
+            assert!(!temp.path().join("root").exists());
+            assert!(reserved <= b"payload".len() as u64);
+        }
     }
 
     #[test]

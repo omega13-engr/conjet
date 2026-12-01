@@ -60,8 +60,8 @@ duplicate entries, truncation and cancellation fail without publication; valid o
 match existing validator fixtures. Counters demonstrate one decoded-byte extraction pass.
 Evidence: focused tests and compile result.
 Source: guest layer store, layer_format and packed validation.
-Review: pending.
-Next Action: audit archive validator dependencies and add regression fixtures before implementation.
+Review: implemented and focused/live diagnostic verified; [evidence](../qa/streamed-layer-preparation/st001/README.md). Strict Clippy retains the pre-existing exec_fixture argument-count finding.
+Next Action: ST-002; no transport or final performance acceptance claim.
 
 ### ST-002 — Complete reusable-layer filesystem semantics
 Description: avoid full-snapshot fallbacks for ordinary OCI deletion/link/type changes.
