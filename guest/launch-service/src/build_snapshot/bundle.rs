@@ -630,6 +630,7 @@ fn process_spec(
     let spec = LaunchSpec {
         retained_layer: None,
         rootfs_read_only: false,
+        shm_size_bytes: None,
         container_init: false,
         docker_resource_defaults: live,
         service_cgroup: false,

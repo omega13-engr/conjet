@@ -95,6 +95,7 @@ pub const NATIVE_LIMITS: ResourceLimits = ResourceLimits {
     memory_swap_bytes: None,
 };
 const MAX_ENTRIES: usize = 32;
+pub const MAX_OCI_ARGUMENTS: usize = 128;
 const MAX_VALUE_BYTES: usize = 1_024;
 const MAX_OCI_ARGUMENT_BYTES: usize = 4_096;
 const MAX_ARG_ENV_BYTES: usize = 8 * 1_024;
@@ -123,6 +124,8 @@ pub struct LaunchSpec {
     pub retained_layer: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rootfs_read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shm_size_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub container_init: bool,
     pub argv: Vec<String>,
@@ -1046,6 +1049,12 @@ impl LaunchSpec {
         }) {
             return Err(SpecError::BuildSnapshot);
         }
+        if spec
+            .shm_size_bytes
+            .is_some_and(|size| size == 0 || size > i64::MAX as u64)
+        {
+            return Err(SpecError::Resources);
+        }
         if spec.volume.as_ref().is_some_and(|volume| {
             volume.inode == 0
                 || !crate::volume_disk::valid_name(&volume.name)
@@ -1065,7 +1074,10 @@ impl LaunchSpec {
             })
             || mounts.iter().any(|bind| {
                 !search_path
-                    || spec.volume.is_some()
+                    || spec
+                        .volume
+                        .as_ref()
+                        .is_some_and(|volume| mount_paths_overlap(&volume.target, &bind.target))
                     || !valid_bind_target(&bind.target)
                     || (bind.file && (!bind.read_only || spec.uid != 0 || spec.gid != 0))
                     || handshake::unhex::<16>(&bind.lease).is_err()
@@ -1084,7 +1096,12 @@ impl LaunchSpec {
         } else {
             MAX_ENTRIES
         };
-        if spec.argv.is_empty() || spec.argv.len() > entries || spec.env.len() > entries {
+        let argv_limit = if search_path && spec.build_snapshot.is_none() {
+            MAX_OCI_ARGUMENTS
+        } else {
+            entries
+        };
+        if spec.argv.is_empty() || spec.argv.len() > argv_limit || spec.env.len() > entries {
             return Err(SpecError::Strings);
         }
         let argument_bound = if live_build {
@@ -1331,6 +1348,7 @@ mod tests {
             spec: LaunchSpec {
                 retained_layer: None,
                 rootfs_read_only: false,
+                shm_size_bytes: None,
                 container_init: false,
                 image_digest: format!("sha256:{}", "a0".repeat(32)),
                 argv: vec!["/bin/probe".into()],
@@ -1499,6 +1517,16 @@ mod tests {
     }
 
     #[test]
+    fn oci_process_accepts_long_option_lists_within_the_wire_budget() {
+        let mut spec = valid().spec;
+        spec.argv.extend((0..50).map(|i| format!("option{i}")));
+        assert!(spec.validate_exec().is_ok());
+        assert_eq!(spec.validate().err(), Some(SpecError::Strings));
+        spec.argv.resize(MAX_OCI_ARGUMENTS + 1, "x".into());
+        assert_eq!(spec.validate_exec().err(), Some(SpecError::Strings));
+    }
+
+    #[test]
     fn binds_require_distinct_owned_leases_and_safe_nonoverlapping_targets() {
         let mut spec = valid().spec;
         spec.uid = 0;
@@ -1515,6 +1543,17 @@ mod tests {
             .collect();
         assert!(spec.validate_exec().is_ok());
         assert_eq!(spec.validate().err(), Some(SpecError::Volume));
+        spec.volume = Some(VolumeMount {
+            name: "postgres_data".into(),
+            inode: 1,
+            target: "/var/lib/postgresql".into(),
+            read_only: false,
+            docker_copy_up: None,
+        });
+        assert!(spec.validate_exec().is_ok());
+        spec.volume.as_mut().unwrap().target = "/app".into();
+        assert_eq!(spec.validate_exec().err(), Some(SpecError::Volume));
+        spec.volume = None;
         let original = spec.binds.clone();
         for target in [
             "/",

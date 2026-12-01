@@ -147,6 +147,9 @@ final class ManagedNativeDocker {
                     arguments += swarm
                     if enableHostMounts {
                         arguments += ["--bind-root", binds.path]
+                        if let directory = ProcessInfo.processInfo.environment["CONJET_READ_ONLY_BIND_DIRECTORY"] {
+                            arguments += ["--read-only-bind-directory", directory]
+                        }
                     }
                     if networkBindPolicy == .dockerStrict {
                         arguments.append("--explicit-lan-bindings")

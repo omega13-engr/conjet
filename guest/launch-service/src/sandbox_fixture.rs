@@ -39,6 +39,7 @@ pub(crate) struct Sandbox {
     new_root: CString,
     root: RootMode,
     rootfs_read_only: bool,
+    shm_size_bytes: u64,
     initial_files: Vec<crate::initial_files::InitialFile>,
     open_files_limit: Option<crate::spec::OpenFilesLimit>,
     _retained_layer: Option<crate::workload_layers::Layer>,
@@ -162,6 +163,7 @@ fn prepare_container_devices(
     devices: [File; 5],
     aliases: &[crate::spec::DeviceAlias],
     namespaces: &crate::namespace_mount::NamespacePlan<'_>,
+    shm_size_bytes: u64,
 ) -> io::Result<()> {
     mount_devices(root, &devices, aliases)?;
     let directory = Path::new(std::ffi::OsStr::from_bytes(root.to_bytes())).join("dev");
@@ -195,13 +197,14 @@ fn prepare_container_devices(
         return crate::namespace_mount::attach(mount, &shm);
     }
     let target = CString::new(shm.as_os_str().as_bytes())?;
+    let options = CString::new(format!("mode=1777,size={shm_size_bytes}"))?;
     security::checked(unsafe {
         libc::mount(
             c"tmpfs".as_ptr(),
             target.as_ptr(),
             c"tmpfs".as_ptr(),
             libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-            c"mode=1777,size=65536k".as_ptr().cast(),
+            options.as_ptr().cast(),
         )
     })
 }
@@ -781,6 +784,7 @@ impl Sandbox {
                     ))?),
                 },
                 rootfs_read_only: oci.is_some_and(|spec| spec.rootfs_read_only),
+                shm_size_bytes: oci.and_then(|spec| spec.shm_size_bytes).unwrap_or(64 << 20),
                 initial_files,
                 open_files_limit: oci.and_then(|spec| spec.open_files_limit),
                 _retained_layer: retained,
@@ -1023,6 +1027,7 @@ impl Sandbox {
                     devices,
                     &self.device_aliases,
                     namespaces,
+                    self.shm_size_bytes,
                 ),
             )?;
         }

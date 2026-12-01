@@ -43,6 +43,7 @@ fn launch(
         spec: LaunchSpec {
             retained_layer: None,
             rootfs_read_only: false,
+            shm_size_bytes: None,
             container_init: false,
             docker_resource_defaults: false,
             service_cgroup: false,

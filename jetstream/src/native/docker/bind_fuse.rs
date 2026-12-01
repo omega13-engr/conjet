@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::sync::Mutex;
@@ -169,6 +169,7 @@ struct Files {
     writable: bool,
     nodes: BTreeMap<u64, Node>,
     handles: BTreeMap<u64, OpenFile>,
+    directories: BTreeMap<u64, Vec<(u64, CString, u32)>>,
     next: u64,
 }
 
@@ -186,6 +187,7 @@ impl Files {
             writable,
             nodes: BTreeMap::new(),
             handles: BTreeMap::new(),
+            directories: BTreeMap::new(),
             next: ROOT + 1,
         })
     }
@@ -298,7 +300,7 @@ impl Files {
     }
 
     fn handle(&mut self, file: File, node: u64, write: bool) -> io::Result<Vec<u8>> {
-        if self.handles.len() >= HANDLE_LIMIT {
+        if self.handles.len() + self.directories.len() >= HANDLE_LIMIT {
             return Err(io::Error::from_raw_os_error(libc::EMFILE));
         }
         let id = self.id();
@@ -348,6 +350,98 @@ impl Files {
             }
         }
         Ok(())
+    }
+
+    fn open_directory(&mut self) -> io::Result<Vec<u8>> {
+        if self.handles.len() + self.directories.len() >= HANDLE_LIMIT {
+            return Err(io::Error::from_raw_os_error(libc::EMFILE));
+        }
+        let mut entries = vec![(ROOT, c".".to_owned(), 4), (ROOT, c"..".to_owned(), 4)];
+        let mut names = Vec::new();
+        if self.single_file {
+            names.push(CString::new(BIND_FILE_ENTRY).expect("fixed bind file name"));
+        } else {
+            // Opening "." gives each listing an independent directory offset.
+            let directory = open_at(&self.root, c".", HOST_FLAGS | libc::O_DIRECTORY, 0)?;
+            let stream = unsafe { libc::fdopendir(directory.as_raw_fd()) };
+            if stream.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let _owned_by_stream = directory.into_raw_fd();
+            struct Directory(*mut libc::DIR);
+            impl Drop for Directory {
+                fn drop(&mut self) {
+                    unsafe {
+                        libc::closedir(self.0);
+                    }
+                }
+            }
+            let stream = Directory(stream);
+            loop {
+                unsafe { *libc::__error() = 0 };
+                let entry = unsafe { libc::readdir(stream.0) };
+                if entry.is_null() {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(0) {
+                        return Err(error);
+                    }
+                    break;
+                }
+                let entry = unsafe { &*entry };
+                if entry.d_type != libc::DT_REG {
+                    continue;
+                }
+                if names.len() >= NODE_LIMIT {
+                    return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+                }
+                names.push(unsafe { CStr::from_ptr(entry.d_name.as_ptr()) }.to_owned());
+            }
+        }
+        names.sort();
+        for name in names {
+            let file = match self.open_source(&name, libc::O_RDONLY) {
+                Ok(file) => file,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            };
+            let Ok(info) = self.regular(&file) else {
+                continue;
+            };
+            let identity = Identity::read(&file)?;
+            let (node, _) = self.entry(name.clone(), &info, identity)?;
+            entries.push((node, name, 8));
+        }
+        let id = self.id();
+        self.directories.insert(id, entries);
+        let mut reply = vec![0; 16];
+        put_wide(&mut reply, 0, id);
+        Ok(reply)
+    }
+
+    fn read_directory(&self, body: &[u8]) -> io::Result<Vec<u8>> {
+        let entries = self
+            .directories
+            .get(&wide(body, 0)?)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let offset = usize::try_from(wide(body, 8)?).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let limit = (word(body, 16)? as usize).min(TRANSFER);
+        let mut reply = Vec::new();
+        for (index, (node, name, kind)) in entries.iter().enumerate().skip(offset) {
+            let bytes = name.as_bytes();
+            let size = (24 + bytes.len()).next_multiple_of(8);
+            if reply.len() + size > limit {
+                break;
+            }
+            let start = reply.len();
+            reply.resize(start + size, 0);
+            let record = &mut reply[start..];
+            put_wide(record, 0, *node);
+            put_wide(record, 8, index as u64 + 1);
+            put_word(record, 16, bytes.len() as u32);
+            put_word(record, 20, *kind);
+            record[24..24 + bytes.len()].copy_from_slice(bytes);
+        }
+        Ok(reply)
     }
 
     fn dispatch(
@@ -504,11 +598,22 @@ impl Files {
                 Ok(Vec::new())
             }
             26 => init(body),
+            27 if node == ROOT => self.open_directory(), // FUSE_OPENDIR
+            28 if node == ROOT => self.read_directory(body), // FUSE_READDIR
+            29 if node == ROOT => {
+                // FUSE_RELEASEDIR
+                self.directories
+                    .remove(&wide(body, 0)?)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                Ok(Vec::new())
+            }
             34 => Ok(Vec::new()), // FUSE_ACCESS, checked by the kernel using our attributes.
             35 if node == ROOT => {
                 // FUSE_CREATE
                 self.require_write()?;
-                if self.handles.len() >= HANDLE_LIMIT || self.nodes.len() >= NODE_LIMIT {
+                if self.handles.len() + self.directories.len() >= HANDLE_LIMIT
+                    || self.nodes.len() >= NODE_LIMIT
+                {
                     return Err(io::Error::from_raw_os_error(libc::ENOSPC));
                 }
                 let (flags, write) = self.flags(word(body, 0)?)?;
@@ -638,6 +743,33 @@ pub(super) fn serve(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn directory_listing_pages_regular_files_and_releases_the_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("a.sql"), b"select 1").unwrap();
+        fs::write(root.path().join("b.sql"), b"select 2").unwrap();
+        std::os::unix::fs::symlink("a.sql", root.path().join("link")).unwrap();
+        let mut files = Files::new(File::open(root.path()).unwrap(), false).unwrap();
+        let opened = files.dispatch(27, ROOT, &[], Identity::ROOT).unwrap();
+        let mut body = vec![0u8; 40];
+        put_wide(&mut body, 0, wide(&opened, 0).unwrap());
+        put_word(&mut body, 16, 32);
+        for expected in [b".".as_slice(), b"..", b"a.sql", b"b.sql"] {
+            let record = files.dispatch(28, ROOT, &body, Identity::ROOT).unwrap();
+            assert_eq!(
+                &record[24..24 + word(&record, 16).unwrap() as usize],
+                expected
+            );
+            put_wide(&mut body, 8, wide(&record, 8).unwrap());
+        }
+        assert!(files
+            .dispatch(28, ROOT, &body, Identity::ROOT)
+            .unwrap()
+            .is_empty());
+        files.dispatch(29, ROOT, &body, Identity::ROOT).unwrap();
+        assert!(files.dispatch(28, ROOT, &body, Identity::ROOT).is_err());
+    }
 
     #[test]
     fn directory_create_and_rename_preserve_guest_identity_and_host_mode() {

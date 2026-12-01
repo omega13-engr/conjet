@@ -1,0 +1,302 @@
+"""Live checks for the four-service ChumMem Compose project on a private engine."""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import time
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID, uuid4
+
+
+def exercise(project: Path, docker, report):
+    command = (
+        "compose",
+        "--env-file",
+        "/dev/null",
+        "--project-name",
+        "chum-mem",
+        "--file",
+        project / "docker-compose.yml",
+    )
+    # Use only disposable credentials for the newly provisioned database.
+    password = uuid4().hex
+    settings = {
+        "POSTGRES_PASSWORD": password,
+        "DATABASE_URL": f"postgres://chum_mem:{password}@postgres:5432/chum_mem",
+    }
+    observations = report["service_checks"] = {}
+
+    def compose(label, *args, checked=True):
+        return docker(label, *command, *args, updates=settings, checked=checked)
+
+    def api(path, payload):
+        data = json.dumps(payload).encode()
+        request = urllib.request.Request(
+            "http://127.0.0.1:63001" + path,
+            data=data,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.load(response)
+
+    try:
+        compose(
+            "services-up",
+            "up",
+            "--detach",
+            "--no-build",
+            "--pull",
+            "never",
+            "--wait",
+            "--wait-timeout",
+            "60",
+        )
+        for label, url in [
+            ("ready", "http://127.0.0.1:63001/ready"),
+            ("web", "http://127.0.0.1:63000/"),
+        ]:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                if response.status != 200 or not response.read(4096):
+                    raise AssertionError(
+                        f"{label} returned an empty or unsuccessful response"
+                    )
+            observations[label] = True
+
+        psql = shutil.which("psql")
+        if not psql:
+            raise RuntimeError(
+                "psql is required to verify the published PostgreSQL port"
+            )
+
+        def query(statement):
+            return subprocess.run(
+                [
+                    psql,
+                    "-X",
+                    "-w",
+                    "-h",
+                    "127.0.0.1",
+                    "-p",
+                    "65432",
+                    "-U",
+                    "chum_mem",
+                    "-d",
+                    "chum_mem",
+                    "-Atc",
+                    statement,
+                ],
+                env={
+                    "PATH": os.defpath,
+                    "PGPASSWORD": password,
+                    "PGCONNECT_TIMEOUT": "3",
+                },
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=True,
+            ).stdout.strip()
+
+        if query("select extname from pg_extension where extname='vector'") != "vector":
+            raise AssertionError(
+                "pgvector is missing on the published PostgreSQL endpoint"
+            )
+        observations["postgres_port_and_extension"] = True
+        init = urllib.request.Request(
+            "http://127.0.0.1:63001/mcp",
+            headers={"Content-Type": "application/json"},
+            data=json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "conjet-check", "version": "1"},
+                    },
+                }
+            ).encode(),
+        )
+        with urllib.request.urlopen(init, timeout=5) as response:
+            mcp_session = response.headers.get("mcp-session-id")
+            if not mcp_session:
+                raise AssertionError("MCP initialize did not return a session")
+        observations["mcp_initialized"] = True
+        project_id = str(
+            UUID(
+                api("/v1/projects/resolve", {"name": "conjet-network-test"})[
+                    "projectId"
+                ]
+            )
+        )
+        external = str(uuid4())
+        session = str(
+            UUID(
+                api(
+                    "/v1/ingest/session/start",
+                    {
+                        "projectId": project_id,
+                        "externalSessionId": external,
+                        "provider": "codex",
+                    },
+                )["sessionId"]
+            )
+        )
+        event = {
+            "sessionId": session,
+            "eventId": external,
+            "idempotencyKey": external,
+            "provider": "codex",
+            "eventType": "prompt",
+            "rawPayload": {},
+            "eventTime": datetime.now(UTC).isoformat(),
+            "payload": {
+                "message": "Decision: exercise the Conjet integration fixture."
+            },
+        }
+        inserted = api(
+            "/v1/ingest/session/events", {"sessionId": session, "events": [event]}
+        )
+        if inserted.get("inserted") != 1:
+            raise AssertionError("session event was not inserted")
+        api(
+            "/v1/ingest/session/end",
+            {"sessionId": session, "summary": "Conjet integration fixture"},
+        )
+        observations["session_ingested"] = True
+
+        deadline = time.monotonic() + 40
+        while True:
+            completed = query(
+                f"select count(*) from worker_jobs where project_id='{project_id}' "
+                "and completed_at is not null and last_error is null"
+            )
+            if int(completed) > 0:
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(
+                    "worker did not complete a job for the test project"
+                )
+            time.sleep(1)
+        observations["worker_completed_job"] = True
+        base = "http://127.0.0.1:63000"
+
+        def dashboard(path):
+            with urllib.request.urlopen(base + path, timeout=5) as response:
+                return json.load(response)
+
+        def verify_session():
+            sessions = dashboard("/api/dashboard/sessions")["sessions"]
+            if not any(
+                row["id"] == session and row["status"] == "completed"
+                for row in sessions
+            ):
+                raise AssertionError("dashboard did not show the completed session")
+
+        verify_session()
+        if dashboard("/api/summary").get("totalSessions", 0) < 1:
+            raise AssertionError("dashboard could not proxy the API summary")
+        if dashboard("/api/dashboard/workers")["totals"]["completed"] < 1:
+            raise AssertionError("dashboard could not see completed worker activity")
+        shm = compose(
+            "postgres-shm",
+            "exec",
+            "-T",
+            "postgres",
+            "df",
+            "-B1",
+            "--output=size",
+            "/dev/shm",
+        )
+        if int(shm.stdout.strip().splitlines()[-1]) != 1 << 30:
+            raise AssertionError(
+                "PostgreSQL did not receive the configured 1 GiB shared memory"
+            )
+        observations["postgres_shm_bytes"] = 1 << 30
+        headers = {
+            "Content-Type": "application/json",
+            "mcp-session-id": mcp_session,
+            "x-chum-project-id": project_id,
+        }
+        body = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "mem_search",
+                "arguments": {
+                    "query": "Conjet integration fixture",
+                    "projectId": project_id,
+                    "mode": "lexical",
+                    "limit": 10,
+                },
+            },
+        }
+        request = urllib.request.Request(
+            "http://127.0.0.1:63001/mcp",
+            headers=headers,
+            data=json.dumps(body).encode(),
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            reply = json.load(response)
+        result = reply["result"]
+        if result.get("isError") or not result["structuredContent"]["hits"]:
+            raise AssertionError("MCP search did not retrieve an ingested memory")
+        observations["mcp_memory_retrieval"] = True
+        content = "pub fn conjet_probe() -> u32 { 42 }"
+        synced = api(
+            "/api/knowledge/repository-sync",
+            {
+                "projectId": project_id,
+                "files": [
+                    {
+                        "path": "src/conjet_probe.rs",
+                        "content": content,
+                        "hash": hashlib.sha256(content.encode()).hexdigest(),
+                    }
+                ],
+            },
+        )
+        if synced["projectId"] != project_id or synced["stats"]["filesAdded"] != 1:
+            raise AssertionError("repository sync did not import the supplied source")
+        graph = dashboard(f"/api/graph?projectId={project_id}&layer=repository")
+        if not graph["nodes"]:
+            raise AssertionError("the dashboard returned an empty repository graph")
+        context = api(
+            "/api/context/build",
+            {
+                "provider": "codex",
+                "projectId": project_id,
+                "objective": "Conjet integration fixture",
+                "maxTokenBudget": 1200,
+            },
+        )
+        if not context.get("contextPack") or "tokenUsage" not in context:
+            raise AssertionError("context compilation did not return a context pack")
+        observations["repository_sync_graph_and_context"] = True
+        observations["dashboard_database_and_api"] = True
+        compose("services-stop", "down", "--timeout", "5")
+        compose(
+            "services-recreate",
+            "up",
+            "--detach",
+            "--no-build",
+            "--pull",
+            "never",
+            "--wait",
+            "--wait-timeout",
+            "60",
+        )
+        verify_session()
+        observations["session_survived_recreation"] = True
+
+    except Exception:
+        compose("service-errors", "logs", "--no-color", "--tail", "60", checked=False)
+        raise
+    finally:
+        compose("service-state", "ps", "--all", checked=False)
+        compose("services-down", "down", "--volumes", "--timeout", "2")

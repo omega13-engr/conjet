@@ -121,6 +121,9 @@ pub(super) struct Options {
     /// Existing private ExternalSSD directory authorized for native host binds.
     #[arg(long)]
     bind_root: Option<PathBuf>,
+    /// Exact user-authorized host directory offered only as a read-only mount.
+    #[arg(long, requires = "bind_root")]
+    read_only_bind_directory: Option<PathBuf>,
     /// Allow explicit private IPv4 port bindings under the profile's Docker strict policy.
     #[arg(long)]
     explicit_lan_bindings: bool,
@@ -362,7 +365,13 @@ pub(super) fn serve(
         store,
         options
             .bind_root
-            .map(|path| bind::Root::open(path, root))
+            .map(|path| {
+                let bind = bind::Root::open(path, root)?;
+                match options.read_only_bind_directory {
+                    Some(shared) => bind.share_readonly(shared),
+                    None => Ok(bind),
+                }
+            })
             .transpose()?,
         options.trace_requests,
         options.pinned_build_registry,
@@ -2944,12 +2953,23 @@ impl Owner {
         if let Some(host) = config.get_mut("HostConfig") {
             request::default_memory_swap(host);
         }
-        let bind = bind::Binding::requested(&config, self.bind_root.as_ref())?;
-        let mount = if bind.is_none() {
-            volume::requested(&config)?
+        let host = &config["HostConfig"];
+        let volume_config;
+        let (bind, mount) = if host["Binds"].is_null() && host["Mounts"].is_null() {
+            (None, None)
         } else {
-            None
+            let bind_config;
+            (bind_config, volume_config) = bind::split_requests(host)?;
+            (
+                bind::Binding::requested(&bind_config, self.bind_root.as_ref())?,
+                volume::requested(&volume_config)?,
+            )
         };
+        if let (Some(binding), Some(volume)) = (&bind, &mount) {
+            if binding.overlaps(volume.target) {
+                return Err(Rejected::bad("volume and bind mount targets overlap"));
+            }
+        }
         let source = volume::source(&config["HostConfig"]["VolumesFrom"])?;
         if source.is_some() && (bind.is_some() || mount.is_some()) {
             return Err(Rejected::bad(

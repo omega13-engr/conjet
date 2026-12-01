@@ -23,6 +23,7 @@ const DIRECTORY: libc::c_int = libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOF
 pub(super) struct Root {
     path: PathBuf,
     directory: File,
+    shared_readonly: Option<(PathBuf, File)>,
 }
 
 impl Root {
@@ -45,10 +46,47 @@ impl Root {
                 && metadata.mode() & 0o077 == 0,
             "invalid host bind root identity"
         );
-        Ok(Self { path, directory })
+        Ok(Self {
+            path,
+            directory,
+            shared_readonly: None,
+        })
+    }
+
+    pub(super) fn share_readonly(mut self, path: PathBuf) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            path.is_absolute() && path.parent().is_some() && path.canonicalize()? == path,
+            "read-only share requires a canonical absolute directory"
+        );
+        let mut dir = File::open("/")?;
+        for part in path.strip_prefix("/")?.components() {
+            let Component::Normal(name) = part else {
+                anyhow::bail!("invalid read-only share path")
+            };
+            dir = open_at(&dir, &component(name)?, libc::O_RDONLY | DIRECTORY, 0)?;
+        }
+        let info = dir.metadata()?;
+        anyhow::ensure!(
+            info.uid() == unsafe { libc::geteuid() } && info.mode() & 0o022 == 0,
+            "read-only share must be owned by the current user without group or world write access"
+        );
+        self.shared_readonly = Some((path, dir));
+        Ok(self)
     }
 
     pub(super) fn source(&self, source: &Path, read_only: bool) -> Result<File, Rejected> {
+        if let Some((path, directory)) = &self.shared_readonly {
+            if source == path {
+                if !read_only {
+                    return Err(Rejected::bad(
+                        "authorized project directory requires a read-only mount",
+                    ));
+                }
+                return directory
+                    .try_clone()
+                    .map_err(|err| Rejected::internal(err.to_string()));
+            }
+        }
         let path = source
             .strip_prefix(&self.path)
             .map_err(|_| Rejected::bad("host bind source lies outside the configured root"))?;
@@ -105,6 +143,22 @@ fn descend(anchor: &File, relative: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn compose_postgres_keeps_named_data_and_readonly_migrations() {
+        let host = json!({"Binds": ["postgres_data:/var/lib/postgresql:rw"],
+            "Mounts": [{"Type":"bind", "Source":"/project/infra/migrations",
+                        "Target":"/docker-entrypoint-initdb.d","ReadOnly":true}]});
+        let (binds, volumes) = super::split_requests(&host).unwrap();
+        assert_eq!(binds["HostConfig"]["Mounts"], host["Mounts"]);
+        assert_eq!(
+            super::super::volume::requested(&volumes)
+                .unwrap()
+                .unwrap()
+                .name,
+            Some("postgres_data")
+        );
+    }
 
     #[test]
     fn compose_binds_preserve_targets_and_reject_overlap_or_outside_sources() {
@@ -168,6 +222,41 @@ mod tests {
     }
 
     #[test]
+    fn exact_project_share_is_readonly_and_pinned_to_the_open_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().canonicalize().unwrap();
+        let owned = path.join("binds");
+        let project = path.join("migrations");
+        for dir in [&owned, &project] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
+        }
+        let root = Root::open(owned, &path)
+            .unwrap()
+            .share_readonly(project.clone())
+            .unwrap();
+        let inode = root
+            .source(&project, true)
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .ino();
+        assert!(root.source(&project, false).is_err());
+        assert!(root.source(&path, true).is_err());
+        std::fs::rename(&project, path.join("original")).unwrap();
+        symlink(&path, &project).unwrap();
+        assert_eq!(
+            root.source(&project, true)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .ino(),
+            inode
+        );
+    }
+
+    #[test]
     fn binds_only_descriptor_relative_directories_on_the_configured_tree() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
@@ -183,6 +272,30 @@ mod tests {
         assert!(descend(&anchor, Path::new("owned/../owned")).is_err());
         assert!(descend(&anchor, outside.path()).is_err());
     }
+}
+
+/// Separate the two Engine mount encodings before either backend validates its inputs.
+pub(super) fn split_requests(host: &Value) -> Result<(Value, Value), Rejected> {
+    let mut binds = json!({"HostConfig": {}});
+    let mut volumes = binds.clone();
+    for field in ["Binds", "Mounts"] {
+        if host[field].is_null() {
+            continue;
+        }
+        let entries = host[field]
+            .as_array()
+            .ok_or_else(|| Rejected::bad(format!("{field} must be an array")))?;
+        let (host_paths, named): (Vec<_>, Vec<_>) = entries.iter().partition(|entry| {
+            if field == "Binds" {
+                entry.as_str().is_some_and(|value| value.starts_with('/'))
+            } else {
+                entry["Type"] == "bind"
+            }
+        });
+        binds["HostConfig"][field] = json!(host_paths);
+        volumes["HostConfig"][field] = json!(named);
+    }
+    Ok((binds, volumes))
 }
 
 pub(super) struct Binding(Vec<SingleBinding>);
@@ -235,6 +348,12 @@ impl Binding {
         }
         Ok(Some(Self(bindings)))
     }
+    pub(super) fn overlaps(&self, target: &str) -> bool {
+        self.0
+            .iter()
+            .any(|bind| conjet_launch_service::spec::mount_paths_overlap(&bind.target, target))
+    }
+
     pub(super) fn metadata(&self) -> Vec<Value> {
         self.0.iter().map(SingleBinding::metadata).collect()
     }
