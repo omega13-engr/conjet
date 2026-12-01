@@ -334,9 +334,22 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
         if chum_mem_project and getattr(args, 'startup_warm_samples', None) is not None:
             from compatibility.first_use_startup import measure
             result = report['startup_comparison'] = {}
+            native_memory_probe = None
+            if args.sample_native_memory:
+                ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+                session = Path(ready['session'])
+                if session.parent != home / 'run' or LAUNCH['processes']().get(ready['pid']) != core:
+                    raise RuntimeError('memory observer session ownership differs')
+                native_memory_probe = (session, ready['pid'])
             measure(
-                {'name':'native', 'endpoint':endpoint, 'config':config, 'peer_pid':adapter_pid, 'resource_pid':proc.pid},
+                {'name':'native', 'endpoint':endpoint, 'config':config, 'peer_pid':adapter_pid, 'resource_pid':proc.pid, 'native_memory_probe':native_memory_probe},
                 chum_mem_project, args.service_images, args.startup_warm_samples, result)
+            if args.layer_stream_fault_qa:
+                from compatibility.layer_stream_faults import (
+                    exercise as exercise_stream_faults,
+                )
+                ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[0])
+                exercise_stream_faults(ready['session'], report)
             if args.layer_race_qa:
                 from compatibility.layer_races import exercise as exercise_races
                 exercise_races(endpoint, args.service_images, docker, report)
@@ -951,12 +964,16 @@ def main(argv=None, *, production_snapshot=production):
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument('--layer-race-qa', action='store_true',
                         help='qualify live cancellation and concurrent create/prune after startup')
+    parser.add_argument('--layer-stream-fault-qa', action='store_true',
+                        help='exercise authenticated stream failures in the owned startup fixture')
     parser.add_argument('--layer-semantics-images', type=Path,
                         help='owned semantic layer archive; requires --layer-view-qa')
     parser.add_argument('--layer-view-qa', action='store_true',
                         help='qualify private upper/hardlink isolation, restart and prune')
     parser.add_argument('--layer-store-qa', action='store_true',
                         help='qualify snapshot restart and application data after startup measurements')
+    parser.add_argument('--sample-native-memory', action='store_true',
+                        help='sample read-only owned Core footprint/compression alongside RSS')
     parser.add_argument('--startup-tracing', choices=('off', 'coarse', 'detail'), default='coarse',
                         help='select opt-in startup instrumentation without changing the binary')
     parser.add_argument('--startup-warm-samples', type=int, choices=range(11),
@@ -979,7 +996,7 @@ def main(argv=None, *, production_snapshot=production):
     args = parser.parse_args(argv)
     if args.layer_semantics_images and not args.layer_view_qa:
         parser.error('--layer-semantics-images requires --layer-view-qa')
-    if (args.layer_store_qa or args.layer_race_qa or args.layer_view_qa) and args.startup_warm_samples is None:
+    if (args.layer_store_qa or args.layer_race_qa or args.layer_view_qa or args.layer_stream_fault_qa) and args.startup_warm_samples is None:
         parser.error('--layer-store-qa requires the bounded startup fixture')
     if args.service_images and not args.chum_mem_project:
         parser.error('--service-images requires --chum-mem-project')

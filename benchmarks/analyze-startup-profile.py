@@ -76,6 +76,7 @@ def analyze(data):
         lambda: {"elapsed_ns": 0, "cpu_ns": 0, "count": 0, "bytes": 0, "failed": 0}
     )
     device_observations = []
+    memory_observations = []
     cpu_over_wall = 0
     for (domain, request), pages in groups.items():
         meta = pages[0]["metadata"]
@@ -91,6 +92,7 @@ def analyze(data):
             ),
             "profile loss or sampling error",
         )
+        require(meta.get("memory_sample_errors", 0) == 0, "guest memory sampling error")
         require(meta["outcome"] == "ok", "failed profile request")
         require(
             len(pages) == count
@@ -143,6 +145,11 @@ def analyze(data):
                     "failed",
                 ):
                     stage[key] += row[key]
+            if domain == "guest" and row.get("memory") is not None:
+                require(row["kind"] == "sample" and all(isinstance(value, int) and value >= 0
+                        for value in row["memory"].values()), "invalid memory sample")
+                memory_observations.append({"guest_ns": row["start_ns"], "process": meta["process"],
+                                            "request": request, "bytes": row["memory"]})
             if domain == "guest" and (row["device_before"] or row["device_after"]):
                 device_observations.append(
                     {
@@ -214,6 +221,10 @@ def analyze(data):
         "observed_outstanding_max": dict(peaks),
         "guest_wide_disk_windows": disk_windows,
         "device_observations": device_observations,
+        "guest_memory_observations": memory_observations,
+        "guest_memory_peak_bytes": {key: max(row["bytes"][key] for row in memory_observations
+                                             if key in row["bytes"])
+                                    for key in sorted({key for row in memory_observations for key in row["bytes"]})},
         "cpu_over_elapsed_rows": cpu_over_wall,
         "limitations": [
             "Nested spans and aggregates overlap; totals are not additive wall contributions.",
@@ -221,6 +232,7 @@ def analyze(data):
             "Elapsed minus thread CPU is off-CPU time; its cause is unclassified.",
             "Disk counters are guest-wide; 50ms samples and endpoints can miss peaks.",
             "No phase-correlated HVF exit, wakeup or kernel scheduler counters.",
+            "Guest memory samples are process/global counters, not request-owned allocations; they are never aligned to host sampler origins.",
         ],
     }
 

@@ -69,6 +69,23 @@ class CreateProfileTests(unittest.TestCase):
         for row in result["containers"]:
             self.assertEqual(sum(row["host_exclusive_coverage_ns"].values()), row["owner_elapsed_ns"])
 
+    def test_guest_memory_sampling_loss_is_explicit(self):
+        root = Path(__file__).resolve().parents[1] / "docs/qa/startup-profile/live/receipts"
+        data = json.loads((root / "shared-1-detail.json").read_text())
+        page = next(record["profile"] for record in data["startup_profiles"]
+                    if record["domain"] == "guest" and any(row["kind"] == "sample" for row in record["profile"]["rows"]))
+        row = next(row for row in page["rows"] if row["kind"] == "sample")
+        row["memory"] = {"global.Cached": 4096, "launch_service.RssAnon": 1024}
+        result = m.detail.analyze(data)
+        self.assertEqual(result["guest_memory_peak_bytes"], row["memory"])
+        request = page["metadata"]["request"]
+        for record in data["startup_profiles"]:
+            profile = record["profile"]
+            if record["domain"] == "guest" and profile["metadata"]["request"] == request:
+                profile["metadata"]["memory_sample_errors"] = 1
+        with self.assertRaisesRegex(ValueError, "memory sampling error"):
+            m.detail.analyze(data)
+
     def test_retained_receipts_and_identity_failure(self):
         root = Path(__file__).resolve().parents[1] / "docs/qa/startup-profile"
         identities = json.loads((root / "container-create/identities.json").read_text())

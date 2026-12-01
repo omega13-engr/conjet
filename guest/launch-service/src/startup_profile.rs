@@ -29,6 +29,7 @@ pub struct Report {
     pub dropped: usize,
     pub stack_errors: usize,
     pub device_sample_errors: usize,
+    pub memory_sample_errors: usize,
     pub device_sampling_ms: Option<u64>,
     pub rows: Vec<Row>,
 }
@@ -89,6 +90,8 @@ pub struct Row {
     pub failed: u64,
     pub device_before: Option<BTreeMap<String, Vec<u64>>>,
     pub device_after: Option<BTreeMap<String, Vec<u64>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<BTreeMap<String, u64>>,
 }
 
 struct State {
@@ -191,11 +194,75 @@ fn devices() -> Option<BTreeMap<String, Vec<u64>>> {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn memory_fields(text: &str, prefix: &str, names: &[&str]) -> Option<BTreeMap<String, u64>> {
+    let mut result = BTreeMap::new();
+    for line in text.lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !names.contains(&name) {
+            continue;
+        }
+        let mut fields = value.split_whitespace();
+        let bytes = fields.next()?.parse::<u64>().ok()?.checked_mul(1024)?;
+        if fields.next()? != "kB" || fields.next().is_some() {
+            return None;
+        }
+        result.insert(format!("{prefix}.{name}"), bytes);
+    }
+    if result.len() != names.len() {
+        return None;
+    }
+    Some(result)
+}
+
+fn memory() -> Option<BTreeMap<String, u64>> {
+    #[cfg(target_os = "linux")]
+    {
+        fn bounded(path: &str) -> Option<String> {
+            let mut text = String::new();
+            std::fs::File::open(path)
+                .ok()?
+                .take(65_537)
+                .read_to_string(&mut text)
+                .ok()?;
+            (text.len() <= 65_536).then_some(text)
+        }
+        let mut result = memory_fields(
+            &bounded("/proc/meminfo")?,
+            "global",
+            &[
+                "MemTotal",
+                "MemFree",
+                "MemAvailable",
+                "AnonPages",
+                "Cached",
+                "Buffers",
+                "Shmem",
+                "SReclaimable",
+                "Dirty",
+                "Writeback",
+            ],
+        )?;
+        result.extend(memory_fields(
+            &bounded("/proc/self/status")?,
+            "launch_service",
+            &["VmRSS", "VmHWM", "RssAnon", "RssFile", "RssShmem"],
+        )?);
+        Some(result)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// A request owns a bounded collector. No collector or profiling clocks are
 /// allocated/read on the disabled path. This guard must stay on its thread.
 struct DeviceSampler {
     stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<(Vec<Row>, usize)>>,
+    worker: Option<JoinHandle<(Vec<Row>, usize, usize)>>,
 }
 impl DeviceSampler {
     fn start() -> Option<Self> {
@@ -209,12 +276,17 @@ impl DeviceSampler {
             .spawn(move || {
                 let mut rows = Vec::new();
                 let mut errors = 0;
+                let mut memory_errors = 0;
                 while !stopping.load(Ordering::Acquire) {
                     if rows.len() < LIMIT {
                         let time = clock(libc::CLOCK_MONOTONIC).unwrap_or(0);
                         let sample = devices();
                         if sample.is_none() {
                             errors += 1;
+                        }
+                        let memory = memory();
+                        if memory.is_none() {
+                            memory_errors += 1;
                         }
                         rows.push(Row {
                             id: 0,
@@ -232,13 +304,14 @@ impl DeviceSampler {
                             failed: 0,
                             device_before: sample,
                             device_after: None,
+                            memory,
                         });
                     } else {
                         errors += 1;
                     }
                     std::thread::park_timeout(Duration::from_millis(50));
                 }
-                (rows, errors)
+                (rows, errors, memory_errors)
             })
             .ok()?;
         Some(Self {
@@ -246,13 +319,13 @@ impl DeviceSampler {
             worker: Some(worker),
         })
     }
-    fn finish(&mut self) -> (Vec<Row>, usize) {
+    fn finish(&mut self) -> (Vec<Row>, usize, usize) {
         self.stop.store(true, Ordering::Release);
         let Some(worker) = self.worker.take() else {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0);
         };
         worker.thread().unpark();
-        worker.join().unwrap_or_else(|_| (Vec::new(), 1))
+        worker.join().unwrap_or_else(|_| (Vec::new(), 1, 1))
     }
 }
 impl Drop for DeviceSampler {
@@ -317,9 +390,10 @@ impl Scope {
             cell.borrow_mut().take().map(|mut state| {
                 state.report.outcome = if success { "ok" } else { "error" };
                 state.report.stack_errors += state.stack.len();
-                if let Some((rows, errors)) = samples {
+                if let Some((rows, errors, memory_errors)) = samples {
                     state.report.device_sampling_ms = Some(50);
                     state.report.device_sample_errors = errors;
+                    state.report.memory_sample_errors = memory_errors;
                     for mut row in rows {
                         if state.report.rows.len() == LIMIT {
                             state.report.dropped += 1;
@@ -331,6 +405,7 @@ impl Scope {
                     }
                 } else if self.sample_devices && cfg!(target_os = "linux") {
                     state.report.device_sample_errors = 1;
+                    state.report.memory_sample_errors = 1;
                 }
                 state.report.emitted = state.report.rows.len();
                 state.report
@@ -384,6 +459,7 @@ impl Span {
                 failed: 1,
                 device_before: disk.then(devices).flatten(),
                 device_after: None,
+                memory: None,
             })
         });
         if let Some(row) = &mut row {
@@ -513,6 +589,7 @@ impl Drop for Operation {
                     failed: 0,
                     device_before: None,
                     device_after: None,
+                    memory: None,
                 });
                 index
             };
@@ -530,6 +607,21 @@ impl Drop for Operation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn memory_fields_require_known_units_complete_fields_and_bounded_values() {
+        let fields = memory_fields(
+            "AnonPages: 123 kB\nCached: 45 kB\nIgnored: 999 kB",
+            "global",
+            &["AnonPages", "Cached"],
+        )
+        .unwrap();
+        assert_eq!(fields["global.AnonPages"], 123 * 1024);
+        assert_eq!(fields["global.Cached"], 45 * 1024);
+        assert!(memory_fields("Cached: 2 MB", "global", &["Cached"]).is_none());
+        assert!(memory_fields("Cached: 2 kB", "global", &["Cached", "AnonPages"]).is_none());
+        assert!(memory_fields("Cached: 18446744073709551615 kB", "global", &["Cached"]).is_none());
+    }
+
     #[test]
     fn disabled_and_failed_scopes_do_not_leak_to_next_request() {
         let scope = Scope::start(false, "off".into());

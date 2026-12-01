@@ -1,0 +1,15 @@
+# ST-004 — memory attribution and controlled stream recovery
+
+This increment adds observations and controlled transport failures; it does not close the memory or historical EOF gates.
+
+The host sampler records owned per-process RSS, physical footprint, process identity and the process set at aggregate RSS peak. Darwin SDK validation confirms the 96-byte rusage structure and footprint offset 72. Missing libproc readings remain unknown. Optional read-only Core metrics collect compression, resident/footprint bytes and current memory target within a 200 ms absolute deadline. This observer can take the Core metrics mutex; its overhead is not assumed zero. It never changes memory policy or targets. The same observer must be used for a fresh baseline comparison.
+
+Guest detailed profiles sample global anonymous/cache/dirty memory and launch-service RSS/anonymous memory every 50 ms on the existing bounded sampler. Sampling errors invalidate attribution. Guest and host clocks remain independent; global counters are not request-owned allocations. Per-process peaks are not additive. Rare duplicate compressed-blob rehash work now has an explicit counter.
+
+Five guest profiling tests passed in 0.450 s; eleven Python sampler/wire-fixture tests passed in 0.135 s. The analyzer tests, SDK probe and Linux optimized build passed; exact receipts are retained. Ruff and diff whitespace checks passed. No user-facing UI changed.
+
+The owned shared-image diagnostic passed in 36.303 s including cleanup, with production unchanged and owned children reaped. All five authenticated failures (mid-frame EOF, immediate cancellation, compressed digest mismatch, DiffID mismatch, invalid trailer) closed their stream and left no partial blob, snapshot or installed image. Fresh reservation acquisition succeeded afterward. Valid recovery was checked for EOF/cancellation/compressed-digest cases; invalid DiffID/trailer probes were deliberately canceled. A simultaneous duplicate preparation waited for the owner and completed with zero additional payload. Each fault case took less than 0.1 s. These are controlled reproductions, not evidence that the historical unexplained EOF is fixed.
+
+Cold Compose was 18.171 s in this single diagnostic. Peak aggregate host RSS was 3,123,249,152 bytes, with Core contributing 2,888,908,800 bytes; aggregate physical footprint was 3,103,725,496 bytes. The sequential Core metrics reading at that sample reported zero process-compressed bytes and target 4096 MiB. There were no host memory sampling errors or dropped samples. Guest observations recorded launch-service VmRSS peak 17,760,256 bytes, anonymous peak 14,950,400 bytes and global cache peak 996,835,328 bytes. These independently sampled peaks do not explain all resident VM pages or prove a regression cause. No baseline memory comparison or final performance claim is made here.
+
+Remaining: comparable baseline/candidate memory observations; old-peer live matrix; actual ENOSPC and transaction-boundary interruption/reboot; pressure/reclaim data canary; final repeated matched trace-on/off profiles and timeline previews. PR remains draft.

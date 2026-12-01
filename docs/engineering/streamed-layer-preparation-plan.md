@@ -112,8 +112,8 @@ canary survives pressure/reclaim. Explain or fix any memory regression; absent e
 an open gate. A successful repeat does not resolve the historical EOF failure.
 Evidence: recovery receipts and memory comparison, including failed attempts.
 Source: existing isolated runtime and pressure fixtures.
-Review: pending.
-Next Action: capture attributable counters in the first diagnostic, not a separate blanket suite.
+Review: memory instrumentation and controlled stream fault diagnostic passed; [incremental evidence](../qa/streamed-layer-preparation/st004/README.md). Comparable memory, disk-full/interruption and older-peer qualification remain open.
+Next Action: qualify recovery and compatibility, then matched final profiles.
 
 ### ST-005 — Matched profiles and PR timeline images
 Description: publish final measured changes against CP-005 and the original profile.

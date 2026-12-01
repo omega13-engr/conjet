@@ -1211,7 +1211,9 @@ impl Store {
                         if size == 0 {
                             break;
                         }
+                        let hashing = ProfileOperation::new("stream_existing_blob_sha256");
                         hash.update(&buffer[..size]);
+                        hashing.success(size as u64);
                     }
                     ensure!(
                         hex(&hash.finalize()) == suffix(blob)?,

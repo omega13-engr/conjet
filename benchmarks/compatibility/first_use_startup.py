@@ -98,7 +98,7 @@ def measure(engine, project, archive, warm_count, result=None):
             client.close()
 
     resources_sampler = Sampler(engine.get('resource_pid', engine['peer_pid']), result,
-                                vm_baseline=engine.get('vm_baseline'))
+                                vm_baseline=engine.get('vm_baseline'), native_probe=engine.get('native_memory_probe'))
     try:
         start = time.monotonic()
         command(["load", "-i", archive])

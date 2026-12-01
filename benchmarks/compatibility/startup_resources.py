@@ -1,8 +1,14 @@
 """Bounded, sampled host process-tree resource observations for startup fixtures."""
+import ctypes
+import functools
+import json
 import os
 import signal
+import socket
 import subprocess
+import sys
 import threading
+import time
 
 
 def cpu_seconds(value):
@@ -25,14 +31,99 @@ def owned_rows(text, root):
         owned = expanded
 
 
+class RUsageV0(ctypes.Structure):
+    # Darwin SDK sys/resource.h, rusage_info_v0; libproc.h proc_pid_rusage.
+    _fields_ = [('uuid', ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64) for name in (
+            'user_time', 'system_time', 'pkg_idle_wkups', 'interrupt_wkups',
+            'pageins', 'wired_size', 'resident_size', 'phys_footprint',
+            'proc_start_abstime', 'proc_exit_abstime')]
+
+
+@functools.cache
+def rusage_function():
+    if sys.platform != 'darwin':
+        raise OSError('physical footprint sampler requires Darwin')
+    function = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True).proc_pid_rusage
+    function.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    function.restype = ctypes.c_int
+    return function
+
+
+def process_usage(pid):
+    usage = RUsageV0()
+    if rusage_function()(pid, 0, ctypes.byref(usage)) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    return {'physical_footprint_bytes': usage.phys_footprint,
+            'rusage_resident_bytes': usage.resident_size,
+            'process_start_abstime': usage.proc_start_abstime}
+
+
+def memory_rows(rows, commands, usage=process_usage):
+    observed = []
+    for pid, (rss, cpu) in sorted(rows.items()):
+        record = {'pid': pid, 'command': commands.get(pid, 'unknown'),
+                  'rss_bytes': rss, 'cpu_seconds': cpu}
+        try:
+            record.update(usage(pid))
+        except OSError as error:
+            record.update(physical_footprint_bytes=None, rusage_resident_bytes=None,
+                          process_start_abstime=None, footprint_error=error.errno)
+        observed.append(record)
+    return observed
+
+
+def footprint_sum(rows):
+    if not rows or any(row['physical_footprint_bytes'] is None for row in rows):
+        return None
+    return sum(row['physical_footprint_bytes'] for row in rows)
+
+
+def native_memory(probe):
+    session, pid = probe
+    end = time.monotonic() + 0.2
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        def timeout():
+            left = end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError('native memory sample deadline')
+            channel.settimeout(left)
+        timeout()
+        channel.connect(str(session / 'memory-control.sock'))
+        if channel.getsockopt(0, 2) != pid:
+            raise RuntimeError('native memory observer peer changed')
+        timeout()
+        channel.sendall(b'{"command":"metrics"}\n')
+        payload = bytearray()
+        while b'\n' not in payload:
+            timeout()
+            chunk = channel.recv(min(4096, 65536 - len(payload)))
+            if not chunk:
+                raise ValueError('native memory sample incomplete or oversized')
+            payload.extend(chunk)
+        metrics = json.loads(payload.split(b'\n', 1)[0])
+        if not metrics.get('ok'):
+            raise ValueError('native memory observer rejected')
+        return {'pid': pid, 'host_memory': metrics['host_memory'],
+                'configured_mib': metrics['configured_mib'], 'target_mib': metrics['target_mib']}
+
+
 class Sampler:
-    def __init__(self, root, result, vm_baseline=None):
+    def __init__(self, root, result, vm_baseline=None, native_probe=None):
         self.root, self.result = root, result
         self.vm_baseline = vm_baseline
+        self.native_probe = native_probe
+        self.native_memory_errors = 0
         self.vm_pids = set()
         self.stopped = threading.Event()
         self.last, self.baseline = {}, {}
         self.peak = self.samples = self.errors = 0
+        self.started = time.monotonic()
+        self.memory_samples, self.process_peaks = [], {}
+        self.rss_peak_sample = None
+        self.footprint_peak = None
+        self.footprint_errors = self.memory_dropped = 0
         self.sample()
         self.baseline = dict(self.last)
         self.thread = threading.Thread(target=self.observe, name='startup-resources')
@@ -59,7 +150,42 @@ class Sampler:
                 self.vm_pids.update(added)
                 roots |= added
             rows = owned_rows(output, roots)
-            self.peak = max(self.peak, sum(row[0] for row in rows.values()))
+            commands = {int(parts[0]): os.path.basename(parts[4]) for line in output.splitlines()
+                        if len(parts := line.split(maxsplit=4)) == 5}
+            observed = memory_rows(rows, commands)
+            footprint = footprint_sum(observed)
+            self.footprint_errors += sum(row['physical_footprint_bytes'] is None for row in observed)
+            sample = {'elapsed_seconds': time.monotonic() - self.started, 'processes': observed,
+                      'aggregate_rss_bytes': sum(row[0] for row in rows.values()),
+                      'aggregate_physical_footprint_bytes': footprint}
+            if self.native_probe:
+                sample['native_memory_start_seconds'] = time.monotonic() - self.started
+                try:
+                    sample['native_memory'] = native_memory(self.native_probe)
+                except (OSError, ValueError, KeyError, RuntimeError) as error:
+                    self.native_memory_errors += 1
+                    sample['native_memory'] = None
+                    sample['native_memory_error'] = str(error)
+                sample['native_memory_end_seconds'] = time.monotonic() - self.started
+            if sample['aggregate_rss_bytes'] > self.peak:
+                self.peak = sample['aggregate_rss_bytes']
+                self.rss_peak_sample = sample
+            if footprint is not None:
+                self.footprint_peak = max(self.footprint_peak or 0, footprint)
+            if len(self.memory_samples) < 512:
+                self.memory_samples.append(sample)
+            else:
+                self.memory_dropped += 1
+            for row in observed:
+                key = f"{row['pid']}:{row['process_start_abstime']}"
+                peak = self.process_peaks.setdefault(key, dict(row))
+                peak['rss_bytes'] = max(peak['rss_bytes'], row['rss_bytes'])
+                peak['cpu_seconds'] = max(peak['cpu_seconds'], row['cpu_seconds'])
+                if row['rusage_resident_bytes'] is not None:
+                    peak['rusage_resident_bytes'] = max(peak['rusage_resident_bytes'] or 0, row['rusage_resident_bytes'])
+                if row['physical_footprint_bytes'] is not None:
+                    peak['physical_footprint_bytes'] = max(peak['physical_footprint_bytes'] or 0,
+                                                          row['physical_footprint_bytes'])
             for pid, (_, cpu) in rows.items():
                 self.last[pid] = max(self.last.get(pid, 0), cpu)
             self.samples += 1
@@ -83,4 +209,14 @@ class Sampler:
             'samples': self.samples, 'sampling_errors': self.errors,
             'interval_seconds': 0.5,
             'separate_vm_pids': sorted(self.vm_pids),
+            'sampled_peak_aggregate_physical_footprint_bytes': self.footprint_peak,
+            'rss_peak_sample': self.rss_peak_sample,
+            'per_process_peaks': list(self.process_peaks.values()),
+            'memory_samples': self.memory_samples,
+            'footprint_sampling_errors': self.footprint_errors,
+            'memory_samples_dropped': self.memory_dropped,
+            'native_memory_sampling_errors': self.native_memory_errors,
+            'native_memory_sampling_enabled': self.native_probe is not None,
+            'memory_clock': 'sampler-relative host monotonic; not aligned to runtime span origins',
+            'memory_caveat': 'ps RSS and libproc footprint are sequential sampled observations. Per-process peaks are not additive; missing footprint is unknown, never zero. Per-process CPU is cumulative.',
         }
