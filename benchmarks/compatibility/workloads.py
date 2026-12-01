@@ -12,9 +12,9 @@ ALPINE_CONFIG = 'sha256:062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f0
 ALPINE_PATH = API + '/images/' + quote(ALPINE, safe='')
 
 
-def ensure_alpine(session):
+def ensure_alpine(session, *, allow_pull=True):
     status, data = session.request('GET', ALPINE_PATH + '/json')
-    if status == 404:
+    if status == 404 and allow_pull:
         query = urlencode({'fromImage': ALPINE_REPOSITORY, 'tag': ALPINE_DIGEST,
                            'platform': 'linux/arm64'})
         pull = type(session)(session.connection.peer(timeout=80))

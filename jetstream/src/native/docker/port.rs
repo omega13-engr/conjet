@@ -501,6 +501,7 @@ mod tests {
         let endpoint = Endpoint {
             directory: PathBuf::from("/unused"),
             identity: session::Identity {
+                vcpu_count: 2,
                 pid: 1,
                 image_digest: "test".into(),
                 memory_mib: 2048,

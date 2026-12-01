@@ -95,14 +95,29 @@ impl Subscription {
                 })
                 .transpose()
         };
+        let since = time("since")?;
+        let until = time("until")?;
+        if since.zip(until).is_some_and(|(since, until)| since > until) {
+            return Err(Rejected::bad(
+                "Docker event since timestamp cannot be after until",
+            ));
+        }
         Ok(Self {
             filters,
-            since: time("since")?,
-            until: time("until")?,
+            since,
+            until,
         })
     }
 
     fn matches(&self, event: &Value) -> bool {
+        let timestamp = u128::from(event["timeNano"].as_u64().unwrap_or(0));
+        if self.since.is_some_and(|since| timestamp < since)
+            || self
+                .until
+                .is_some_and(|until| until > 0 && timestamp > until)
+        {
+            return false;
+        }
         let attribute = &event["Actor"]["Attributes"];
         self.filters.iter().all(|(key, terms)| {
             terms.is_empty()
@@ -124,19 +139,17 @@ impl Subscription {
     pub(super) fn stream(self, owner: &Owner, writer: &mut UnixStream) -> io::Result<()> {
         let mut ledger = owner.ledger.lock().unwrap();
         let mut cursor = ledger.discarded_events
-            + if self.since.is_some() {
+            + if self.since.is_some() || self.until.is_some() {
                 0
             } else {
                 ledger.events.len()
             };
         while !ledger.closing {
-            if self.until.is_some_and(|until| {
+            let finished = self.until.is_some_and(|until| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .is_ok_and(|now| now.as_nanos() >= until)
-            }) {
-                break;
-            }
+            });
             if super::http::client_disconnected(writer) {
                 break;
             }
@@ -146,22 +159,26 @@ impl Subscription {
             let mut batch = Vec::new();
             for event in ledger.events.iter().skip(index) {
                 cursor += 1;
-                let timestamp = u128::from(event["timeNano"].as_u64().unwrap_or(0));
-                if !self.since.is_some_and(|since| timestamp < since) && self.matches(event) {
+                if self.matches(event) {
                     batch.extend_from_slice(event.to_string().as_bytes());
                     batch.push(b'\n');
                 }
             }
-            if batch.is_empty() {
+            if !batch.is_empty() {
+                drop(ledger);
+                writer.write_all(&batch)?;
+                if finished {
+                    return Ok(());
+                }
+                ledger = owner.ledger.lock().unwrap();
+            } else if finished {
+                break;
+            } else {
                 ledger = owner
                     .event_changed
                     .wait_timeout(ledger, Duration::from_millis(200))
                     .unwrap()
                     .0;
-            } else {
-                drop(ledger);
-                writer.write_all(&batch)?;
-                ledger = owner.ledger.lock().unwrap();
             }
         }
         Ok(())
@@ -199,5 +216,23 @@ mod tests {
         assert!(!filter.matches(&event));
         assert_eq!(epoch_ns("123.25"), Some(123_250_000_000));
         assert_eq!(epoch_ns("123.1234567890"), None);
+    }
+
+    #[test]
+    fn historical_window_filters_both_bounds_and_rejects_reversed_ranges() {
+        let query = |since: &str, until: &str| {
+            BTreeMap::from([
+                ("since".into(), since.to_owned()),
+                ("until".into(), until.to_owned()),
+            ])
+        };
+        let filter = Subscription::parse(&query("1.000000100", "1.000000200")).unwrap();
+        for (nanos, included) in [(99, false), (100, true), (200, true), (201, false)] {
+            assert_eq!(
+                filter.matches(&json!({"timeNano":1_000_000_000 + nanos})),
+                included
+            );
+        }
+        assert!(Subscription::parse(&query("2", "1")).is_err());
     }
 }

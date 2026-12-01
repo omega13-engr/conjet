@@ -61,6 +61,8 @@ func TestReverseSessionTransfersContextAndDockerArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	localOutput := t.TempDir()
+	cli.Allow(filesync.NewFSSyncTarget(filesync.WithFSSyncDir(0, localOutput)))
 	cli.Allow(filesync.NewFSSyncProvider(filesync.StaticDirSource{"context": source}))
 	start(cli, clientManager)
 	original, err := clientManager.Get(ctx, cli.ID(), false)
@@ -94,6 +96,17 @@ func TestReverseSessionTransfersContextAndDockerArchive(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(received, "excluded")); !os.IsNotExist(err) {
 		t.Fatalf("context exclusion was lost: %v", err)
+	}
+
+	if err := bridge.beginLocalExport(); err != nil {
+		t.Fatal(err)
+	}
+	if err := filesync.CopyToCaller(ctx, source, 0, receiver, nil); err != nil {
+		t.Fatal(err)
+	}
+	bridge.endLocalExport()
+	if data, err := os.ReadFile(filepath.Join(localOutput, "proof")); err != nil || string(data) != proof {
+		t.Fatalf("local output marker changed: %q, %v", data, err)
 	}
 
 	target := &archive{root: t.TempDir(), remaining: 1 << 20}

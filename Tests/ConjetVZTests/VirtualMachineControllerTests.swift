@@ -4,6 +4,15 @@ import Darwin
 import XCTest
 
 final class VirtualMachineControllerTests: XCTestCase {
+    func testNativeCPUCountAcceptsSupportedVMMRange() throws {
+        for value in 1...4 {
+            XCTAssertEqual(try ManagedNativeDocker.validateCPUCount(value), value)
+        }
+        for value in [0, 5, Int.max] {
+            XCTAssertThrowsError(try ManagedNativeDocker.validateCPUCount(value))
+        }
+    }
+
     func testNativeMemoryCeilingAcceptsSupportedVMMRange() throws {
         for value in [512, 2048, 4096, 8192] {
             XCTAssertEqual(try ManagedNativeDocker.validateMemoryMiB(value), value)

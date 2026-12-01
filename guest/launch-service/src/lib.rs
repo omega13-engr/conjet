@@ -1,3 +1,4 @@
+pub mod bind_events;
 mod bridge_dns;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod bridge_fixture;
@@ -33,8 +34,12 @@ pub mod kernel_fixture;
 mod namespace_mount;
 pub mod namespaces;
 pub mod oci;
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+mod overlay_dns;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod pressure_fixture;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod process_list;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod pty;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]

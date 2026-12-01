@@ -36,6 +36,8 @@ pub(super) struct Network {
 pub(super) struct Attachment {
     pub network: Network,
     pub aliases: Vec<String>,
+    pub implicit_name_alias: bool,
+    pub container_name: String,
     pub alias_project: Option<String>,
     pub ipam: Option<BridgeIpam>,
 }
@@ -226,6 +228,11 @@ impl Attachment {
                 return Err(Rejected::bad("network identity mismatch"));
             }
         }
+        let implicit_name_alias = match &endpoint["Aliases"] {
+            Value::Null => true,
+            Value::Array(names) => names.is_empty(),
+            _ => false,
+        };
         let aliases = match &endpoint["Aliases"] {
             Value::Null => vec![default.to_owned()],
             Value::Array(names) if names.is_empty() => vec![default.to_owned()],
@@ -240,7 +247,7 @@ impl Attachment {
             _ => {
                 return Err(Rejected::bad(
                     "at most two private DNS aliases per endpoint are supported",
-                ))
+                ));
             }
         };
         if aliases.iter().enumerate().any(|(index, alias)| {
@@ -256,6 +263,8 @@ impl Attachment {
         Ok(Self {
             network: network.clone(),
             aliases,
+            implicit_name_alias,
+            container_name: default.to_owned(),
             alias_project: None,
             ipam,
         })
@@ -276,10 +285,23 @@ impl Attachment {
                "GlobalIPv6PrefixLen":ipv6.map_or(0, |_| PrivateIpv6::PREFIX)})
     }
 
+    pub(super) fn dns_names(&self) -> Vec<String> {
+        let mut names = self.aliases.clone();
+        if self.network.scope != BridgeScope::BuiltIn
+            && conjet_launch_service::spec::valid_network_alias(&self.container_name)
+            && !names
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(&self.container_name))
+        {
+            names.push(self.container_name.clone());
+        }
+        names
+    }
+
     pub(super) fn guest(&self) -> BridgeAttachment {
         BridgeAttachment {
             scope: self.network.scope,
-            aliases: self.aliases.clone(),
+            aliases: self.dns_names(),
             alias_project: self.alias_project.clone(),
             ipam: self.ipam,
         }
@@ -293,7 +315,13 @@ pub(super) fn record_attachments(config: &mut Value, attachments: &[Attachment])
     let endpoints: serde_json::Map<String, Value> = attachments
         .iter()
         .map(|entry| {
-            let mut config = json!({"Aliases":entry.aliases});
+            // The owner name is regenerated when a retained record is loaded.
+            let aliases: &[String] = if entry.implicit_name_alias {
+                &[]
+            } else {
+                &entry.aliases
+            };
+            let mut config = json!({"Aliases":aliases});
             if let Some(ipam) = entry.ipam {
                 config["IPAMConfig"] = json!({
                     "IPv4Address":ipam.requested.ipv4,
@@ -518,6 +546,62 @@ mod tests {
             assert!(Attachment::new(&network, &json!({"Aliases":names}), "default").is_err());
         }
         assert!(Attachment::new(&network, &json!({"Aliases":["../outside"]}), "default").is_err());
+    }
+
+    #[test]
+    fn overlay_generated_names_do_not_replace_explicit_aliases() {
+        let mut network = Network::new(
+            &json!({"Name":"overlay-member","Internal":true}),
+            "a".repeat(64),
+            0,
+        )
+        .unwrap();
+        network.overlay = Some(12345);
+        let mut endpoint =
+            Attachment::new(&network, &json!({"Aliases":["explicit"]}), "old-name").unwrap();
+        assert_eq!(endpoint.dns_names(), ["explicit", "old-name"]);
+        endpoint.container_name = "new-name".into();
+        assert_eq!(endpoint.aliases, ["explicit"]);
+        assert_eq!(endpoint.dns_names(), ["explicit", "new-name"]);
+    }
+
+    #[test]
+    fn retained_bridge_distinguishes_implicit_and_explicit_names() {
+        let network = Network::new(
+            &json!({"Name":"private","Internal":true}),
+            "a".repeat(64),
+            0,
+        )
+        .unwrap();
+        let built_in = Network::built_in("test");
+        for (input, implicit, expected) in [
+            (json!({}), true, "new-name"),
+            (json!({"Aliases":["old-name"]}), false, "old-name"),
+        ] {
+            let endpoint = Attachment::new(&network, &input, "old-name").unwrap();
+            assert_eq!(endpoint.implicit_name_alias, implicit);
+            let mut saved = json!({});
+            record_attachments(&mut saved, &[endpoint]);
+            let restored = configured(
+                &saved,
+                &built_in,
+                std::slice::from_ref(&network),
+                "new-name",
+            )
+            .unwrap()
+            .pop()
+            .unwrap();
+            assert_eq!(restored.implicit_name_alias, implicit);
+            assert_eq!(restored.aliases, [expected]);
+            assert_eq!(
+                restored.dns_names(),
+                if implicit {
+                    vec!["new-name"]
+                } else {
+                    vec!["old-name", "new-name"]
+                },
+            );
+        }
     }
 
     #[test]

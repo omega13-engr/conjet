@@ -669,14 +669,7 @@ impl SharedLinks {
                 "invalid peer interface",
             ));
         }
-        if !(1..=2).contains(&aliases.len())
-            || aliases.iter().enumerate().any(|(index, alias)| {
-                !bridge_dns::valid_name(alias)
-                    || aliases[..index]
-                        .iter()
-                        .any(|earlier| earlier.eq_ignore_ascii_case(alias))
-            })
-        {
+        if !crate::spec::valid_network_aliases(aliases) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid bridge alias",
@@ -893,6 +886,20 @@ impl Drop for SharedLinks {
     }
 }
 
+fn host_dns_socket() -> io::Result<UdpSocket> {
+    static CONFIGURED: Mutex<bool> = Mutex::new(false);
+    let mut configured = CONFIGURED.lock().expect("host DNS uplink");
+    let address = Ipv4Addr::new(172, 31, 64, 253);
+    if !*configured {
+        let index = interface_index(c"eth0")?;
+        let mut route = Route::open()?;
+        route.configure_link(index, true, &[])?;
+        route.address_with_prefix(index, address, 24)?;
+        *configured = true;
+    }
+    UdpSocket::bind((address, 0))
+}
+
 pub(crate) struct DnsServer {
     stop: UnixStream,
     worker: JoinHandle<io::Result<()>>,
@@ -940,7 +947,7 @@ impl DnsServer {
 
     pub(crate) fn workload(
         target: &File,
-        lookup: impl Fn((u64, u64), &str) -> Vec<Ipv4Addr> + Send + 'static,
+        lookup: impl Fn((u64, u64), &str) -> (Vec<Ipv4Addr>, bool) + Send + 'static,
     ) -> io::Result<Self> {
         let identity = target.metadata()?;
         let identity = (identity.dev(), identity.ino());
@@ -950,12 +957,32 @@ impl DnsServer {
         Self::start("workload-bridge-dns", socket?, move |socket| {
             let mut packet = [0; bridge_dns::MAX_MESSAGE + 1];
             let (count, source) = socket.recv_from(&mut packet)?;
-            if source.ip().is_loopback()
-                && let Some(reply) =
-                    bridge_dns::answer(&packet[..count], |name| lookup(identity, name))
-                && socket.send_to(&reply, source)? != reply.len()
-            {
-                return Err(io::ErrorKind::WriteZero.into());
+            if !source.ip().is_loopback() {
+                return Ok(());
+            }
+            let mut external = false;
+            let reply = bridge_dns::answer(&packet[..count], |name| {
+                let (addresses, permitted) = lookup(identity, name);
+                external = permitted;
+                addresses
+            });
+            if let Some(local) = reply {
+                let reply =
+                    bridge_dns::forward_missing(&packet[..count], local, external, |query| {
+                        // A fresh connected socket prevents stale replies from a
+                        // timed-out request being consumed by a later transaction.
+                        let socket = host_dns_socket()?;
+                        socket.connect((BUILD_DNS, DNS_PORT))?;
+                        socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+                        socket.set_write_timeout(Some(Duration::from_millis(500)))?;
+                        socket.send(query)?;
+                        let mut response = [0; bridge_dns::MAX_MESSAGE + 1];
+                        let count = socket.recv(&mut response)?;
+                        Ok(response[..count].to_vec())
+                    });
+                if socket.send_to(&reply, source)? != reply.len() {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
             }
             Ok(())
         })
@@ -1053,6 +1080,22 @@ impl NetworkOwner {
         Some((stream, peer, family, target.port()))
     }
 
+    pub(crate) fn permits_external_dns(&self, requester: (u64, u64)) -> bool {
+        let links = self.links.lock().expect("private bridge registry");
+        let routed = matches!(
+            links.scope,
+            crate::spec::BridgeScope::BuiltIn
+                | crate::spec::BridgeScope::CustomRouted
+                | crate::spec::BridgeScope::Additional { routed: true, .. }
+        );
+        routed
+            && links
+                .ports
+                .iter()
+                .flatten()
+                .any(|port| port.target_identity == requester)
+    }
+
     pub(crate) fn resolve_for(
         &self,
         requester: (u64, u64),
@@ -1113,6 +1156,74 @@ impl NetworkOwner {
         {
             self.in_bridge(|links| links.detach(slot))?;
             self.workloads[slot] = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replace_aliases(
+        changes: &[(&Self, &[String], &[String])],
+        owner: [u8; 16],
+    ) -> io::Result<()> {
+        let mut verified = Vec::with_capacity(changes.len());
+        for (network, expected, names) in changes {
+            let slot = network
+                .workloads
+                .iter()
+                .position(|entry| *entry == Some(owner))
+                .ok_or(io::ErrorKind::NotFound)?;
+            let links = network.links.lock().expect("private bridge registry");
+            let port = links.ports[slot].as_ref().ok_or(io::ErrorKind::NotFound)?;
+            if port.aliases.len() != expected.len()
+                || port
+                    .aliases
+                    .iter()
+                    .zip(*expected)
+                    .any(|(current, old)| !current.eq_ignore_ascii_case(old))
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            if links.ports.iter().enumerate().any(|(index, other)| {
+                index != slot
+                    && other.as_ref().is_some_and(|other| {
+                        crate::spec::network_aliases_conflict(
+                            &other.aliases,
+                            other.alias_project.as_deref(),
+                            names,
+                            port.alias_project.as_deref(),
+                        )
+                    })
+            }) {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
+            verified.push((
+                links,
+                slot,
+                names
+                    .iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect::<Vec<_>>(),
+            ));
+        }
+        let overlay_changes: Vec<_> = verified
+            .iter()
+            .zip(changes)
+            .filter_map(|((links, slot, names), (_, expected, _))| {
+                links.overlay_dns.as_ref().map(|zone| {
+                    (
+                        zone,
+                        links.ports[*slot].as_ref().expect("verified port").address,
+                        *expected,
+                        names.as_slice(),
+                    )
+                })
+            })
+            .collect();
+        // Shared overlay zones validate every endpoint before changing any
+        // entry. Keep the local DNS tables locked through both commits.
+        overlay::Zone::replace_aliases(&overlay_changes)?;
+        // Keep the DNS tables locked until all ports have passed validation.
+        for (mut links, slot, names) in verified {
+            links.ports[slot].as_mut().expect("verified port").aliases = names;
         }
         Ok(())
     }

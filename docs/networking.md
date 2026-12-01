@@ -67,14 +67,18 @@ The guest uses its built-in IPv4 bridge to reach either Mac loopback family.
 
 To pull from a private HTTPS registry, place `registry-trust.json` and its PEM
 CA bundles in the active Conjet profile directory, then restart that profile.
-List each registry and any separate blob host by its exact hostname and port.
+List each registry, blob host, and token service by its exact hostname and port.
 Use portless names for image references that omit the port.
 
 ```json
 {
   "authorities": {
     "registry.example.test:5443": "registry-ca.pem",
-    "layers.example.test:6443": "layers-ca.pem"
+    "layers.example.test:6443": "layers-ca.pem",
+    "auth.example.test:7443": "auth-ca.pem"
+  },
+  "token_authorities": {
+    "registry.example.test:5443": "auth.example.test:7443"
   },
   "proxy": "127.0.0.1:3128"
 }
@@ -84,6 +88,14 @@ Omit `proxy` for direct HTTPS. With a proxy configured, these requests use HTTP
 CONNECT through the specified IPv4 loopback listener. TLS verifies the server
 hostname against the matching CA bundle. A blob redirect to a different listed
 authority starts a new TLS connection without the registry's credentials.
+Each optional `token_authorities` entry sets the exact HTTPS token service
+authorized to receive credentials for that registry. Both authorities require
+their own entry in `authorities`. A registry without a mapping uses its own
+authority for Bearer exchanges. Token requests reject redirects.
+When the token service supplies an offline token during HTTPS login, the
+Docker CLI can store it in a credential helper. Conjet exchanges it only
+with the registry's authorized HTTPS token service and requests pull scope
+for the selected repository.
 The profile and trust files must belong to the user running Conjet. Use regular
 files in the profile directory and remove group and world write permissions.
 

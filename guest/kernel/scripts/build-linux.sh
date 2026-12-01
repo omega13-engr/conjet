@@ -356,6 +356,7 @@ if [ ! -d "${source_dir}" ]; then
 fi
 
 bash "${kernel_root}/scripts/apply-memory-patches.sh" "${source_dir}" "${kernel_version}"
+bash "${kernel_root}/scripts/apply-bind-event-patch.sh" "${source_dir}" "${kernel_version}"
 
 configure_kernel
 validate_required_config_builtins

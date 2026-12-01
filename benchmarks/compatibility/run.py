@@ -31,7 +31,8 @@ MATRIX = HERE / 'matrix.json'
 MAX_CASE_TIMEOUT_SECONDS = 300
 RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py', 'bounded_disk.py',
                 'lost_reply.py', 'registry_tls_lane.py', 'mixed_pressure.py',
-                'host_gateway.py', 'vpn_proxy.py', 'release_rehearsal.py', 'host_gateway_guest.py')
+                'host_gateway.py', 'vpn_proxy.py', 'release_rehearsal.py', 'host_gateway_guest.py',
+                'deadline.py', 'native_cold.py', 'reference_cold.py', 'offline_alpine.py')
 RESOURCE_LISTS = {
     'containers': ('/containers/json?all=1', None, 'Id'),
     'images': ('/images/json?all=1', None, 'Id'),
@@ -101,12 +102,30 @@ def qualified(result, expected):
 def selection(profile):
     matrix = json.loads(MATRIX.read_text())
     validate(matrix)
-    return [case for case in matrix['cases'] if profile == 'all' or case['profile'] == profile]
+    cases = matrix['cases']
+    if profile == 'all':
+        return cases
+    grouped = [case for case in cases if profile == case['profile']]
+    if grouped:
+        return grouped
+    requested = profile.split(',')
+    ids = set(requested)
+    if len(ids) != len(requested) or ids - {case['id'] for case in cases}:
+        raise ValueError('expected a known profile or a comma-separated list of distinct case IDs')
+    return [case for case in cases if case['id'] in ids]
 
 
-def load_tests():
+def profile_argument(profile):
+    try:
+        selection(profile)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return profile
+
+
+def load_tests(pattern='test_*.py'):
     # Discovery loads repository-owned test modules; no commands come from the manifest.
-    discovered = unittest.TestLoader().discover(str(HERE / 'cases'), pattern='test_*.py')
+    discovered = unittest.TestLoader().discover(str(HERE / 'cases'), pattern=pattern)
     return {test.id().rsplit('.', 2)[0] + '.' + test._testMethodName: test
             for module in discovered for cls in module for test in cls}
 
@@ -167,10 +186,12 @@ class CaseSession:
         finally:
             self.restart_engine(LEAVE)
 
-    def tls_registry_witness(self, image):
+    def tls_registry_witness(self, image=None, *, publish=False, auth=False):
         if self._tls_registry is None:
             raise RuntimeError('launcher did not provide scoped registry trust')
-        return self._tls_registry(self, image)
+        if auth:
+            return self._tls_registry(self, image, auth=True)
+        return self._tls_registry(self, image, publish=publish)
 
     def mac_loopback_services(self):
         if self._host_gateway is None:
@@ -208,21 +229,32 @@ class CaseSession:
         if time.monotonic() > local:
             raise TimeoutError('compatibility operation deadline exceeded')
 
-    def run_host(self, arguments, *, timeout, **options):
+    def run_host(self, arguments, *, timeout, input=None, **options):
         # CLI tools can start child processes. Own this command's process
         # group so canceling the request can reap both the CLI and plugins.
-        with subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              start_new_session=True, **options) as process:
+        process = None
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        try:
             try:
-                stdout, stderr = process.communicate(timeout=remaining_case_timeout(timeout))
-            except BaseException:
+                process = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           start_new_session=True, **options)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            stdout, stderr = process.communicate(input=input, timeout=remaining_case_timeout(timeout))
+        except BaseException:
+            if process is not None:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 process.wait(timeout=remaining_case_timeout(3))
-                raise
-            return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
+            raise
+        finally:
+            if process is not None:
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+        return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
 
     def request(self, method, path, body=None):
         payload = json.dumps(body).encode() if body is not None else None
@@ -262,12 +294,21 @@ class CaseSession:
         with channel as stream:
             yield stream
 
-    def auth_registry_fixture(self, config, layers):
+    def auth_registry_fixture(self, config, layers, *, manifest_gate=None):
         if self._auth_registry is None:
             raise RuntimeError('launcher did not reserve a private registry')
         self.connection.connect()
         self.connection.close()
-        return self._auth_registry(config, layers)
+        if manifest_gate is None:
+            return self._auth_registry(config, layers)
+        return self._auth_registry(config, layers, manifest_gate=manifest_gate)
+
+    def push_registry_fixture(self):
+        if self._auth_registry is None:
+            raise RuntimeError('launcher did not reserve an owned registry')
+        self.connection.connect()
+        self.connection.close()
+        return self._auth_registry(None, None, push=True)
 
     def bind_fixture_root(self):
         root = self.connection.root
@@ -395,25 +436,31 @@ def bounded_timeout(timeout):
 
 
 @contextmanager
-def preparation_deadline(timeout, cleanup_reserve):
+def preparation_deadline(timeout, cleanup_reserve, *, started=None):
     if not bounded_timeout(timeout) or not 0 < cleanup_reserve < timeout:
         raise ValueError('invalid preparation and cleanup budget')
-    hard = time.monotonic() + timeout
+    hard = (time.monotonic() if started is None else started) + timeout
     interrupted = False
+    cleaning = False
+
+    def enter_cleanup():
+        nonlocal cleaning
+        cleaning = True
+        signal.setitimer(signal.ITIMER_REAL, max(0.000001, hard - time.monotonic()))
 
     def expire(_signum, _frame):
         nonlocal interrupted
-        if interrupted:
+        if cleaning:
             raise CleanupDeadline('compatibility preparation cleanup deadline exceeded')
         interrupted = True
-        signal.setitimer(signal.ITIMER_REAL, max(0.000001, hard - time.monotonic()))
+        enter_cleanup()
         raise TimeoutError('compatibility preparation deadline exceeded')
 
     previous = signal.signal(signal.SIGALRM, expire)
     token = _case_deadline.set(hard)
     try:
         signal.setitimer(signal.ITIMER_REAL, max(0.000001, hard - cleanup_reserve - time.monotonic()))
-        yield
+        yield enter_cleanup
         if interrupted or time.monotonic() > hard:
             raise TimeoutError('compatibility preparation deadline exceeded')
     finally:
@@ -426,7 +473,7 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
                  published_tcp=None, bind_stager=None, runtime_metrics=None, auth_registry=None,
                  lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None,
                  vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None,
-                 *, abort_lane=None, setup_seconds=0):
+                 *, abort_lane=None, setup_seconds=0, inventory_reserve=20):
     if not bounded_timeout(timeout):
         raise ValueError('case timeout must be positive and at most 300 seconds')
     if type(setup_seconds) not in (int, float) or not 0 <= setup_seconds < timeout:
@@ -438,7 +485,7 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
     # owner to stop the isolated engine if a fixture cannot release resources.
     abort_reserve = min(40, remaining / 5) if abort_lane is not None else 0
     cleanup_deadline = deadline - abort_reserve
-    work_deadline = cleanup_deadline - min(20, remaining / 5)
+    work_deadline = cleanup_deadline - min(inventory_reserve, remaining / 5)
     row = {'passed': False, 'cleanup': False, 'wall_budget_seconds': timeout}
     if setup_seconds:
         row['preparation_seconds'] = setup_seconds
@@ -461,6 +508,10 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
         cleanup_expired = True
         raise CleanupDeadline(f'compatibility {phase} deadline exceeded')
 
+    # A cold launcher can own a second alarm outside this fixture. Save its
+    # absolute expiry so entering the fixture cannot reset its work budget.
+    delay, interval = signal.setitimer(signal.ITIMER_REAL, 0)
+    outer_alarm = time.monotonic() + delay if delay else None
     previous = signal.signal(signal.SIGALRM, expired)
     deadline_token = _case_deadline.set(None)
     try:
@@ -523,6 +574,8 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
         _case_deadline.reset(deadline_token)
+        if outer_alarm is not None:
+            signal.setitimer(signal.ITIMER_REAL, max(0.000001, outer_alarm - time.monotonic()), interval)
 
     row['elapsed_seconds'] = setup_seconds + (time.monotonic() - started)
     if row['elapsed_seconds'] > timeout:
@@ -553,7 +606,7 @@ def same_engine_new_peer(before, after):
 
 def record_lane(profile, connection, executable, identity, timeout=60, restart_engine=None,
                 engine_rss=None, published_tcp=None, bind_stager=None, runtime_metrics=None,
-                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None, *, abort_lane=None, case_setup_seconds=None):
+                auth_registry=None, lost_reply=None, tls_registry=None, mixed_pressure=None, host_gateway=None, vpn_proxy=None, release_rehearsal=None, swarm_nodes=None, port_fixture=None, *, abort_lane=None, case_setup_seconds=None, seed_alpine=True, work_deadline=None):
     matrix = sha256(MATRIX)
     harness = runner_hashes()
     selected = selection(profile)
@@ -563,7 +616,8 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
     if set(setup) - {case['id'] for case in selected}:
         raise ValueError('preparation receipt does not belong to the selected cases')
     fixtures = {case['id']: case_hash(case) for case in selected}
-    tests = load_tests()
+    tests = (load_tests(Path(selected[0]['test_file']).name)
+             if work_deadline is not None and len(selected) == 1 else load_tests())
     rows = {}
     start = connection.capture(executable)
     if start != identity:
@@ -571,7 +625,7 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
     live = start
     # Pull the immutable workload once per disposable lane. In-memory case
     # inventories still verify every resource relative to their own baseline.
-    seeded = ensure_alpine(CaseSession(connection))
+    seeded = ensure_alpine(CaseSession(connection)) if seed_alpine else None
     transitions = []
 
     def restart(maintenance=None):
@@ -594,10 +648,16 @@ def record_lane(profile, connection, executable, identity, timeout=60, restart_e
         if case_hash(case) != fixture:
             raise RuntimeError(f"fixture changed before running {case['id']}")
         prior_restarts = len(transitions)
-        row = execute_case(tests[key], connection, case.get('timeout_seconds', timeout),
+        budget = case.get('timeout_seconds', timeout)
+        if work_deadline is not None:
+            budget = min(budget, work_deadline - time.monotonic())
+            if budget <= 0:
+                raise TimeoutError('no time remains for the compatibility fixture')
+        row = execute_case(tests[key], connection, budget,
                            restart if restart_engine else None, engine_rss, published_tcp, bind_stager,
                            runtime_metrics, auth_registry, lost_reply, tls_registry, mixed_pressure, host_gateway, vpn_proxy, release_rehearsal, swarm_nodes, port_fixture,
-                           abort_lane=abort_lane, setup_seconds=setup.get(case['id'], 0))
+                           abort_lane=abort_lane, setup_seconds=setup.get(case['id'], 0),
+                           inventory_reserve=0.15 if work_deadline is not None else 20)
         count = len(transitions) - prior_restarts
         if count != case.get('required_restarts', 0):
             row['passed'] = False
@@ -702,7 +762,7 @@ def compare(profile, candidate, reference):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='validate inventory only; no compatibility claim')
-    parser.add_argument('--profile', choices=('single-host', 'swarm', 'advanced', 'all'))
+    parser.add_argument('--profile', type=profile_argument, metavar='PROFILE_OR_CASES')
     parser.add_argument('--candidate', type=Path)
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--evidence', type=Path)

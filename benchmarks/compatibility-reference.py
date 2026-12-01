@@ -16,16 +16,19 @@ import time
 
 from compatibility.bounded_disk import ReferenceDisk
 from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
+from compatibility.cases.registry_push_fixture import push_registry
+from compatibility.deadline import record_cold_lane_deferral
 from compatibility.egress import diagnose as diagnose_egress, public_ipv4
 from compatibility.identity import DockerConnection, SCRATCH, production_sockets, sha256
 from compatibility.host_gateway import reference_fixture as host_gateway_fixture
 from compatibility.lost_reply import reference_probe
 from compatibility.mixed_pressure import reference_fixture as mixed_pressure_fixture
 from compatibility.published_ports import reference_ports
+from compatibility.reference_cold import REFERENCE_CASES, run_case as run_cold_case
 from compatibility.reference_memory import resident_bytes
 from compatibility.reference_swarm import Nodes
 from compatibility.registry_tls_lane import reference_fixture as tls_fixture
-from compatibility.run import record_lane, remaining_case_timeout
+from compatibility.run import profile_argument, record_lane, remaining_case_timeout, selection
 from compatibility.vpn_proxy import reference_fixture as vpn_proxy_fixture
 
 
@@ -35,17 +38,30 @@ def main():
     parser.add_argument('--disk', required=True, type=Path)
     parser.add_argument('--docker-archive', required=True, type=Path)
     parser.add_argument('--evidence', required=True, type=Path)
+    parser.add_argument('--engine-seed', type=Path, help='offline disk built from the pinned Docker archive')
+    parser.add_argument('--boot-disk', type=Path, help='offline raw disk built from the pinned Debian image')
+    parser.add_argument('--alpine-layout', type=Path, help='pinned BootOCI layout for offline volume fixtures')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--profile', choices=('single-host', 'swarm', 'advanced', 'all'))
+    mode.add_argument('--profile', type=profile_argument, metavar='PROFILE_OR_CASES')
     mode.add_argument('--direct-egress-ip', type=public_ipv4)
+    parser.add_argument("--cpus", type=int, default=2, choices=range(1, 5))
     args = parser.parse_args()
-    for path in (args.disk, args.docker_archive, args.evidence):
+    for path in (args.disk, args.docker_archive, args.evidence, args.engine_seed, args.boot_disk, args.alpine_layout):
+        if path is None:
+            continue
         if path.resolve() != path or not path.is_relative_to(SCRATCH):
             parser.error('reference inputs and evidence must be canonical ExternalSSD paths')
     receipt = args.evidence
     if receipt.suffix != '.json' or any(receipt.with_suffix(suffix).exists()
-           for suffix in ('.json', '.lima.log', '.dockerd.log', '.ssh.log')):
+           for suffix in ('.json', '.lima.log', '.dockerd.log', '.containerd.log', '.ssh.log')):
         parser.error('reference evidence must be a new .json path with no existing logs')
+    if args.profile in REFERENCE_CASES and args.cpus == 2 and args.engine_seed and args.boot_disk:
+        production = runpy.run_path(str(Path(__file__).with_name('native-fresh-buildx.py')))['production']
+        return run_cold_case(args, production)
+    if args.engine_seed or args.boot_disk or args.alpine_layout:
+        parser.error('both prepared disks require a single supported cold case and two CPUs')
+    if args.profile:
+        return record_cold_lane_deferral(receipt, 'Docker', selection(args.profile))
     lima = Path('/opt/homebrew/bin/limactl').resolve(strict=True)
     ssh = Path('/usr/bin/ssh')
     docker = Path('/opt/homebrew/bin/docker').resolve(strict=True)
@@ -90,6 +106,24 @@ def main():
         env = {'PATH': '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': str(root),
                'LIMA_HOME': str(lima_home), 'XDG_CACHE_HOME': str(cache), 'TMPDIR': str(scratch),
                'USER': os.environ['USER'], 'LOGNAME': os.environ['LOGNAME']}
+        bridge_binds = None
+        mounts = 'mounts: []'
+        if args.profile and any(case['id'] == 'DC-101' for case in selection(args.profile)):
+            bridge_binds = root / 'bridge-binds'
+            bridge_binds.mkdir(mode=0o700)
+            (bridge_binds / '.mount-witness').write_text('owned bridge file tree')
+            path = json.dumps(str(bridge_binds))
+            mounts = f'''mountType: virtiofs
+mounts:
+- location: {path}
+  mountPoint: {path}
+  writable: true
+containerd:
+  system: false
+  user: false
+portForwards:
+- guestPortRange: [1, 65535]
+  ignore: true'''
         config = root / 'reference.yaml'
         config.write_text(f'''images:
 - location: {json.dumps(str(args.disk))}
@@ -97,11 +131,11 @@ def main():
   digest: "sha512:f42866fe22b4baf9f0ed4f81d620064f2a4b86b18b92bfe3aaaa40babf6819d39cbf0caaaad13f4ae3e7c9f82cbd78b0c8cabadd8bc737ce13578e61fa86970c"
 arch: aarch64
 vmType: vz
-plain: true
-cpus: 2
+plain: {'false' if bridge_binds is not None else 'true'}
+cpus: {args.cpus}
 memory: 4GiB
 disk: 16GiB
-mounts: []
+{mounts}
 ssh:
   loadDotSSHPubKeys: false
 ''')
@@ -187,6 +221,11 @@ ssh:
             proc = subprocess.Popen([lima, '--tty=false', 'start', '--foreground', '--timeout', '240s',
                                      '--name', 'r', config], env=env, stdout=log, stderr=log)
             wait_ready(proc, lima_ready, time.monotonic() + 255, 'Lima reference guest')
+            if bridge_binds is not None:
+                if (guest('findmnt', '-T', str(bridge_binds), '-n', '-o', 'FSTYPE') != 'virtiofs'
+                        or guest('cat', str(bridge_binds / '.mount-witness')) != 'owned bridge file tree'):
+                    raise RuntimeError('reference did not attach the owned Bridge file tree')
+                report['bridge_shared_mount'] = True
             guest('mkdir', '-m', '700', remote_dir)
             vm('copy', archive, f'r:{remote_dir}/docker.tgz', timeout=90)
             if guest('sha256sum', f'{remote_dir}/docker.tgz').split()[0] != archive_hash:
@@ -282,7 +321,7 @@ ssh:
                     })
 
             @contextmanager
-            def auth_registry(config, layers):
+            def auth_registry(config, layers, *, manifest_gate=None, push=False):
                 with (reserve_registry() as server,
                       tempfile.TemporaryDirectory(dir=root, prefix='registry-') as owned):
                     logfile = Path(owned) / 'ssh.log'
@@ -304,7 +343,10 @@ ssh:
                             port = allocated_port()
                             if port is None or not 1024 <= port <= 65535:
                                 raise RuntimeError('reference registry relay returned an invalid port')
-                            with token_registry(server, config, layers, advertised_port=port) as registry:
+                            fixture = (push_registry(server, advertised_port=port) if push else
+                                       token_registry(server, config, layers, advertised_port=port,
+                                                      manifest_gate=manifest_gate))
+                            with fixture as registry:
                                 yield registry
                         finally:
                             terminate(forward)

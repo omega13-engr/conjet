@@ -16,11 +16,17 @@ import (
 )
 
 const (
-	sessionUUID          = "X-Docker-Expose-Session-Uuid"
-	sessionSharedKey     = "X-Docker-Expose-Session-Sharedkey"
-	sessionEncodedKey    = "X-Docker-Expose-Session-Sharedkey-Encoded"
-	sessionMethod        = "X-Docker-Expose-Session-Grpc-Method"
-	maxClientConnections = 8
+	sessionUUID       = "X-Docker-Expose-Session-Uuid"
+	sessionSharedKey  = "X-Docker-Expose-Session-Sharedkey"
+	sessionEncodedKey = "X-Docker-Expose-Session-Sharedkey-Encoded"
+	sessionMethod     = "X-Docker-Expose-Session-Grpc-Method"
+	// Each admitted target needs a control transport and a reverse session.
+	// Keep pending transports bounded independently of active Solve work.
+	maxConcurrentTargets = 17
+	maxClientConnections = 2 * maxConcurrentTargets
+	// Status streams wait for jobs registered by Solve; frontend control may
+	// also remain open. Do not let waiting status streams starve registration.
+	maxControlStreams = 3 * maxConcurrentTargets
 )
 
 type sessionSlot struct {
@@ -34,7 +40,7 @@ func (b *controlBridge) handler() (http.Handler, error) {
 		return nil, err
 	}
 	grpcServer := b.server()
-	h2 := &http2.Server{MaxConcurrentStreams: 16}
+	h2 := &http2.Server{MaxConcurrentStreams: maxControlStreams}
 	connections := make(chan struct{}, maxClientConnections)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		route := strings.TrimPrefix(request.URL.Path, "/v1.44")

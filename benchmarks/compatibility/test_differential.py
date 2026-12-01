@@ -12,7 +12,7 @@ import run
 
 class DifferentialTests(unittest.TestCase):
     def setUp(self):
-        self.case = run.selection('all')[0]
+        self.case, = run.selection('DC-001')
         self.enterContext(patch.object(run, 'selection', return_value=[self.case]))
         engine = 'a' * 64
         kernel = 'b' * 64
@@ -180,12 +180,26 @@ class LaneCaseTests(unittest.TestCase):
         session = run.CaseSession(None)
         with (patch.object(run.subprocess, 'Popen') as spawn,
               patch.object(run.os, 'killpg') as kill_group):
-            child = spawn.return_value.__enter__.return_value
+            child = spawn.return_value
             child.pid = 75
             child.communicate.side_effect = subprocess.TimeoutExpired(['owned'], 1)
             with self.assertRaises(subprocess.TimeoutExpired):
                 session.run_host(['owned'], timeout=1)
             self.assertTrue(spawn.call_args.kwargs['start_new_session'])
+            kill_group.assert_called_once_with(75, signal.SIGKILL)
+            child.wait.assert_called_once()
+
+    def test_deadline_delivered_after_host_spawn_reaps_the_owned_process(self):
+        session = run.CaseSession(None)
+        with (patch.object(run.signal, 'pthread_sigmask',
+                           side_effect=[set(), TimeoutError('case deadline')]),
+              patch.object(run.subprocess, 'Popen') as spawn,
+              patch.object(run.os, 'killpg') as kill_group):
+            child = spawn.return_value
+            child.pid = 75
+            with self.assertRaisesRegex(TimeoutError, 'case deadline'):
+                session.run_host(['owned'], timeout=1)
+            child.communicate.assert_not_called()
             kill_group.assert_called_once_with(75, signal.SIGKILL)
             child.wait.assert_called_once()
 
@@ -198,6 +212,20 @@ class LaneCaseTests(unittest.TestCase):
                 finally:
                     cleanup.append(run.remaining_case_timeout(1))
         self.assertGreater(cleanup[0], 0)
+
+    def test_entering_cleanup_replaces_the_work_alarm(self):
+        with run.preparation_deadline(0.5, cleanup_reserve=0.4) as enter_cleanup:
+            enter_cleanup()
+            time.sleep(0.15)
+            self.assertGreater(run.remaining_case_timeout(1), 0)
+
+    def test_case_restores_the_cold_launcher_alarm(self):
+        with run.preparation_deadline(8, cleanup_reserve=3):
+            before, _ = signal.getitimer(signal.ITIMER_REAL)
+            self.execute_fixture(lambda: None)
+            after, _ = signal.getitimer(signal.ITIMER_REAL)
+            self.assertGreater(after, 0)
+            self.assertLessEqual(after, before)
 
     def test_preparation_is_charged_against_case_budget(self):
         with patch.object(run.CaseSession, 'resources', side_effect=[(), ()]):

@@ -9,10 +9,32 @@ pub const EXEC_OUTPUT_LIMIT: usize = 256 * 1024;
 pub const EXEC_STDIN_LIMIT: usize = 4096;
 pub const EXEC_STREAM_CHUNK: usize = 8192;
 pub const EXEC_STREAM_BUDGET_MS: u64 = 30_000;
+pub const EXEC_STREAM_NO_DEADLINE: u64 = 0;
 // Only the verified BuildKit control command may request this session budget.
-// Ordinary exec retains EXEC_STREAM_BUDGET_MS and owned disconnect cancellation.
+// Streamed execs with a PTY may instead run until the process exits.
 pub const BUILDKIT_EXEC_BUDGET_MS: u64 = 3_600_000;
 pub const EXEC_STREAM_INPUT: usize = 4096;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecConsole {
+    pub id: String,
+    pub size: Option<[u16; 2]>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct TopProcess {
+    pub pid: u32,
+    pub ppid: u32,
+    pub uid: u32,
+    pub command: String,
+    pub arguments: String,
+    pub state: String,
+    pub cpu: u64,
+    pub started: u64,
+    pub cpu_seconds: u64,
+    pub terminal: String,
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct CgroupUsage {
@@ -46,6 +68,7 @@ pub const IMAGE_STORAGE_FULL: &str = "image_storage_full";
 pub const COPY_LIMIT: u64 = 16 * 1024 * 1024;
 pub const COPY_DOWNLOAD_CAPABILITY: &str = "native_copy_download_v1";
 pub const COPY_UPLOAD_CAPABILITY: &str = "native_copy_upload_v1";
+pub const HEALTH_TIMEOUT_OUTPUT_CAPABILITY: &str = "native_health_timeout_output_v1";
 const HEADER_SIZE: usize = 28;
 const MAGIC: [u8; 4] = *b"CJLS";
 
@@ -94,6 +117,9 @@ pub enum Kind {
     ExecResize = 38,
     DialDatagram = 39,
     HostGateway = 40,
+    ProcessList = 41,
+    ContainerExport = 42,
+    ImageCopy = 43,
 }
 
 impl TryFrom<u8> for Kind {
@@ -142,6 +168,9 @@ impl TryFrom<u8> for Kind {
             38 => Ok(ExecResize),
             39 => Ok(DialDatagram),
             40 => Ok(HostGateway),
+            41 => Ok(ProcessList),
+            42 => Ok(ContainerExport),
+            43 => Ok(ImageCopy),
             _ => Err(WireError::BadHeader),
         }
     }

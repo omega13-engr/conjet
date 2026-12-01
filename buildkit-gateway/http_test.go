@@ -27,6 +27,7 @@ import (
 	"github.com/moby/buildkit/solver/pb"
 	"github.com/tonistiigi/fsutil"
 	fstypes "github.com/tonistiigi/fsutil/types"
+	"golang.org/x/net/http2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -437,5 +438,90 @@ func TestPinnedBuildxInspectsDefaultDriverOverUnixUpgrade(t *testing.T) {
 		}
 	default:
 		t.Fatal("pinned Buildx returned without contacting the import boundary")
+	}
+}
+
+// Long-lived control transports must remain independent, while admission stays
+// bounded. No worker or registry is needed to exercise transport ownership.
+func TestTargetTransportCapacityAndIndependentClose(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	handler, err := (&controlBridge{}).handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.BaseContext = func(net.Listener) context.Context { return ctx }
+	server.Start()
+	var opened []net.Conn
+	defer func() {
+		for _, conn := range opened {
+			conn.Close()
+		}
+		cancel()
+		server.Close()
+	}()
+	dial := func() (net.Conn, int) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened = append(opened, conn)
+		if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		request, _ := http.NewRequest(http.MethodPost, "http://localhost/grpc", nil)
+		request.Header.Set("Connection", "Upgrade")
+		request.Header.Set("Upgrade", "h2c")
+		if err := request.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(conn)
+		response, err := http.ReadResponse(reader, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &bufferedConn{Conn: conn, reader: reader}, response.StatusCode
+	}
+	var peers []net.Conn
+	for range 2 * 17 {
+		conn, code := dial()
+		if code != http.StatusSwitchingProtocols {
+			t.Fatalf("17 target/session pairs rejected: %d", code)
+		}
+		peers = append(peers, conn)
+	}
+	rejected, code := dial()
+	rejected.Close()
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("unbounded admission: %d", code)
+	}
+	peers[0].Close()
+	for {
+		conn, code := dial()
+		if code == http.StatusSwitchingProtocols {
+			peers[0] = conn
+			break
+		}
+		conn.Close()
+		if ctx.Err() != nil {
+			t.Fatal("closed transport did not release its own slot")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for _, conn := range peers {
+		if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
+			t.Fatal(err)
+		}
+		framer := http2.NewFramer(conn, conn)
+		if err := framer.WriteSettings(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := framer.ReadFrame(); err != nil {
+			t.Fatalf("another target closed this transport: %v", err)
+		}
 	}
 }

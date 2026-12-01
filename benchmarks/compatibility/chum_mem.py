@@ -12,7 +12,137 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 
-def exercise(project: Path, docker, report):
+def stage_source(project: Path, destination: Path, report):
+    def git(*arguments):
+        return subprocess.run(
+            ['/usr/bin/git', '-C', project, *arguments], capture_output=True, check=True, timeout=12,
+        ).stdout
+
+    owned = set(git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split(b'\0'))
+    context_roots = {
+        '.cargo', '.dockerignore', 'Cargo.lock', 'Cargo.toml', 'Dockerfile', 'Dockerfile.rust',
+        'apps', 'docker-compose.yml', 'infra', 'package.json', 'packages', 'pnpm-lock.yaml',
+        'pnpm-workspace.yaml', 'rust', 'tsconfig.base.json',
+    }
+    count = 0
+    checksum = hashlib.sha256()
+    for value in sorted(owned - {b''}):
+        relative = Path(os.fsdecode(value))
+        if relative.is_absolute() or relative.parts[0] not in context_roots or '..' in relative.parts or any(
+            part.startswith('.env') or part in {'.git', '.ssh', '.npmrc', '.netrc', 'credentials', 'secrets'}
+            for part in relative.parts
+        ) or relative.suffix in {'.key', '.pem', '.p12'}:
+            continue
+        source = project / relative
+        if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(project):
+            continue
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        with target.open('rb') as stream:
+            checksum.update(value + b'\0' + hashlib.file_digest(stream, 'sha256').digest())
+        count += 1
+    report['chum_mem_source'] = {'git_head': git('rev-parse', 'HEAD').decode().strip(),
+                                 'files': count, 'snapshot_sha256': checksum.hexdigest()}
+    for required in ('docker-compose.yml', 'Dockerfile', 'Dockerfile.rust'):
+        if not (destination / required).is_file():
+            raise RuntimeError(f'ChumMem source snapshot missing {required}')
+
+
+def build_fresh(project: Path, docker, report, services=None):
+    command = ('compose', '--env-file', '/dev/null', '--project-name', 'chum-mem',
+               '--file', project / 'docker-compose.yml')
+    updates = {'POSTGRES_PASSWORD': 'isolated-build-placeholder',
+               'DATABASE_URL': 'postgres://chum_mem:isolated-build-placeholder@postgres:5432/chum_mem'}
+    manifest = docker('fresh-compose-images', *command, 'config', '--images', updates=updates).stdout
+    images = sorted(set(manifest.splitlines()))
+    if len(images) != 4:
+        raise RuntimeError('expected four ChumMem service images before the build')
+    for index, image in enumerate(images):
+        result = docker(f'fresh-image-absent-{index}', 'image', 'inspect', image, checked=False)
+        diagnostic = result.stderr.lower()
+        if result.returncode == 0 or not any(
+            text in diagnostic for text in ('no such image', 'image is not staged')
+        ):
+            raise RuntimeError(f'fresh ChumMem store did not prove {image} absent')
+    report['chum_mem_expected_images'] = images
+    requested = services or ('api', 'worker', 'web')
+    if services:
+        for name in requested:
+            docker(f'fresh-build-{name}', *command, '--progress', 'plain', 'build', name,
+                   updates=updates, timeout=265)
+    else:
+        docker('fresh-build-services', *command, '--progress', 'plain', 'build', *requested,
+               updates=updates, timeout=265)
+    for name in requested:
+        result = docker(f'fresh-image-present-{name}', 'image', 'inspect', '--format', '{{.Id}}', f'chum-mem-{name}')
+        image_id = result.stdout.strip()
+        if len(image_id) != 71 or not image_id.startswith('sha256:'):
+            raise RuntimeError(f'built ChumMem {name} image did not report a content digest')
+        report.setdefault('chum_mem_built_images', {})[name] = image_id
+    if not services:
+        pull_dependencies(project, docker)
+
+
+def restore_migration_directory_modes(source: Path, staged: Path):
+    # The enclosing temporary checkout stays private. The mounted tree must
+    # retain the traversal permissions that non-root PostgreSQL sees in source.
+    for directory, _, _ in os.walk(staged):
+        target = Path(directory)
+        original = source / target.relative_to(staged)
+        target.chmod(original.stat().st_mode & 0o777)
+
+
+def pull_dependencies(project: Path, docker):
+    docker('fresh-pull-dependencies', 'compose', '--env-file', '/dev/null',
+           '--project-name', 'chum-mem', '--file', project / 'docker-compose.yml',
+           'pull', '--ignore-buildable', timeout=100)
+
+
+CODEX_IMPORT_PROMPT = 'ChumMem isolated Codex import fixture'
+
+
+def import_codex_session(script: Path, root: Path, project_id: str, call, report):
+    if not script.is_file() or script.is_symlink():
+        raise RuntimeError('ChumMem source importer is missing')
+    staged = root / 'import-sessions.ts'
+    shutil.copyfile(script, staged)
+    sessions = root / 'codex-sessions'
+    sessions.mkdir(mode=0o700)
+    timestamp = datetime.now(UTC).isoformat()
+    external_id = str(uuid4())
+    rows = [
+        {'type': 'session_meta', 'timestamp': timestamp,
+         'payload': {'id': external_id, 'timestamp': timestamp, 'originator': 'codex'}},
+        {'type': 'response_item', 'timestamp': timestamp,
+         'payload': {'type': 'message', 'role': 'user',
+                     'content': [{'type': 'input_text', 'text': CODEX_IMPORT_PROMPT}]}},
+    ]
+    document = ''.join(json.dumps(row) + '\n' for row in rows)
+    (sessions / 'rollout-fixture.jsonl').write_text(document)
+    node = shutil.which('node')
+    if not node:
+        raise RuntimeError('Node is required to run the ChumMem source importer')
+    result = call('import-codex-session', [
+        node, staged, '--yes', '--roots', str(sessions), '--max-files', '1',
+        '--project', project_id, '--server', 'http://127.0.0.1:63001',
+    ], timeout=30)
+    start = result.stdout.rfind('\n{\n  "summary":')
+    if start < 0:
+        raise AssertionError('Codex importer did not report its summary')
+    stats = json.loads(result.stdout[start:])['summary']
+    if (stats['sessionsImported'], stats['eventsImported'], stats['sessionsFailed']) != (1, 1, 0):
+        raise AssertionError('Codex importer did not import the one expected fixture session')
+    report['chum_mem_codex_import'] = {
+        'importer_sha256': hashlib.sha256(staged.read_bytes()).hexdigest(),
+        'fixture_sha256': hashlib.sha256(document.encode()).hexdigest(),
+        'stats': stats,
+    }
+    return external_id
+
+
+def exercise(project: Path, docker, report, *, probe_shell=None,
+             capture_dashboard=None, import_codex=None, restart_runtime=None):
     command = (
         "compose",
         "--env-file",
@@ -279,7 +409,28 @@ def exercise(project: Path, docker, report):
             raise AssertionError("context compilation did not return a context pack")
         observations["repository_sync_graph_and_context"] = True
         observations["dashboard_database_and_api"] = True
+        if probe_shell is not None:
+            probe_shell(command, settings)
+            observations["interactive_exec"] = True
+        imported = import_codex(project_id) if import_codex is not None else None
+
+        def verify_import():
+            count = query(
+                'select count(*) from public.sessions s join public.session_events e on e.session_id=s.id '
+                f"where s.project_id='{project_id}' and s.external_session_id='{imported}' "
+                "and s.provider='codex' and s.status='completed' and e.event_type='prompt' "
+                f"and e.payload->>'message'='{CODEX_IMPORT_PROMPT}'"
+            )
+            if count != '1':
+                raise AssertionError('PostgreSQL did not retain the imported Codex prompt')
+
+        if imported is not None:
+            verify_import()
+            observations['codex_jsonl_import'] = True
         compose("services-stop", "down", "--timeout", "5")
+        if restart_runtime is not None:
+            restart_runtime()
+            observations['native_vm_restarted'] = True
         compose(
             "services-recreate",
             "up",
@@ -293,6 +444,11 @@ def exercise(project: Path, docker, report):
         )
         verify_session()
         observations["session_survived_recreation"] = True
+        if imported is not None:
+            verify_import()
+            observations['codex_import_survived_recreation'] = True
+        if capture_dashboard is not None:
+            capture_dashboard()
 
     except Exception:
         compose("service-errors", "logs", "--no-color", "--tail", "60", checked=False)

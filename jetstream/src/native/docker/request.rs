@@ -208,7 +208,12 @@ impl Image {
         })
     }
 
-    pub(super) fn process(&self, data: &Value, mapped_ids: bool) -> Result<Value, Rejected> {
+    pub(super) fn process(
+        &self,
+        data: &Value,
+        mapped_ids: bool,
+        vcpu_count: u8,
+    ) -> Result<Value, Rejected> {
         let config = object(data, "Docker request")?
             .ok_or_else(|| Rejected::bad("expected a Docker request object"))?;
         let host = &data["HostConfig"];
@@ -383,7 +388,7 @@ impl Image {
             Value::String(name) if name == conjet_launch_service::spec::SERVICE_CGROUP => true,
             _ => return Err(Rejected::bad("unsupported Docker cgroup parent")),
         };
-        let limits = resource_limits(host)?;
+        let limits = resource_limits(host, vcpu_count)?;
         let spec = LaunchSpec {
             retained_layer: None,
             rootfs_read_only: host["ReadonlyRootfs"] == true,
@@ -410,6 +415,7 @@ impl Image {
             network: "none".into(),
             network_alias: None,
             secondary_network_alias: None,
+            tertiary_network_alias: None,
             network_alias_project: None,
             bridge_ipam: None,
             additional_networks: Vec::new(),
@@ -643,8 +649,8 @@ pub(super) fn default_memory_swap(host: &mut Value) {
     }
 }
 
-pub(super) fn resource_limits(host: &Value) -> Result<ResourceLimits, Rejected> {
-    let limits = resources(host)?;
+pub(super) fn resource_limits(host: &Value, vcpu_count: u8) -> Result<ResourceLimits, Rejected> {
+    let limits = resources(host, vcpu_count)?;
     if !limits.valid_docker() {
         return Err(Rejected::bad(
             "native Docker resource limits are outside their bounds",
@@ -679,7 +685,7 @@ fn open_files_limit(value: &Value) -> Result<Option<OpenFilesLimit>, Rejected> {
     Ok(Some(limit))
 }
 
-fn resources(host: &Value) -> Result<ResourceLimits, Rejected> {
+fn resources(host: &Value, vcpu_count: u8) -> Result<ResourceLimits, Rejected> {
     let read = |key| match &host[key] {
         Value::Null => Ok(0),
         value => value
@@ -721,7 +727,7 @@ fn resources(host: &Value) -> Result<ResourceLimits, Rejected> {
         Value::String(value) if value.is_empty() => None,
         Value::String(value) => Some(
             parse_cpu_set(value)
-                .filter(|mask| mask >> super::super::session::NATIVE_VCPU_COUNT == 0)
+                .filter(|mask| mask >> vcpu_count == 0)
                 .ok_or_else(|| Rejected::bad("CpusetCpus requests an unavailable guest CPU"))?,
         ),
         _ => return Err(Rejected::bad("invalid native Docker CpusetCpus")),
@@ -787,7 +793,7 @@ mod tests {
 
     #[test]
     fn parses_explicit_and_omitted_docker_limits_without_clamping() {
-        let control = resources(&json!({})).unwrap();
+        let control = resources(&json!({}), 2).unwrap();
         assert_eq!(
             control,
             ResourceLimits {
@@ -800,8 +806,11 @@ mod tests {
                 memory_swap_bytes: None,
             }
         );
-        let service = resources(&json!({"Memory":134217728, "PidsLimit":64,
-            "NanoCpus":500000000}))
+        let service = resources(
+            &json!({"Memory":134217728, "PidsLimit":64,
+            "NanoCpus":500000000}),
+            2,
+        )
         .unwrap();
         assert_eq!(
             service,
@@ -815,10 +824,13 @@ mod tests {
                 memory_swap_bytes: None,
             }
         );
-        assert_eq!(resources(&json!({"PidsLimit":-1})).unwrap().pids, 0);
-        assert!(resources(&json!({"NanoCpus":500000001})).is_err());
-        assert!(resources(&json!({"PidsLimit":-2})).is_err());
-        assert!(resources(&json!({"Memory":-1})).is_err());
+        assert_eq!(resources(&json!({"PidsLimit":-1}), 2).unwrap().pids, 0);
+        assert!(resources(&json!({"NanoCpus":500000001}), 2).is_err());
+        assert!(resources(&json!({"PidsLimit":-2}), 2).is_err());
+        assert!(resources(&json!({"Memory":-1}), 2).is_err());
+        let cpu = json!({"CpusetCpus":"3"});
+        assert!(resource_limits(&cpu, 2).is_err());
+        assert_eq!(resource_limits(&cpu, 4).unwrap().cpu_affinity, Some(1 << 3));
     }
 
     #[test]
@@ -832,14 +844,14 @@ mod tests {
         .unwrap();
         let mut input = json!({"Image":reference, "HostConfig":{"NetworkMode":"none", "SecurityOpt":["no-new-privileges:true"]}});
         let defaults: LaunchSpec =
-            serde_json::from_value(image.process(&input, true).unwrap()).unwrap();
+            serde_json::from_value(image.process(&input, true, 2).unwrap()).unwrap();
         assert!(defaults.docker_default_capabilities);
         input["HostConfig"]["CapDrop"] = json!(["ALL"]);
         let dropped: LaunchSpec =
-            serde_json::from_value(image.process(&input, true).unwrap()).unwrap();
+            serde_json::from_value(image.process(&input, true, 2).unwrap()).unwrap();
         assert!(!dropped.docker_default_capabilities);
         input["HostConfig"]["CapAdd"] = json!(["SYS_ADMIN"]);
-        assert!(image.process(&input, true).is_err());
+        assert!(image.process(&input, true, 2).is_err());
     }
 
     #[test]

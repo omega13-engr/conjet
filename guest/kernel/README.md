@@ -99,6 +99,37 @@ boots the resulting kernel with `tests/memory-release-init.c` as a static ARM64
 It requires an isolated initramfs and an executable signed with the project's
 Hypervisor entitlement; it does not use Docker or production VM files.
 
+### Native bind inode events
+
+The builder also applies `patches/0002-native-bind-inode-events.patch`, pinned
+to Linux 6.12.86 and exact original/patched `fs/fuse/dev.c` hashes. Validate its
+application, idempotence and rejection paths with
+`tests/test-bind-event-patch.sh SOURCE_DIR`.
+
+This private FUSE notification (`0x434a`) accepts a 16-byte little-endian
+payload: connection-local node ID (`u64`), event kind (`u32`: delete=1,
+modify=2, move=3), and zero reserved bits (`u32`). Node/kind zero probes
+support. Only regular, non-root inodes on that FUSE connection are eligible.
+Delete notifies and removes marks on the old inode; modification targets the
+currently watched inode without writing file contents. Attribute metadata is
+invalidated; native bind file reads already use direct I/O.
+
+The guest advertises support through the private relay's INIT padding only
+after a successful probe. Older kernels retain ordinary bind behavior without
+host inode notifications. Host kqueue registrations retain admitted file
+descriptors, coalesce events, and are bounded by the existing 512-node lease
+limit. Delivery drains at most eight 64-event batches per turn; remaining
+registrations stay queued for the next turn. Notifications precede replacement
+lookup replies and share the existing authenticated lease transport. The guest
+validates frame length, node ID, kind and reserved bits before forwarding.
+Mount ownership, `noexec`, and dynamic memory settings are unchanged.
+
+[Kiri's host-event patch](https://github.com/libracoder/kiri/blob/ba53e4aca9656879552ab6fbdcff3183dc804434/guest/kernel/patches/0006-fsnotify-events-from-the-host.patch)
+was reviewed as a reference. This implementation uses connection-local inode
+identities instead of its pathname-based proc interface; Kiri's open
+[atomic-replacement issue](https://github.com/libracoder/kiri/issues/1073)
+is not evidence of a working replacement-watch solution.
+
 The reproducible builder is:
 
 ```sh

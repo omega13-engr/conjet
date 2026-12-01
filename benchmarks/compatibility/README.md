@@ -3,14 +3,58 @@
 See the [plan](../../docs/engineering/docker-compatibility-matrix-plan.md) and
 [task board](../../docs/engineering/docker-compatibility-task-board.md).
 
-`matrix.json` maps 88 initially UNTESTED contracts to real Python test methods.
-Methods deliberately fail until implemented; they are not compatibility evidence.
+`matrix.json` keeps the original 88 case IDs and maps additional contracts to
+Python fixtures. An executable mapping alone does not qualify a contract.
 `run.py --check` validates the mapping without accessing an engine.
 
-Run the lanes serially. The reference launcher takes the pinned aarch64 Debian
-12 cloud disk and Docker 29.10.1 Linux aarch64 archive. The candidate launcher
-takes the signed app and explicit Docker, Buildx and Compose executables.
-Use new receipt paths under ExternalSSD.
+The current policy allows 15 seconds per case per engine, including VM
+setup and verified teardown. The candidate launcher supports individual
+DC-001, DC-002, DC-003, DC-043, DC-044, DC-108 and DC-110 cases with the
+default two vCPUs and 2 GiB. Select exactly one of these IDs for a cold
+run. Its receipt records total and fixture-only timings, runtime
+cleanup and production state. The reference launcher supports these
+same single cases with two vCPUs and both prepared disks. Other matrix
+selections write an incomplete receipt and exit 2 before provisioning.
+Historical comparisons retain their original budgets and fixture hashes.
+
+Build the two reference disks offline from the pinned Debian cloud disk
+and Docker 29.10.1 archive. The boot builder verifies the sparse raw
+disk against the source. The engine builder verifies every extracted
+Docker binary. Each case clones both disks into a fresh private Lima
+instance, checks the boot disk identity and verifies the Docker
+binaries before starting the daemon. The reference uses a Unix socket
+over foreground SSH and terminates its VM and SSH processes before
+crediting a pass.
+
+```sh
+PYTHONPATH=benchmarks python3 -B -m compatibility.reference_cold boot \
+  "$reference_disk" "$prepared_boot_disk"
+PYTHONPATH=benchmarks python3 -B -m compatibility.reference_cold engine \
+  "$reference_archive" "$prepared_engine_disk"
+python3 -B benchmarks/compatibility-reference.py --disk "$reference_disk" \
+  --docker-archive "$reference_archive" --boot-disk "$prepared_boot_disk" \
+  --engine-seed "$prepared_engine_disk" --profile DC-001 --evidence "$reference_receipt"
+```
+
+For the four volume cases, also pass `--alpine-layout` with the
+qualified app's `NativeCore/BootOCI` directory. The reference
+verifies its pinned manifest, config and layer bytes, loads the
+archive over the private Docker socket and checks the resulting
+digest before the fixture. Setup is part of the same 15-second
+window. The three API cases do not load Alpine.
+
+Run reference and candidate batches separately. The reference launcher takes
+the pinned aarch64 Debian 12 cloud disk and Docker 29.10.1 Linux aarch64 archive.
+The candidate launcher takes the signed app and explicit Docker, Buildx and
+Compose executables. Two functional reference shards can use distinct private
+Lima homes in parallel. Use `compatibility-parallel-candidate.py --lane
+NAME=CASE_IDS --lane NAME=CASE_IDS` for two independent candidate shards.
+It synchronizes the full production checks before either VM starts and
+after both private runtimes verify cleanup. Memory pressure, published-port
+replays, multi-node Swarm, upgrade, and capacity cases use solo sessions.
+Use new receipt paths under ExternalSSD. Each launcher and the comparison
+accept an individual case ID in the profile argument, such as `DC-001`,
+for a focused runtime check.
 
 ```sh
 python3 -B benchmarks/compatibility-reference.py --disk "$reference_disk" \
@@ -30,12 +74,77 @@ and records its normalized observation with `self.compatibility.record()`.
 Fixture code owns resource removal. The runner checks that container, image,
 network and volume inventories return to their starting state. Cases exercising
 other resources must verify those explicitly before recording observations.
+Both launchers and the comparison accept a comma-separated list of distinct
+case IDs such as `DC-032,DC-033,DC-034`. Every selected case keeps its own
+deadline, fixture hash and cleanup result. Use the same selection in all
+three commands.
+
+Build a package ledger from comparisons in execution order. Each included
+receipt is checked against the current fixture code and the exact app
+artifacts. Replays retain earlier attempts. The ledger keeps every baseline
+and expanded case visible and fails the gate while any case remains open.
+Pass current unstarted receipts as `--deferral` arguments. The ledger
+retains comparison attempts and their recorded budgets alongside the
+current incomplete status. A deferral supplies no runtime credit.
+
+```sh
+python3 -B benchmarks/compatibility/qualification_ledger.py --app "$app" \
+  --comparison "$first_comparison" --comparison "$replay_comparison" \
+  --evidence "$ledger"
+```
+
+Document an external prerequisite with `--blocked CASE=REASON`. A blocked
+annotation preserves recorded attempts and cannot override a verified pass.
 
 The launchers also accept `--direct-egress-ip` in place of a profile. Give both
 lanes the same current public IPv4 address for `example.com`. The diagnostic
 runs the same pinned Alpine image on `bridge` and `none`. It records DNS
 resolution and direct HTTP by address separately, with an in-container exit
 marker for each observation. Its receipt does not qualify TLS or proxy behavior.
+
+The frozen macOS command inventory records installed client hashes, the
+documented command paths and discovered options. Download the Docker CLI
+reference to ExternalSSD, then check for inventory drift and missing case
+mappings with these independent commands.
+
+```sh
+python3 -B benchmarks/compatibility/command_inventory.py --reference-html "$cli_reference" --check
+python3 -B benchmarks/compatibility/command_inventory.py --check-coverage "$coverage_receipt"
+```
+
+The mapping check reports incomplete coverage while a discovered command or
+option is unmapped or blocked. Mapped rows still require matching runtime
+receipts before they qualify.
+
+Supply the optimized app and paired comparisons to add runtime status to
+mapped rows. The coverage check re-verifies both launcher receipts, the
+current fixture and harness hashes, and the app, engine, guest and kernel
+checksums. With multiple comparisons, supply them in observation order.
+When a mapped fixture fails, its rows retain a failing qualification gate.
+The receipt identifies the assertion that ran and where the fixture stopped.
+
+```sh
+python3 -B benchmarks/compatibility/command_inventory.py --check-coverage "$coverage_receipt" \
+  --app "$app" --comparison "$older_comparison" --comparison "$latest_comparison"
+```
+
+The protocol inventory uses the [BuildKit 0.35.1 session
+declarations](https://github.com/moby/buildkit/tree/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session)
+and the [OCI Distribution 1.1.1 endpoint
+table](https://github.com/opencontainers/distribution-spec/blob/a139cc423184af6078077b9b7ee336eddbd03f8f/spec.md#endpoints).
+Download the inputs named in `protocol-sources.json` to ExternalSSD using the
+recorded filenames and URLs. A checksum mismatch or an unmapped operation
+leaves the inventory incomplete.
+
+```sh
+python3 -B benchmarks/compatibility/protocol_inventory.py --inputs "$protocol_inputs" --evidence "$protocol_receipt"
+```
+
+For protocol runtime coverage, pass the exact optimized `--app` and the
+`--comparison` receipts in chronological order. The report distinguishes a
+mapped OCI operation from one with verified matching evidence. BuildKit
+session declarations remain untested until both engines identify the
+version and record the protocol operation itself.
 
 The pinned Engine and Compose schema sources are in `schema-sources.json`.
 Download those files to a private scratch directory and pass that directory to
@@ -46,6 +155,13 @@ fixture for each in-scope contract. Engine rows include response statuses and
 headers. The receipt lists the operations that use each inline or referenced
 field so shared fields can be mapped to the correct tests. These associations
 do not satisfy any coverage gate by themselves.
+
+Pass `--app` and its chronological `--comparison` receipts for runtime
+coverage. Each mapped row records the result and latest receipt for its
+cases. A row passes when all mapped cases pass. Engine cases default to
+API 1.44. An explicit newer version requires the fixture's declared
+`engine_api` and the same `engine_api_version` observation in both
+verified lanes. A result only contributes to its own Engine API version.
 
 Run with `PYTHONDONTWRITEBYTECODE=1`; keep generated artifacts on ExternalSSD.
 Never run runtime fixtures against a default or production Docker endpoint.
@@ -117,27 +233,43 @@ that the workspace edit survives a new image and container.
 
 ### ChumMem running services
 
-Use the actual ChumMem checkout and an archive containing its three application images
-(`chum-mem-api:latest`, `chum-mem-worker:latest`, `chum-mem-web:latest`) and
-`pgvector/pgvector:pg18`. Use an app built with the native runtime changes. Ports
-63000, 63001 and 65432 must be free. The fixture requires the PostgreSQL `psql`
-client on PATH and a new evidence path under ExternalSSD.
+Use the actual ChumMem checkout and an optimized app with the native runtime
+changes. Ports 63000, 63001 and 65432 must be free. The fixture requires the
+PostgreSQL `psql` client on PATH and a new evidence path under ExternalSSD.
+Source-based runtime checks also use Node for the checkout's Codex importer
+and Obscura for the populated Sessions view.
 
 ```sh
 python3 -B benchmarks/native-fresh-buildx.py \
-  --chum-mem-project "$chum_mem_checkout" --service-images "$image_archive" \
+  --chum-mem-project "$chum_mem_checkout" \
   --app "$app" --docker "$docker" --buildx "$buildx" --compose "$compose" \
-  --memory-mib 8192 --evidence "$receipt"
+  --cpus 4 --memory-mib 4096 --evidence "$receipt"
 ```
 
-The launcher creates a private Conjet home, loads the supplied images and runs the
-project's Compose file with fresh volumes and disposable database credentials. It
-sets `CONJET_READ_ONLY_BIND_DIRECTORY` in the isolated daemon environment to
-the canonical project `infra/migrations` directory. This authorizes that exact
-directory for a read-only bind when host mounts are enabled. The native bind
-service currently enumerates regular files at the root of that share.
+The launcher snapshots the required build context, excludes local credential
+files, verifies that all four service images are absent, builds the three
+application images, and pulls the database image. The Compose stack uses
+fresh volumes, disposable credentials and a read-only bind of the staged
+migrations. An explicit `--service-images` archive runs the preloaded-image
+variant. The two runs provide different startup evidence.
 
-The fixture exercises dashboard and API HTTP, PostgreSQL over its published port,
-a session write, background processing, MCP retrieval and a Compose teardown and
-recreation with retained volume data. It removes the test stack, volumes and
-runtime after collecting observations.
+When source builds and runtime checks need separate cases, use the same app,
+clients, CPU count, memory and source checkout for each invocation. Use
+`--chum-mem-build-service api --chum-mem-build-service worker
+--export-chum-mem-images` for the shared Rust build stage, and
+`--chum-mem-build-service web --export-chum-mem-images` for the web image.
+Each launches a fresh engine and writes an image archive beside its receipt.
+
+For a separate runtime case, pass both receipt paths using
+`--chum-mem-service-receipt` twice. The launcher checks the source and
+package hashes, archive checksums, successful cleanup, and loaded image
+IDs before pulling PostgreSQL and starting the stack. Record the
+end-to-end cold attempt and the separate cases independently.
+
+The fixture exercises dashboard and API HTTP, PostgreSQL over its published
+port, a session write, background processing, MCP retrieval, and Compose
+recreation with retained volume data. The cold and verified source-image cases
+also exercise interactive exec and run the checkout's importer on a generated
+Codex JSONL file. After restarting the native VM and recreating the stack, the
+fixture verifies both sessions and captures the populated Sessions view. It
+removes the test stack, volumes, and runtime after collecting observations.

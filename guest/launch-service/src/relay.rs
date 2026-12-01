@@ -216,6 +216,65 @@ mod tests {
     }
 
     #[test]
+    fn host_first_eof_drains_buffered_output_and_preserves_reverse_half_close() {
+        let (mut guest, left) = UnixStream::pair().unwrap();
+        let (right, mut host) = UnixStream::pair().unwrap();
+        guest
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let output = vec![73; BUFFER_BYTES * 4 + 17];
+        thread::scope(|scope| {
+            // Moving the sockets into the worker makes joining it verify that
+            // its owned descriptors are dropped as well as the pump returning.
+            let worker = scope.spawn(move || pump(&left, &right, Duration::from_secs(3), || false));
+            let server = scope.spawn(|| {
+                host.write_all(&output).unwrap();
+                host.shutdown(Shutdown::Write).unwrap();
+                let mut reply = Vec::new();
+                host.read_to_end(&mut reply).unwrap();
+                assert_eq!(reply, b"guest reply after host EOF");
+            });
+            let mut received = Vec::new();
+            guest.read_to_end(&mut received).unwrap();
+            assert_eq!(received, output);
+            guest.write_all(b"guest reply after host EOF").unwrap();
+            guest.shutdown(Shutdown::Write).unwrap();
+            server.join().unwrap();
+            worker.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn host_close_delivers_output_and_releases_worker_after_guest_eof() {
+        let (mut guest, left) = UnixStream::pair().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let right = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut host, _) = listener.accept().unwrap();
+        drop(listener);
+        guest
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let output = vec![29; BUFFER_BYTES * 4 + 17];
+        thread::scope(|scope| {
+            let worker = scope.spawn(move || pump(&left, &right, Duration::from_secs(3), || false));
+            let expected = &output;
+            let server = scope.spawn(move || {
+                host.write_all(expected).unwrap();
+                // Closing both directions exercises a host exit, rather than
+                // only a protocol half-close. No container stop is involved.
+                drop(host);
+            });
+            let mut received = Vec::new();
+            guest.read_to_end(&mut received).unwrap();
+            assert_eq!(received, output);
+            drop(guest);
+            server.join().unwrap();
+            worker.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
     fn stops_on_cancellation_and_idle_limit() {
         let (_client, left) = UnixStream::pair().unwrap();
         let (right, _server) = UnixStream::pair().unwrap();

@@ -1,4 +1,4 @@
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
@@ -8,9 +8,9 @@ use base64::Engine;
 use conjet_launch_service::handshake::{hex, random, unhex};
 use conjet_launch_service::spec::{buildkit_control_exec, ExecOverrides, LaunchSpec};
 use conjet_launch_service::wire::{
-    read_exec_stream, write_exec_input, write_exec_stream, Kind, WireError,
-    BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_BUDGET_MS, EXEC_STREAM_CHUNK,
-    EXEC_STREAM_INPUT,
+    read_exec_stream, write_exec_input, write_exec_stream, ExecConsole, Kind, WireError,
+    BUILDKIT_EXEC_BUDGET_MS, EXEC_OUTPUT_LIMIT, EXEC_STREAM_CHUNK, EXEC_STREAM_INPUT,
+    EXEC_STREAM_NO_DEADLINE,
 };
 use serde_json::{json, Value};
 
@@ -27,7 +27,7 @@ enum State {
 }
 
 pub(super) enum Start {
-    Run(Value),
+    Run(Value, Option<[u16; 2]>),
     AlreadyStarted(String),
 }
 
@@ -44,6 +44,7 @@ pub(super) struct Entry {
     output: [bool; 2],
     tty: bool,
     stdin: bool,
+    console_size: Option<[u16; 2]>,
     state: Mutex<State>,
     created: Instant,
 }
@@ -51,6 +52,29 @@ pub(super) struct Entry {
 pub(super) struct Result {
     pub(super) output: [Vec<u8>; 2],
     pub(super) error: Option<String>,
+}
+
+pub(super) enum Budget {
+    Command(u64),
+    Healthcheck(u64),
+}
+
+fn console_size(value: &Value) -> std::result::Result<Option<[u16; 2]>, Rejected> {
+    if value.is_null() || value == &json!([0, 0]) {
+        return Ok(None);
+    }
+    let dimension = |value: &Value| {
+        value
+            .as_u64()
+            .and_then(|size| u16::try_from(size).ok())
+            .filter(|size| *size != 0)
+    };
+    let size = value
+        .as_array()
+        .filter(|size| size.len() == 2)
+        .and_then(|size| Some([dimension(&size[0])?, dimension(&size[1])?]))
+        .ok_or_else(|| Rejected::bad("invalid exec console size"))?;
+    Ok(Some(size))
 }
 
 fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Invocation, Rejected> {
@@ -66,7 +90,7 @@ fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Invocati
             "AttachStdout" | "AttachStderr" => value.is_boolean(),
             "AttachStdin" => value.is_null() || value.is_boolean(),
             "Privileged" | "Detach" => value.is_null() || value == false,
-            "ConsoleSize" => value.is_null() || value == &json!([0, 0]),
+            "ConsoleSize" => console_size(value).is_ok(),
             "Tty" => value.is_null() || value.is_boolean(),
             "User" | "WorkingDir" => value.is_null() || value.is_string(),
             "DetachKeys" | "detachKeys" => value.is_null() || value == "",
@@ -78,9 +102,6 @@ fn apply_defaults(value: &Value, config: &Value) -> std::result::Result<Invocati
                 "unsupported Docker exec option {name}"
             )));
         }
-    }
-    if value["Tty"] == true && value["AttachStdin"] == true {
-        return Err(Rejected::bad("exec stdin requires a non-terminal stream"));
     }
     let mut spec: LaunchSpec = serde_json::from_value(config.clone())
         .map_err(|_| Rejected::internal("could not read container process defaults"))?;
@@ -139,6 +160,7 @@ impl Entry {
             output: [data["AttachStdout"] == true, data["AttachStderr"] == true],
             tty: data["Tty"] == true,
             stdin: data["AttachStdin"] == true,
+            console_size: console_size(&data["ConsoleSize"])?,
             state: Mutex::new(State::Created),
             created: Instant::now(),
         })
@@ -178,7 +200,7 @@ impl Entry {
                 // Dockerode also includes its local stream option. AttachStdin
                 // from exec-create governs whether the guest receives input.
                 "Tty" | "stdin" => value.is_null() || value.is_boolean(),
-                "ConsoleSize" => value.is_null() || value == &json!([0, 0]),
+                "ConsoleSize" => console_size(value).is_ok(),
                 _ => false,
             };
             if !supported {
@@ -243,7 +265,10 @@ impl Entry {
             .clone()
             .ok_or_else(|| Rejected(409, "native exec target is preparing".into()))?;
         *state = State::Submitted;
-        Ok(Start::Run(handle))
+        Ok(Start::Run(
+            handle,
+            console_size(data.get("ConsoleSize").unwrap_or(&Value::Null))?.or(self.console_size),
+        ))
     }
 
     pub(super) fn resize(
@@ -304,19 +329,20 @@ impl Entry {
         }
     }
 
-    pub(super) fn run(&self, owner: &Owner, handle: Value) -> Result {
+    pub(super) fn run(&self, owner: &Owner, handle: Value, size: Option<[u16; 2]>) -> Result {
         let enabled = if self.tty {
             [self.output[0] || self.output[1], false]
         } else {
             self.output
         };
+        let console = self.console(size);
         let result = execute(
             owner,
             handle,
             (&self.invocation.argv, Some(&self.invocation.overrides)),
             enabled,
-            self.tty.then_some(self.id.as_str()),
-            BUDGET_MS,
+            console.as_ref(),
+            Budget::Command(BUDGET_MS),
         );
         let (status, reply) = match result {
             Ok(result) => result,
@@ -326,10 +352,18 @@ impl Entry {
         reply
     }
 
+    fn console(&self, size: Option<[u16; 2]>) -> Option<ExecConsole> {
+        self.tty.then(|| ExecConsole {
+            id: self.id.clone(),
+            size,
+        })
+    }
+
     pub(super) fn run_stream(
         &self,
         owner: &Owner,
         handle: &Value,
+        size: Option<[u16; 2]>,
         input: &mut BufReader<UnixStream>,
         output: &mut UnixStream,
     ) -> anyhow::Result<()> {
@@ -341,8 +375,9 @@ impl Entry {
             let budget_ms = if buildkit_control_exec(digest, &self.invocation.argv) {
                 BUILDKIT_EXEC_BUDGET_MS
             } else {
-                EXEC_STREAM_BUDGET_MS
+                EXEC_STREAM_NO_DEADLINE
             };
+            let console = self.console(size);
             let mut guest = loop {
                 let opened = owner
                     .scoped_peer()
@@ -352,6 +387,7 @@ impl Entry {
                         &self.invocation.argv,
                         &self.invocation.overrides,
                         budget_ms,
+                        console.as_ref(),
                     );
                 match opened {
                     Err(error)
@@ -368,37 +404,48 @@ impl Entry {
             input.get_ref().set_read_timeout(None)?;
             let result = std::thread::scope(|workers| -> io::Result<i64> {
                 let sender = workers.spawn(move || {
-                    let mut bytes = [0; EXEC_STREAM_INPUT];
-                    loop {
-                        match input.read(&mut bytes) {
-                            Ok(0) if super::http::client_disconnected(input.get_ref()) => {
-                                let _ = sender.shutdown(Shutdown::Both);
+                    if self.stdin {
+                        let mut bytes = [0; EXEC_STREAM_INPUT];
+                        loop {
+                            let count = match input.read(&mut bytes) {
+                                Ok(count) => count,
+                                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                                    continue
+                                }
+                                Err(_) => 0,
+                            };
+                            if count == 0 && self.tty {
                                 break;
                             }
-                            Ok(count) => {
-                                if write_exec_input(&mut sender, &bytes[..count]).is_err()
-                                    || count == 0
-                                {
-                                    break;
-                                }
-                            }
-                            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                            Err(_) => {
-                                let _ = sender.shutdown(Shutdown::Both);
+                            if write_exec_input(&mut sender, &bytes[..count]).is_err() || count == 0
+                            {
                                 break;
                             }
                         }
+                    } else if !self.tty {
+                        let _ = write_exec_input(&mut sender, &[]);
                     }
                 });
                 let outcome = (|| {
                     let mut bytes = [0; EXEC_STREAM_CHUNK];
+                    let mut attached = true;
                     loop {
                         let (stream, count) = read_exec_stream(&mut guest, &mut bytes)?;
                         if stream == 4 {
                             return Ok(i64::from(bytes[0]));
                         }
-                        if stream == 3 || self.output[usize::from(stream - 1)] {
-                            write_exec_stream(&mut *output, stream, &bytes[..count])?;
+                        // The client may detach while the exec is still running.
+                        // Drain guest output until its actual exit status arrives.
+                        if !attached {
+                            continue;
+                        }
+                        if self.tty {
+                            if stream == 3 || self.output.iter().any(|enabled| *enabled) {
+                                attached = output.write_all(&bytes[..count]).is_ok();
+                            }
+                        } else if stream == 3 || self.output[usize::from(stream - 1)] {
+                            attached =
+                                write_exec_stream(&mut *output, stream, &bytes[..count]).is_ok();
                         }
                     }
                 })();
@@ -421,9 +468,13 @@ pub(super) fn execute(
     handle: Value,
     process: (&[String], Option<&ExecOverrides>),
     enabled: [bool; 2],
-    console_id: Option<&str>,
-    budget_ms: u64,
+    console: Option<&ExecConsole>,
+    budget: Budget,
 ) -> std::result::Result<(i64, Result), String> {
+    let (budget_ms, is_healthcheck) = match budget {
+        Budget::Command(millis) => (millis, false),
+        Budget::Healthcheck(millis) => (millis, true),
+    };
     let deadline = Instant::now() + Duration::from_millis(budget_ms);
     let mut control = loop {
         match owner.exec_peer.try_lock() {
@@ -451,14 +502,21 @@ pub(super) fn execute(
         *control = Some(candidate);
     }
     let connected = control.as_mut().expect("exec peer");
+    let retain_timeout_output = is_healthcheck && connected.health_timeout_output;
     let (argv, overrides) = process;
     let mut request = json!({"handle":handle,"budget_ms":budget_ms,"argv":argv});
+    if retain_timeout_output {
+        request["retain_timeout_output"] = json!(true);
+    }
     if let Some(overrides) = overrides.filter(|settings| !settings.is_empty()) {
         request["overrides"] = json!(overrides);
     }
-    if let Some(id) = console_id {
+    if let Some(console) = console {
         request["tty"] = json!(true);
-        request["console_id"] = json!(id);
+        request["console_id"] = json!(console.id);
+        if let Some(size) = console.size {
+            request["console_size"] = json!(size);
+        }
     }
     let reply = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -483,7 +541,7 @@ pub(super) fn execute(
             }
         }
     };
-    let result = decode_output(connected, reply, enabled);
+    let result = decode_output(connected, reply, enabled, retain_timeout_output);
     if result.is_err() {
         *control = None;
     }
@@ -494,10 +552,11 @@ fn decode_output(
     peer: &mut client::Connection,
     reply: Value,
     enabled: [bool; 2],
+    retain_timeout_output: bool,
 ) -> std::result::Result<(i64, Result), String> {
     let code = reply["exit_code"]
         .as_i64()
-        .filter(|code| (0..=255).contains(code))
+        .filter(|code| (0..=255).contains(code) || (retain_timeout_output && *code == -1))
         .ok_or("invalid native exec exit status")?;
     let mut output: [Vec<u8>; 2] = Default::default();
     let mut overflow = false;
@@ -651,17 +710,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn console_dimensions_accept_docker_default_and_valid_initial_size() {
+        assert_eq!(console_size(&Value::Null).unwrap(), None);
+        assert_eq!(console_size(&json!([0, 0])).unwrap(), None);
+        assert_eq!(console_size(&json!([24, 80])).unwrap(), Some([24, 80]));
+        for malformed in [
+            json!([24]),
+            json!([24, 80, 0]),
+            json!([0, 80]),
+            json!([-1, 80]),
+            json!([24, 65536]),
+            json!(["24", 80]),
+        ] {
+            assert!(matches!(console_size(&malformed), Err(Rejected(400, _))));
+        }
+    }
+
+    #[test]
     fn admitted_target_that_exits_before_readiness_cannot_reserve_an_exec() {
+        let image_id = format!("sha256:{}", "e".repeat(64));
         let item = Arc::new(Item {
             container: super::super::Container {
                 id: "exec-fixture".into(),
                 name: Mutex::new("exec-fixture".into()),
                 config: Value::Null,
                 spec: Value::Null,
+                image: super::super::ContainerImage {
+                    reference: format!("{}@{image_id}", super::super::archive::LOCAL),
+                    manifest: image_id.clone(),
+                    id: image_id,
+                },
                 volume: None,
                 anonymous_volume: false,
                 bind: None,
-                created: 0,
+                created: Duration::ZERO,
                 healthcheck: None,
                 auto_remove: false,
                 buildkit_worker: false,

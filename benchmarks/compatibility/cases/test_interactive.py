@@ -1,18 +1,89 @@
 """Interactive conformance fixtures and pending contracts."""
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, ExitStack
 import json
+import socket
 import time
 import unittest
 from urllib.parse import urlencode
 import uuid
 
 import websocket_fixture
-from support import API, alpine, container, exec_command
+from support import API, alpine, container, demultiplex, exec_command
+
+try:
+    from compatibility.run import remaining_case_timeout
+except ModuleNotFoundError as error:
+    if error.name != 'compatibility':
+        raise
+    from run import remaining_case_timeout
 
 
 class CompatibilityTests(unittest.TestCase):
+    def verify_non_tty_streams(self, session, path):
+        def create(script, stdin=False):
+            code, body = session.request('POST', path + '/exec', {
+                'Cmd': ['/bin/sh', '-c', script], 'Tty': False,
+                'AttachStdin': stdin, 'AttachStdout': True, 'AttachStderr': True,
+            })
+            self.assertEqual(code, 201, body)
+            return API + '/exec/' + json.loads(body)['Id']
+
+        def inspect(identifier):
+            code, body = session.request('GET', identifier + '/json')
+            self.assertEqual(code, 200, body)
+            return json.loads(body)
+
+        @contextmanager
+        def attach(identifier):
+            with closing(session.connection.peer(timeout=remaining_case_timeout(5))) as peer:
+                peer.request('POST', identifier + '/start', json.dumps({'Tty': False, 'Detach': False}), {
+                    'Content-Type': 'application/json', 'Connection': 'Upgrade', 'Upgrade': 'tcp',
+                })
+                with peer.sock.makefile('rb') as wire:
+                    status = wire.readline(512)
+                    self.assertTrue(status.startswith(b'HTTP/1.1 101 '), status)
+                    for _ in range(32):
+                        header = wire.readline(512)
+                        self.assertTrue(header.endswith(b'\r\n'), header)
+                        if header == b'\r\n':
+                            break
+                    else:
+                        self.fail('too many exec upgrade response headers')
+                    yield peer.sock, wire
+
+        with ExitStack() as active:
+            streams = []
+            for label, exit_code in (('alpha', 21), ('beta', 22)):
+                identifier = create(f'cat; printf "eof:{label}"; printf "err:{label}" >&2; exit {exit_code}',
+                                    stdin=True)
+                channel, wire = active.enter_context(attach(identifier))
+                streams.append((identifier, channel, wire, label, exit_code))
+            for identifier, channel, _, label, _ in streams:
+                self.assertIs(inspect(identifier)['Running'], True)
+                channel.sendall(f'input:{label}\n'.encode())
+                channel.shutdown(socket.SHUT_WR)
+            for identifier, _, wire, label, exit_code in streams:
+                self.assertEqual(demultiplex(self, wire.read(4097)),
+                                 (f'input:{label}\neof:{label}'.encode(), f'err:{label}'.encode()))
+                state = inspect(identifier)
+                self.assertIs(state['Running'], False, state)
+                self.assertEqual(state['ExitCode'], exit_code, state)
+
+        disconnected = create(
+            'printf ready; sleep 0.35; printf detached; printf stderr >&2; '
+            'printf kept >/tmp/non-tty-exec-proof; exit 23',
+        )
+        with attach(disconnected) as (_, wire):
+            header = wire.read(8)
+            self.assertEqual(header, b'\x01\0\0\0\0\0\0\x05')
+            self.assertEqual(wire.read(5), b'ready')
+        while (state := inspect(disconnected))['Running']:
+            time.sleep(0.025)
+        self.assertEqual(state['ExitCode'], 23, state)
+        self.assertEqual(exec_command(self, session, path, ['/bin/cat', '/tmp/non-tty-exec-proof']),
+                         (0, b'kept', b''))
+
     def test_attach_reconnect(self):
         'DC-015: StdinOnce false survives attach disconnect and reconnect without premature EOF.'
         session = self.compatibility
@@ -136,31 +207,28 @@ class CompatibilityTests(unittest.TestCase):
             identifier = API + '/exec/' + json.loads(raw)['Id']
             resize = identifier + f'/resize?h={height}&w={width}'
 
-            def launch():
-                peer = session.connection.peer(timeout=12)
-                try:
-                    peer.request('POST', identifier + '/start', json.dumps({'Tty': True, 'Detach': False}),
-                                 {'Content-Type': 'application/json'})
-                    with peer.getresponse() as response:
-                        return response.status, response.read(4097)
-                finally:
-                    peer.close()
-
-            with ThreadPoolExecutor(max_workers=1) as worker:
-                attached = worker.submit(launch)
-                deadline = time.monotonic() + 5
+            with closing(session.connection.peer(timeout=remaining_case_timeout(12))) as peer:
+                # Send the attach request on a separate connection. Read its
+                # bounded output after a successful resize on the API connection.
+                peer.request('POST', identifier + '/start', json.dumps({'Tty': True, 'Detach': False}),
+                             {'Content-Type': 'application/json'})
+                deadline = time.monotonic() + remaining_case_timeout(5)
                 while True:
                     status, raw = session.request('GET', identifier + '/json')
                     self.assertEqual(status, 200, raw)
-                    if json.loads(raw)['Running']:
+                    state = json.loads(raw)
+                    if state['Running']:
                         status, raw = session.request('POST', resize)
                         if status == 200:
                             break
                         self.assertIn(status, (404, 409), raw)
+                    else:
+                        self.assertIn(state.get('ExitCode'), (None, 0), raw)
                     self.assertLess(time.monotonic(), deadline, raw)
-                    self.assertFalse(attached.done(), attached.result() if attached.done() else None)
                     time.sleep(0.04)
-                status, output = attached.result(timeout=10)
+                peer.sock.settimeout(remaining_case_timeout(10))
+                with peer.getresponse() as response:
+                    status, output = response.status, response.read(4097)
             self.assertEqual(status, 200, output)
             self.assertEqual(output, b'tty-stdout\r\ntty-stderr\r\n' +
                              f'dimensions:{height} {width}\r\n'.encode())
@@ -176,8 +244,10 @@ class CompatibilityTests(unittest.TestCase):
                 'printf "split-stdout\n"; printf "split-stderr\n" >&2; exit 19',
             ])
             self.assertEqual(raw, (19, b'split-stdout\n', b'split-stderr\n'))
+            self.verify_non_tty_streams(session, path)
         session.record({'tty_dimensions': [height, width], 'combined_tty_output': True,
-                        'split_non_tty_output': True, 'exec_exits': [17, 19]})
+                        'split_non_tty_output': True, 'exec_exits': [17, 19, 21, 22, 23],
+                        'concurrent_exec_stdin_eof': True, 'non_tty_process_survived_client_close': True})
 
     def test_detach_keys(self):
         'DC-017: Detach sequence split across reads detaches without dropping ordinary input or stopping container.'

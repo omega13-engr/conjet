@@ -15,12 +15,15 @@ use crate::output::{Capture, drain};
 use crate::security::{self, checked};
 use crate::socket::Stream;
 use crate::spec::LaunchSpec;
+use crate::wire::ExecConsole;
+
+type Reader = Box<dyn Read + Send>;
 
 const TARGET_PIDFD: libc::c_int = 3;
 const TARGET_ROOT: libc::c_int = 4;
 const RESULT_PIPE: libc::c_int = 5;
 pub(crate) struct ExecResult {
-    pub(crate) code: i32,
+    pub(crate) code: Option<i32>,
     pub(crate) streams: [Capture; 2],
 }
 
@@ -125,20 +128,23 @@ pub(crate) fn pinned_target(
         })
     };
     live()?;
-    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd()))?;
-    let pid = info
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("Pid:")
-                .and_then(|value| value.trim().parse::<i32>().ok())
-        })
-        .filter(|pid| *pid > 1)
-        .ok_or_else(|| io::Error::other("target pidfd has no live PID"))?;
+    let pid = target_pid(pidfd)?;
     let file = open(pid)?;
     // A numeric PID can't be reused while its original process is live.
     // Recheck the pinned process before using the directory just opened.
     live()?;
     Ok(file)
+}
+
+pub(crate) fn target_pid(pidfd: &OwnedFd) -> io::Result<i32> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd()))?;
+    info.lines()
+        .find_map(|line| {
+            line.strip_prefix("Pid:")
+                .and_then(|value| value.trim().parse::<i32>().ok())
+        })
+        .filter(|pid| *pid > 1)
+        .ok_or_else(|| io::Error::other("target pidfd has no live PID"))
 }
 
 pub(crate) fn target_root(pidfd: &OwnedFd) -> io::Result<File> {
@@ -191,6 +197,7 @@ pub(crate) fn execute(
     id: [u8; 16],
     spec: LaunchSpec,
     tty: bool,
+    console_size: Option<[u16; 2]>,
     stdin: Option<Vec<u8>>,
     deadline: Instant,
     publish: impl FnOnce(&crate::pty::Master),
@@ -204,8 +211,8 @@ pub(crate) fn execute(
     } else {
         Stdio::null()
     };
-    let (mut child, result_reader, master) = start(pidfd, id, spec, tty, input, deadline)?;
-    type Reader = Box<dyn Read + Send>;
+    let (mut child, result_reader, master) =
+        start(pidfd, id, spec, tty, console_size, input, Some(deadline))?;
     let (out, err): (Reader, Reader) = if let Some(master) = master {
         publish(&master);
         (Box::new(master), Box::new(io::empty()))
@@ -217,15 +224,20 @@ pub(crate) fn execute(
     };
     let stdout = thread::spawn(move || capture(out));
     let stderr = thread::spawn(move || capture(err));
-    let status = wait(&mut child, deadline, || false);
+    let status = wait(&mut child, Some(deadline), || false);
     let output = stdout
         .join()
         .map_err(|_| io::Error::other("exec output reader panicked"))??;
     let error = stderr
         .join()
         .map_err(|_| io::Error::other("exec error reader panicked"))??;
+    let code = match status.and_then(|status| result_code(status, result_reader, Some(deadline))) {
+        Ok(code) => Some(code),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => None,
+        Err(error) => return Err(error),
+    };
     Ok(ExecResult {
-        code: result_code(status?, result_reader, deadline)?,
+        code,
         streams: [output, error],
     })
 }
@@ -235,8 +247,9 @@ fn start(
     id: [u8; 16],
     spec: LaunchSpec,
     tty: bool,
+    console_size: Option<[u16; 2]>,
     input: Stdio,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> io::Result<(Child, File, Option<crate::pty::Master>)> {
     let root = target_root(&pidfd)?;
     let pidfd = dup_high(pidfd.as_raw_fd())?;
@@ -245,10 +258,18 @@ fn start(
     let (result_reader, pipe_writer) = crate::workload_input::pipe()?;
     let writer = dup_high(pipe_writer.as_raw_fd())?;
     drop(pipe_writer);
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(io::ErrorKind::TimedOut.into());
-    }
+    let budget_ms = match deadline {
+        Some(deadline) => {
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            if remaining == 0 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            remaining
+        }
+        None => u128::from(crate::wire::EXEC_STREAM_NO_DEADLINE),
+    };
     let mut command = Command::new("/init");
     command.process_group(0);
     command
@@ -256,14 +277,19 @@ fn start(
             "--run-oci-exec",
             &owner.to_string(),
             &hex(&id),
-            &remaining.as_millis().to_string(),
+            &budget_ms.to_string(),
             &serde_json::to_string(&spec)?,
         ])
         .env_clear()
         .stdin(input);
     let master = if tty {
         let (master, slave) = crate::pty::pair()?;
+        master.nonblocking()?;
+        if let Some([height, width]) = console_size {
+            master.resize(height, width)?;
+        }
         command
+            .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))
             .stderr(Stdio::from(slave));
         Some(master)
@@ -300,31 +326,36 @@ fn child_pidfd(pid: libc::pid_t) -> Option<OwnedFd> {
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
-fn wait_for_exit(pidfd: Option<&OwnedFd>, deadline: Instant) {
+fn wait_for_exit(pidfd: Option<&OwnedFd>, deadline: Option<Instant>) {
     if let Some(pidfd) = pidfd {
-        match crate::socket::wait(pidfd.as_raw_fd(), libc::POLLIN, None, Some(deadline)) {
+        match crate::socket::wait(pidfd.as_raw_fd(), libc::POLLIN, None, deadline) {
             Ok(()) => return,
             Err(error) if error.kind() == io::ErrorKind::TimedOut => return,
             Err(_) => {}
         }
     }
     // Keep checking waitpid if the kernel could not provide process readiness.
-    thread::sleep(
+    thread::sleep(deadline.map_or(EXIT_POLL_INTERVAL, |deadline| {
         deadline
             .saturating_duration_since(Instant::now())
-            .min(EXIT_POLL_INTERVAL),
-    );
+            .min(EXIT_POLL_INTERVAL)
+    }));
 }
 
 fn wait(
     child: &mut Child,
-    deadline: Instant,
+    deadline: Option<Instant>,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<ExitStatus> {
     let pid = child.id() as libc::pid_t;
     let process_group = -pid;
     let pidfd = child_pidfd(pid);
-    let kill_deadline = deadline + Duration::from_millis(500);
+    let kill_deadline = deadline.map(|deadline| deadline + Duration::from_millis(500));
+    let interval = if deadline.is_some() {
+        EXIT_POLL_INTERVAL
+    } else {
+        Duration::from_millis(50)
+    };
     let mut forced = None;
     let status = loop {
         match child.try_wait() {
@@ -337,18 +368,21 @@ fn wait(
                 return Err(error);
             }
         }
-        if cancelled() || Instant::now() >= kill_deadline {
+        if cancelled() || kill_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             child.kill()?;
-            forced = Some(if Instant::now() >= deadline {
-                io::ErrorKind::TimedOut
-            } else {
-                io::ErrorKind::ConnectionAborted
-            });
+            forced = Some(
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    io::ErrorKind::TimedOut
+                } else {
+                    io::ErrorKind::ConnectionAborted
+                },
+            );
             break child.wait()?;
         }
+        let next = Instant::now() + interval;
         wait_for_exit(
             pidfd.as_ref(),
-            kill_deadline.min(Instant::now() + EXIT_POLL_INTERVAL),
+            Some(kill_deadline.map_or(next, |end| end.min(next))),
         );
     };
     if forced.is_some() || status.signal().is_some() {
@@ -360,10 +394,17 @@ fn wait(
     forced.map_or(Ok(status), |error| Err(error.into()))
 }
 
-fn result_code(status: ExitStatus, mut result_reader: File, deadline: Instant) -> io::Result<i32> {
+fn result_code(
+    status: ExitStatus,
+    mut result_reader: File,
+    deadline: Option<Instant>,
+) -> io::Result<i32> {
     let mut result = [0];
     let count = result_reader.read(&mut result)?;
-    if result == [1] || (Instant::now() >= deadline && status.signal() == Some(libc::SIGKILL)) {
+    if result == [1]
+        || (deadline.is_some_and(|deadline| Instant::now() >= deadline)
+            && status.signal() == Some(libc::SIGKILL))
+    {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "exec fixture timed out",
@@ -384,22 +425,38 @@ pub(crate) fn execute_stream(
     id: [u8; 16],
     spec: LaunchSpec,
     peer: &mut Stream,
-    deadline: Instant,
+    deadline: Option<Instant>,
+    console: Option<&ExecConsole>,
+    publish: impl FnOnce(&crate::pty::Master),
 ) -> io::Result<i32> {
     let (mut source, stop_input) = peer.cancellable_clone()?;
-    source.deadline(Some(deadline));
-    let mut target = peer.try_clone()?;
-    target.deadline(Some(deadline));
+    source.deadline(deadline);
+    let target = peer.try_clone()?;
     let (reader, writer) = crate::workload_input::pipe()?;
-    let (mut child, result_reader, _) =
-        start(pidfd, id, spec, false, Stdio::from(reader), deadline)?;
-    let mut stdout = child.stdout.take().expect("piped output");
-    let mut stderr = child.stderr.take().expect("piped error");
+    let (mut child, result_reader, master) = start(
+        pidfd,
+        id,
+        spec,
+        console.is_some(),
+        console.and_then(|console| console.size),
+        Stdio::from(reader),
+        deadline,
+    )?;
+    let (mut stdout, mut stderr): (Reader, Reader) = if let Some(master) = &master {
+        publish(master);
+        (Box::new(master.clone()), Box::new(io::empty()))
+    } else {
+        (
+            Box::new(child.stdout.take().expect("piped output")),
+            Box::new(child.stderr.take().expect("piped error")),
+        )
+    };
     let cancelled = AtomicBool::new(false);
     let target = Mutex::new(target);
 
     thread::scope(|workers| {
         let stopped = &cancelled;
+        let stop_pipe = stop_input.clone();
         let input = workers.spawn(move || -> io::Result<()> {
             let mut chunk = [0; crate::wire::EXEC_STREAM_INPUT];
             let mut writer = Some(writer);
@@ -416,6 +473,10 @@ pub(crate) fn execute_stream(
                     writer.take();
                     continue;
                 }
+                if let Some(terminal) = &master {
+                    terminal.write_input(&chunk[..count], stopped)?;
+                    continue;
+                }
                 let Some(pipe) = &mut writer else {
                     stopped.store(true, Ordering::Release);
                     return Err(io::Error::new(
@@ -424,17 +485,27 @@ pub(crate) fn execute_stream(
                     ));
                 };
                 loop {
-                    if stopped.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    if stopped.load(Ordering::Acquire)
+                        || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+                    {
                         return Ok(());
                     }
                     match crate::workload_input::write(pipe, &chunk[..count]) {
                         Ok(true) => break,
-                        Ok(false) => crate::socket::wait(
-                            pipe.as_raw_fd(),
-                            libc::POLLOUT,
-                            None,
-                            Some(deadline),
-                        )?,
+                        Ok(false) => {
+                            if let Err(error) = crate::socket::wait(
+                                pipe.as_raw_fd(),
+                                libc::POLLOUT,
+                                Some(&stop_pipe),
+                                deadline,
+                            ) {
+                                if stop_pipe.requested() {
+                                    return Ok(());
+                                }
+                                stopped.store(true, Ordering::Release);
+                                return Err(error);
+                            }
+                        }
                         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
                         Err(error) => {
                             stopped.store(true, Ordering::Release);
@@ -453,7 +524,10 @@ pub(crate) fn execute_stream(
                     return Ok(());
                 }
                 let mut stream_target = target.lock().unwrap();
-                stream_target.deadline(Some(deadline.min(Instant::now() + Duration::from_secs(5))));
+                let write_deadline = Instant::now() + Duration::from_secs(5);
+                stream_target.deadline(Some(
+                    deadline.map_or(write_deadline, |end| end.min(write_deadline)),
+                ));
                 crate::wire::write_exec_stream(&mut *stream_target, stream, &chunk[..count])?;
             }
         };
@@ -531,10 +605,11 @@ pub fn run_helper(
         .and_then(|value| value.into_string().ok())
         .ok_or("missing exec budget")?
         .parse()?;
-    if !(1..=crate::wire::BUILDKIT_EXEC_BUDGET_MS).contains(&budget) {
+    let continuous = budget == crate::wire::EXEC_STREAM_NO_DEADLINE;
+    if budget > crate::wire::BUILDKIT_EXEC_BUDGET_MS {
         return Err("invalid exec budget".into());
     }
-    let deadline = Instant::now() + Duration::from_millis(budget);
+    let deadline = (!continuous).then(|| Instant::now() + Duration::from_millis(budget));
     let specification = args
         .next()
         .and_then(|value| value.into_string().ok())
@@ -631,6 +706,17 @@ pub fn run_helper(
         unsafe {
             libc::close(lifeline[1]);
         }
+        if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
+            let terminal = if unsafe { libc::setsid() } < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                checked(unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) })
+            };
+            if let Err(error) = terminal {
+                eprintln!("native exec terminal setup failed: {error}");
+                unsafe { libc::_exit(126) };
+            }
+        }
         let setup = (|| -> io::Result<()> {
             security::set_process_limits(
                 security::BUILDKIT_OPEN_FILES,
@@ -692,7 +778,7 @@ pub fn run_helper(
             }
             return Err(error.into());
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             timed_out = true;
             // This is our unreaped child, so its numeric PID is stable.
             if unsafe { libc::kill(child, libc::SIGKILL) } != 0

@@ -2,7 +2,7 @@
 
 import unittest
 
-from schema_inventory import coverage, inventory
+from schema_inventory import coverage, engine_runtime_results, inventory, runtime_coverage
 
 
 class SchemaInventoryTests(unittest.TestCase):
@@ -82,6 +82,57 @@ class SchemaInventoryTests(unittest.TestCase):
         self.assertEqual(rows['/definitions/Child/properties/name']['related_operations'], [prefix + '/get'])
         self.assertEqual(rows[prefix + '/parameters/0']['related_operations'],
                          [prefix + '/delete', prefix + '/get'])
+
+
+    def test_operation_retains_parameter_contracts_and_request_media_types(self):
+        document = {'paths': {'/probe/{id}': {
+            'parameters': [{'name': 'id', 'in': 'path', 'required': True, 'type': 'string'}],
+            'put': {
+                'parameters': [{'name': 'force', 'in': 'query', 'schema': {'type': 'boolean', 'default': False}}],
+                'requestBody': {'required': True, 'content': {'application/json': {}}},
+            },
+        }}}
+        rows = inventory(document, {}, set())
+        coverage(document, rows)
+        prefix = '/paths/~1probe~1{id}'
+        shared = rows[prefix + '/parameters/0']
+        self.assertEqual((shared['name'], shared['in'], shared['required'], shared['schema']['type']),
+                         ('id', 'path', True, 'string'))
+        query = rows[prefix + '/put/parameters/0']
+        self.assertEqual((query['name'], query['in'], query['schema']['default']), ('force', 'query', False))
+        body = rows[prefix + '/put/requestBody']
+        self.assertEqual((body['required'], body['content_types']), (True, ['application/json']))
+
+
+    def test_explicit_api_runtime_requires_the_paired_version_witness(self):
+        cases = {'legacy': '1.44', 'new': '1.57', 'untagged': '1.57',
+                 'mismatched': '1.57', 'failed': '1.57'}
+        results = {
+            'legacy': {'status': 'passed'},
+            'new': {'status': 'passed', 'engine_api_version': '1.57'},
+            'untagged': {'status': 'passed'},
+            'mismatched': {'status': 'passed', 'engine_api_version': '1.44'},
+            'failed': {'status': 'failed'},
+        }
+        self.assertEqual(set(engine_runtime_results('1.57', cases, results)), {'new', 'failed'})
+        self.assertEqual(set(engine_runtime_results('1.44', cases, results)), {'legacy'})
+
+    def test_runtime_coverage_keeps_receipts_and_unfinished_rows(self):
+        rows = {
+            'pass': {'planned_cases': ['one']},
+            'partial': {'planned_cases': ['one', 'three']},
+            'fail': {'planned_cases': ['one', 'two']},
+            'untested': {'planned_cases': ['three']},
+            'unmapped': {'planned_cases': []},
+            'exclusion': {'planned_cases': [], 'platform_exclusion': 'Windows only'},
+        }
+        results = {'one': {'status': 'passed', 'latest_receipt': 'pass.json'},
+                   'two': {'status': 'failed', 'latest_receipt': 'fail.json'}}
+        counts = runtime_coverage(rows, results)
+        self.assertEqual(counts, dict.fromkeys(
+            ('passed', 'failed', 'partial', 'untested', 'unmapped', 'out_of_scope'), 1))
+        self.assertEqual(rows['fail']['case_results']['two']['latest_receipt'], 'fail.json')
+        self.assertEqual(rows['partial']['case_results']['three']['status'], 'untested')
 
 
 if __name__ == '__main__':
