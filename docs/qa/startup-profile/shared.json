@@ -1,0 +1,566 @@
+{
+  "schema_version": 1,
+  "samples": [
+    {
+      "source": "docs/qa/oci-layer-comparison/native-shared-measured-1.json",
+      "source_sha256": "e121e0286b2e01f3358c9d44da9a990069894ed11bac9a2b3a2c9ecc16afd68e",
+      "import_seconds": 7.06773675000295,
+      "cold_compose_seconds": 23.23250175,
+      "cold_cli_create_seconds": 19.437865875,
+      "post_create_seconds": 3.794635875000001,
+      "create_fraction": 0.8366669282613957,
+      "cold_create_union_seconds": 19.210797709,
+      "cold_create_envelope_seconds": 19.212824542,
+      "cold_create_parallel_work_seconds": 0.520100292,
+      "preparation_or_transfer_coverage_seconds": 19.145619083,
+      "create_unattributed_seconds": 0.065178626,
+      "import_receipt_union_seconds": 5.120611875,
+      "import_decode_inside_receipt_seconds": 4.201551125,
+      "host_stages": {
+        "archive_parse": {
+          "count": 1,
+          "sum_seconds": 0.190025333,
+          "union_seconds": 0.190025333,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "blob_unique": {
+          "count": 38,
+          "sum_seconds": 1.20144609,
+          "union_seconds": 1.20144609,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "hash_file": {
+          "count": 36,
+          "sum_seconds": 0.249067666,
+          "union_seconds": 0.249067666,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_decompression_diffid": {
+          "count": 33,
+          "sum_seconds": 4.201551125,
+          "union_seconds": 4.201551125,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_archive_parse": {
+          "count": 33,
+          "sum_seconds": 0.055336956,
+          "union_seconds": 0.055336956,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_receipt_publication": {
+          "count": 4,
+          "sum_seconds": 5.120611875,
+          "union_seconds": 5.120611875,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "blob_reused": {
+          "count": 3,
+          "sum_seconds": 4.917e-06,
+          "union_seconds": 4.917e-06,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_transfer": {
+          "count": 38,
+          "sum_seconds": 2.783972918,
+          "union_seconds": 2.715003167,
+          "cold_create_overlap_seconds": 2.715003167
+        },
+        "guest_layer_preparation": {
+          "count": 4,
+          "sum_seconds": 16.852143749,
+          "union_seconds": 16.852143749,
+          "cold_create_overlap_seconds": 16.852143749
+        },
+        "create_ledger_wait": {
+          "count": 21,
+          "sum_seconds": 7.6207e-05,
+          "union_seconds": 7.6207e-05,
+          "cold_create_overlap_seconds": 1.8542e-05
+        },
+        "mount_preparation": {
+          "count": 21,
+          "sum_seconds": 0.013462457,
+          "union_seconds": 0.013462457,
+          "cold_create_overlap_seconds": 0.003029499
+        },
+        "image_preparation": {
+          "count": 21,
+          "sum_seconds": 0.01149425,
+          "union_seconds": 0.01149425,
+          "cold_create_overlap_seconds": 0.002878291
+        },
+        "create_total": {
+          "count": 21,
+          "sum_seconds": 20.012852499,
+          "union_seconds": 19.424531374,
+          "cold_create_overlap_seconds": 19.210797709
+        },
+        "container_control_wait": {
+          "count": 21,
+          "sum_seconds": 0.0002345,
+          "union_seconds": 0.0002345,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "bind_lease_preparation": {
+          "count": 21,
+          "sum_seconds": 0.004723168,
+          "union_seconds": 0.004723168,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "guest_channel_wait": {
+          "count": 21,
+          "sum_seconds": 7.3666e-05,
+          "union_seconds": 7.3666e-05,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "guest_launch_request": {
+          "count": 21,
+          "sum_seconds": 0.029333666,
+          "union_seconds": 0.029333666,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "execution_confirmation_wait": {
+          "count": 21,
+          "sum_seconds": 0.363120171,
+          "union_seconds": 0.363120171,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "network_readiness": {
+          "count": 21,
+          "sum_seconds": 0.415573165,
+          "union_seconds": 0.415573165,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "start_response": {
+          "count": 21,
+          "sum_seconds": 0.790828086,
+          "union_seconds": 0.790828086,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "health_probe": {
+          "count": 47,
+          "sum_seconds": 1.954760665,
+          "union_seconds": 1.954760665,
+          "cold_create_overlap_seconds": 0.0
+        }
+      },
+      "guest_work_totals_seconds": {
+        "validation_ns": 8.093846587,
+        "extraction_ns": 7.783366671,
+        "sync_ns": 0.698324502,
+        "publication_ns": 0.006215583,
+        "root_mount_ns": 0.002871082
+      },
+      "cold_containers": [
+        {
+          "container_id": "b1fad2c959aa2248ec4b7f85bc8cd0540f4ff9311bbe69a54987771e3ad57766",
+          "start_seconds": 6.875187083,
+          "elapsed_seconds": 10.118633834
+        },
+        {
+          "container_id": "12c306c818574aa373a8c2724aeeddf8a5b93851bfcf4e240b1fde79712e2d22",
+          "start_seconds": 16.994723542,
+          "elapsed_seconds": 2.792644583
+        },
+        {
+          "container_id": "5f5c5149c3bfb0ec6e2d043a966b1755af0f9f4ca14d095490c73b9804f0a20f",
+          "start_seconds": 19.788492333,
+          "elapsed_seconds": 6.299519292
+        },
+        {
+          "container_id": "0e54b7594c776a1906d017678e0405201878856801a4486c06fdaf4420b9b6fe",
+          "start_seconds": 19.78849275,
+          "elapsed_seconds": 0.520100292
+        }
+      ],
+      "limitations": [
+        "This is an analysis of retained instrumented runs, not a new live profile.",
+        "Stage unions overlap; do not add rows. Interval coverage is not a dependency critical-path proof.",
+        "Guest spans have no start timestamps or thread IDs; concurrency and exclusive guest wall time are unknown.",
+        "No tracing-disabled control: instrumentation overhead is unmeasured.",
+        "Validation includes parent reconstruction, hashing, decompression and archive processing; individual costs are unknown.",
+        "Extraction includes filesystem construction and receipt work; CPU versus I/O wait is unknown.",
+        "No block queue, per-operation syscall, HVF-exit or vCPU scheduling attribution is available.",
+        "Below the trace cap does not prove no log loss. Receipts lack an emitted/dropped-event footer."
+      ]
+    },
+    {
+      "source": "docs/qa/oci-layer-comparison/native-shared-measured-2.json",
+      "source_sha256": "35b1121f3f722e546ab980173109a1c376ca77e2e709a48026c49a98ed9bd428",
+      "import_seconds": 7.031419750011992,
+      "cold_compose_seconds": 22.882795917,
+      "cold_cli_create_seconds": 19.113370292,
+      "post_create_seconds": 3.7694256250000002,
+      "create_fraction": 0.8352725060926828,
+      "cold_create_union_seconds": 18.970448708,
+      "cold_create_envelope_seconds": 18.97239375,
+      "cold_create_parallel_work_seconds": 0.558569375,
+      "preparation_or_transfer_coverage_seconds": 18.900694417,
+      "create_unattributed_seconds": 0.069754291,
+      "import_receipt_union_seconds": 5.070642376,
+      "import_decode_inside_receipt_seconds": 4.162257415,
+      "host_stages": {
+        "archive_parse": {
+          "count": 1,
+          "sum_seconds": 0.193901291,
+          "union_seconds": 0.193901291,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "blob_unique": {
+          "count": 38,
+          "sum_seconds": 1.206817542,
+          "union_seconds": 1.206817542,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "hash_file": {
+          "count": 36,
+          "sum_seconds": 0.244219459,
+          "union_seconds": 0.244219459,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_decompression_diffid": {
+          "count": 33,
+          "sum_seconds": 4.162257415,
+          "union_seconds": 4.162257415,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_archive_parse": {
+          "count": 33,
+          "sum_seconds": 0.054497834,
+          "union_seconds": 0.054497834,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_receipt_publication": {
+          "count": 4,
+          "sum_seconds": 5.070642376,
+          "union_seconds": 5.070642376,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "blob_reused": {
+          "count": 3,
+          "sum_seconds": 5.25e-06,
+          "union_seconds": 5.25e-06,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_transfer": {
+          "count": 38,
+          "sum_seconds": 2.534061168,
+          "union_seconds": 2.464735584,
+          "cold_create_overlap_seconds": 2.464735584
+        },
+        "guest_layer_preparation": {
+          "count": 4,
+          "sum_seconds": 16.895757834,
+          "union_seconds": 16.895757834,
+          "cold_create_overlap_seconds": 16.895757834
+        },
+        "create_ledger_wait": {
+          "count": 17,
+          "sum_seconds": 5.8917e-05,
+          "union_seconds": 5.8917e-05,
+          "cold_create_overlap_seconds": 1.6085e-05
+        },
+        "mount_preparation": {
+          "count": 17,
+          "sum_seconds": 0.010351126,
+          "union_seconds": 0.010351126,
+          "cold_create_overlap_seconds": 0.002640916
+        },
+        "image_preparation": {
+          "count": 17,
+          "sum_seconds": 0.009398373,
+          "union_seconds": 0.009398373,
+          "cold_create_overlap_seconds": 0.002681334
+        },
+        "create_total": {
+          "count": 17,
+          "sum_seconds": 19.742171374,
+          "union_seconds": 19.1314115,
+          "cold_create_overlap_seconds": 18.970448708
+        },
+        "container_control_wait": {
+          "count": 17,
+          "sum_seconds": 0.000140001,
+          "union_seconds": 0.000140001,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "bind_lease_preparation": {
+          "count": 17,
+          "sum_seconds": 0.004204666,
+          "union_seconds": 0.004204666,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "guest_channel_wait": {
+          "count": 17,
+          "sum_seconds": 7.4833e-05,
+          "union_seconds": 7.4833e-05,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "guest_launch_request": {
+          "count": 17,
+          "sum_seconds": 0.027905458,
+          "union_seconds": 0.027905458,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "execution_confirmation_wait": {
+          "count": 17,
+          "sum_seconds": 0.33282604,
+          "union_seconds": 0.33282604,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "network_readiness": {
+          "count": 17,
+          "sum_seconds": 0.382803,
+          "union_seconds": 0.382803,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "start_response": {
+          "count": 17,
+          "sum_seconds": 0.651454584,
+          "union_seconds": 0.651454584,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "health_probe": {
+          "count": 37,
+          "sum_seconds": 1.575766458,
+          "union_seconds": 1.575766458,
+          "cold_create_overlap_seconds": 0.0
+        }
+      },
+      "guest_work_totals_seconds": {
+        "validation_ns": 8.09647967,
+        "extraction_ns": 7.812103212,
+        "sync_ns": 0.706814998,
+        "publication_ns": 0.005943377,
+        "root_mount_ns": 0.0027365
+      },
+      "cold_containers": [
+        {
+          "container_id": "5d0a824380dd6487347952fcc5b63b07a589e139c13dfc2457d7e3a0b2c53904",
+          "start_seconds": 6.752003958,
+          "elapsed_seconds": 9.911455375
+        },
+        {
+          "container_id": "0612373ded7c3dec37273d1ff08325b7800d1b300036418d1cb66dae16cee887",
+          "start_seconds": 16.664346292,
+          "elapsed_seconds": 2.79424425
+        },
+        {
+          "container_id": "6aac032fd2522d082b4b1c21f43c138ac06c98312d5c927865dfc00168ab6539",
+          "start_seconds": 19.459648625,
+          "elapsed_seconds": 6.264749083
+        },
+        {
+          "container_id": "e7974bb29c9ac75491f88b45cc807c184861b3e5d3b954751967c1b32776ff6b",
+          "start_seconds": 19.459752625,
+          "elapsed_seconds": 0.558569375
+        }
+      ],
+      "limitations": [
+        "This is an analysis of retained instrumented runs, not a new live profile.",
+        "Stage unions overlap; do not add rows. Interval coverage is not a dependency critical-path proof.",
+        "Guest spans have no start timestamps or thread IDs; concurrency and exclusive guest wall time are unknown.",
+        "No tracing-disabled control: instrumentation overhead is unmeasured.",
+        "Validation includes parent reconstruction, hashing, decompression and archive processing; individual costs are unknown.",
+        "Extraction includes filesystem construction and receipt work; CPU versus I/O wait is unknown.",
+        "No block queue, per-operation syscall, HVF-exit or vCPU scheduling attribution is available.",
+        "Below the trace cap does not prove no log loss. Receipts lack an emitted/dropped-event footer."
+      ]
+    },
+    {
+      "source": "docs/qa/oci-layer-comparison/native-shared-measured-3.json",
+      "source_sha256": "a2ca0271fe116194838c30e7a5f574089adbe7e1ba0a916e45ed9e6e0aacbdbd",
+      "import_seconds": 7.1391062079928815,
+      "cold_compose_seconds": 22.859378459,
+      "cold_cli_create_seconds": 19.075583334,
+      "post_create_seconds": 3.7837951249999975,
+      "create_fraction": 0.834475152866185,
+      "cold_create_union_seconds": 18.933328041,
+      "cold_create_envelope_seconds": 18.935123333,
+      "cold_create_parallel_work_seconds": 0.538009625,
+      "preparation_or_transfer_coverage_seconds": 18.859587042,
+      "create_unattributed_seconds": 0.073740999,
+      "import_receipt_union_seconds": 5.163351918,
+      "import_decode_inside_receipt_seconds": 4.245470874,
+      "host_stages": {
+        "archive_parse": {
+          "count": 1,
+          "sum_seconds": 0.192200042,
+          "union_seconds": 0.192200042,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "blob_unique": {
+          "count": 38,
+          "sum_seconds": 1.199855837,
+          "union_seconds": 1.199855837,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "hash_file": {
+          "count": 36,
+          "sum_seconds": 0.246438296,
+          "union_seconds": 0.246438296,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_decompression_diffid": {
+          "count": 33,
+          "sum_seconds": 4.245470874,
+          "union_seconds": 4.245470874,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_archive_parse": {
+          "count": 33,
+          "sum_seconds": 0.054313456,
+          "union_seconds": 0.054313456,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_receipt_publication": {
+          "count": 4,
+          "sum_seconds": 5.163351918,
+          "union_seconds": 5.163351918,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "blob_reused": {
+          "count": 3,
+          "sum_seconds": 6.584e-06,
+          "union_seconds": 6.584e-06,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "layer_transfer": {
+          "count": 38,
+          "sum_seconds": 2.442428335,
+          "union_seconds": 2.371854667,
+          "cold_create_overlap_seconds": 2.371854667
+        },
+        "guest_layer_preparation": {
+          "count": 4,
+          "sum_seconds": 16.923004499,
+          "union_seconds": 16.923004499,
+          "cold_create_overlap_seconds": 16.923004499
+        },
+        "create_ledger_wait": {
+          "count": 17,
+          "sum_seconds": 5.2584e-05,
+          "union_seconds": 5.2584e-05,
+          "cold_create_overlap_seconds": 1.1083e-05
+        },
+        "mount_preparation": {
+          "count": 17,
+          "sum_seconds": 0.011024583,
+          "union_seconds": 0.011024583,
+          "cold_create_overlap_seconds": 0.002902541
+        },
+        "image_preparation": {
+          "count": 17,
+          "sum_seconds": 0.01063271,
+          "union_seconds": 0.01063271,
+          "cold_create_overlap_seconds": 0.003936084
+        },
+        "create_total": {
+          "count": 17,
+          "sum_seconds": 19.687746999,
+          "union_seconds": 19.098552416,
+          "cold_create_overlap_seconds": 18.933328041
+        },
+        "container_control_wait": {
+          "count": 17,
+          "sum_seconds": 0.000111248,
+          "union_seconds": 0.000111248,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "bind_lease_preparation": {
+          "count": 17,
+          "sum_seconds": 0.003873957,
+          "union_seconds": 0.003873957,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "guest_channel_wait": {
+          "count": 17,
+          "sum_seconds": 4.8001e-05,
+          "union_seconds": 4.8001e-05,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "guest_launch_request": {
+          "count": 17,
+          "sum_seconds": 0.026286042,
+          "union_seconds": 0.026286042,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "execution_confirmation_wait": {
+          "count": 17,
+          "sum_seconds": 0.248455583,
+          "union_seconds": 0.248455583,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "network_readiness": {
+          "count": 17,
+          "sum_seconds": 0.283161834,
+          "union_seconds": 0.283161834,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "start_response": {
+          "count": 17,
+          "sum_seconds": 0.554866293,
+          "union_seconds": 0.554866293,
+          "cold_create_overlap_seconds": 0.0
+        },
+        "health_probe": {
+          "count": 37,
+          "sum_seconds": 1.477052126,
+          "union_seconds": 1.477052126,
+          "cold_create_overlap_seconds": 0.0
+        }
+      },
+      "guest_work_totals_seconds": {
+        "validation_ns": 8.064247628,
+        "extraction_ns": 7.797105463,
+        "sync_ns": 0.783474833,
+        "publication_ns": 0.005986293,
+        "root_mount_ns": 0.001770045
+      },
+      "cold_containers": [
+        {
+          "container_id": "6e9550ae5b538257666b6367fba284cfd69d6deedf8a2a4a61ff332e88640e7d",
+          "start_seconds": 6.838035084,
+          "elapsed_seconds": 9.887477791
+        },
+        {
+          "container_id": "94ebfd1b948d59ae025a501f7cb573e1afe4b53b53359d43a0f7f7fa921355b7",
+          "start_seconds": 16.726413167,
+          "elapsed_seconds": 2.777634625
+        },
+        {
+          "container_id": "5dd0ea7b44e1df3f95374d1a1ffe4dc9bd4a200aeeda8f1e6ea7acd17346cec9",
+          "start_seconds": 19.504942792,
+          "elapsed_seconds": 6.268215625
+        },
+        {
+          "container_id": "26b2a040ca4bb200367c96ffd3634c58732f1fd231326fbdce6ed5693f9cd0ef",
+          "start_seconds": 19.504954,
+          "elapsed_seconds": 0.538009625
+        }
+      ],
+      "limitations": [
+        "This is an analysis of retained instrumented runs, not a new live profile.",
+        "Stage unions overlap; do not add rows. Interval coverage is not a dependency critical-path proof.",
+        "Guest spans have no start timestamps or thread IDs; concurrency and exclusive guest wall time are unknown.",
+        "No tracing-disabled control: instrumentation overhead is unmeasured.",
+        "Validation includes parent reconstruction, hashing, decompression and archive processing; individual costs are unknown.",
+        "Extraction includes filesystem construction and receipt work; CPU versus I/O wait is unknown.",
+        "No block queue, per-operation syscall, HVF-exit or vCPU scheduling attribution is available.",
+        "Below the trace cap does not prove no log loss. Receipts lack an emitted/dropped-event footer."
+      ]
+    }
+  ],
+  "medians": {
+    "import_seconds": 7.06773675000295,
+    "cold_compose_seconds": 22.882795917,
+    "cold_cli_create_seconds": 19.113370292,
+    "post_create_seconds": 3.7837951249999975,
+    "create_fraction": 0.8352725060926828,
+    "cold_create_union_seconds": 18.970448708,
+    "preparation_or_transfer_coverage_seconds": 18.900694417,
+    "create_unattributed_seconds": 0.069754291,
+    "import_receipt_union_seconds": 5.120611875,
+    "import_decode_inside_receipt_seconds": 4.201551125
+  }
+}
