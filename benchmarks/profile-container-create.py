@@ -284,7 +284,7 @@ def analyze(data, identities):
     }
 
 
-def timeline(result):
+def timeline(result, maximum=None):
     """Standalone host-clock plot; no guest timestamps are drawn on this axis."""
     colors = {
         "layer_transfer": "#2563eb",
@@ -300,7 +300,9 @@ def timeline(result):
         "unattributed": "#64748b",
     }
     width, left, plot_width = 1280, 280, 960
-    maximum = result["schedule"]["host_owner_envelope_ns"]
+    measured = result["schedule"]["host_owner_envelope_ns"]
+    maximum = measured if maximum is None else maximum
+    require(maximum >= measured and maximum > 0, "timeline axis clips measured coverage")
     x = lambda time: left + plot_width * time / maximum
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="470" viewBox="0 0 {width} 470">',

@@ -48,25 +48,7 @@ receipts and never reinterpret the existing on-disk format silently.
 
 ## BACKLOG
 
-### CP-005 — Publish matched before/after profiles and timeline images
-Description: qualify final candidate with the same report boundaries and image identities.
-Is blocked by task: CP-001–004 implemented or explicitly evidence-deferred.
-Approach: same shared and flattened unique PostgreSQL/API/worker/web config/layer
-identities as baseline, same CPU/memory and Docker/Compose tools, fresh isolated disks.
-Reconstruct archives only from verified retained identities and record any outer
-archive hash change. Run serially. Reuse existing analyzers rather than inventing
-new timing boundaries. Three detailed samples per workload; check same-binary trace
-off/on overhead with a matched control pair per workload, expand only if inconsistent.
-Acceptance Criteria: per-image owner wall/CPU, exclusive transfer/guest RPC/drain/
-remainder and guest component tables; per-container CSV; six host-only SVG timelines
-embedded in the PR report alongside baseline images. Include cold create, import+
-cold, warm checks, memory/CPU/bytes, OOM status and cleanup. No dropped traces or
-identity mismatches accepted. Investigate any recurrence of the retained EOF failure;
-never retry until passing or call it fixed from a successful repeat.
-Evidence: commit report and raw receipts, update PR #55 with image previews and links.
-Source: `profile-container-create.py`, `analyze-startup-profile.py`, retained reports.
-Review: pending.
-Next Action: run after focused correctness and release compilation pass.
+None. Batching and streaming extraction have evidence-based deferrals recorded below.
 
 ## Execution rules
 
@@ -85,11 +67,29 @@ reclaim behavior; admission and bounded extraction must remain safe under pressu
 
 ## INPROGRESS
 
-None at plan creation.
+None. Implementation and measured comparison are delivered; CP-005 retains the memory acceptance gap.
 
 ## UNDERREVIEW
 
-None.
+### CP-005 — Publish matched before/after profiles and timeline images
+Description: qualify final candidate with the same report boundaries and image identities.
+Is blocked by task: CP-001–004 implemented or explicitly evidence-deferred.
+Approach: same shared and flattened unique PostgreSQL/API/worker/web config/layer
+identities as baseline, same CPU/memory and Docker/Compose tools, fresh isolated disks.
+Reconstruct archives only from verified retained identities and record any outer
+archive hash change. Run serially. Reuse existing analyzers rather than inventing
+new timing boundaries. Three detailed samples per workload; check same-binary trace
+off/on overhead with a matched control pair per workload, expand only if inconsistent.
+Acceptance Criteria: per-image owner wall/CPU, exclusive transfer/guest RPC/drain/
+remainder and guest component tables; per-container CSV; six host-only SVG timelines
+embedded in the PR report alongside baseline images. Include cold create, import+
+cold, warm checks, memory/CPU/bytes, OOM status and cleanup. No dropped traces or
+identity mismatches accepted. Investigate any recurrence of the retained EOF failure;
+never retry until passing or call it fixed from a successful repeat.
+Evidence: commit report and raw receipts, update PR #55 with image previews and links.
+Source: `profile-container-create.py`, `analyze-startup-profile.py`, retained reports.
+Review: report delivered in `docs/qa/layer-transfer-preparation/final/README.md`: six detailed samples, two same-binary controls, warm/race checks and matched-scale timelines. Latency improved, but peak aggregate RSS increased; memory non-regression remains unqualified. Historical warm-maximum/cross-engine gates and EOF root cause remain unresolved. Keep draft.
+Next Action: qualify peak memory with comparable per-process footprint/compression evidence; do not infer causation from final counters or change memory policy speculatively.
 
 ## DONE
 
@@ -130,7 +130,7 @@ readiness match baseline. New shared layers avoid rebuilding inherited namespace
 CPU/entry/receipt counts and cold-create wall time show the actual effect.
 Evidence: one matched profile after the coherent implementation; preserve failed runs.
 Source: `layer_store.rs`, `layer_service.rs`, sandbox root-mount implementation.
-Review: implemented with version-one checkpoints; focused tests and live isolation/restart/prune passed; initial regression and revised diagnostic retained in `docs/qa/layer-transfer-preparation/cp003/README.md`. Final concurrency/repeated comparison remains CP-005.
+Review: implemented with version-one checkpoints; focused tests and live isolation/restart/prune passed; initial regression and revised diagnostic retained in `docs/qa/layer-transfer-preparation/cp003/README.md`. Final concurrency checks passed in CP-005; memory acceptance remains unqualified.
 Next Action: CP-004 measured redundant extraction hash.
 
 

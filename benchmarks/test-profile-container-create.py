@@ -51,7 +51,9 @@ class CreateProfileTests(unittest.TestCase):
         identities = json.loads((root / "startup-profile/container-create/identities.json").read_text())
         receipt = json.loads((root / "layer-transfer-preparation/cp002/unique-diagnostic.json").read_text())
         result = m.analyze(receipt, identities)
-        svg = m.timeline(result)
+        svg = m.timeline(result, maximum=2 * result["schedule"]["host_owner_envelope_ns"])
+        with self.assertRaises(ValueError):
+            m.timeline(result, maximum=1)
         for stage in ("layer_source_read", "upload_staging_ack", "upload_payload_write", "upload_completion_ack"):
             self.assertIn(stage, svg)
         for row in result["containers"]:
