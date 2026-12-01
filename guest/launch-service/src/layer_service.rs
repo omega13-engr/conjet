@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, TryLockError, TryLockResult};
 use std::time::Instant;
 
 use anyhow::{Context, ensure};
@@ -17,6 +17,22 @@ use crate::layer_jobs::{Jobs, Reservation, Ticket};
 use crate::layer_store::{Binding, Charge, Store};
 
 pub(crate) const DIRECTORY: &str = "/run/conjet/volume-disk/.conjet-oci-layers";
+
+fn checked_lock<T>(
+    attempt: impl Fn() -> TryLockResult<T>,
+    check: &impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<T> {
+    loop {
+        check()?;
+        match attempt() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(TryLockError::Poisoned(_)) => anyhow::bail!("layer coordination lock poisoned"),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -174,7 +190,7 @@ impl Service {
     ) -> anyhow::Result<Value> {
         check()?;
         if matches!(&request.operation, Action::Prune) {
-            let _exclusive = self.maintenance.write().unwrap();
+            let _exclusive = checked_lock(|| self.maintenance.try_write(), &check)?;
             ensure!(
                 self.state.lock().unwrap().leases.is_empty(),
                 "layer preparations are pinned"
@@ -183,7 +199,7 @@ impl Service {
             return Ok(json!({"state":"pruned"}));
         }
         if let Action::Remove { config_digest } = request.operation {
-            let _exclusive = self.maintenance.write().unwrap();
+            let _exclusive = checked_lock(|| self.maintenance.try_write(), &check)?;
             ensure!(
                 self.state.lock().unwrap().leases.is_empty(),
                 "layer preparations are pinned"
@@ -194,7 +210,7 @@ impl Service {
             self.store.remove(&config_digest)?;
             return Ok(json!({"state":"removed"}));
         }
-        let _pin = self.maintenance.read().unwrap();
+        let _pin = checked_lock(|| self.maintenance.try_read(), &check)?;
         match request.operation {
             Action::Query { blobs } => {
                 ensure!(
@@ -384,7 +400,7 @@ impl Service {
                 }
                 let chain = parent.context("empty image history")?;
                 check()?;
-                let _publish = self.publication.lock().unwrap();
+                let _publish = checked_lock(|| self.publication.try_lock(), &check)?;
                 self.store.bind(config, &manifest, &chain)?;
                 publish(config, &chain)?;
                 self.state.lock().unwrap().leases.remove(&owner);

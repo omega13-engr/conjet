@@ -330,8 +330,60 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
             from compatibility.first_use_startup import measure
             result = report['startup_comparison'] = {}
             measure(
-                {'name':'native', 'endpoint':endpoint, 'config':config, 'peer_pid':adapter_pid},
+                {'name':'native', 'endpoint':endpoint, 'config':config, 'peer_pid':adapter_pid, 'resource_pid':proc.pid},
                 chum_mem_project, args.service_images, args.startup_warm_samples, result)
+            if args.layer_race_qa:
+                from compatibility.layer_races import exercise as exercise_races
+                exercise_races(endpoint, args.service_images, docker, report)
+            if args.layer_store_qa:
+                from compatibility.chum_mem import exercise, import_codex_session
+
+                def snapshots(label, minimum=4):
+                    ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[0])
+                    response = call(label, [core, 'native', '--experimental', 'status',
+                                           '--session', ready['session']])
+                    state = json.loads(response.stdout)
+                    # Native status wraps the authenticated inspection result.
+                    state = state.get('result', state)
+                    images = {item['config_digest']: item['package_digest']
+                              for item in state.get('installed_images', [])}
+                    if len(images) < minimum or not all(value.startswith('layer:') for value in images.values()):
+                        raise AssertionError('expected four snapshot-backed guest image bindings')
+                    return images
+
+                def restart_layers():
+                    before_images = snapshots('snapshots-before-restart')
+                    LAUNCH['daemon_request'](control, proc.pid, 'vm-stop',
+                                            timeout=remaining_case_timeout(15))
+                    new_pid = start()
+                    if new_pid == adapter_pid:
+                        raise AssertionError('runtime restart did not replace the Docker peer')
+                    after_images = snapshots('snapshots-after-restart')
+                    if before_images != after_images:
+                        raise AssertionError('committed snapshot bindings changed across restart')
+                    report['snapshot_restart'] = {'before': before_images, 'after': after_images}
+
+                def dashboard():
+                    screenshots = args.evidence.with_suffix('.screenshots')
+                    screenshots.mkdir(mode=0o700)
+                    path = screenshots / 'chum-mem-dashboard.png'
+                    result = call('layer-dashboard', [shutil.which('node'),
+                                  HERE / 'compatibility/chum_mem_dashboard.mjs', root / 'obscura',
+                                  path, 'http://127.0.0.1:63000'], timeout=15)
+                    if json.loads(result.stdout)['renderedSessions'] < 2:
+                        raise AssertionError('dashboard did not render verified sessions')
+                    report['dashboard_screenshot'] = str(path)
+
+                def import_session(project_id):
+                    return import_codex_session(args.chum_mem_project / 'scripts/import-sessions.ts',
+                                                root, project_id, call, report)
+
+                exercise(chum_mem_project, docker, report, import_codex=import_session,
+                         restart_runtime=restart_layers, capture_dashboard=dashboard)
+                docker('layer-image-prune', 'image', 'prune', '--all', '--force')
+                if snapshots('snapshots-after-prune', minimum=0):
+                    raise AssertionError('prune retained unused snapshot bindings')
+                report['snapshot_prune'] = True
             report['passed'] = report['startup_comparison']['passed']
             return
         if chum_mem_project:
@@ -882,6 +934,10 @@ def main(argv=None, *, production_snapshot=production):
     mode.add_argument('--memory-only', action='store_true')
     mode.add_argument('--policy-only', action='store_true')
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument('--layer-race-qa', action='store_true',
+                        help='qualify live cancellation and concurrent create/prune after startup')
+    parser.add_argument('--layer-store-qa', action='store_true',
+                        help='qualify snapshot restart and application data after startup measurements')
     parser.add_argument('--startup-warm-samples', type=int, choices=range(11),
                         help='Measure one fresh-engine startup then this many initialized-volume restarts')
     parser.add_argument('--service-images', type=lambda path: Path(path).resolve(strict=True),
@@ -900,6 +956,8 @@ def main(argv=None, *, production_snapshot=production):
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args(argv)
+    if (args.layer_store_qa or args.layer_race_qa) and args.startup_warm_samples is None:
+        parser.error('--layer-store-qa requires the bounded startup fixture')
     if args.service_images and not args.chum_mem_project:
         parser.error('--service-images requires --chum-mem-project')
     if args.chum_mem_build_service:

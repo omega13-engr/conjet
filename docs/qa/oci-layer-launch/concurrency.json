@@ -1,0 +1,25 @@
+{
+  "passed": true,
+  "sha256": {
+    "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+    "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+    "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+    "conjet": "5a0fe120fa3868916a93301cdf2aaa8ff8b99bdd6a83573c09ded94f90399b53",
+    "conjetd": "0f64dd5cd0a45948088690cfe95815f9b4691507b791315bb1e28211dca2482b",
+    "Conjet Core": "6c71217581e6ab3d36915c4cb1f821295529105ef327c5535f7d68c0b236ad2e",
+    "conjet-launchd-linux-arm64": "fbe959d713c8781d101957792872a81b700039820459b0a9b0084976819e6ada"
+  },
+  "layer_races": {
+    "cancelled_create_absent": true,
+    "duplicate_creates_succeeded": true,
+    "prune_rejected_while_pinned": true,
+    "ready_start_ahead_of_cold_preparations": true,
+    "ready_lead_seconds": 2.815179708006326
+  },
+  "layer_race_cleanup": true,
+  "runtime_cleanup": true,
+  "children_reaped": true,
+  "production_unchanged": true,
+  "elapsed_seconds": 61.08986020798329,
+  "wall_budget_seconds": 180
+}

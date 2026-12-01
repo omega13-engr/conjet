@@ -3298,7 +3298,7 @@ impl Owner {
             }
         };
         connected()?;
-        let mut ledger = self.ledger.lock().unwrap();
+        let ledger = self.ledger.lock().unwrap();
         let owned = Self::owned_registry(&ledger).is_some_and(|address| {
             reference
                 .split_once('/')
@@ -4602,8 +4602,31 @@ impl Owner {
         let pin = ImagePreparation(self);
         drop(store);
         drop(ledger);
-        self.install_layer_plan(&plan, &|| client.is_some_and(http::client_disconnected))
-            .map_err(Rejected::guest)?;
+        let cancelled = || client.is_some_and(http::client_disconnected);
+        let mut installed = self.install_layer_plan(&plan, &cancelled);
+        if image::Tags::local_digest(&image.metadata.reference).is_some()
+            && installed.as_ref().is_err_and(|error| {
+                matches!(error.downcast_ref::<WireError>(),
+                    Some(WireError::PeerError(code)) if code == "capacity")
+            })
+        {
+            let ledger = self.ledger.lock().unwrap();
+            if self.image_preparations.load(Ordering::Acquire) == 1 {
+                let mut store = self.image_store(&ledger)?;
+                let active = ledger
+                    .active
+                    .iter()
+                    .filter_map(|item| item.container.spec["image_digest"].as_str())
+                    .collect();
+                store
+                    .evict_idle_guest_roots(&mut self.scoped_peer()?, &active)
+                    .map_err(Rejected::guest)?;
+                drop(store);
+                drop(ledger);
+                installed = self.install_layer_plan(&plan, &cancelled);
+            }
+        }
+        installed.map_err(Rejected::guest)?;
         self.store
             .as_ref()
             .unwrap()

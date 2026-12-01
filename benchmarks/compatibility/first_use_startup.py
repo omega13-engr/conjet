@@ -19,6 +19,7 @@ from uuid import uuid4
 from .run import remaining_case_timeout
 from .startup_comparison import verify_owned
 from .startup_observations import event_record, health_record
+from .startup_resources import Sampler
 
 
 def measure(engine, project, archive, warm_count, result=None):
@@ -96,6 +97,8 @@ def measure(engine, project, archive, warm_count, result=None):
         finally:
             client.close()
 
+    resources_sampler = Sampler(engine.get('resource_pid', engine['peer_pid']), result,
+                                vm_baseline=engine.get('vm_baseline'))
     try:
         start = time.monotonic()
         command(["load", "-i", archive])
@@ -269,5 +272,8 @@ def measure(engine, project, archive, warm_count, result=None):
         )
         result["passed"] = True
     finally:
-        command(compose + ["down", "--volumes", "--timeout", "2"])
+        try:
+            command(compose + ["down", "--volumes", "--timeout", "2"])
+        finally:
+            resources_sampler.close()
     return result

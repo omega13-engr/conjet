@@ -2088,7 +2088,11 @@ impl Store {
         image::image_request(
             peer,
             serde_json::json!({"action":action, "config_digest":digest}),
-            1000,
+            if action == "layer_remove" {
+                30_000
+            } else {
+                1000
+            },
         )?;
         self.installed.remove(digest);
         Ok(())
