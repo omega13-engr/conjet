@@ -1,5 +1,8 @@
 # Conjet speed engineering task board
 
+Active implementation: [streamed layer preparation ST-001–005](streamed-layer-preparation-plan.md).
+This follows the CP profiling/fixes; retain CP-005's unresolved memory/reliability gates.
+
 Current measured startup work: [layer transfer and guest preparation plan](layer-transfer-preparation-plan.md).
 Execute CP-001–005 there sequentially on PR #55: fix, focused verification, matched
 container-create profile, incremental commit/push. Preserve dynamic memory and
