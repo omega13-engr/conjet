@@ -143,7 +143,7 @@ struct ProfileConfigDraft: Equatable {
         let native = runtime == .nativeDocker ? ConjetConfig.nativeDockerDefault : nil
         let config = ConjetConfig(
             vmCPUs: native?.vmCPUs ?? vmCPUs,
-            memoryMiB: native?.memoryMiB ?? effectiveMemoryMiB,
+            memoryMiB: native == nil ? effectiveMemoryMiB : memoryMiB,
             architecture: native?.architecture ?? trimmed(architecture),
             diskGiB: native?.diskGiB ?? diskGiB,
             diskImagePath: native == nil ? optional(trimmed(diskImagePath)) : nil,

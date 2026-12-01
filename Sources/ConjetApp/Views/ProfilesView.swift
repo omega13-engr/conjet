@@ -365,7 +365,7 @@ private struct ProfileConfigForm: View {
             ConfigGroup("VM") {
                 if isNativeDocker {
                     let native = ConjetConfig.nativeDockerDefault
-                    Text("ARM64 · \(native.vmCPUs) vCPUs · \(native.memoryMiB / 1024) GiB memory · \(native.diskGiB) GiB disk")
+                    Text("ARM64 · \(native.vmCPUs) vCPUs · \(draft.memoryMiB) MiB memory · \(native.diskGiB) GiB disk")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {

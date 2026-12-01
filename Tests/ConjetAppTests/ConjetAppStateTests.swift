@@ -1135,7 +1135,7 @@ final class ConjetAppStateTests: XCTestCase {
 
         XCTAssertEqual(native.containerRuntime, .nativeDocker)
         XCTAssertEqual(native.vmCPUs, 2)
-        XCTAssertEqual(native.memoryMiB, 2048)
+        XCTAssertEqual(native.memoryMiB, 4096)
         XCTAssertEqual(native.diskGiB, 16)
         XCTAssertNil(native.diskImagePath)
         XCTAssertTrue(native.enableRemovableHostMounts)
@@ -1149,12 +1149,15 @@ final class ConjetAppStateTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ConjetConfig.nativeDockerDefault
+        config.memoryMiB = 4096
         config.sharedDirectories = [.init(path: root.resolvingSymlinksInPath().path, readOnly: true)]
         config.enableRemovableHostMounts = true
         let draft = ProfileConfigDraft(profileName: "default", config: config)
         let saved = try draft.makeConfig()
         XCTAssertEqual(saved.sharedDirectories, config.sharedDirectories)
         XCTAssertTrue(saved.enableRemovableHostMounts)
+        XCTAssertEqual(saved.memoryMiB, 4096)
+        XCTAssertEqual(saved, config)
     }
 
     func testProfileConfigDraftPreservesNetworkEgressWhenSavingOtherSettings() throws {
