@@ -48,15 +48,15 @@ same revision with `rustup target add aarch64-unknown-linux-musl` and
 `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build
 --locked --release --target aarch64-unknown-linux-musl -p
 conjet-launch-service --bin conjet-launchd`. Pass the artifact to
-the stage script with `--native-guest`. The experiment uses the
-existing verified Conjet Core v1.3.1 kernel; no Core release is needed.
+the stage script with `--native-guest`. The native path uses the separately versioned, checksum-pinned native kernel
+asset described below; legacy Core appliance releases remain separate.
 See [experimental native execution](engineering/speed-release-scope.md).
 
 ### Native Docker default
 
 CI and release staging build the static ARM64 Core memory helpers from
-the same revision and verify the Conjet Core v1.3.1 Linux 6.12.86 Image
-against the checked-in SHA-512. The staged app, menu bar helper, and
+the same revision and verify the patched native Linux 6.12.86 Image from
+`conjet-native-kernel-v1.0.0` against the checked-in SHA-512. The staged app, menu bar helper, and
 DMG command-line payload carry the guest supervisor and the verified
 native Core assets. The standalone executable command retains its
 `--experimental` flag.
@@ -264,3 +264,21 @@ stopped, or `--restart` to start it even when it was previously stopped.
 `conjet restart` performs the matching stop/start lifecycle operation for the
 active profile, prunes runtime cache before shutdown when Conjet Core is running,
 and accepts the same configuration flags as `conjet start`.
+
+
+## Native kernel assets
+
+`conjet-native-kernel-v1.0.0` contains the FIX-006-patched Linux 6.12.86 ARM64
+Image, independently of the legacy Core appliance release. Packaging downloads
+`conjet-linux-6.12.86-aarch64-Image` from that release and checks
+`build-support/native-core-kernel.sha512`. Staging repeats the checksum check;
+old kernels are rejected. `build-support/native-core-kernel.json` records its
+source/config/image and patch hashes. Preserve the release bytes: new builds
+require a new asset version and reviewed pin, even if Linux's version is unchanged.
+
+The v1.0.0 asset is the exact isolated Conjet Native build used for FIX-006's
+passing raw file-watch proof. Its release includes the build manifest and resolved
+configuration. It is not a new Core Docker rootfs release and must not change the
+legacy appliance's Core v1.3.1 selection. Conjet 3.1.3 must bundle the patched
+kernel with the matching guest and host from reviewed main. A kernel-asset release
+alone does not qualify or publish the macOS app.

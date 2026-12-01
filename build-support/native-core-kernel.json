@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "release": "conjet-native-kernel-v1.0.0",
+  "linuxVersion": "6.12.86",
+  "imageSha256": "07afcf622f6389423b6190c76ea68b217de637dd8ad08b3d5625cff16dc6d022",
+  "imageSha512": "bdf0c35db23228fad33f357e488ced1fdb892d5ba981fc42d89c3abc9a0000f26a8c6f585e9657941c1d7c7b7479cd5ba4d259851c0ec9351f92810466da05d9",
+  "sourceSha256": "edef22b327c7cbf39cdbf8d717fffa344f1ca299e513990e21705b3bf26dbb5d",
+  "configSha256": "7ae817067569d4724a46bf769d83057d6dc2f381633d1f52ea5e97a1b3ca5003",
+  "sourceCommit": "d907759",
+  "patches": {
+    "guest/kernel/patches/0001-bounded-prompt-page-reporting.patch": "7a07ab15e48d3ba25d7d4e81c1ad4247c944fb44eeb7e03855778da90fee267a",
+    "guest/kernel/patches/0002-native-bind-inode-events.patch": "21a00d0ed69e39111534ffff96ac096310f23043c50e8b0c426fca1b03fbf9ef"
+  },
+  "qualification": "FIX-006 fix006-after-01.json: passed; 5.133907 seconds; cleanup and production unchanged; free-page reporting active, zero reclaim failures"
+}
