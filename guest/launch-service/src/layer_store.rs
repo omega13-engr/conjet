@@ -24,6 +24,7 @@ mod recovery_tests;
 
 pub const CAPABILITY: &str = "native_oci_layer_store_v1";
 const RECEIPT_LIMIT: u64 = 64 * 1024 * 1024;
+const ANCESTRY_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const VERSION: u32 = 1;
 const DELTA_VERSION: u32 = 2;
 const SEMANTIC_VERSION: u32 = 3;
@@ -91,6 +92,46 @@ struct Receipt {
 }
 
 impl Receipt {
+    /// Conservative allocation charge for a delta retained during one ancestry
+    /// walk. Charge twelve full key/value slots per live BTree entry, including
+    /// edge pointers, plus every string capacity. This deliberately exceeds
+    /// sparsely occupied std BTree nodes; it is not a process RSS measurement.
+    fn delta_cache_charge(&self) -> usize {
+        fn map_charge<V>(map: &BTreeMap<String, V>) -> usize {
+            map.len()
+                .saturating_mul(
+                    (std::mem::size_of::<(String, V)>() + 2 * std::mem::size_of::<usize>())
+                        .saturating_mul(12),
+                )
+                .saturating_add(map.keys().map(String::capacity).sum::<usize>())
+        }
+        let Some(delta) = &self.delta else {
+            return usize::MAX;
+        };
+        if !self.root.records.is_empty() {
+            return usize::MAX;
+        }
+        std::mem::size_of::<Self>()
+            .saturating_add(self.parent.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.diff_id.capacity())
+            .saturating_add(self.blob.capacity())
+            .saturating_add(self.root.config_digest.capacity())
+            .saturating_add(
+                self.root
+                    .records
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<crate::oci::Record>()),
+            )
+            .saturating_add(map_charge(&self.extents))
+            .saturating_add(map_charge(delta))
+            .saturating_add(
+                delta
+                    .values()
+                    .map(|entry| entry.target.capacity())
+                    .sum::<usize>(),
+            )
+    }
+
     fn tree(self, config: &str) -> anyhow::Result<Tree> {
         ensure!(
             self.version == VERSION && self.delta.is_none(),
@@ -630,8 +671,17 @@ impl Store {
     }
 
     fn tree(&self, chain: &str, config: &str) -> anyhow::Result<Tree> {
-        // Keep only identities while walking back; do not retain up to 64 full
-        // metadata documents concurrently. Re-read each bounded delta on apply.
+        self.tree_with_budget(chain, config, ANCESTRY_CACHE_BYTES)
+    }
+
+    fn tree_with_budget(
+        &self,
+        chain: &str,
+        config: &str,
+        mut cache_left: usize,
+    ) -> anyhow::Result<Tree> {
+        // Retain parsed deltas only within the byte budget. Large histories keep
+        // the original reread-on-apply fallback, never a resident ancestor cache.
         let mut pending = Vec::new();
         let mut current = chain.to_owned();
         let mut expected_depth = None;
@@ -652,11 +702,28 @@ impl Store {
                 receipt.root.records.is_empty(),
                 "delta has full-root metadata"
             );
-            pending.push(current);
-            current = receipt.parent.context("delta has no full ancestor")?;
+            let parent = receipt
+                .parent
+                .as_ref()
+                .context("delta has no full ancestor")?
+                .clone();
+            let charge = receipt.delta_cache_charge();
+            let cached = if charge <= cache_left {
+                cache_left -= charge;
+                ProfileOperation::new("ancestry_receipt_cached").success(charge as u64);
+                Some(receipt)
+            } else {
+                ProfileOperation::new("ancestry_receipt_uncached").success(0);
+                None
+            };
+            pending.push((current, cached));
+            current = parent;
         }
-        for identity in pending.into_iter().rev() {
-            let receipt = self.receipt(&identity)?;
+        for (identity, cached) in pending.into_iter().rev() {
+            let receipt = match cached {
+                Some(receipt) => receipt,
+                None => self.receipt(&identity)?,
+            };
             let delta = receipt.delta.context("missing delta")?;
             ensure!(
                 delta.len() <= packed::RECORD_LIMIT
@@ -672,9 +739,9 @@ impl Store {
                     "invalid snapshot delta extent"
                 );
             }
-            let previous = tree.clone();
+            let previous = (receipt.version == SEMANTIC_VERSION).then(|| tree.clone());
             layer_format::apply(&mut tree, delta.clone(), packed::RECORD_LIMIT)?;
-            let selected: Vec<_> = if receipt.version == SEMANTIC_VERSION {
+            let selected: Vec<_> = if let Some(previous) = previous {
                 crate::layer_delta::plan(&previous, &tree, &delta)
                     .paths
                     .into_iter()
@@ -1001,15 +1068,13 @@ impl Store {
             .success(0);
             None
         };
-        let previous = tree.clone();
+        let previous = (semantic && delta.is_some()).then(|| tree.clone());
         layer_format::apply(&mut tree, entries, packed::RECORD_LIMIT)?;
-        let plan = if semantic {
+        let plan = previous.as_ref().and_then(|previous| {
             delta
                 .as_ref()
-                .map(|entries| crate::layer_delta::plan(&previous, &tree, entries))
-        } else {
-            None
-        };
+                .map(|entries| crate::layer_delta::plan(previous, &tree, entries))
+        });
         drop(previous);
         apply_profile.items_success(tree.len() as u64);
         let metadata_profile = ProfileSpan::new("root_metadata_validation", &chain, false);
@@ -1500,6 +1565,70 @@ mod tests {
             store.lower_roots(&final_chain).unwrap().len(),
             if cfg!(target_os = "linux") { 3 } else { 1 }
         );
+    }
+
+    #[test]
+    fn ancestry_cache_is_bounded_equivalent_and_request_local() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let mut chain = None;
+        let mut base = String::new();
+        for name in ["base", "middle", "last"] {
+            let blob = put(&store, &archive(&[(name, b'0', name)]));
+            chain = Some(
+                store
+                    .prepare(chain.as_deref(), &blob, &blob, TAR, CONFIG, &|| Ok(()))
+                    .unwrap(),
+            );
+            if base.is_empty() {
+                base = chain.clone().unwrap();
+            }
+        }
+        let chain = chain.unwrap();
+        let charge = store.receipt(&chain).unwrap().delta_cache_charge();
+        let mut outputs = Vec::new();
+        let mut reads = Vec::new();
+        for budget in [0, charge, ANCESTRY_CACHE_BYTES] {
+            let scope = crate::startup_profile::Scope::start(true, "ancestry-cache".into());
+            let tree = store.tree_with_budget(&chain, CONFIG, budget).unwrap();
+            let report = scope.finish(true).unwrap();
+            let cached_bytes: u64 = report
+                .rows
+                .iter()
+                .filter(|r| r.stage == "ancestry_receipt_cached")
+                .map(|r| r.bytes)
+                .sum();
+            assert!(cached_bytes <= budget as u64);
+            reads.push(
+                report
+                    .rows
+                    .iter()
+                    .filter(|r| r.stage == "receipt_read_parse")
+                    .map(|r| r.count)
+                    .sum::<u64>(),
+            );
+            outputs.push(
+                serde_json::to_value(
+                    layer_format::records(&tree)
+                        .map(|(r, _)| r)
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap(),
+            );
+        }
+        assert!(outputs.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(reads, [5, 4, 3]);
+        assert_eq!(logical_file(&store, &base, "base"), b"base");
+        let path = store.snapshot(&base).unwrap().join("receipt.json");
+        let mut bad: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        bad["version"] = serde_json::json!(99);
+        fs::write(path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(
+            store
+                .tree_with_budget(&chain, CONFIG, ANCESTRY_CACHE_BYTES)
+                .is_err()
+        );
+        assert!(store.tree_with_budget(&chain, CONFIG, 0).is_err());
     }
 
     #[test]

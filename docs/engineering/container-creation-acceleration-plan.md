@@ -1,6 +1,6 @@
 # Container creation acceleration: implement, then profile
 
-Status: CC-001 complete; CC-002 candidate passed focused checks and directional paired profiles; CC-003 decoder candidate measured and not adopted; CC-004–008 pending. Final performance acceptance remains open.
+Status: CC-001 complete; CC-002 candidate passed focused checks and directional paired profiles; CC-003 decoder candidate measured and not adopted; CC-004 bounded reuse candidate verified; CC-005–008 pending. Final performance acceptance remains open.
 Branch: `feat/persistent-host-shares-compose`, PR #55; baseline `71a5d85`.
 
 ## Scope and success boundary
@@ -152,7 +152,7 @@ Is blocked by task: CC-003 decision recorded.
 Problem and Evidence: Store::tree walks ancestry, rereads deltas, clones tree and reconstructs metadata; shared parent work is 2.376 CPU seconds.
 Approach: Use a byte-bounded request-local ancestry/index representation. Preserve validation of each dependency and alias group. If a bounded representation is unavailable, retain the existing fallback rather than accumulating all ancestors in RAM. Optimize changed-path handling without mutating shared parents.
 Acceptance Criteria: Fewer receipt parse/replay operations on identical inputs; hardlink, whiteout, opacity, replacement and corrupt-parent checks remain equivalent; parent immutable; memory bounded; CC-004 profile demonstrates the actual phase and total delta.
-Evidence: Pending; counters, focused semantic checks and profile.
+Evidence: [CC-004 bounded-cache tests, counters and paired profiles](../qa/container-creation-acceleration/cc004/README.md). Parsing reduced; shared total create unchanged in one pair; final acceptance pending.
 Source: guest/launch-service/src/layer_store.rs::tree; layer_delta.rs; layer_format.rs.
 Review: Pending.
 Next Action: Implement request-local reuse before introducing persistent format changes.
@@ -207,7 +207,7 @@ Next Action: Inspect the remaining largest measured phase and propose the next s
 
 ## INPROGRESS
 
-CC-004: bounded request-local ancestry reuse; miniz_oxide retained after CC-003.
+CC-005: integrity/publication contract and persisted-index decision.
 
 ## UNDERREVIEW
 

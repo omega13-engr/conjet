@@ -1,0 +1,9 @@
+
+running 2 tests
+test layer_delta::tests::layer_delta_whiteout_opacity_types_and_inherited_alias_group ... ok
+test layer_delta::tests::layer_delta_root_opacity_and_recreated_directory_hide_older_names ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.004904916975647211, "exit": 0, "cleanup": true, "timeout": false}

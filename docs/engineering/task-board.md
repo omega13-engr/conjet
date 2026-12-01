@@ -1,6 +1,6 @@
 # Conjet speed engineering task board
 
-Active plan: [container creation acceleration — CC-001–008](container-creation-acceleration-plan.md). CC-001 create-only baselines and focused checks are complete; CC-002 SHA candidate passed focused checks and paired diagnostics; CC-003 measured without adopting its decoder; CC-004 is next.
+Active plan: [container creation acceleration — CC-001–008](container-creation-acceleration-plan.md). CC-001 create-only baselines and focused checks are complete; CC-002 SHA candidate passed focused checks and paired diagnostics; CC-003 measured without adopting its decoder; CC-004 bounded ancestry reuse verified; CC-005 integrity decision is next.
 Execute one implementation at a time, focused checks, then **container-creation-only** profiling and matching CSV/SVG/PNG evidence. All eight tasks are BACKLOG; this update starts no worker or runtime. Full Compose startup and Kiri comparison are outside this iteration. Existing ST/CP qualification gaps remain open.
 
 Streamed layer preparation ST-001–003 implementation and ST-005 profiles are delivered: [plan/status](streamed-layer-preparation-plan.md), [matched report](../qa/streamed-layer-preparation/final/README.md). ST-004 memory/idle/historical EOF/in-sync interruption gates remain open; PR #55 stays draft.
