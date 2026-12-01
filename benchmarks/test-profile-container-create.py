@@ -1,0 +1,83 @@
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    "create", Path(__file__).with_name("profile-container-create.py")
+)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+
+def span(a, b, depth, stage, kind="span"):
+    return {"start_ns": a, "end_ns": b, "depth": depth, "stage": stage, "kind": kind}
+
+
+class CreateProfileTests(unittest.TestCase):
+    def test_exclusive_not_nested_sum(self):
+        totals, _ = m.partition(
+            [span(1, 9, 1, "rpc"), span(3, 5, 2, "drain")], 0, 10, lambda r: r["stage"]
+        )
+        self.assertEqual(totals, {"unattributed": 2, "rpc": 6, "drain": 2})
+
+    def test_aggregate_envelope_does_not_fill_wall(self):
+        totals, _ = m.partition(
+            [span(0, 100, 2, "hash", "aggregate")], 0, 100, lambda r: r["stage"]
+        )
+        self.assertEqual(totals, {"unattributed": 100})
+
+    def test_ambiguous_siblings_rejected(self):
+        with self.assertRaises(ValueError):
+            m.partition(
+                [span(0, 7, 1, "a"), span(5, 10, 1, "b")], 0, 10, lambda r: r["stage"]
+            )
+
+    def test_concurrency_and_idle_gap(self):
+        result = m.concurrency([(0, 5), (2, 7), (9, 10)])
+        self.assertEqual(result["coverage_by_active_creates_ns"], {0: 2, 1: 5, 2: 3})
+        self.assertEqual(result["max_active"], 2)
+
+    def test_parent_graph_not_timestamp_guess(self):
+        self.assertEqual(
+            m.lineage(3, {1: {"parent_span_id": None}, 3: {"parent_span_id": 1}}),
+            [3, 1],
+        )
+        with self.assertRaises(ValueError):
+            m.lineage(1, {1: {"parent_span_id": 2}, 2: {"parent_span_id": 1}})
+
+    def test_retained_receipts_and_identity_failure(self):
+        root = Path(__file__).resolve().parents[1] / "docs/qa/startup-profile"
+        identities = json.loads((root / "container-create/identities.json").read_text())
+        receipts = sorted((root / "live/receipts").glob("*detail.json"))
+        receipts = [p for p in receipts if not p.name.startswith("excluded")]
+        self.assertEqual(len(receipts), 6)
+        for path in receipts:
+            data = json.loads(path.read_text())
+            result = m.analyze(data, identities)
+            self.assertEqual(len(result["containers"]), 4)
+            self.assertTrue(result["missing_api_entry_response_timeline"])
+            self.assertFalse(result["critical_path_inferred"])
+            self.assertEqual(result["schedule"]["max_active"], 2)
+            for container in result["containers"]:
+                self.assertEqual(
+                    sum(container["host_exclusive_coverage_ns"].values()),
+                    container["owner_elapsed_ns"],
+                )
+                self.assertEqual(
+                    sum(container["guest_exclusive_coverage_ns"].values()),
+                    container["guest_request_union_ns"],
+                )
+            if path.name == "shared-1-detail.json":
+                self.assertEqual(
+                    result["containers"][0]["image_label"], "pgvector/pgvector:pg18"
+                )
+                self.assertEqual(
+                    result["containers"][0]["owner_elapsed_ns"], 10448041834
+                )
+                with self.assertRaises(ValueError):
+                    m.analyze(data, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

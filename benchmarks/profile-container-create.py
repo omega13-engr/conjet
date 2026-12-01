@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Attribute retained container-create spans without aligning host/guest clocks."""
+
+import argparse
+import hashlib
+import html
+import importlib.util
+import itertools
+import json
+import math
+from collections import Counter, defaultdict
+from pathlib import Path
+
+
+def module(filename):
+    spec = importlib.util.spec_from_file_location(
+        filename, Path(__file__).with_name(filename)
+    )
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+detail = module("analyze-startup-profile.py")
+intervals = module("profile-startup-receipts.py")
+require = detail.require
+
+
+def lineage(identifier, spans):
+    result, seen = [], set()
+    while identifier is not None:
+        require(
+            identifier in spans and identifier not in seen, "missing/cyclic host parent"
+        )
+        seen.add(identifier)
+        result.append(identifier)
+        identifier = spans[identifier].get("parent_span_id")
+    return result
+
+
+def partition(rows, start, end, key):
+    """Disjoint coverage by deepest enclosing span; aggregates are not intervals."""
+    candidates = []
+    for row in rows:
+        if row.get("kind") == "aggregate" or row.get("kind") == "sample":
+            continue
+        left, right = max(start, row["start_ns"]), min(end, row["end_ns"])
+        if left < right:
+            candidates.append((left, right, row))
+    boundaries = sorted({start, end, *[t for a, b, _ in candidates for t in (a, b)]})
+    totals, segments = Counter(), []
+    for a, b in itertools.pairwise(boundaries):
+        active = [r for left, right, r in candidates if left <= a and b <= right]
+        deepest = max(active, key=lambda r: r["depth"]) if active else None
+        require(
+            not deepest or sum(r["depth"] == deepest["depth"] for r in active) == 1,
+            "overlapping sibling spans cannot be assigned exclusive coverage",
+        )
+        label = key(deepest) if deepest else "unattributed"
+        totals[label] += b - a
+        if (
+            segments
+            and segments[-1]["category"] == label
+            and segments[-1]["end_ns"] == a
+        ):
+            segments[-1]["end_ns"] = b
+        else:
+            segments.append({"start_ns": a, "end_ns": b, "category": label})
+    return dict(totals), segments
+
+
+def concurrency(windows):
+    points = sorted({t for window in windows for t in window})
+    counts = Counter()
+    gaps = []
+    for a, b in itertools.pairwise(points):
+        count = sum(left <= a and b <= right for left, right in windows)
+        counts[count] += b - a
+        if count == 0:
+            gaps.append({"start_ns": a, "end_ns": b})
+    return {
+        "coverage_by_active_creates_ns": dict(sorted(counts.items())),
+        "idle_gaps": gaps,
+        "max_active": max(counts, default=0),
+    }
+
+
+def analyze(data, identities):
+    detail.analyze(data)
+    cold = [
+        s for s in data["startup_comparison"]["samples"] if s["scenario"] == "first-use"
+    ]
+    require(len(cold) == 1, "expected one cold sample")
+    ids = {e["id"] for e in cold[0]["events"] if e.get("Action") == "create"}
+    host = [
+        dict(r, end_ns=r["start_ns"] + r["elapsed_ns"])
+        for r in data["startup_timings"]
+        if r["clock"] == "host_monotonic"
+    ]
+    require(len({r["process"] for r in host}) == 1, "multiple host process clocks")
+    spans = {r["span_id"]: r for r in host}
+    require(len(spans) == len(host), "duplicate host span")
+    chains = {i: lineage(i, spans) for i in spans}
+    creates = [
+        r for r in host if r["stage"] == "create_total" and r["container_id"] in ids
+    ]
+    require(len(creates) == len(ids) == 4, "cold container correlation incomplete")
+    creates.sort(key=lambda r: r["start_ns"])
+    first = min(r["start_ns"] for r in creates)
+    last = max(r["end_ns"] for r in creates)
+    links = {}
+    pages = defaultdict(list)
+    for record in data["startup_profiles"]:
+        if record["domain"] == "guest_link":
+            links[record["profile"]["summary"]["request"]] = record
+        elif record["domain"] == "guest":
+            pages[record["profile"]["metadata"]["request"]].append(record["profile"])
+    images = {i["id"] for i in data["startup_comparison"]["images"]}
+    containers = []
+    for root in creates:
+        descendants = [
+            dict(r, depth=len(chains[r["span_id"]]) - len(chains[root["span_id"]]))
+            for r in host
+            if root["span_id"] in chains[r["span_id"]] and r is not root
+        ]
+        transfer = {
+            r["container_id"] for r in descendants if r["stage"] == "layer_transfer"
+        }
+        image_ids = transfer & images
+        labels = {identities[d] for d in transfer if d in identities}
+        require(
+            len(image_ids) == len(labels) == 1,
+            "image identity cannot be established from transferred content",
+        )
+        manifests = {
+            r["container_id"]
+            for r in descendants
+            if r["stage"] == "guest_layer_preparation"
+        }
+        require(len(manifests) == 1, "missing/ambiguous manifest correlation")
+        exclusive, segments = partition(
+            descendants, root["start_ns"], root["end_ns"], lambda r: r["stage"]
+        )
+        totals = defaultdict(lambda: {"elapsed_ns": 0, "cpu_ns": 0, "count": 0})
+        for r in descendants:
+            for k in ("elapsed_ns", "cpu_ns"):
+                totals[r["stage"]][k] += r[k]
+            totals[r["stage"]]["count"] += 1
+        requests = []
+        guest_totals = defaultdict(
+            lambda: {"elapsed_ns": 0, "cpu_ns": 0, "count": 0, "bytes": 0, "items": 0}
+        )
+        guest_exclusive = Counter()
+        guest_windows = []
+        for request, link in links.items():
+            if root["span_id"] not in chains[link["host_parent"]]:
+                continue
+            request_pages = pages[request]
+            meta = request_pages[0]["metadata"]
+            rows = [
+                r for p in request_pages for r in p["rows"] if r["kind"] != "sample"
+            ]
+            by_id = {r["id"]: r for r in rows}
+            roots = [r for r in rows if r["kind"] == "span" and r["parent"] == 0]
+            require(len(roots) == 1, "guest request needs one root span")
+            guest_root = roots[0]
+            guest_windows.append((guest_root["start_ns"], guest_root["end_ns"]))
+            nested = []
+            for row in rows:
+                if row["kind"] == "aggregate":
+                    parent = by_id.get(row["parent"], {}).get("stage", "root")
+                    category = "aggregate/" + parent + "/" + row["stage"]
+                else:
+                    category = "span/" + row["stage"]
+                for k in ("elapsed_ns", "cpu_ns", "count", "bytes", "items"):
+                    guest_totals[category][k] += row[k]
+                if row["kind"] != "span" or row["id"] == guest_root["id"]:
+                    continue
+                depth = 0
+                parent = row["parent"]
+                seen = {row["id"]}
+                while parent:
+                    require(
+                        parent in by_id and parent not in seen, "invalid guest parent"
+                    )
+                    seen.add(parent)
+                    depth += 1
+                    parent = by_id[parent]["parent"]
+                nested.append(dict(row, depth=depth))
+            cover, _ = partition(
+                nested,
+                guest_root["start_ns"],
+                guest_root["end_ns"],
+                lambda r: r["stage"],
+            )
+            if "unattributed" in cover:
+                residual = cover.pop("unattributed")
+                cover[
+                    "upload_write"
+                    if guest_root["stage"] == "upload_write"
+                    else "request_control_unattributed"
+                ] = residual
+            guest_exclusive.update(cover)
+            requests.append(
+                {
+                    "request": request,
+                    "action": link["profile"]["action"],
+                    "host_parent": link["host_parent"],
+                    "subject": link["subject"],
+                    "guest_clock": meta["clock"],
+                    "guest_process": meta["process"],
+                    "guest_thread": meta["thread"],
+                    "guest_start_ns": guest_root["start_ns"],
+                    "guest_end_ns": guest_root["end_ns"],
+                    "guest_cpu_ns": guest_root["cpu_ns"],
+                }
+            )
+        require(requests, "no correlated guest requests")
+        guest_union = intervals.duration(guest_windows)
+        require(
+            guest_union == sum(b - a for a, b in guest_windows),
+            "concurrent guest requests within container: cannot sum exclusive partitions",
+        )
+        mounts = [
+            r["elapsed_ns"]
+            for r in data["startup_timings"]
+            if r["clock"] == "guest_monotonic"
+            and r["stage"] == "root_mount_ns"
+            and r["subject_id"] == root["container_id"]
+        ]
+        containers.append(
+            {
+                "container_id": root["container_id"],
+                "image_config_digest": next(iter(image_ids)),
+                "image_label": next(iter(labels)),
+                "manifest_digest": next(iter(manifests)),
+                "host_create_span_id": root["span_id"],
+                "owner_entry_relative_ns": root["start_ns"] - first,
+                "owner_return_relative_ns": root["end_ns"] - first,
+                "owner_elapsed_ns": root["elapsed_ns"],
+                "owner_thread_cpu_ns": root["cpu_ns"],
+                "owner_elapsed_minus_cpu_ns": root["elapsed_ns"] - root["cpu_ns"],
+                "host_exclusive_coverage_ns": exclusive,
+                "host_nested_totals": dict(totals),
+                "host_segments_relative_to_first_owner_ns": [
+                    dict(s, start_ns=s["start_ns"] - first, end_ns=s["end_ns"] - first)
+                    for s in segments
+                ],
+                "guest_requests": requests,
+                "guest_action_counts": dict(Counter(r["action"] for r in requests)),
+                "guest_request_union_ns": guest_union,
+                "guest_exclusive_coverage_ns": dict(guest_exclusive),
+                "guest_nested_work_totals": dict(guest_totals),
+                "start_phase_root_mount_durations_ns": mounts,
+                "missing_create_boundaries": [
+                    "HTTP body read/JSON parsing and route admission before owner span",
+                    "early image lookup/initial ledger acquisition not split",
+                    "metadata publication not split from owner residual",
+                    "HTTP response serialization/write/client receipt after owner span",
+                ],
+                "writable_root_note": "Root mount duration belongs to start, not create; upper/work directory setup is not separately timed.",
+            }
+        )
+    windows = [(r["start_ns"] - first, r["end_ns"] - first) for r in creates]
+    schedule = concurrency(windows)
+    schedule.update(
+        host_owner_envelope_ns=last - first,
+        host_owner_union_ns=intervals.duration(windows),
+        host_owner_sum_ns=sum(r["elapsed_ns"] for r in creates),
+        cli_create_ns=round(cold[0]["create_seconds"] * 1e9),
+        cli_duration_minus_owner_envelope_ns=round(cold[0]["create_seconds"] * 1e9)
+        - (last - first),
+        owner_entry_deltas_ns=[
+            b["start_ns"] - a["start_ns"] for a, b in itertools.pairwise(creates)
+        ],
+        caveat="Owner entries proxy server-side arrivals after parsing; Compose send times are absent. CLI-minus-envelope is a duration difference, not clock alignment or exclusive HTTP cost.",
+    )
+    return {
+        "containers": containers,
+        "schedule": schedule,
+        "clock_policy": "Host relative clock and guest OS monotonic clock remain separate. Aggregate envelopes are never wall coverage.",
+        "missing_api_entry_response_timeline": True,
+        "critical_path_inferred": False,
+    }
+
+
+def timeline(result):
+    """Standalone host-clock plot; no guest timestamps are drawn on this axis."""
+    colors = {
+        "layer_transfer": "#2563eb",
+        "guest_layer_preparation": "#16a34a",
+        "profile_drain": "#a855f7",
+        "create_ledger_wait": "#dc2626",
+        "mount_preparation": "#f59e0b",
+        "image_preparation": "#06b6d4",
+        "unattributed": "#64748b",
+    }
+    width, left, plot_width = 1280, 280, 960
+    maximum = result["schedule"]["host_owner_envelope_ns"]
+    x = lambda time: left + plot_width * time / maximum
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="440" viewBox="0 0 {width} 440">',
+        '<rect width="100%" height="100%" fill="white"/>',
+        '<g font-family="sans-serif" fill="#172033">',
+        '<text x="16" y="25" font-size="19">Container creation — host clock only</text>',
+        '<text x="16" y="48" font-size="12">HTTP entry/parsing: not timed → owner create spans below → HTTP response serialization/write: not timed</text>',
+        '<text x="16" y="68" font-size="12">Zero = first measured owner entry. Guest work is correlated by IDs, never placed on this axis.</text>',
+    ]
+    for tick in range(0, math.ceil(maximum / 1e9) + 1, 2):
+        position = x(tick * 1e9)
+        if position > left + plot_width:
+            continue
+        parts.extend(
+            [
+                f'<line x1="{position:.2f}" x2="{position:.2f}" y1="90" y2="340" stroke="#e2e8f0"/>',
+                f'<text x="{position:.2f}" y="86" font-size="11">{tick}s</text>',
+            ]
+        )
+    for i, container in enumerate(result["containers"]):
+        y = 108 + i * 58
+        parts.extend(
+            [
+                f'<text x="16" y="{y + 10}" font-size="13">{html.escape(container["image_label"])}</text>',
+                f'<text x="16" y="{y + 28}" font-size="11">{container["container_id"][:12]} · {container["owner_elapsed_ns"] / 1e9:.3f}s</text>',
+            ]
+        )
+        for segment in container["host_segments_relative_to_first_owner_ns"]:
+            a, b = segment["start_ns"], segment["end_ns"]
+            label = segment["category"]
+            parts.append(
+                f'<rect x="{x(a):.3f}" y="{y}" width="{x(b) - x(a):.3f}" height="24" fill="{colors[label]}"><title>{html.escape(label)}: {a / 1e9:.6f}–{b / 1e9:.6f}s; {(b - a) / 1e6:.3f}ms</title></rect>'
+            )
+    for i, (label, color) in enumerate(colors.items()):
+        column, row = i % 4, i // 4
+        xx, yy = 16 + column * 310, 370 + row * 26
+        parts.extend(
+            [
+                f'<rect x="{xx}" y="{yy - 11}" width="12" height="12" fill="{color}"/>',
+                f'<text x="{xx + 18}" y="{yy}" font-size="12">{label}</text>',
+            ]
+        )
+    parts.append(
+        '<text x="16" y="430" font-size="11">Disjoint host coverage; green is a host-observed guest RPC span, not guest CPU. Overlap does not prove a critical path.</text></g></svg>'
+    )
+    return "\n".join(parts) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("receipt", type=Path)
+    parser.add_argument("--identities", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--svg", type=Path)
+    args = parser.parse_args()
+    raw = args.receipt.read_bytes()
+    result = analyze(json.loads(raw), json.loads(args.identities.read_text()))
+    result.update(
+        source=args.receipt.name, source_sha256=hashlib.sha256(raw).hexdigest()
+    )
+    args.output.write_text(json.dumps(result, indent=2) + "\n")
+    if args.svg:
+        args.svg.write_text(timeline(result))
+
+
+if __name__ == "__main__":
+    main()

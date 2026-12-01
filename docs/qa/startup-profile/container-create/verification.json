@@ -1,0 +1,28 @@
+{
+  "runtime_source_changed": false,
+  "new_live_fixtures": 0,
+  "retained_detailed_receipts": 6,
+  "cold_containers": 24,
+  "focused_tests": {
+    "command": "python3 -B benchmarks/test-profile-container-create.py",
+    "passed": 6,
+    "deadline_seconds": 15,
+    "work_deadline_seconds": 13,
+    "cleanup_reserve_seconds": 2,
+    "elapsed_seconds": 0.21723400003975257,
+    "exit": 0,
+    "cleanup": true,
+    "timeout": false
+  },
+  "lint": "ruff check passed",
+  "graph": "graphify update . passed, AST only",
+  "visual_qa": "shared-1 and unique-1 SVGs rendered with rsvg-convert and visually inspected; no application UI changed",
+  "production": "offline analysis only; no production commands or runtime changes",
+  "limitations": [
+    "HTTP entry/parser and response write/client receipt are not timed",
+    "owner metadata publication remains within residual",
+    "Compose send timestamps absent",
+    "independent clocks not aligned",
+    "no critical path or hypervisor cause inferred"
+  ]
+}
