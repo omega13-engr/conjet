@@ -124,6 +124,13 @@ pub(super) struct Options {
     /// Exact user-authorized host directory offered only as a read-only mount.
     #[arg(long, requires = "bind_root")]
     read_only_bind_directory: Option<PathBuf>,
+    /// Explicit canonical shared folders, repeatable and enforced per mount.
+    #[arg(long, requires = "bind_root")]
+    shared_directory_read_only: Vec<PathBuf>,
+    #[arg(long, requires = "bind_root")]
+    shared_directory_read_write: Vec<PathBuf>,
+    #[arg(long, requires = "bind_root")]
+    allow_removable_shares: bool,
     /// Allow explicit private IPv4 port bindings under the profile's Docker strict policy.
     #[arg(long)]
     explicit_lan_bindings: bool,
@@ -366,11 +373,18 @@ pub(super) fn serve(
         options
             .bind_root
             .map(|path| {
-                let bind = bind::Root::open(path, root)?;
-                match options.read_only_bind_directory {
-                    Some(shared) => bind.share_readonly(shared),
-                    None => Ok(bind),
+                let mut bind = bind::Root::open(path, root)?;
+                let read_only = options
+                    .shared_directory_read_only
+                    .into_iter()
+                    .chain(options.read_only_bind_directory);
+                for shared in read_only {
+                    bind = bind.share(shared, true, options.allow_removable_shares)?;
                 }
+                for shared in options.shared_directory_read_write {
+                    bind = bind.share(shared, false, options.allow_removable_shares)?;
+                }
+                Ok::<_, anyhow::Error>(bind)
             })
             .transpose()?,
         options.trace_requests,

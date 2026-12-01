@@ -125,12 +125,10 @@ public final class VirtualMachineController {
               config.diskImagePath == nil, config.kernelImagePath == nil else {
             throw ConjetError.invalidArgument("Native Docker requires ARM64, 2 vCPUs, 512–8192 MiB, a 16 GiB disk, and packaged boot assets")
         }
-        guard !config.enableRemovableHostMounts else {
-            throw ConjetError.invalidArgument("Native Docker host mounts use the profile's private bind directory")
-        }
         setProgress(state: .starting, phase: "native-boot", message: "Starting native Docker", resetEvents: true)
         let run = try ManagedNativeDocker(paths: store.paths, enableHostMounts: config.enableHostMounts,
-                                          memoryMiB: config.effectiveMemoryMiB, networkBindPolicy: config.networkBindPolicy)
+                                          memoryMiB: config.effectiveMemoryMiB, networkBindPolicy: config.networkBindPolicy,
+                                          sharedDirectories: config.sharedDirectories, enableRemovableHostMounts: config.enableRemovableHostMounts)
         nativeRun = run
         do {
             try run.start()
