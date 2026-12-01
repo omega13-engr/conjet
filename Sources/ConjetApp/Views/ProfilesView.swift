@@ -1,3 +1,4 @@
+import AppKit
 import ConjetAppCore
 import ConjetCore
 import SwiftUI
@@ -292,9 +293,23 @@ private struct ProfileConfigEditor: View {
         )
     }
 
+    private var activeSharesDiffer: Bool {
+        guard profile.isCurrent,
+              let saved = app.savedProfileConfig,
+              let active = app.snapshot.daemonResponse?.status?.config else { return false }
+        return saved.sharedDirectories != active.sharedDirectories
+            || saved.enableRemovableHostMounts != active.enableRemovableHostMounts
+            || saved.enableHostMounts != active.enableHostMounts
+    }
+
     var body: some View {
         InspectorSection("Settings") {
             if let draft {
+                if app.pendingRestartProfileName == profile.name || activeSharesDiffer {
+                    Label("Restart required", systemImage: "arrow.clockwise.circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 ProfileConfigForm(draft: draft)
 
                 HStack(spacing: 8) {
@@ -339,6 +354,7 @@ private struct ProfileConfigEditor: View {
 private struct ProfileConfigForm: View {
     @EnvironmentObject private var app: ConjetAppState
     @Binding var draft: ProfileConfigDraft
+    @State private var sharedFolderError: String?
 
     private var isNativeDocker: Bool {
         ConjetContainerRuntimeKind.parse(draft.runtime) == .nativeDocker
@@ -401,18 +417,53 @@ private struct ProfileConfigForm: View {
 
                 ToggleGrid {
                     Toggle(isNativeDocker ? "Profile Bind Mounts" : "Host Mounts", isOn: $draft.enableHostMounts)
-                    if !isNativeDocker {
-                        Toggle("Removable Mounts", isOn: $draft.enableRemovableHostMounts)
-                    }
+                    Toggle("Removable Mounts", isOn: $draft.enableRemovableHostMounts)
                 }
 
                 if isNativeDocker {
-                    Text("Binds use the profile’s run/native-data/binds directory. Published ports use loopback. SSH requires the Docker appliance.")
+                    Text("Binds can use approved host folders and the profile’s run/native-data/binds directory. Published ports use loopback. SSH requires the Docker appliance.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
                     PathField(title: "Disk Image", text: $draft.diskImagePath)
                 }
+            }
+
+            Divider()
+
+            ConfigGroup("Shared Folders") {
+                ForEach(draft.sharedDirectories.indices, id: \.self) { index in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(draft.sharedDirectories[index].path)
+                                .help(draft.sharedDirectories[index].path)
+                                .textSelection(.enabled)
+                                .lineLimit(2)
+                            Spacer()
+                            Picker("Permission", selection: $draft.sharedDirectories[index].readOnly) {
+                                Text("Read only").tag(true)
+                                Text("Read and write").tag(false)
+                            }
+                            .frame(width: 150)
+                            .labelsHidden()
+                            Button("Remove", role: .destructive) {
+                                draft.sharedDirectories.remove(at: index)
+                            }
+                        }
+                        if let error = folderError(draft.sharedDirectories[index]) {
+                            Text(error).font(.caption).foregroundStyle(.red)
+                        }
+                    }
+                }
+                if draft.sharedDirectories.isEmpty {
+                    Text("No host folders approved").foregroundStyle(.secondary)
+                }
+                Button("Add Folder…") { addSharedFolder() }
+                if let sharedFolderError {
+                    Text(sharedFolderError).font(.caption).foregroundStyle(.red)
+                }
+                Text("Changes apply after the profile restarts. Saving leaves running workloads unchanged.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Divider()
@@ -488,6 +539,29 @@ private struct ProfileConfigForm: View {
                     }
                 }
             }
+        }
+    }
+
+    private func folderError(_ entry: ConjetSharedDirectory) -> String? {
+        do { _ = try entry.validated(); return nil }
+        catch { return String(describing: error) }
+    }
+
+    private func addSharedFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Share Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let entries = try ConjetSharedDirectory.validated(draft.sharedDirectories + [
+                ConjetSharedDirectory(path: url.path, readOnly: true)
+            ])
+            draft.sharedDirectories = entries
+            sharedFolderError = nil
+        } catch {
+            sharedFolderError = String(describing: error)
         }
     }
 

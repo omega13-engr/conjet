@@ -255,7 +255,8 @@ public final class ConjetRuntimeManagementService: @unchecked Sendable {
         var context = runtimeContext()
         let paths = try Self.profilePaths(named: profileName, rootHome: context.paths.rootHome)
         context.paths = paths
-        let validated = try ConjetConfig.parseTOML(config.renderTOML())
+        var validated = try ConjetConfig.parseTOML(config.renderTOML())
+        validated.sharedDirectories = try ConjetSharedDirectory.validated(validated.sharedDirectories)
         let original = try ConjetConfig.loadOrCreate(paths: paths)
         if validated.containerRuntime != original.containerRuntime,
            daemonIsRunning(socketPath: original.socketPath ?? paths.socket.path, context: context) {

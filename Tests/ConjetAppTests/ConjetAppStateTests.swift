@@ -1061,8 +1061,8 @@ final class ConjetAppStateTests: XCTestCase {
         app.restartPendingProfileLater()
 
         XCTAssertFalse(app.showProfileRestartPrompt)
-        XCTAssertNil(app.pendingRestartProfileName)
-        XCTAssertEqual(app.profileConfigMessage, "Saved profile default.")
+        XCTAssertEqual(app.pendingRestartProfileName, "default")
+        XCTAssertEqual(app.profileConfigMessage, "Saved profile default. Restart required.")
         let invocations = await executor.invocations
         XCTAssertFalse(invocations.contains { $0.arguments.contains("restart") })
     }
@@ -1138,10 +1138,23 @@ final class ConjetAppStateTests: XCTestCase {
         XCTAssertEqual(native.memoryMiB, 2048)
         XCTAssertEqual(native.diskGiB, 16)
         XCTAssertNil(native.diskImagePath)
-        XCTAssertFalse(native.enableRemovableHostMounts)
+        XCTAssertTrue(native.enableRemovableHostMounts)
 
         draft.runtime = ConjetContainerRuntimeKind.docker.rawValue
         XCTAssertEqual(try draft.makeConfig(), existing)
+    }
+
+    func testProfileConfigDraftPreservesSharedFolders() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var config = ConjetConfig.nativeDockerDefault
+        config.sharedDirectories = [.init(path: root.resolvingSymlinksInPath().path, readOnly: true)]
+        config.enableRemovableHostMounts = true
+        let draft = ProfileConfigDraft(profileName: "default", config: config)
+        let saved = try draft.makeConfig()
+        XCTAssertEqual(saved.sharedDirectories, config.sharedDirectories)
+        XCTAssertTrue(saved.enableRemovableHostMounts)
     }
 
     func testProfileConfigDraftPreservesNetworkEgressWhenSavingOtherSettings() throws {

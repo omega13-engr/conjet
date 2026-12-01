@@ -27,7 +27,7 @@ public struct ConjetSharedDirectory: Codable, Equatable, Sendable {
                 throw ConjetError.invalidArgument("Shared folder is not an accessible directory with the requested permissions")
             }
         } catch {
-            throw ConjetError.invalidArgument("Cannot share \(path): \(error.localizedDescription). Check that the folder is mounted and grant folder access in System Settings > Privacy & Security")
+            throw ConjetError.invalidArgument("Cannot share \(path): \(String(describing: error)). Check that the folder is mounted and grant folder access in System Settings > Privacy & Security")
         }
         return Self(path: url.path, readOnly: readOnly)
     }

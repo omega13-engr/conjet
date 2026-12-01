@@ -87,6 +87,7 @@ struct ProfileConfigDraft: Equatable {
     var quietStopMinutes: Int
     var enableHostMounts: Bool
     var enableRemovableHostMounts: Bool
+    var sharedDirectories: [ConjetSharedDirectory]
     var socketPath: String
     var conjetCoreRepository: String
     var networkBindPolicy: ConjetNetworkBindPolicy
@@ -113,6 +114,7 @@ struct ProfileConfigDraft: Equatable {
         self.quietStopMinutes = config.quietStopMinutes
         self.enableHostMounts = config.enableHostMounts
         self.enableRemovableHostMounts = config.enableRemovableHostMounts
+        self.sharedDirectories = config.sharedDirectories
         self.socketPath = config.socketPath ?? ""
         self.conjetCoreRepository = config.conjetCoreRepository
         self.networkBindPolicy = config.networkBindPolicy
@@ -149,7 +151,8 @@ struct ProfileConfigDraft: Equatable {
             vmBackend: vmBackend,
             quietStopMinutes: quietStopMinutes,
             enableHostMounts: enableHostMounts,
-            enableRemovableHostMounts: native == nil && enableRemovableHostMounts,
+            enableRemovableHostMounts: enableRemovableHostMounts,
+            sharedDirectories: try ConjetSharedDirectory.validated(sharedDirectories),
             socketPath: optional(trimmed(socketPath)),
             conjetCoreRepository: trimmed(conjetCoreRepository),
             networkBindPolicy: networkBindPolicy,
@@ -224,6 +227,7 @@ final class ConjetAppState: ObservableObject {
     @Published var profileActionMessage: String?
     @Published var profileActionError: String?
     @Published var profileConfigDraft: ProfileConfigDraft?
+    @Published var savedProfileConfig: ConjetConfig?
     @Published var profileConfigMessage: String?
     @Published var profileConfigError: String?
     @Published var pendingRestartProfileName: String?
@@ -567,8 +571,10 @@ final class ConjetAppState: ObservableObject {
             var draft = ProfileConfigDraft(profileName: result.profile, config: result.config)
             draft.clampMemory(to: profileMemoryBounds)
             profileConfigDraft = draft
+            savedProfileConfig = result.config
         } catch {
             profileConfigDraft = nil
+            savedProfileConfig = nil
             profileConfigError = String(describing: error)
         }
     }
@@ -593,6 +599,7 @@ final class ConjetAppState: ObservableObject {
             let config = try clampedDraft.makeConfig(memoryBounds: profileMemoryBounds)
             let result = try service.saveProfileConfig(named: draft.profileName, config: config)
             profileConfigDraft = ProfileConfigDraft(profileName: result.profile, config: result.config)
+            savedProfileConfig = result.config
             selectedProfileName = result.profile
             pendingRestartProfileName = result.profile
             showProfileRestartPrompt = true
@@ -655,8 +662,7 @@ final class ConjetAppState: ObservableObject {
             return
         }
         showProfileRestartPrompt = false
-        pendingRestartProfileName = nil
-        profileConfigMessage = "Saved profile \(profileName)."
+        profileConfigMessage = "Saved profile \(profileName). Restart required."
     }
 
     func startRuntime() async {
