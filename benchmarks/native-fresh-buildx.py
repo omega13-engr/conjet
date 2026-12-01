@@ -385,7 +385,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
 
                 if args.layer_view_qa:
                     from compatibility.layer_views import exercise as exercise_views
-                    exercise_views(docker, restart_layers, report)
+                    exercise_views(docker, restart_layers, report, args.layer_semantics_images)
                 else:
                     exercise(chum_mem_project, docker, report, import_codex=import_session,
                              restart_runtime=restart_layers, capture_dashboard=dashboard)
@@ -951,6 +951,8 @@ def main(argv=None, *, production_snapshot=production):
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument('--layer-race-qa', action='store_true',
                         help='qualify live cancellation and concurrent create/prune after startup')
+    parser.add_argument('--layer-semantics-images', type=Path,
+                        help='owned semantic layer archive; requires --layer-view-qa')
     parser.add_argument('--layer-view-qa', action='store_true',
                         help='qualify private upper/hardlink isolation, restart and prune')
     parser.add_argument('--layer-store-qa', action='store_true',
@@ -975,6 +977,8 @@ def main(argv=None, *, production_snapshot=production):
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args(argv)
+    if args.layer_semantics_images and not args.layer_view_qa:
+        parser.error('--layer-semantics-images requires --layer-view-qa')
     if (args.layer_store_qa or args.layer_race_qa or args.layer_view_qa) and args.startup_warm_samples is None:
         parser.error('--layer-store-qa requires the bounded startup fixture')
     if args.service_images and not args.chum_mem_project:

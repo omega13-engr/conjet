@@ -44,7 +44,7 @@ An incomplete frame terminates or explicitly drains its dedicated stream; never
 reuse a desynchronized control channel. Keep the existing control-frame size bound.
 Existing on-disk formats stay readable. New records are versioned; no silent migration.
 
-## BACKLOG
+## Implementation tasks
 
 ### ST-001 — Implement bounded verified streaming extraction
 Description: replace decoded-file spool/reread with sequential extraction in a private transaction.
@@ -77,8 +77,8 @@ immutability, private upper isolation, restart and prune reachability. Same-dige
 preparation publishes once. No correctness fallback removed without equivalent test evidence.
 Evidence: per-reason fallback counters and focused semantic/live checks.
 Source: layer_store and sandbox OverlayFS root setup.
-Review: pending.
-Next Action: implement each semantic case independently and retain old snapshot readability.
+Review: version-three semantics implemented; 25 focused tests and live restart/isolation/prune fixture passed. [Evidence](../qa/streamed-layer-preparation/st002/README.md).
+Next Action: ST-003 negotiated stream; retain final memory/recovery gates.
 
 ### ST-003 — Connect streaming transfer to the extractor
 Description: overlap reception, digest verification, decode and extraction without extra spool passes.
@@ -144,12 +144,14 @@ once measurements meet this contract; document exact residual gaps instead of re
 
 ## INPROGRESS
 
-None at plan publication; worker starts ST-001.
+ST-003: next increment; ST-001 and ST-002 implementation/evidence are committed separately.
 
 ## UNDERREVIEW
 
 CP-005 memory/reliability qualification remains open; this plan does not mark it complete.
 
 ## DONE
+
+ST-001 and ST-002: see their focused/live evidence above. Final acceptance is still gated by ST-003–005.
 
 Existing CP implementation and retained profile: `9d87b98`.

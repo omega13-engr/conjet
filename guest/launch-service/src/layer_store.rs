@@ -22,6 +22,7 @@ pub const CAPABILITY: &str = "native_oci_layer_store_v1";
 const RECEIPT_LIMIT: u64 = 64 * 1024 * 1024;
 const VERSION: u32 = 1;
 const DELTA_VERSION: u32 = 2;
+const SEMANTIC_VERSION: u32 = 3;
 const LOWER_LIMIT: usize = 16;
 // Includes original blobs, extracted payloads and transactional disk spools.
 // The legacy 2 GiB limit counted whole-image packages, not these combined bytes.
@@ -583,8 +584,8 @@ impl Store {
         let receipt: Receipt = serde_json::from_reader(BufReader::new(file))?;
         read.success(0);
         ensure!(
-            matches!(receipt.version, VERSION | DELTA_VERSION)
-                && (receipt.version == DELTA_VERSION) == receipt.delta.is_some()
+            matches!(receipt.version, VERSION | DELTA_VERSION | SEMANTIC_VERSION)
+                && (receipt.version != VERSION) == receipt.delta.is_some()
                 && (1..=64).contains(&receipt.depth)
                 && snapshot_chain(
                     receipt.parent.as_deref(),
@@ -626,7 +627,8 @@ impl Store {
             let receipt = self.receipt(&identity)?;
             let delta = receipt.delta.context("missing delta")?;
             ensure!(
-                delta.len() <= packed::RECORD_LIMIT && delta_supported(&tree, &delta),
+                delta.len() <= packed::RECORD_LIMIT
+                    && (receipt.version == SEMANTIC_VERSION || delta_supported(&tree, &delta)),
                 "unsupported snapshot delta"
             );
             for (path, entry) in &delta {
@@ -638,8 +640,16 @@ impl Store {
                     "invalid snapshot delta extent"
                 );
             }
-            let selected = delta.keys().cloned().collect::<Vec<_>>();
-            layer_format::apply(&mut tree, delta, packed::RECORD_LIMIT)?;
+            let previous = tree.clone();
+            layer_format::apply(&mut tree, delta.clone(), packed::RECORD_LIMIT)?;
+            let selected: Vec<_> = if receipt.version == SEMANTIC_VERSION {
+                crate::layer_delta::plan(&previous, &tree, &delta)
+                    .paths
+                    .into_iter()
+                    .collect()
+            } else {
+                delta.keys().cloned().collect()
+            };
             Root {
                 config_digest: config.to_owned(),
                 records: layer_format::records(&tree).map(|(r, _)| r).collect(),
@@ -711,7 +721,7 @@ impl Store {
         Ok(files)
     }
 
-    pub fn contains(&self, chain: &str, config: &str) -> anyhow::Result<bool> {
+    fn owned_snapshot(&self, chain: &str) -> anyhow::Result<bool> {
         match self.snapshot(chain)?.symlink_metadata() {
             Ok(meta) => ensure!(
                 meta.is_dir()
@@ -722,10 +732,19 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         }
-        self.tree(chain, config)?;
+        Ok(true)
+    }
+
+    fn checked_tree(&self, chain: &str, config: &str) -> anyhow::Result<Option<Tree>> {
+        if !self.owned_snapshot(chain)? {
+            return Ok(None);
+        }
+        let tree = self.tree(chain, config)?;
         ensure!(
             self.snapshot(chain)?.join("layer-local-v2").try_exists()?
-                == (self.receipt(chain)?.version == DELTA_VERSION),
+                == (self.receipt(chain)?.version == DELTA_VERSION)
+                && self.snapshot(chain)?.join("layer-local-v3").try_exists()?
+                    == (self.receipt(chain)?.version == SEMANTIC_VERSION),
             "snapshot format marker mismatch"
         );
         ensure!(
@@ -735,7 +754,11 @@ impl Store {
                 .is_dir(),
             "committed snapshot root is missing"
         );
-        Ok(true)
+        Ok(Some(tree))
+    }
+
+    pub fn contains(&self, chain: &str, config: &str) -> anyhow::Result<bool> {
+        Ok(self.checked_tree(chain, config)?.is_some())
     }
 
     pub fn prepare(
@@ -762,18 +785,19 @@ impl Store {
         lookup.success(0);
         let parent_profile = ProfileSpan::new("parent_receipt_and_tree", &chain, true);
         let (mut tree, depth) = if let Some(parent) = parent {
-            ensure!(self.contains(parent, config)?, "missing parent snapshot");
-            let receipt = self.receipt(parent)?;
-            let depth = receipt.depth;
-            (self.tree(parent, config)?, depth)
+            let tree = self
+                .checked_tree(parent, config)?
+                .context("missing parent snapshot")?;
+            let depth = self.receipt(parent)?.depth;
+            (tree, depth)
         } else {
             (Tree::new(), 0)
         };
         parent_profile.items_success(tree.len() as u64);
         ensure!(depth < 64, "snapshot history exceeds bound");
         let inherited_profile = ProfileSpan::new("inherited_index", &chain, false);
-        // Map inherited payloads back to one immutable parent inode. This
-        // retains hardlinks without copying unchanged bytes or mutating parents.
+        // Locate immutable inherited payloads. Ordinary unchanged files stay
+        // in their lower; affected aliases/checkpoints copy one inode per group.
         let inherited = if let Some(parent) = parent {
             self.physical_files(parent)?
         } else {
@@ -811,15 +835,32 @@ impl Store {
         streaming.success(size);
         check()?;
         let apply_profile = ProfileSpan::new("history_apply", &chain, false);
-        let delta = if parent.is_some()
-            && self.lower_roots(parent.unwrap())?.len() < LOWER_LIMIT
-            && delta_supported(&tree, &entries)
-        {
+        let local_allowed =
+            parent.is_some() && self.lower_roots(parent.unwrap())?.len() < LOWER_LIMIT;
+        let semantic = cfg!(target_os = "linux") && local_allowed;
+        let delta = if local_allowed && (semantic || delta_supported(&tree, &entries)) {
             Some(entries.clone())
+        } else {
+            ProfileOperation::new(if parent.is_none() {
+                "checkpoint_base"
+            } else if !local_allowed {
+                "checkpoint_lower_limit"
+            } else {
+                "checkpoint_platform_semantics"
+            })
+            .success(0);
+            None
+        };
+        let previous = tree.clone();
+        layer_format::apply(&mut tree, entries, packed::RECORD_LIMIT)?;
+        let plan = if semantic {
+            delta
+                .as_ref()
+                .map(|entries| crate::layer_delta::plan(&previous, &tree, entries))
         } else {
             None
         };
-        layer_format::apply(&mut tree, entries, packed::RECORD_LIMIT)?;
+        drop(previous);
         apply_profile.items_success(tree.len() as u64);
         let metadata_profile = ProfileSpan::new("root_metadata_validation", &chain, false);
         let root = Root {
@@ -835,7 +876,10 @@ impl Store {
         let extraction = Instant::now();
         let image = transaction.path().join("root");
         fs::create_dir(&image)?;
-        let local = delta.as_ref().map(|entries| local_tree(&tree, entries));
+        let local = plan
+            .as_ref()
+            .map(|plan| local_paths(&tree, plan.paths.iter().map(String::as_str)))
+            .or_else(|| delta.as_ref().map(|entries| local_tree(&tree, entries)));
         let extraction_records: Vec<_> = local
             .as_ref()
             .map(|tree| {
@@ -857,7 +901,7 @@ impl Store {
                     Kind::Directory => "mkdir",
                     Kind::Symlink => "symlink",
                     Kind::Hardlink => "explicit_hardlink",
-                    Kind::File if tree[&record.path].layer < depth => "inherited_hardlink",
+                    Kind::File if tree[&record.path].layer < depth => "inherited_materialization",
                     Kind::File => "new_file_link",
                 }
             } else {
@@ -889,7 +933,29 @@ impl Store {
                             source.symlink_metadata()?.is_file(),
                             "invalid inherited file"
                         );
-                        fs::hard_link(source, &target)?;
+                        let bytes = entry.data.end - entry.data.start;
+                        snapshot_charge.reserve(bytes)?;
+                        let mut input = OpenOptions::new()
+                            .read(true)
+                            .custom_flags(libc::O_NOFOLLOW)
+                            .open(source)?;
+                        ensure!(
+                            input.metadata()?.len() == bytes,
+                            "inherited extent length mismatch"
+                        );
+                        let mut output = File::create_new(&target)?;
+                        let mut buffer = [0; 64 * 1024];
+                        let mut remaining = bytes;
+                        while remaining > 0 {
+                            check()?;
+                            let size = remaining.min(buffer.len() as u64) as usize;
+                            input.read_exact(&mut buffer[..size])?;
+                            output.write_all(&buffer[..size])?;
+                            remaining -= size as u64;
+                        }
+                        owner(&target, record)?;
+                        #[cfg(not(target_os = "linux"))]
+                        output.sync_all()?;
                     } else {
                         // Payload bytes were written once while both content
                         // digests were verified. Link that private inode into the
@@ -901,7 +967,17 @@ impl Store {
                     }
                 }
             }
-            operation.success(0);
+            operation.success(
+                if record.kind == Kind::File && tree[&record.path].layer < depth {
+                    tree[&record.path].data.end - tree[&record.path].data.start
+                } else {
+                    0
+                },
+            );
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(plan) = &plan {
+            crate::layer_delta::markers(plan, &image)?;
         }
         // Set directory permissions after descendants; never chmod/chown an
         // inherited regular inode shared with an already committed snapshot.
@@ -919,7 +995,12 @@ impl Store {
         #[cfg(not(target_os = "linux"))]
         File::open(&image)?.sync_all()?;
         if delta.is_some() {
-            File::create_new(transaction.path().join("layer-local-v2"))?.sync_all()?;
+            File::create_new(transaction.path().join(if semantic {
+                "layer-local-v3"
+            } else {
+                "layer-local-v2"
+            }))?
+            .sync_all()?;
         }
         write_json(
             &transaction.path().join("hardlinks.json"),
@@ -928,7 +1009,9 @@ impl Store {
         write_json(
             &transaction.path().join("receipt.json"),
             &Receipt {
-                version: if delta.is_some() {
+                version: if semantic {
+                    SEMANTIC_VERSION
+                } else if delta.is_some() {
                     DELTA_VERSION
                 } else {
                     VERSION
@@ -1123,7 +1206,14 @@ mod tests {
             .prepare(Some(&parent), &patch, &patch, TAR, CONFIG, &|| Ok(()))
             .unwrap();
         let receipt = store.receipt(&child).unwrap();
-        assert_eq!(receipt.version, DELTA_VERSION);
+        assert_eq!(
+            receipt.version,
+            if cfg!(target_os = "linux") {
+                SEMANTIC_VERSION
+            } else {
+                DELTA_VERSION
+            }
+        );
         assert!(receipt.root.records.is_empty());
         assert_eq!(receipt.delta.unwrap().len(), 2);
         let root = store.snapshot(&child).unwrap().join("root");
@@ -1183,17 +1273,27 @@ mod tests {
                 &|| Ok(()),
             )
             .unwrap();
-        assert_eq!(store.receipt(&final_chain).unwrap().version, VERSION);
+        assert_eq!(
+            store.receipt(&final_chain).unwrap().version,
+            if cfg!(target_os = "linux") {
+                SEMANTIC_VERSION
+            } else {
+                VERSION
+            }
+        );
         let root = store.snapshot(&final_chain).unwrap().join("root");
         assert!(!root.join("dir/old").exists());
-        assert_eq!(fs::read(root.join("kept")).unwrap(), b"base");
+        assert_eq!(logical_file(&store, &final_chain, "kept"), b"base");
         assert_eq!(fs::read(root.join("alias")).unwrap(), b"delta");
         assert_eq!(
             root.join("alias").metadata().unwrap().ino(),
             root.join("local").metadata().unwrap().ino()
         );
         assert_eq!(logical_file(&store, &child, "dir/old"), b"old");
-        assert_eq!(store.lower_roots(&final_chain).unwrap().len(), 1);
+        assert_eq!(
+            store.lower_roots(&final_chain).unwrap().len(),
+            if cfg!(target_os = "linux") { 3 } else { 1 }
+        );
     }
 
     #[test]
@@ -1564,6 +1664,12 @@ mod tests {
         let parent = store
             .prepare(None, &base, &base, TAR, CONFIG, &|| Ok(()))
             .unwrap();
+        let parent_before = store
+            .snapshot(&parent)
+            .unwrap()
+            .join("root/keep")
+            .metadata()
+            .unwrap();
         let patch = put(
             &store,
             &archive(&[
@@ -1579,20 +1685,33 @@ mod tests {
         let p = store.snapshot(&parent).unwrap().join("root");
         let c = store.snapshot(&child).unwrap().join("root");
         assert!(p.join("removed").exists());
-        assert!(!c.join("removed").exists());
+        assert!(!store.tree(&child, CONFIG).unwrap().contains_key("removed"));
         assert!(p.join("directory/old").exists());
-        assert!(!c.join("directory/old").exists());
+        assert!(
+            !store
+                .tree(&child, CONFIG)
+                .unwrap()
+                .contains_key("directory/old")
+        );
         assert_eq!(fs::read(c.join("directory/new")).unwrap(), b"new");
         assert_eq!(fs::read_link(p.join("symbol")).unwrap(), Path::new("keep"));
         assert_eq!(fs::read(c.join("symbol")).unwrap(), b"replacement");
-        assert_eq!(
-            p.join("keep").metadata().unwrap().ino(),
-            c.join("keep").metadata().unwrap().ino()
-        );
-        assert_eq!(
-            c.join("alias").metadata().unwrap().ino(),
-            c.join("keep").metadata().unwrap().ino()
-        );
+        let parent_after = p.join("keep").metadata().unwrap();
+        assert_eq!(parent_before.ino(), parent_after.ino());
+        assert_eq!(parent_before.nlink(), parent_after.nlink());
+        assert_eq!(parent_before.ctime(), parent_after.ctime());
+        assert_eq!(parent_before.ctime_nsec(), parent_after.ctime_nsec());
+        assert_eq!(logical_file(&store, &child, "keep"), b"original");
+        let tree = store.tree(&child, CONFIG).unwrap();
+        assert!(Arc::ptr_eq(&tree["keep"], &tree["alias"]));
+        if !cfg!(target_os = "linux") {
+            // A full checkpoint now copies once, preserving the parent inode.
+            assert_ne!(parent_after.ino(), c.join("keep").metadata().unwrap().ino());
+            assert_eq!(
+                c.join("keep").metadata().unwrap().ino(),
+                c.join("alias").metadata().unwrap().ino()
+            );
+        }
         assert_eq!(
             store
                 .prepare(Some(&parent), &patch, &patch, TAR, CONFIG, &|| Ok(()))
@@ -1608,10 +1727,9 @@ mod tests {
         let store = Store::open(path).unwrap();
         assert!(!pending.exists());
         assert!(store.contains(&child, CONFIG).unwrap());
-        assert_eq!(
-            c.join("keep").metadata().unwrap().ino(),
-            p.join("keep").metadata().unwrap().ino()
-        );
+        assert_eq!(logical_file(&store, &child, "keep"), b"original");
+        let tree = store.tree(&child, CONFIG).unwrap();
+        assert!(Arc::ptr_eq(&tree["keep"], &tree["alias"]));
     }
 
     #[test]

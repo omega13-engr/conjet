@@ -135,7 +135,9 @@ pub(crate) fn imported_root(config_digest: &str) -> Option<PathBuf> {
         let snapshot = Path::new(crate::layer_service::DIRECTORY)
             .join("snapshots")
             .join(chain);
-        return if snapshot.join("layer-local-v2").try_exists().ok()? {
+        return if snapshot.join("layer-local-v2").try_exists().ok()?
+            || snapshot.join("layer-local-v3").try_exists().ok()?
+        {
             crate::layer_views::directory(&binding.chain).ok()
         } else {
             Some(snapshot)
