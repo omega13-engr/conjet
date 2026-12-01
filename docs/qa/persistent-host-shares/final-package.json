@@ -1,0 +1,13 @@
+{
+  "sha256": {
+    "Conjet": "20cee440a73e8151de7f28c557a2a127f65197d567574282392295b28e3b3de9",
+    "conjet": "4a2bb5f83fc27ac1cee84ae3575d22d43ababbb67847f0385b566a95d8154ba8",
+    "conjetd": "baa78785b4fdb61807d0854f4e8c4731510ce3b3c5614fc45b6b615c31bd4b52",
+    "Conjet Core": "ebeb614e81a27ba18f8b8f8d2b274783a59a55f9c0c41a33a0698696dee13a22",
+    "conjet-launchd-linux-arm64": "2015541ef37d81016a39795f22639587ed7532ffa3f21386c638032a182987df"
+  },
+  "runtime_binaries_match_final_e2e": true,
+  "codesign_deep_strict": "passed",
+  "installed": false,
+  "signing": "ad-hoc QA only"
+}

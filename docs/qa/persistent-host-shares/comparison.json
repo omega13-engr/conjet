@@ -1,0 +1,2419 @@
+{
+  "samples": [
+    {
+      "engine": "native",
+      "scenario": "cold",
+      "index": 1,
+      "passed": true,
+      "readiness_ns": {
+        "api": 26275333208,
+        "web": 27972919958
+      },
+      "health": [
+        {
+          "id": "1de8b3babcbaa38174a69a91b705b0ec812e9392d01f331cfe5ac5bbd1063e7b",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:14.516102000Z"
+        },
+        {
+          "id": "a19b7a0212b796f5b910372fb622b21621808d945beeaa1ef985e1fd915f00de",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:12.970966000Z"
+        },
+        {
+          "id": "941d1ac3b147bf91ce70be936895d36f3879adbf69d630e04113566148273cee",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:16.091186000Z"
+        },
+        {
+          "id": "3edeb8d363581c5637a243c4b0c3aa9fc07b4e419af9e3dce7057668042afe47",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:16.051877000Z"
+        }
+      ],
+      "load_before": [
+        5.9462890625,
+        5.03076171875,
+        5.98974609375
+      ],
+      "create_seconds": 24.507633375003934,
+      "start_to_compose_seconds": 3.7774614169611596,
+      "compose_ready_seconds": 28.285495708,
+      "cleanup": true,
+      "total_seconds": 31.046234375,
+      "load_after": [
+        8.5390625,
+        5.67919921875,
+        6.1875
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "cold",
+      "index": 1,
+      "passed": true,
+      "readiness_ns": {
+        "api": 4434872667,
+        "web": 6642040959
+      },
+      "health": [
+        {
+          "id": "8f94a5cb6948f5ba0b1bce21bc409c311e29b4f8a0bf9632ac6c3bc7ecbd03de",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:15.319775979Z"
+        },
+        {
+          "id": "c0e919f5806df70fd117faf4d3e49093b4fcae7bd975615109ba8f51cce5723e",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:12.426708436Z"
+        },
+        {
+          "id": "a864f16a39806bb2f7e0ac72e8aff78951d102456ee3bfa636b6989912e427af",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:17.171524313Z"
+        },
+        {
+          "id": "946f175bfc2f25479fd9750325f5976bae2d02d90853c279c3fc118257849bcb",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:17.025303813Z"
+        }
+      ],
+      "load_before": [
+        8.5390625,
+        5.67919921875,
+        6.1875
+      ],
+      "create_seconds": 0.6755704169627279,
+      "start_to_compose_seconds": 5.798072915989906,
+      "compose_ready_seconds": 6.474074459,
+      "cleanup": true,
+      "total_seconds": 10.19286425,
+      "load_after": [
+        8.4970703125,
+        5.77001953125,
+        6.2138671875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "cold",
+      "index": 1,
+      "passed": true,
+      "readiness_ns": {
+        "api": 7625500458,
+        "web": 9069717000
+      },
+      "health": [
+        {
+          "id": "0db064c0763d20256d64a58efb495b7435c3512df557c3f03be9a5f3d797ec5e",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:36.995429000Z"
+        },
+        {
+          "id": "ffbc5d0b7813fcb44e139df64a5d13356b8c5a5987ea49e1e2d41991923f49a1",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:35.480158000Z"
+        },
+        {
+          "id": "11953f41fc4bfaa0e86d98f7b3ded0d53de107221e63c31e9f607dd53b7952ba",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:38.503718000Z"
+        },
+        {
+          "id": "b40a30835df512f8db9cc81e0c22e76b385530686f0094f5ac7fdd088ac391ac",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:38.500644000Z"
+        }
+      ],
+      "load_before": [
+        8.4970703125,
+        5.77001953125,
+        6.2138671875
+      ],
+      "create_seconds": 5.763798749947455,
+      "start_to_compose_seconds": 3.6465202500112355,
+      "compose_ready_seconds": 9.410788416,
+      "cleanup": true,
+      "total_seconds": 11.722659291,
+      "load_after": [
+        8.02001953125,
+        5.759765625,
+        6.205078125
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "cold",
+      "index": 2,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2897794625,
+        "web": 4693788125
+      },
+      "health": [
+        {
+          "id": "c8d2c768311f36fd7885b58f47f4f60bb74d98bfb540b434e711ba75fd8ace87",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:35.809082113Z"
+        },
+        {
+          "id": "909443800ce0383785ccb22efd70f0aaf74e3cd2d63cf5da5d1e084bd903e497",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:34.126792363Z"
+        },
+        {
+          "id": "c74e68a9eb17cc21e33cbb159bc1576f4bb5f986f3dc870100b6bcd05fc3c947",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:37.650148823Z"
+        },
+        {
+          "id": "2dfcfdf366691fa133751caa59bb681822e0ee15ddda0f143c295c0fe4b2a135",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:37.523058406Z"
+        }
+      ],
+      "load_before": [
+        8.02001953125,
+        5.759765625,
+        6.205078125
+      ],
+      "create_seconds": 0.565069374977611,
+      "start_to_compose_seconds": 4.487324999994598,
+      "compose_ready_seconds": 5.052771459,
+      "cleanup": true,
+      "total_seconds": 8.628429125,
+      "load_after": [
+        7.70263671875,
+        5.76708984375,
+        6.2021484375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "cold",
+      "index": 2,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2386635417,
+        "web": 3429291709
+      },
+      "health": [
+        {
+          "id": "97ecabb9d8954122d02c5e8677547df68cc3d930e3f1d193748d536c051f0219",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:51.644828000Z"
+        },
+        {
+          "id": "dc35e64e4314daaa0345902ffc8a7750456997d5cdd4f667b81d3ef603045143",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:50.136658000Z"
+        },
+        {
+          "id": "259aed99e3f1e726ffadac396f31e68705920e4d7c8942c97247d0061a73e1d1",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:53.161165000Z"
+        },
+        {
+          "id": "4c32888ffb2f48033dc1a011e922b45f8445f7ce4bebbd6c9f080bc36a471c9b",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:53.151537000Z"
+        }
+      ],
+      "load_before": [
+        7.70263671875,
+        5.76708984375,
+        6.2021484375
+      ],
+      "create_seconds": 0.08623216603882611,
+      "start_to_compose_seconds": 3.643385792034678,
+      "compose_ready_seconds": 3.729998,
+      "cleanup": true,
+      "total_seconds": 6.036389667,
+      "load_after": [
+        7.64599609375,
+        5.787109375,
+        6.20654296875
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "cold",
+      "index": 2,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2343877375,
+        "web": 3959731042
+      },
+      "health": [
+        {
+          "id": "65345a081be94d5443b4c36c2c446d5e10a98d883753d34e4ea76cdc6526b30f",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:57.796671000Z"
+        },
+        {
+          "id": "fe0e427e8fb405a55f2f1e716b7fd7db67e9aca756f8e9e0bd96b4a6c62a8142",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:56.254282000Z"
+        },
+        {
+          "id": "b326dbc1a46a849702087ea8e20db426a621d65a204548076a1af7ad1ab00e50",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:59.404602000Z"
+        },
+        {
+          "id": "983328cc633962dc4e70ffadb8ee102df36086f2c8a1fc3d01a5b28ae7b95ddb",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:39:59.354346000Z"
+        }
+      ],
+      "load_before": [
+        7.64599609375,
+        5.787109375,
+        6.20654296875
+      ],
+      "create_seconds": 0.15537220798432827,
+      "start_to_compose_seconds": 3.868881250033155,
+      "compose_ready_seconds": 4.024616917,
+      "cleanup": true,
+      "total_seconds": 6.743547209,
+      "load_after": [
+        7.0048828125,
+        5.71142578125,
+        6.17431640625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "cold",
+      "index": 3,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2393067667,
+        "web": 3429319625
+      },
+      "health": [
+        {
+          "id": "37c888719b27eec5551ebd7f9e3fd059c4205c1cd68d5eba937545221d5f4721",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:04.420867000Z"
+        },
+        {
+          "id": "c1de69e1e84bc5bed72879c770eaecbd9d16e2b5658e2618efd5001067207abb",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:02.912830000Z"
+        },
+        {
+          "id": "14572612e025e7dddcb448085287679519bf09bb0447efaf650f76efb771d78e",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:05.942333000Z"
+        },
+        {
+          "id": "1fb34fd6adcede0722e0852bd9d571dd03d985bc6622b27554e7d24b2c945c49",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:05.927375000Z"
+        }
+      ],
+      "load_before": [
+        7.0048828125,
+        5.71142578125,
+        6.17431640625
+      ],
+      "create_seconds": 0.08313458296470344,
+      "start_to_compose_seconds": 3.642618209007196,
+      "compose_ready_seconds": 3.7262615,
+      "cleanup": true,
+      "total_seconds": 6.024384625,
+      "load_after": [
+        6.92431640625,
+        5.7158203125,
+        6.1728515625
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "cold",
+      "index": 3,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1900595625,
+        "web": 3673572000
+      },
+      "health": [
+        {
+          "id": "e7fc0189042624966842b354589159e2abdff1edf801f48da758f45dbc86bc06",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:10.539759000Z"
+        },
+        {
+          "id": "f707c39e30efef8965defcfe8da74157993122ee2b114eb03274b3e972b164fd",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:09.014274000Z"
+        },
+        {
+          "id": "4ec1670a7e6ea1d06a79e1895decdd9801264ab42fa5aa87add8224fe36acebc",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:12.147612000Z"
+        },
+        {
+          "id": "b81c3ecd59e90af8516a09df81a88aebc0425c1e504fd872f5fbb83941436587",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:12.092599000Z"
+        }
+      ],
+      "load_before": [
+        6.92431640625,
+        5.7158203125,
+        6.1728515625
+      ],
+      "create_seconds": 0.1542955829645507,
+      "start_to_compose_seconds": 3.85504120902624,
+      "compose_ready_seconds": 4.009700958,
+      "cleanup": true,
+      "total_seconds": 6.89151225,
+      "load_after": [
+        6.60986328125,
+        5.67041015625,
+        6.15380859375
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "cold",
+      "index": 3,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2990366625,
+        "web": 5160111042
+      },
+      "health": [
+        {
+          "id": "9163809b414cd51800ae8b355af24533da91192b0c5f4615d36ecb0f96acfc70",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:10.205276338Z"
+        },
+        {
+          "id": "b34fc49197668e2994c8bf1873d176ea3ddb4c090379dea9bc9b1d607a6f3f8e",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:08.337852171Z"
+        },
+        {
+          "id": "16a1a6b30330f4fb0b11395cbd4d8d93fe70b995db63b6f8283da4ebc88a42ba",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:11.991141547Z"
+        },
+        {
+          "id": "8b9a686d8fda07427dc0f2e663e7b4d23ce710e8ff60e998a6f3adfc888f6458",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:11.848367214Z"
+        }
+      ],
+      "load_before": [
+        6.60986328125,
+        5.67041015625,
+        6.15380859375
+      ],
+      "create_seconds": 0.5805673339636996,
+      "start_to_compose_seconds": 4.428308250033297,
+      "compose_ready_seconds": 5.009238083,
+      "cleanup": true,
+      "total_seconds": 8.823148583,
+      "load_after": [
+        6.1279296875,
+        5.5986328125,
+        6.12255859375
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm-setup",
+      "index": 0,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2730910542,
+        "web": 4404712208
+      },
+      "health": [
+        {
+          "id": "155aa2e913bfcac93d3e35d1653530b635e84d9de89a52cc78e18a7f7d7e0a92",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:27.097581000Z"
+        },
+        {
+          "id": "3dc046b8aad41384f54b7e42b581e19787dd49785e6dee6678516d636062e5ed",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:24.719390000Z"
+        },
+        {
+          "id": "8bcca7d585eb2c1b6d2cc996e1bc5f12964cc07041f6d6c4aff4d9fbffc8dbca",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:28.674573000Z"
+        },
+        {
+          "id": "f0bbe33478f54fcdedf9e588b47debc09ffb8a065ac97bcbba9fabad1fa6e51a",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:28.634137000Z"
+        }
+      ],
+      "load_before": [
+        6.1279296875,
+        5.5986328125,
+        6.12255859375
+      ],
+      "create_seconds": 0.149736458028201,
+      "start_to_compose_seconds": 4.596708541968837,
+      "compose_ready_seconds": 4.746918542,
+      "cleanup": true,
+      "total_seconds": 7.577555125,
+      "load_after": [
+        5.64697265625,
+        5.5126953125,
+        6.08544921875
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm-setup",
+      "index": 0,
+      "passed": true,
+      "readiness_ns": {
+        "api": 4242194375,
+        "web": 6257730084
+      },
+      "health": [
+        {
+          "id": "ed1303897ddc4dc9073e060f03ee5d15ad54407ed3f61ecb87fca281ac606d4e",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:27.868567472Z"
+        },
+        {
+          "id": "e677ac23d8faa7bce3ff631e2e25994f89c7dcb2794b16c6760eaf2a3752b3d2",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:25.07717622Z"
+        },
+        {
+          "id": "d80d9cc8160242c8025600e159407f4ee5f8d777cd515db0e7b73f99535667a1",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:29.666959972Z"
+        },
+        {
+          "id": "d0d7c145feea9e307f197b55d1f975b2b03b59ad49328cdc759e7e170a711608",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:29.557875931Z"
+        }
+      ],
+      "load_before": [
+        5.64697265625,
+        5.5126953125,
+        6.08544921875
+      ],
+      "create_seconds": 0.9245531250489876,
+      "start_to_compose_seconds": 5.38996150001185,
+      "compose_ready_seconds": 6.314878,
+      "cleanup": true,
+      "total_seconds": 9.922944584,
+      "load_after": [
+        5.00537109375,
+        5.3798828125,
+        6.03125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm-setup",
+      "index": 0,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2867402541,
+        "web": 4404309708
+      },
+      "health": [
+        {
+          "id": "3519d65d90e48dc617aaba484210f3ab6ac63fad326feea0edb4d25872d9194c",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:44.659307000Z"
+        },
+        {
+          "id": "7df8b59c3937348fe6aeccc58129a038d191b671cf6a737c38cd468d7fd3dbe3",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:42.150031000Z"
+        },
+        {
+          "id": "99d760edf0da448161d19332e67deeec07e37f3ad82ba48e8bd36ff1806365c9",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:46.176291000Z"
+        },
+        {
+          "id": "f1d47aa8646472bffaf6e10bfac01c15c6babdb3cdf2b63cec8c50eaaac3c3f3",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:46.166750000Z"
+        }
+      ],
+      "load_before": [
+        5.00537109375,
+        5.3798828125,
+        6.03125
+      ],
+      "create_seconds": 0.08009116700850427,
+      "start_to_compose_seconds": 4.615704833006021,
+      "compose_ready_seconds": 4.696275125,
+      "cleanup": true,
+      "total_seconds": 7.037405583,
+      "load_after": [
+        4.7646484375,
+        5.32373046875,
+        6.00732421875
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 1,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2719771417,
+        "web": 3444231583
+      },
+      "health": [
+        {
+          "id": "a50133720b63c601b98e8ac6fb29c345ee67cfb3232b9ba01d686ba15c9d3d28",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:51.666585000Z"
+        },
+        {
+          "id": "221fafa35bbd0fd770c7989a0cf415b6535d8907a2f5d60bb3cf57aa5835465d",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:49.260575000Z"
+        },
+        {
+          "id": "3d13d4e0a8cd8ee3007e8672400669517121786aca2fe71668adf1d8a4c45f05",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:52.262368000Z"
+        },
+        {
+          "id": "c2f4ad35279daf67faaf0157313d5245356aa6a0021970147bf1513f6b0014b4",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:52.215892000Z"
+        }
+      ],
+      "load_before": [
+        4.7646484375,
+        5.32373046875,
+        6.00732421875
+      ],
+      "create_seconds": 0.1478248750208877,
+      "start_to_compose_seconds": 3.632745749957394,
+      "compose_ready_seconds": 3.780923708,
+      "cleanup": true,
+      "total_seconds": 6.587196833,
+      "load_after": [
+        5.0234375,
+        5.36767578125,
+        6.0185546875
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 1,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2629903084,
+        "web": 4583655334
+      },
+      "health": [
+        {
+          "id": "9aabaaf68b808b28b18df55d4f47fb9b50a3a89eb932ecc1e27dcb228743a3d5",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:50.010727399Z"
+        },
+        {
+          "id": "67b617fb0ac119560d411e18a1a2f4c448d61e062083b376ec8ec1ec89f26cd7",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:48.317098315Z"
+        },
+        {
+          "id": "2205b6b30af02a6b2b87e32ecb8a8263fe9e19b4f6c6b08f55a0b5f332d90044",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:51.812214816Z"
+        },
+        {
+          "id": "3f0a65b47cd5e5aefc4daadb52742e60376f9422888a592632ecb6f44b67ac79",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:40:51.692863941Z"
+        }
+      ],
+      "load_before": [
+        5.0234375,
+        5.36767578125,
+        6.0185546875
+      ],
+      "create_seconds": 0.4983029160066508,
+      "start_to_compose_seconds": 4.433715249993838,
+      "compose_ready_seconds": 4.932461334,
+      "cleanup": true,
+      "total_seconds": 8.513864,
+      "load_after": [
+        5.1474609375,
+        5.38671875,
+        6.017578125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 1,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1763256417,
+        "web": 3484293292
+      },
+      "health": [
+        {
+          "id": "1cba7d565d175a5c7c70aff89bf80cafb4b3051f77b11db1cc89b0bf36a5b9d5",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:05.817939000Z"
+        },
+        {
+          "id": "a1d6b810e7de3232bac0aa8165ea39240dbb4714c527aa6532c3726d35676377",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:04.301298000Z"
+        },
+        {
+          "id": "d0c72cd88e425d1460d59a99baeea86def24999c853c8e89f10dd36c985386a8",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:07.368758000Z"
+        },
+        {
+          "id": "c0de7d890425e3036dfecde892fb4218ecd9b8bff80851aefbf695ae63bcaf48",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:07.351152000Z"
+        }
+      ],
+      "load_before": [
+        5.1474609375,
+        5.38671875,
+        6.017578125
+      ],
+      "create_seconds": 0.08531179197598249,
+      "start_to_compose_seconds": 3.6687605420011096,
+      "compose_ready_seconds": 3.754475875,
+      "cleanup": true,
+      "total_seconds": 6.062771792,
+      "load_after": [
+        4.97509765625,
+        5.3466796875,
+        5.99951171875
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 2,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2608838791,
+        "web": 4755555291
+      },
+      "health": [
+        {
+          "id": "927e6402bf2e08f34758bea3aa6288205aff64d2a951c824e60daf54c6b21cff",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:04.553422489Z"
+        },
+        {
+          "id": "6e33d712cf3fa339356da76877431a36ee3b3fdabd3763495b4511bd02251b6c",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:02.91693978Z"
+        },
+        {
+          "id": "37972c47326e10140f7ea92fc07fcccf2fa900011695bbf5674eee79ce91a53b",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:06.366860865Z"
+        },
+        {
+          "id": "2c25e5fbe9d2ef308a3d529549b5c4c8d5f7014aa4e31c4580859e9bc22342eb",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:06.236975073Z"
+        }
+      ],
+      "load_before": [
+        4.97509765625,
+        5.3466796875,
+        5.99951171875
+      ],
+      "create_seconds": 0.5061938330181874,
+      "start_to_compose_seconds": 4.392239291977603,
+      "compose_ready_seconds": 4.898788916,
+      "cleanup": true,
+      "total_seconds": 8.502841791,
+      "load_after": [
+        4.658203125,
+        5.2685546875,
+        5.96435546875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 2,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1757224417,
+        "web": 3520282209
+      },
+      "health": [
+        {
+          "id": "0e7b5a546fe919be04c0f3ceaa5c37be20ca423770561ee76a447062db43de5a",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:20.372205000Z"
+        },
+        {
+          "id": "72e9e2429696ef7ad776d9f696cddca1aaea03a42ab9d412e8f4ce0815862f24",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:18.857796000Z"
+        },
+        {
+          "id": "7a676415c41f4cd62ec089d7b3e5f3ca811625de261ebdbcf50490d770f7583a",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:21.897932000Z"
+        },
+        {
+          "id": "1d9841b8cd3ccfff40ac2a8f84b80ce22cb09cc43cba3f296d81b6df95e3abf7",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:21.888124000Z"
+        }
+      ],
+      "load_before": [
+        4.658203125,
+        5.2685546875,
+        5.96435546875
+      ],
+      "create_seconds": 0.08043829200323671,
+      "start_to_compose_seconds": 3.6323158749728464,
+      "compose_ready_seconds": 3.713094459,
+      "cleanup": true,
+      "total_seconds": 6.008443542,
+      "load_after": [
+        4.4453125,
+        5.2138671875,
+        5.94091796875
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 2,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2692756166,
+        "web": 3406212708
+      },
+      "health": [
+        {
+          "id": "a04c05e6f83f00d0f72867f4c306afc037cf919eb231b8d60b16da1c05bf995b",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:27.336383000Z"
+        },
+        {
+          "id": "c645a29908d1643d7e78961744d5c56bbc147d0a34adac6fbc1b5f8edef0ddbd",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:24.939243000Z"
+        },
+        {
+          "id": "d07ff8c32ac987c35e3676b58612e2aa214b269e7998a43b2c482ccddaeb2ead",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:27.907621000Z"
+        },
+        {
+          "id": "445653b06a4bc8975a3ec3fb9e029c8b4fee599050ccf521b32c1701705d90c2",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:27.877484000Z"
+        }
+      ],
+      "load_before": [
+        4.4453125,
+        5.2138671875,
+        5.94091796875
+      ],
+      "create_seconds": 0.14760554197710007,
+      "start_to_compose_seconds": 3.597129208035767,
+      "compose_ready_seconds": 3.745229666,
+      "cleanup": true,
+      "total_seconds": 6.455851375,
+      "load_after": [
+        4.4091796875,
+        5.193359375,
+        5.92919921875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 3,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1747693750,
+        "web": 3513519042
+      },
+      "health": [
+        {
+          "id": "05b1bb9afbb7a70cd0f4cc98f7eb052976fe9848ff10be8201bcb7589fe18347",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:32.836642000Z"
+        },
+        {
+          "id": "4d982a4ef643c3eaa8c655d9a1b170b665f1e6ade82c7c83b179fbeb07bb5b1b",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:31.328131000Z"
+        },
+        {
+          "id": "86c3a2beac649d5160af92394642dca5c36fb3ea6a6d3e0b2c279cfb42244e2b",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:34.379716000Z"
+        },
+        {
+          "id": "d151fc18f50de9c674cc816da34bc7fcd8d20f6b4211d4ee309e95a2b335f2a4",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:34.360834000Z"
+        }
+      ],
+      "load_before": [
+        4.4091796875,
+        5.193359375,
+        5.92919921875
+      ],
+      "create_seconds": 0.08325287501793355,
+      "start_to_compose_seconds": 3.66302162501961,
+      "compose_ready_seconds": 3.747075792,
+      "cleanup": true,
+      "total_seconds": 6.0739645,
+      "load_after": [
+        4.25927734375,
+        5.13671875,
+        5.89990234375
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 3,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1819159834,
+        "web": 2541351459
+      },
+      "health": [
+        {
+          "id": "939683cbc5b31841da08f13ac84112afa3ed72f8e4a4a81060b726c8845f73ac",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:38.986379000Z"
+        },
+        {
+          "id": "d3890c212b926936d2866014e2967239b7f7632c1d49b7e82831a8f17d7eba23",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:37.472879000Z"
+        },
+        {
+          "id": "972761e4cbf700985da6e4826215633596115a518009f5ad611c0ed2f8caacac",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:39.579034000Z"
+        },
+        {
+          "id": "0e07bbbcf931919eaf8998d9e2f99d3e3bd0c86a18f9ff108ea8a336a75f8f74",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:39.538036000Z"
+        }
+      ],
+      "load_before": [
+        4.25927734375,
+        5.13671875,
+        5.89990234375
+      ],
+      "create_seconds": 0.1501315829809755,
+      "start_to_compose_seconds": 2.734080834023189,
+      "compose_ready_seconds": 2.884618667,
+      "cleanup": true,
+      "total_seconds": 5.526192917,
+      "load_after": [
+        4.87890625,
+        5.25048828125,
+        5.935546875
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 3,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2582777417,
+        "web": 4619631042
+      },
+      "health": [
+        {
+          "id": "50584d4c71154f0126a282009c7e6e848642cae1f8c472ab2a08a44c19b1c0e7",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:37.118675963Z"
+        },
+        {
+          "id": "208ce7246fa933ed76d7167a901867fd7e1c4b86b849827dc76738edb3afcfcd",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:35.337445129Z"
+        },
+        {
+          "id": "df6a44031f2da445c1467a11a934c45e52bcc6715c09f240eb37d597a2451801",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:38.92197913Z"
+        },
+        {
+          "id": "5c83e0b817ea38c58344d1c9d8d99875a64f322cdf0e26a9bc8946ecd20f2e43",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:38.807654589Z"
+        }
+      ],
+      "load_before": [
+        4.87890625,
+        5.25048828125,
+        5.935546875
+      ],
+      "create_seconds": 0.47394987498410046,
+      "start_to_compose_seconds": 4.41709704202367,
+      "compose_ready_seconds": 4.892186083,
+      "cleanup": true,
+      "total_seconds": 8.522131875,
+      "load_after": [
+        4.56787109375,
+        5.1796875,
+        5.90625
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 4,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2667018458,
+        "web": 3391578083
+      },
+      "health": [
+        {
+          "id": "259d55fe722e959313ffa6e132ae113a66f82aa7d2112e69eca6e284c8af9b9c",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:53.886085000Z"
+        },
+        {
+          "id": "9af8187d9d77ff5274ca069914a8035525ff7b760cb8997692c378cd60834176",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:51.525080000Z"
+        },
+        {
+          "id": "88968e8178b40fca083d12ef7cd9c1fbf9b258b17372c9c07fe154e9274ff36e",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:54.478230000Z"
+        },
+        {
+          "id": "71337f50dc1272fca8f96164dbadb9cee9e91b491769d8462f0ec57b4438fe56",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:54.426541000Z"
+        }
+      ],
+      "load_before": [
+        4.56787109375,
+        5.1796875,
+        5.90625
+      ],
+      "create_seconds": 0.14823579200310633,
+      "start_to_compose_seconds": 3.5873075000126846,
+      "compose_ready_seconds": 3.7359585,
+      "cleanup": true,
+      "total_seconds": 6.399511625,
+      "load_after": [
+        5.8349609375,
+        5.42236328125,
+        5.9833984375
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 4,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2639564208,
+        "web": 4738190666
+      },
+      "health": [
+        {
+          "id": "1b373672303a178564d82b57dee3c4fa757431097df69022c5007e8755918635",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:52.089092262Z"
+        },
+        {
+          "id": "bb8522d0ef7f87d0288855bb6f6327d2971e4d92aaf342130df8885f4308a678",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:50.235324677Z"
+        },
+        {
+          "id": "7d19da157e277fa102f33228a93d2746f0e3951903bf10abf9276227fe099da8",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:53.907759638Z"
+        },
+        {
+          "id": "628ff27965a49f15f1fdcfec6913302f8700b1adb6036b7199c03d306928c061",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:41:53.766006513Z"
+        }
+      ],
+      "load_before": [
+        5.8349609375,
+        5.42236328125,
+        5.9833984375
+      ],
+      "create_seconds": 0.4495735829696059,
+      "start_to_compose_seconds": 4.469095082953572,
+      "compose_ready_seconds": 4.919134333,
+      "cleanup": true,
+      "total_seconds": 8.627592083,
+      "load_after": [
+        5.68798828125,
+        5.3984375,
+        5.9716796875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 4,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1756157792,
+        "web": 3475555084
+      },
+      "health": [
+        {
+          "id": "05b943fe829e014a40622d3452326e365645d7e7f57a864f819103fd77829a43",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:07.996176000Z"
+        },
+        {
+          "id": "10c810c7ca2bb45bc70946c077999da908061e4f1d2de7f22b64e9f26a14eb46",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:06.482262000Z"
+        },
+        {
+          "id": "223ea438381f1c0a81f0c35ce5a12dfc872c147e1c166d88462cc2d71b3a7b9d",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:09.532324000Z"
+        },
+        {
+          "id": "0df8b4af59226c5bda5d9761b4f7a6807b6c9f59a82793ea85014cc6d8721024",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:09.518765000Z"
+        }
+      ],
+      "load_before": [
+        5.68798828125,
+        5.3984375,
+        5.9716796875
+      ],
+      "create_seconds": 0.0847257089917548,
+      "start_to_compose_seconds": 3.6610731669934466,
+      "compose_ready_seconds": 3.746320834,
+      "cleanup": true,
+      "total_seconds": 6.053066042,
+      "load_after": [
+        5.78369140625,
+        5.43310546875,
+        5.97705078125
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 5,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2488576375,
+        "web": 4721252792
+      },
+      "health": [
+        {
+          "id": "13973778f3fcd44b2975a7699c435dcff6cfd5861fb79697cd65c101527cec6c",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:06.643944394Z"
+        },
+        {
+          "id": "525f98bed6e6aed40ed3eac573982d5f0cc738ab8197ecfaeb9a404352433d8b",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:04.808751226Z"
+        },
+        {
+          "id": "2058f0ec8d7b0f3e8f0059bfe73bbdd8ca39d164464ddc7c1e29aed262c50d41",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:08.394822936Z"
+        },
+        {
+          "id": "cf0a233945e16a869ebcade009cc6a1584810746f4d825cadb8a4f4e1145fde3",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:08.291539186Z"
+        }
+      ],
+      "load_before": [
+        5.78369140625,
+        5.43310546875,
+        5.97705078125
+      ],
+      "create_seconds": 0.3467556250398047,
+      "start_to_compose_seconds": 4.4040079999831505,
+      "compose_ready_seconds": 4.751289375,
+      "cleanup": true,
+      "total_seconds": 8.287787375,
+      "load_after": [
+        5.720703125,
+        5.42578125,
+        5.97119140625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 5,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1694079208,
+        "web": 3383470375
+      },
+      "health": [
+        {
+          "id": "c9819cf8650f848b7566e570d82226ff13c942966e073ec6a3be4c353bda96b6",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:22.328761000Z"
+        },
+        {
+          "id": "f732c8d47c67df653cbc3054b76082407b26f486716eea31785dfe02d3542cb8",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:20.821189000Z"
+        },
+        {
+          "id": "ff054858a5bd6dbcee0fbc60bd6e25694fb142a04464c6a223a2d340d7a2fee9",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:23.837774000Z"
+        },
+        {
+          "id": "3b0bb4cba1243a3d82dc13ab9e26f7c319cf23b0604c58fa5fa3748839cf1e5e",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:23.834570000Z"
+        }
+      ],
+      "load_before": [
+        5.720703125,
+        5.42578125,
+        5.97119140625
+      ],
+      "create_seconds": 0.07982808299129829,
+      "start_to_compose_seconds": 3.601249083003495,
+      "compose_ready_seconds": 3.681586958,
+      "cleanup": true,
+      "total_seconds": 5.97606475,
+      "load_after": [
+        5.474609375,
+        5.37939453125,
+        5.94775390625
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 5,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2717803458,
+        "web": 3439542875
+      },
+      "health": [
+        {
+          "id": "e82aec2341f596f3eb842e47085d44a5e35af2dcb8372795b0b91f4f8d613d16",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:29.286652000Z"
+        },
+        {
+          "id": "b3bd2d8acd6d9e55e772668731cee6e3e1416d3862de9c095f665b36cc4d87fa",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:26.870642000Z"
+        },
+        {
+          "id": "7cd6c7c0213832fdac0984943e620b31c8bc567226a4c80beff24d49403469b5",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:29.879306000Z"
+        },
+        {
+          "id": "253dbee51c2c8bfcbda73c7069279eaf65fc420e4726edf6773f4aeaf78880ae",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:29.838226000Z"
+        }
+      ],
+      "load_before": [
+        5.474609375,
+        5.37939453125,
+        5.94775390625
+      ],
+      "create_seconds": 0.148795707966201,
+      "start_to_compose_seconds": 3.6453913330333307,
+      "compose_ready_seconds": 3.794584625,
+      "cleanup": true,
+      "total_seconds": 6.488231792,
+      "load_after": [
+        5.3564453125,
+        5.3564453125,
+        5.93603515625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 6,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1753412875,
+        "web": 3442231000
+      },
+      "health": [
+        {
+          "id": "5eb5b9eef0613136c2bebaeaa5968a6a06e484c6bf69ea4ce066b00c6c0ae927",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:34.808988000Z"
+        },
+        {
+          "id": "4dcbdea103c6200a41b666e62c425eab59ad7ed446453025d9fdaf9359913d4b",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:33.296290000Z"
+        },
+        {
+          "id": "5f2c914362059458a49067baa76609964f85870b1c2731c37f87ca9485b4bb24",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:36.319205000Z"
+        },
+        {
+          "id": "74b055800ef6cf345bf10c0cfae6fb6ace9a6f2ecb32946d509a9814950b9a14",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:36.315811000Z"
+        }
+      ],
+      "load_before": [
+        5.3564453125,
+        5.3564453125,
+        5.93603515625
+      ],
+      "create_seconds": 0.08081266703084111,
+      "start_to_compose_seconds": 3.623265750007704,
+      "compose_ready_seconds": 3.704631125,
+      "cleanup": true,
+      "total_seconds": 6.004537708,
+      "load_after": [
+        5.08740234375,
+        5.30029296875,
+        5.91259765625
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 6,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1833141292,
+        "web": 2499517750
+      },
+      "health": [
+        {
+          "id": "62873a22e440f547f9b07270f73670f6dce9b109306c6730d37b6eb5b582e67b",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:40.884945000Z"
+        },
+        {
+          "id": "38bb474401ea8aa74a6898ac3d609d7d4e6cfd57a54dd3811a6623ce942b396f",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:39.370121000Z"
+        },
+        {
+          "id": "836eac39a4ecedc8360550f808e9e132a7310f6855cd70f6658b93158a2fe88a",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:41.471037000Z"
+        },
+        {
+          "id": "040cc0398fcfce0f2afc9266e537ff1ae4c0352bfe72c075541844316dbd3deb",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:41.436049000Z"
+        }
+      ],
+      "load_before": [
+        5.08740234375,
+        5.30029296875,
+        5.91259765625
+      ],
+      "create_seconds": 0.1492390829953365,
+      "start_to_compose_seconds": 2.7428471249877475,
+      "compose_ready_seconds": 2.892534,
+      "cleanup": true,
+      "total_seconds": 5.561424917,
+      "load_after": [
+        5.400390625,
+        5.361328125,
+        5.9306640625
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 6,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2955703541,
+        "web": 5177516541
+      },
+      "health": [
+        {
+          "id": "e13aaa0926824b5d0e8dbec70b6f73d85d00d096d8444d6a29b218d1a28c318d",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:39.401719993Z"
+        },
+        {
+          "id": "58b8e28a6275728bcebfdcee39fbeb249f134934a4ecf567226ea9c6e5afd052",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:37.368836158Z"
+        },
+        {
+          "id": "7bcb3e86ff118af21bc11fb31e1371c4a078ee6d2ae5b537f860bd0f90bb5eb7",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:41.185896202Z"
+        },
+        {
+          "id": "bac15f7fc96e91ad93f202dc781826a2d44e166a452f4b5e534fd62b01e8b363",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:41.086379618Z"
+        }
+      ],
+      "load_before": [
+        5.400390625,
+        5.361328125,
+        5.9306640625
+      ],
+      "create_seconds": 0.5400270840036683,
+      "start_to_compose_seconds": 4.650303000002168,
+      "compose_ready_seconds": 5.190786958,
+      "cleanup": true,
+      "total_seconds": 8.843504791,
+      "load_after": [
+        5.1845703125,
+        5.31591796875,
+        5.9072265625
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 7,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2709362083,
+        "web": 3374713541
+      },
+      "health": [
+        {
+          "id": "a16b9a5d35bcad8e3430b6ac78227dbfafa9d6231a08cc5fc04cae0de7c365b4",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:56.153816000Z"
+        },
+        {
+          "id": "731df8e75e3bc86213d30cf77fe8e6416478bf0d48083daeb51e66c517333df5",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:53.781956000Z"
+        },
+        {
+          "id": "fd99e73d0b0f4bd56347aa205f64b89326d61e66b609fedd4b110de214c50a08",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:56.747733000Z"
+        },
+        {
+          "id": "2ff6dbf79c1fbb56c4397d34e8c9f202d947b80b0c5820a8a7b230eb17d97763",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:56.702501000Z"
+        }
+      ],
+      "load_before": [
+        5.1845703125,
+        5.31591796875,
+        5.9072265625
+      ],
+      "create_seconds": 0.15506720799021423,
+      "start_to_compose_seconds": 3.594894290959928,
+      "compose_ready_seconds": 3.750312041,
+      "cleanup": true,
+      "total_seconds": 6.429449416,
+      "load_after": [
+        5.24951171875,
+        5.3271484375,
+        5.90771484375
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 7,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2609135250,
+        "web": 4517257500
+      },
+      "health": [
+        {
+          "id": "ec5818da5f8207de400637cfd48a55b28e984e659eb3bf840dbfc83458fc851d",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:54.318494708Z"
+        },
+        {
+          "id": "0723a4284b63127edca979043c74ae81bf24807804009d1c2177a74707b500ec",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:52.631340207Z"
+        },
+        {
+          "id": "147f026fe6360469fc440d905b51f2b83e87211571a3706b899f8ab3c86422ac",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:56.115958542Z"
+        },
+        {
+          "id": "1be40fced296e8cad0bbeefde2e3f89db250451067b88e34b5fe84509332dcf9",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:42:55.996004542Z"
+        }
+      ],
+      "load_before": [
+        5.24951171875,
+        5.3271484375,
+        5.90771484375
+      ],
+      "create_seconds": 0.4626730830059387,
+      "start_to_compose_seconds": 4.4037767089903355,
+      "compose_ready_seconds": 4.866939625,
+      "cleanup": true,
+      "total_seconds": 8.411557584,
+      "load_after": [
+        4.89697265625,
+        5.24951171875,
+        5.87353515625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 7,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1747471334,
+        "web": 3454268084
+      },
+      "health": [
+        {
+          "id": "3703975c274a96928a74a64073d6fd9dbb272b570a39aa4e1f5139565026aed2",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:10.054254000Z"
+        },
+        {
+          "id": "44c8ef1e8edcdac80b4721ab6342f5f55f7612251254f71a5b29824e5fe9b6b7",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:08.545176000Z"
+        },
+        {
+          "id": "c2ac85c480a31b64851db9d9c72f9d874f3dea1b9597bf7b4dd40bef8a1b3b4d",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:11.568348000Z"
+        },
+        {
+          "id": "acd5b5ed1c16f005516a0f95463a9dd429e6b2d70b3002f2b66ac1c459b6f462",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:11.564923000Z"
+        }
+      ],
+      "load_before": [
+        4.89697265625,
+        5.24951171875,
+        5.87353515625
+      ],
+      "create_seconds": 0.08071970898890868,
+      "start_to_compose_seconds": 3.616413999989163,
+      "compose_ready_seconds": 3.697479584,
+      "cleanup": true,
+      "total_seconds": 6.001185459,
+      "load_after": [
+        4.90478515625,
+        5.2451171875,
+        5.8681640625
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 8,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2553989333,
+        "web": 4718823042
+      },
+      "health": [
+        {
+          "id": "ddba9ee7b8c0a18c38251fcdd861dfd6f015fb174fce22b53573f65351e13dc1",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:08.684015382Z"
+        },
+        {
+          "id": "d923eb4e16a7a894496bce2203c3f96b1f765eab1cdd4a57616a26cc300741fc",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:06.944607381Z"
+        },
+        {
+          "id": "8847b5e1b2cb2d187a6eadd6620849c925421cac55eaedb34b851dd711c59441",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:10.478673174Z"
+        },
+        {
+          "id": "45fe3a66500525c7523aaebb140c7da361fb8badeb9f36b1acc0ee45bc343954",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:10.356287132Z"
+        }
+      ],
+      "load_before": [
+        4.90478515625,
+        5.2451171875,
+        5.8681640625
+      ],
+      "create_seconds": 0.46617058297852054,
+      "start_to_compose_seconds": 4.357261625002138,
+      "compose_ready_seconds": 4.8238015,
+      "cleanup": true,
+      "total_seconds": 8.40410225,
+      "load_after": [
+        4.8515625,
+        5.22021484375,
+        5.8515625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 8,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1760283666,
+        "web": 3409297791
+      },
+      "health": [
+        {
+          "id": "465f43dbbdc5c1d9fbeb64ad7b819a67a42b1fb7090a1d43fe072bae0ad4986f",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:24.460557000Z"
+        },
+        {
+          "id": "4bb626248c6bc1a9d762e912d004019793a89f1ff19928d93fd89e4d2290ed03",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:22.951700000Z"
+        },
+        {
+          "id": "99f333b244f3b9f9e0e7f7a2d45fa2d9ded66084b306c7d6428f8de61542f8de",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:25.982310000Z"
+        },
+        {
+          "id": "090e9e1a897aa2be7be52d283fa1ee25a40b240acdb79f9c4d2f083ab0fccf89",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:25.973913000Z"
+        }
+      ],
+      "load_before": [
+        4.8515625,
+        5.22021484375,
+        5.8515625
+      ],
+      "create_seconds": 0.07898237503832206,
+      "start_to_compose_seconds": 3.624588667007629,
+      "compose_ready_seconds": 3.704002875,
+      "cleanup": true,
+      "total_seconds": 5.978940666,
+      "load_after": [
+        4.783203125,
+        5.19970703125,
+        5.84033203125
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 8,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2690863792,
+        "web": 3407438417
+      },
+      "health": [
+        {
+          "id": "12abd8133d4e7e7994c25fa1271462b8c0ffc9a49cebbb732d9004800ca3f14b",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:31.397097000Z"
+        },
+        {
+          "id": "489b25ed65b2415ac25650d95055dbbf5dc810ee14b7ec91ac0360008f840b71",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:29.004590000Z"
+        },
+        {
+          "id": "b202431e60b7320ae476614f7477c8a8004489ff8b58e825cf791948b2576939",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:31.993867000Z"
+        },
+        {
+          "id": "4763391a48ae1e404114ff359b47004b7adf0a513a2d0d06eaddfc3736a4610c",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:31.947990000Z"
+        }
+      ],
+      "load_before": [
+        4.783203125,
+        5.19970703125,
+        5.84033203125
+      ],
+      "create_seconds": 0.14904220798052847,
+      "start_to_compose_seconds": 3.6191569159855135,
+      "compose_ready_seconds": 3.768625417,
+      "cleanup": true,
+      "total_seconds": 6.480202834,
+      "load_after": [
+        4.64013671875,
+        5.1630859375,
+        5.8232421875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 9,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1732264333,
+        "web": 3487665083
+      },
+      "health": [
+        {
+          "id": "a97c1cbc81f0d337ea7a127348f2fb5ec8f190d5236ad69e919dc3b8d1c1fd91",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:36.924441000Z"
+        },
+        {
+          "id": "cdbd7db6822697b9d49b42cdcea6fcb4c2070eb4766471ac4d5390b34914a77e",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:35.415013000Z"
+        },
+        {
+          "id": "5ed43fad4a74c5a6b7c5049ce08e4ef91665ab210379225c6c0dac60a98b6c88",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:38.462479000Z"
+        },
+        {
+          "id": "997220573a3e753dfa7cb340c61adb7ba49a693132d589f667f43cecb00778f7",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:38.450601000Z"
+        }
+      ],
+      "load_before": [
+        4.64013671875,
+        5.1630859375,
+        5.8232421875
+      ],
+      "create_seconds": 0.08225987496552989,
+      "start_to_compose_seconds": 3.6396655419957824,
+      "compose_ready_seconds": 3.722378375,
+      "cleanup": true,
+      "total_seconds": 6.029468583,
+      "load_after": [
+        4.4287109375,
+        5.1103515625,
+        5.80078125
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 9,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1843212500,
+        "web": 3558160250
+      },
+      "health": [
+        {
+          "id": "32a86f6cffbfa510d1bd7b89dc9319d3c14c9fec089ae32ac44efa6087c86e2e",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:43.031589000Z"
+        },
+        {
+          "id": "8d26e936ac18376eeb0950727dfe2e618dd816f597908417104f088dc3b426b7",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:41.516983000Z"
+        },
+        {
+          "id": "74489d6281810194cbdd4eea02a6ef4d997a2c1c592b9a9aa767e475f2b13c97",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:44.639082000Z"
+        },
+        {
+          "id": "72d1b40774fef93f27827e93a285c7252eb18fbed7d84ad85b28cde7748e6062",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:44.588506000Z"
+        }
+      ],
+      "load_before": [
+        4.4287109375,
+        5.1103515625,
+        5.80078125
+      ],
+      "create_seconds": 0.150901791988872,
+      "start_to_compose_seconds": 3.7629296659724787,
+      "compose_ready_seconds": 3.914186917,
+      "cleanup": true,
+      "total_seconds": 6.671462042,
+      "load_after": [
+        6.9375,
+        5.60546875,
+        5.966796875
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 9,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2713276875,
+        "web": 4956949125
+      },
+      "health": [
+        {
+          "id": "0cdbca4d2895ee87ff5d701763e6f527edca1db4812c410f01cfcdc4e47ed5f3",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:42.417250898Z"
+        },
+        {
+          "id": "2eaf5a9a2483ac4947fe874b9d9e39ad977a549fed6804c5ec253e8b6e34ae6f",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:40.540658605Z"
+        },
+        {
+          "id": "6d07dd1a05b8e661a64e12fc2e1835d795b6d6515ffb722dc194e89defe8ce4a",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:44.216517899Z"
+        },
+        {
+          "id": "e1971eb083e561480f0f2f507f9dc141450aecf4a5fbce45039c1aeed3ced2bf",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:44.082956315Z"
+        }
+      ],
+      "load_before": [
+        6.9375,
+        5.60546875,
+        5.966796875
+      ],
+      "create_seconds": 0.4897921659867279,
+      "start_to_compose_seconds": 4.47850958397612,
+      "compose_ready_seconds": 4.968922291,
+      "cleanup": true,
+      "total_seconds": 8.669262541,
+      "load_after": [
+        7.5830078125,
+        5.76123046875,
+        6.01953125
+      ]
+    },
+    {
+      "engine": "native",
+      "scenario": "warm",
+      "index": 10,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2883779917,
+        "web": 3607026375
+      },
+      "health": [
+        {
+          "id": "34303deb03a0fd39fce4712480d46e1027f0ee9775b3628547facaef65c17347",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:59.424986000Z"
+        },
+        {
+          "id": "4b8bcb07cc5005ceadad8ad54b1a14aaba7ca3e8f90b9251c4c9b8ee76ee5901",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:57.023896000Z"
+        },
+        {
+          "id": "b3b50fc853c77d2691b6cd9cbeb6c4c865f7dde9560512829babad772fd4bd3c",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:44:00.023417000Z"
+        },
+        {
+          "id": "38f6ea461b17d93040b1eea994ec1a28b7b41e54a92f14d137c5f607c4625299",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:59.978857000Z"
+        }
+      ],
+      "load_before": [
+        7.5830078125,
+        5.76123046875,
+        6.01953125
+      ],
+      "create_seconds": 0.31177845800993964,
+      "start_to_compose_seconds": 3.6366284579853527,
+      "compose_ready_seconds": 3.948784959,
+      "cleanup": true,
+      "total_seconds": 6.642238334,
+      "load_after": [
+        7.17919921875,
+        5.7353515625,
+        6.0068359375
+      ]
+    },
+    {
+      "engine": "legacy",
+      "scenario": "warm",
+      "index": 10,
+      "passed": true,
+      "readiness_ns": {
+        "api": 2583442833,
+        "web": 4731826958
+      },
+      "health": [
+        {
+          "id": "a8d831210bbac5a2f2f66b6979c867507d865bf8e4355225d1073089becb0dd5",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:57.60709378Z"
+        },
+        {
+          "id": "ac13e1d545a7f3cc82b31d3a1c616eaaceadf4133b4479f072221ad7f7621c4f",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:55.883078904Z"
+        },
+        {
+          "id": "a2526938d52a9a40dbd8224ba248e4bf44cfd40e4a2acca51a441393a1649ff3",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:59.386064989Z"
+        },
+        {
+          "id": "7603f7338f58fc6a97e5e71d865e4c4d8d192061f1834e7c110c9c8db7595427",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:43:59.265114114Z"
+        }
+      ],
+      "load_before": [
+        7.17919921875,
+        5.7353515625,
+        6.0068359375
+      ],
+      "create_seconds": 0.5118601659778506,
+      "start_to_compose_seconds": 4.336703790992033,
+      "compose_ready_seconds": 4.849036708,
+      "cleanup": true,
+      "total_seconds": 8.484845875,
+      "load_after": [
+        7.1640625,
+        5.77685546875,
+        6.017578125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "scenario": "warm",
+      "index": 10,
+      "passed": true,
+      "readiness_ns": {
+        "api": 1754836167,
+        "web": 3504022042
+      },
+      "health": [
+        {
+          "id": "76e6c59c5148c9c1d462674b23a444c55c65b372858c64c7ff772f7609ccf7bc",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:44:13.445211000Z"
+        },
+        {
+          "id": "8eabdee82bfed305c4aef1b789e857f584822c4e19a5d2521a369035000c2be3",
+          "status": "running",
+          "health": "healthy",
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:44:11.928980000Z"
+        },
+        {
+          "id": "2410650af6af23b650aebed6a5d0375ccd98cb921c4e098c8f7c4413d3945484",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:44:14.991069000Z"
+        },
+        {
+          "id": "d4d9897ebfec65b3e32bdd9e4759b0e48a3004ad350f7256ec7f9249d57e8d2e",
+          "status": "running",
+          "health": null,
+          "oom_killed": false,
+          "docker_started_at": "2026-12-01T06:44:14.971988000Z"
+        }
+      ],
+      "load_before": [
+        7.1640625,
+        5.77685546875,
+        6.017578125
+      ],
+      "create_seconds": 0.09342924994416535,
+      "start_to_compose_seconds": 3.6621185410185717,
+      "compose_ready_seconds": 3.756014084,
+      "cleanup": true,
+      "total_seconds": 6.082574209,
+      "load_after": [
+        7.23095703125,
+        5.8134765625,
+        6.02880859375
+      ]
+    }
+  ],
+  "fixtures": {
+    "native": {
+      "images": [
+        {
+          "id": "sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246",
+          "architecture": "arm64"
+        },
+        {
+          "id": "sha256:f92ac420c15714bb82db0a8d8aab2fcc4192361856b2bc704f765334baa0a697",
+          "architecture": "arm64"
+        },
+        {
+          "id": "sha256:d91ab1cab167da2a2fee5bfb6047604594376d65e28a79d00ee879af7146c67d",
+          "architecture": "arm64"
+        },
+        {
+          "id": "sha256:5a84b6fa70af40ddd5f74818d31b47895d5e66d61317529f4522fbee65a3cb97",
+          "architecture": "arm64"
+        }
+      ],
+      "info": {
+        "ServerVersion": "",
+        "OperatingSystem": "",
+        "Architecture": "aarch64",
+        "NCPU": 2,
+        "MemTotal": 4294967296,
+        "Driver": "jetstream-native-oci",
+        "KernelVersion": ""
+      },
+      "compose": "Docker Compose version 5.8.1",
+      "host_bind_verified": true,
+      "requested_memory_mib": 4096
+    },
+    "legacy": {
+      "images": [
+        {
+          "id": "sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246",
+          "architecture": "arm64"
+        },
+        {
+          "id": "sha256:f92ac420c15714bb82db0a8d8aab2fcc4192361856b2bc704f765334baa0a697",
+          "architecture": "arm64"
+        },
+        {
+          "id": "sha256:d91ab1cab167da2a2fee5bfb6047604594376d65e28a79d00ee879af7146c67d",
+          "architecture": "arm64"
+        },
+        {
+          "id": "sha256:5a84b6fa70af40ddd5f74818d31b47895d5e66d61317529f4522fbee65a3cb97",
+          "architecture": "arm64"
+        }
+      ],
+      "info": {
+        "ServerVersion": "29.1.3",
+        "OperatingSystem": "Ubuntu 24.04 LTS",
+        "Architecture": "aarch64",
+        "NCPU": 2,
+        "MemTotal": 4139835392,
+        "Driver": "overlay2",
+        "KernelVersion": "6.12.86-conjet"
+      },
+      "compose": "Docker Compose version 5.8.1",
+      "host_bind_verified": false,
+      "requested_memory_mib": 4096
+    },
+    "kiri": {
+      "images": [
+        {
+          "id": "sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246",
+          "architecture": "arm64"
+        },
+        {
+          "id": "sha256:f92ac420c15714bb82db0a8d8aab2fcc4192361856b2bc704f765334baa0a697",
+          "architecture": "arm64"
+        },
+        {
+          "id": "sha256:d91ab1cab167da2a2fee5bfb6047604594376d65e28a79d00ee879af7146c67d",
+          "architecture": "arm64"
+        },
+        {
+          "id": "sha256:5a84b6fa70af40ddd5f74818d31b47895d5e66d61317529f4522fbee65a3cb97",
+          "architecture": "arm64"
+        }
+      ],
+      "info": {
+        "ServerVersion": "27.5.1",
+        "OperatingSystem": "Kiri",
+        "Architecture": "aarch64",
+        "NCPU": 2,
+        "MemTotal": 0,
+        "Driver": "overlayfs",
+        "KernelVersion": "6.18-kiri"
+      },
+      "compose": "Docker Compose version 5.8.1",
+      "host_bind_verified": true,
+      "requested_memory_mib": 4096
+    }
+  },
+  "workload_samples_passed": true,
+  "matched_qualification_passed": false,
+  "qualification_limits": [
+    "Legacy host migrations are absent: 25 host entries, zero guest entries. Legacy timings are non-equivalent.",
+    "Kiri was requested at 4096 MiB but reports MemTotal=0; its actual ceiling is unverified.",
+    "Requested Native 10% median improvement and no-worse maximum were not met."
+  ]
+}

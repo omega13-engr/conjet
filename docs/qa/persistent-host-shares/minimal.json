@@ -1,0 +1,199 @@
+{
+  "samples": [
+    {
+      "engine": "native",
+      "bind": false,
+      "index": 1,
+      "passed": true,
+      "create_seconds": 0.04961570899467915,
+      "start_seconds": 0.041203832952305675,
+      "create_start_seconds": 0.09083066700259224,
+      "cleanup": true,
+      "total_seconds": 0.5133842920185998
+    },
+    {
+      "engine": "native",
+      "bind": true,
+      "index": 1,
+      "passed": true,
+      "create_seconds": 0.01988933398388326,
+      "start_seconds": 0.017118041985668242,
+      "create_start_seconds": 0.03701441700104624,
+      "cleanup": true,
+      "total_seconds": 0.0891824999707751
+    },
+    {
+      "engine": "legacy",
+      "bind": false,
+      "index": 1,
+      "passed": true,
+      "create_seconds": 0.11114191694650799,
+      "start_seconds": 0.2290589589974843,
+      "create_start_seconds": 0.34020749997580424,
+      "cleanup": true,
+      "total_seconds": 0.6485865419963375
+    },
+    {
+      "engine": "legacy",
+      "bind": true,
+      "index": 1,
+      "passed": false,
+      "error": "legacy create exited 1",
+      "cleanup": true,
+      "total_seconds": 0.19900591700570658
+    },
+    {
+      "engine": "kiri",
+      "bind": false,
+      "index": 1,
+      "passed": true,
+      "create_seconds": 0.020762042026035488,
+      "start_seconds": 0.020598125003743917,
+      "create_start_seconds": 0.04136954201385379,
+      "cleanup": true,
+      "total_seconds": 0.0952259170007892
+    },
+    {
+      "engine": "kiri",
+      "bind": true,
+      "index": 1,
+      "passed": true,
+      "create_seconds": 0.023433292051777244,
+      "start_seconds": 0.020625042030587792,
+      "create_start_seconds": 0.044064875051844865,
+      "cleanup": true,
+      "total_seconds": 0.09777333401143551
+    },
+    {
+      "engine": "legacy",
+      "bind": false,
+      "index": 2,
+      "passed": true,
+      "create_seconds": 0.10213312500854954,
+      "start_seconds": 0.21546466602012515,
+      "create_start_seconds": 0.3176034160424024,
+      "cleanup": true,
+      "total_seconds": 0.5932877080049366
+    },
+    {
+      "engine": "legacy",
+      "bind": true,
+      "index": 2,
+      "passed": false,
+      "error": "legacy create exited 1",
+      "cleanup": true,
+      "total_seconds": 0.18115637503797188
+    },
+    {
+      "engine": "kiri",
+      "bind": false,
+      "index": 2,
+      "passed": true,
+      "create_seconds": 0.019883417000528425,
+      "start_seconds": 0.020656583015806973,
+      "create_start_seconds": 0.04054850002285093,
+      "cleanup": true,
+      "total_seconds": 0.09234883403405547
+    },
+    {
+      "engine": "kiri",
+      "bind": true,
+      "index": 2,
+      "passed": true,
+      "create_seconds": 0.019728166982531548,
+      "start_seconds": 0.019696749979630113,
+      "create_start_seconds": 0.039431291981600225,
+      "cleanup": true,
+      "total_seconds": 0.08919229195453227
+    },
+    {
+      "engine": "native",
+      "bind": false,
+      "index": 2,
+      "passed": true,
+      "create_seconds": 0.034862417029216886,
+      "start_seconds": 0.03369512496283278,
+      "create_start_seconds": 0.06858066702261567,
+      "cleanup": true,
+      "total_seconds": 0.24172208399977535
+    },
+    {
+      "engine": "native",
+      "bind": true,
+      "index": 2,
+      "passed": true,
+      "create_seconds": 0.017459790979046375,
+      "start_seconds": 0.018722000007983297,
+      "create_start_seconds": 0.03618779103271663,
+      "cleanup": true,
+      "total_seconds": 0.08881833299528807
+    },
+    {
+      "engine": "kiri",
+      "bind": false,
+      "index": 3,
+      "passed": true,
+      "create_seconds": 0.020201458013616502,
+      "start_seconds": 0.02152570802718401,
+      "create_start_seconds": 0.04173862503375858,
+      "cleanup": true,
+      "total_seconds": 0.09473945799982175
+    },
+    {
+      "engine": "kiri",
+      "bind": true,
+      "index": 3,
+      "passed": true,
+      "create_seconds": 0.02013350004563108,
+      "start_seconds": 0.021682791993953288,
+      "create_start_seconds": 0.041822333994787186,
+      "cleanup": true,
+      "total_seconds": 0.09360650001326576
+    },
+    {
+      "engine": "native",
+      "bind": false,
+      "index": 3,
+      "passed": true,
+      "create_seconds": 0.03392837499268353,
+      "start_seconds": 0.03188033401966095,
+      "create_start_seconds": 0.06581483402987942,
+      "cleanup": true,
+      "total_seconds": 0.1566548750270158
+    },
+    {
+      "engine": "native",
+      "bind": true,
+      "index": 3,
+      "passed": true,
+      "create_seconds": 0.017709875013679266,
+      "start_seconds": 0.019723250006791204,
+      "create_start_seconds": 0.03744020900921896,
+      "cleanup": true,
+      "total_seconds": 0.08850741700734943
+    },
+    {
+      "engine": "legacy",
+      "bind": false,
+      "index": 3,
+      "passed": true,
+      "create_seconds": 0.09289058297872543,
+      "start_seconds": 0.19982879201415926,
+      "create_start_seconds": 0.2927293749526143,
+      "cleanup": true,
+      "total_seconds": 0.6101002499926835
+    },
+    {
+      "engine": "legacy",
+      "bind": true,
+      "index": 3,
+      "passed": false,
+      "error": "legacy create exited 1",
+      "cleanup": true,
+      "total_seconds": 0.19528087502112612
+    }
+  ],
+  "passed": false,
+  "image": "pgvector/pgvector:pg18",
+  "preparation": "images loaded and /bin/true executed before measurement"
+}

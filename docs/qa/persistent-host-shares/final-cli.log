@@ -1,0 +1,2 @@
+CLI add/list/remove, duplicate rejection, profile isolation: passed
+elapsed=1.797s timeout=False process_group_cleanup=sent exit=0
