@@ -36,6 +36,8 @@ pub mod layer_jobs;
 mod layer_service;
 pub mod layer_store;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod layer_views;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod namespace_mount;
 pub mod namespaces;
 pub mod oci;

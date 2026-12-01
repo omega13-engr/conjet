@@ -132,11 +132,14 @@ pub(crate) fn imported_root(config_digest: &str) -> Option<PathBuf> {
         }
         let binding: crate::layer_store::Binding = serde_json::from_reader(file).ok()?;
         let (chain, _) = digest(&binding.chain).ok()?;
-        return Some(
-            Path::new(crate::layer_service::DIRECTORY)
-                .join("snapshots")
-                .join(chain),
-        );
+        let snapshot = Path::new(crate::layer_service::DIRECTORY)
+            .join("snapshots")
+            .join(chain);
+        return if snapshot.join("layer-local-v2").try_exists().ok()? {
+            crate::layer_views::directory(&binding.chain).ok()
+        } else {
+            Some(snapshot)
+        };
     }
     Some(directory().join(suffix))
 }

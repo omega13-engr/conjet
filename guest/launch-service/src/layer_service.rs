@@ -111,7 +111,11 @@ impl Service {
     }
 
     pub fn bindings(&self) -> anyhow::Result<BTreeMap<String, Binding>> {
-        self.store.bindings()
+        let bindings = self.store.bindings()?;
+        for binding in bindings.values() {
+            crate::layer_views::publish(&self.store, &binding.chain)?;
+        }
+        Ok(bindings)
     }
     pub fn disconnect(&self, owner: ConnectionId) {
         self.profiles.lock().unwrap().remove(&owner);
@@ -437,6 +441,7 @@ impl Service {
                 let chain = parent.context("empty image history")?;
                 check()?;
                 let _publish = checked_lock(|| self.publication.try_lock(), &check)?;
+                crate::layer_views::publish(&self.store, &chain)?;
                 self.store.bind(config, &manifest, &chain)?;
                 publish(config, &chain)?;
                 self.state.lock().unwrap().leases.remove(&owner);

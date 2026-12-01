@@ -6,6 +6,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::sync::Arc;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     pub mode: u32,
     pub uid: u32,
@@ -310,7 +312,19 @@ pub fn apply(
     for (path, entry) in layer {
         parents(tree, &path)?;
         if entry.kind != Kind::Directory {
-            tree.retain(|existing, _| !is_under(existing, &path));
+            // BTreeMap orders each descendant subtree contiguously. Visiting
+            // only that range preserves replacement semantics without scanning
+            // every inherited path for every new regular file during replay.
+            let prefix = format!("{path}/");
+            loop {
+                let descendant = tree
+                    .range(prefix.clone()..)
+                    .next()
+                    .filter(|(key, _)| key.starts_with(&prefix))
+                    .map(|(key, _)| key.clone());
+                let Some(descendant) = descendant else { break };
+                tree.remove(&descendant);
+            }
         }
         if entry.kind == Kind::Hardlink {
             tree.remove(&path);
@@ -378,4 +392,47 @@ pub fn records(tree: &Tree) -> impl Iterator<Item = (Record, Option<&Entry>)> {
             data,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn entry(kind: Kind, target: &str) -> Entry {
+        Entry {
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+            kind,
+            layer: 0,
+            data: 0..0,
+            target: target.into(),
+        }
+    }
+    #[test]
+    fn replacement_removes_only_slash_bounded_descendants() {
+        for replacement in [Kind::File, Kind::Symlink, Kind::Hardlink] {
+            let mut tree = Tree::new();
+            for path in ["a", "a/sub"] {
+                tree.insert(path.into(), Arc::new(entry(Kind::Directory, "")));
+            }
+            for path in ["a/sub/file", "a/file", "a.b", "a0", "ab/file", "target"] {
+                tree.insert(path.into(), Arc::new(entry(Kind::File, "")));
+            }
+            apply(
+                &mut tree,
+                BTreeMap::from([("a".into(), entry(replacement, "target"))]),
+                100,
+            )
+            .unwrap();
+            assert!(!tree.contains_key("a/file"));
+            assert!(!tree.contains_key("a/sub"));
+            assert!(!tree.contains_key("a/sub/file"));
+            for path in ["a", "a.b", "a0", "ab/file", "target"] {
+                assert!(tree.contains_key(path));
+            }
+            if replacement == Kind::Hardlink {
+                assert!(Arc::ptr_eq(&tree["a"], &tree["target"]));
+            }
+        }
+    }
 }

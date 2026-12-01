@@ -48,28 +48,6 @@ receipts and never reinterpret the existing on-disk format silently.
 
 ## BACKLOG
 
-### CP-003 — Materialize layer changes rather than complete intermediate trees
-Description: introduce versioned immutable extracted layers and compose them at start.
-Is blocked by task: CP-001; execute after CP-002 disposition to isolate measurements.
-Problem and Evidence: shared filesystem construction totals 8.719s elapsed/8.077s CPU,
-including 131,602 inherited hardlinks and 3.285s receipt serialization/sync work.
-Approach: implement bounded layer-local extraction and compact delta receipts; reuse
-content identities and existing preparation reservations. Validate whiteout/opaque
-directory translation, hardlinks to inherited paths, symlink/path traversal, ownership,
-modes, supported xattrs, and lowerdir ordering against the existing semantic contract.
-Use a private writable upper/work per container. Explicitly handle kernel lowerdir
-limits and old snapshots with a validated bounded fallback. Keep final merged-tree
-validation where required until equivalent validation is proven; do not skip checks
-to hit a speed target. Prune must retain all layers referenced by active roots.
-Acceptance Criteria: focused layer semantics plus restart/prune/concurrent create,
-read-only lower immutability and upper isolation pass. Image content and service
-readiness match baseline. New shared layers avoid rebuilding inherited namespaces;
-CPU/entry/receipt counts and cold-create wall time show the actual effect.
-Evidence: one matched profile after the coherent implementation; preserve failed runs.
-Source: `layer_store.rs`, `layer_service.rs`, sandbox root-mount implementation.
-Review: pending.
-Next Action: confirm kernel/mount constraints and write focused semantic fixtures first.
-
 ### CP-004 — Remove remaining decode/spool passes only where proven redundant
 Description: reduce repeated byte processing after the snapshot change is measured.
 Is blocked by task: CP-003.
@@ -131,6 +109,29 @@ None at plan creation.
 None.
 
 ## DONE
+
+### CP-003 — Materialize layer changes rather than complete intermediate trees
+Description: introduce versioned immutable extracted layers and compose them at start.
+Is blocked by task: CP-001; execute after CP-002 disposition to isolate measurements.
+Problem and Evidence: shared filesystem construction totals 8.719s elapsed/8.077s CPU,
+including 131,602 inherited hardlinks and 3.285s receipt serialization/sync work.
+Approach: implement bounded layer-local extraction and compact delta receipts; reuse
+content identities and existing preparation reservations. Validate whiteout/opaque
+directory translation, hardlinks to inherited paths, symlink/path traversal, ownership,
+modes, supported xattrs, and lowerdir ordering against the existing semantic contract.
+Use a private writable upper/work per container. Explicitly handle kernel lowerdir
+limits and old snapshots with a validated bounded fallback. Keep final merged-tree
+validation where required until equivalent validation is proven; do not skip checks
+to hit a speed target. Prune must retain all layers referenced by active roots.
+Acceptance Criteria: focused layer semantics plus restart/prune/concurrent create,
+read-only lower immutability and upper isolation pass. Image content and service
+readiness match baseline. New shared layers avoid rebuilding inherited namespaces;
+CPU/entry/receipt counts and cold-create wall time show the actual effect.
+Evidence: one matched profile after the coherent implementation; preserve failed runs.
+Source: `layer_store.rs`, `layer_service.rs`, sandbox root-mount implementation.
+Review: implemented with version-one checkpoints; focused tests and live isolation/restart/prune passed; initial regression and revised diagnostic retained in `docs/qa/layer-transfer-preparation/cp003/README.md`. Final concurrency/repeated comparison remains CP-005.
+Next Action: CP-004 measured redundant extraction hash.
+
 
 ### CP-002 — Bound and measure transfer batching
 Description: reduce chunk acknowledgement overhead only if CP-001 leaves it material.

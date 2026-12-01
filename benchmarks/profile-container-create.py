@@ -288,6 +288,10 @@ def timeline(result):
     """Standalone host-clock plot; no guest timestamps are drawn on this axis."""
     colors = {
         "layer_transfer": "#2563eb",
+        "layer_source_read": "#1e40af",
+        "upload_staging_ack": "#60a5fa",
+        "upload_payload_write": "#0284c7",
+        "upload_completion_ack": "#93c5fd",
         "guest_layer_preparation": "#16a34a",
         "profile_drain": "#a855f7",
         "create_ledger_wait": "#dc2626",
@@ -299,7 +303,7 @@ def timeline(result):
     maximum = result["schedule"]["host_owner_envelope_ns"]
     x = lambda time: left + plot_width * time / maximum
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="440" viewBox="0 0 {width} 440">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="470" viewBox="0 0 {width} 470">',
         '<rect width="100%" height="100%" fill="white"/>',
         '<g font-family="sans-serif" fill="#172033">',
         '<text x="16" y="25" font-size="19">Container creation — host clock only</text>',
@@ -340,7 +344,7 @@ def timeline(result):
             ]
         )
     parts.append(
-        '<text x="16" y="430" font-size="11">Disjoint host coverage; green is a host-observed guest RPC span, not guest CPU. Overlap does not prove a critical path.</text></g></svg>'
+        '<text x="16" y="460" font-size="11">Disjoint host coverage; green is a host-observed guest RPC span, not guest CPU. Overlap does not prove a critical path.</text></g></svg>'
     )
     return "\n".join(parts) + "\n"
 

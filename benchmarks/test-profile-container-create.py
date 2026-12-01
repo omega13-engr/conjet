@@ -46,6 +46,17 @@ class CreateProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.lineage(1, {1: {"parent_span_id": 2}, 2: {"parent_span_id": 1}})
 
+    def test_upload_phase_timeline_renders_retained_diagnostic(self):
+        root = Path(__file__).resolve().parents[1] / "docs/qa"
+        identities = json.loads((root / "startup-profile/container-create/identities.json").read_text())
+        receipt = json.loads((root / "layer-transfer-preparation/cp002/unique-diagnostic.json").read_text())
+        result = m.analyze(receipt, identities)
+        svg = m.timeline(result)
+        for stage in ("layer_source_read", "upload_staging_ack", "upload_payload_write", "upload_completion_ack"):
+            self.assertIn(stage, svg)
+        for row in result["containers"]:
+            self.assertEqual(sum(row["host_exclusive_coverage_ns"].values()), row["owner_elapsed_ns"])
+
     def test_retained_receipts_and_identity_failure(self):
         root = Path(__file__).resolve().parents[1] / "docs/qa/startup-profile"
         identities = json.loads((root / "container-create/identities.json").read_text())
