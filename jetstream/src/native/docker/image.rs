@@ -168,6 +168,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn larger_image_writes_fit_the_authenticated_frame_and_preserve_all_bytes() {
+        use conjet_launch_service::wire::{Frame, IMAGE_CHUNK_BYTES, MAX_PAYLOAD};
+        let bytes: Vec<_> = (0..IMAGE_CHUNK_BYTES)
+            .map(|index| (index % 256) as u8)
+            .collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let request = json!({"boot_id":"a".repeat(32), "budget_ms":u64::MAX,
+            "operation":{"action":"write", "transfer":"b".repeat(32), "offset":u64::MAX, "data":encoded}});
+        assert!(serde_json::to_vec(&request).unwrap().len() <= MAX_PAYLOAD);
+        let mut frame = Vec::new();
+        Frame::write(&mut frame, Kind::Image, [1; 16], &request).unwrap();
+        let decoded: Value = Frame::read(frame.as_slice())
+            .unwrap()
+            .expect(Kind::Image, [1; 16])
+            .unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(decoded["operation"]["data"].as_str().unwrap())
+                .unwrap(),
+            bytes
+        );
+        assert!(IMAGE_CHUNK_BYTES > CHUNK);
+    }
+
+    #[test]
     fn saved_tags_survive_retarget_removal_and_reject_invalid_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -377,13 +402,18 @@ pub(super) fn install_reader(
         "unexpected initial OCI transfer offset"
     );
     let mut offset = 0u64;
-    let mut buffer = [0; CHUNK];
+    let chunk_size = if peer.large_image_chunks {
+        conjet_launch_service::wire::IMAGE_CHUNK_BYTES
+    } else {
+        CHUNK
+    };
+    let mut buffer = [0; conjet_launch_service::wire::IMAGE_CHUNK_BYTES];
     while offset < size {
         ensure!(
             Instant::now() < deadline && !super::STOP.load(std::sync::atomic::Ordering::Acquire),
             "OCI transfer deadline elapsed or the owner stopped"
         );
-        let chunk = &mut buffer[..(size - offset).min(CHUNK as u64) as usize];
+        let chunk = &mut buffer[..(size - offset).min(chunk_size as u64) as usize];
         package.read_exact(chunk)?;
         let reply = image_request(
             peer,

@@ -77,6 +77,7 @@ pub(super) struct Connection {
     pub(super) pending_watch: bool,
     pub(super) copy_download: bool,
     pub(super) copy_upload: bool,
+    pub(super) large_image_chunks: bool,
     stream: Stream,
 }
 
@@ -223,6 +224,10 @@ impl Connection {
                 .capabilities
                 .iter()
                 .any(|value| value == COPY_DOWNLOAD_CAPABILITY),
+            large_image_chunks: hello
+                .capabilities
+                .iter()
+                .any(|value| value == conjet_launch_service::wire::IMAGE_CHUNK_CAPABILITY),
             copy_upload: hello
                 .capabilities
                 .iter()

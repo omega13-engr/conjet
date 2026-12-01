@@ -20,7 +20,7 @@ const DIRECTORY: &str = "/run/conjet/oci-images";
 const DISK_DIRECTORY: &str = "/run/conjet/volume-disk/.conjet-oci-images";
 const MEMORY_IMAGE_LIMIT: usize = 3;
 const DISK_IMAGE_LIMIT: usize = 16;
-const CHUNK: usize = 8192;
+const CHUNK: usize = crate::wire::IMAGE_CHUNK_BYTES;
 const DISK_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(10);
 

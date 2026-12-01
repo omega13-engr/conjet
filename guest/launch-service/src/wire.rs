@@ -5,6 +5,10 @@ use thiserror::Error;
 
 pub const VERSION: u8 = 1;
 pub const MAX_PAYLOAD: usize = 16_384;
+// Leave space for base64 expansion and the authenticated Image JSON envelope.
+// Peers without this capability continue using the original 8 KiB writes.
+pub const IMAGE_CHUNK_CAPABILITY: &str = "native_image_chunk_11k_v1";
+pub const IMAGE_CHUNK_BYTES: usize = 11 * 1024;
 pub const EXEC_OUTPUT_LIMIT: usize = 256 * 1024;
 pub const EXEC_STDIN_LIMIT: usize = 4096;
 pub const EXEC_STREAM_CHUNK: usize = 8192;
