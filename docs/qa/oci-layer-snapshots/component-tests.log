@@ -1,0 +1,14 @@
+
+running 7 tests
+test layer_store::tests::pinned_helper_mode_policy_cannot_alias_sanitized_histories ... ok
+test layer_store::tests::quota_exhaustion_releases_transactions_without_publishing ... ok
+test layer_store::tests::corruption_truncation_and_cancellation_never_publish_partial_content ... ok
+test layer_store::tests::gzip_diffid_and_rejected_unsafe_history_preserve_atomicity ... ok
+test layer_store::tests::durable_prefixes_preserve_links_and_apply_whiteouts_without_mutating_parents ... ok
+test layer_store::tests::image_removal_retains_shared_prefixes_and_rejects_corrupt_receipts ... ok
+test layer_store::tests::identical_layers_on_different_parents_have_distinct_snapshot_histories ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 87 filtered out; finished in 0.62s
+
+
+{"elapsed": 0.6278646669816226, "timed_out": false, "cleanup": true, "exit": 0}

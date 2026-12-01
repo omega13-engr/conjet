@@ -1,0 +1,1082 @@
+//! Durable content and parent-dependent snapshots. Callers serialize mutations
+//! for a content key and pin parent chains for the complete preparation lifetime.
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use anyhow::{Context, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::handshake::{hex, unhex};
+use crate::layer_format::{self, Entry, Tree};
+use crate::oci::{Kind, Root, packed};
+
+pub const CAPABILITY: &str = "native_oci_layer_store_v1";
+const RECEIPT_LIMIT: u64 = 64 * 1024 * 1024;
+const VERSION: u32 = 1;
+const DISK_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+
+fn suffix(digest: &str) -> anyhow::Result<&str> {
+    let value = digest
+        .strip_prefix("sha256:")
+        .context("expected SHA-256 identity")?;
+    unhex::<32>(value)?;
+    Ok(value)
+}
+
+/// OCI chain identity includes its complete ancestry, not the blob encoding.
+pub fn chain_id(parent: Option<&str>, diff_id: &str) -> anyhow::Result<String> {
+    suffix(diff_id)?;
+    if let Some(parent) = parent {
+        suffix(parent)?;
+        Ok(format!(
+            "sha256:{}",
+            hex(&Sha256::digest(format!("{parent} {diff_id}")))
+        ))
+    } else {
+        Ok(diff_id.to_owned())
+    }
+}
+
+/// Pinned BuildKit helpers have a distinct extraction mode policy. Never reuse
+/// a sanitized history as a privileged-helper history (or the reverse).
+pub fn snapshot_chain(parent: Option<&str>, diff_id: &str, config: &str) -> anyhow::Result<String> {
+    if parent.is_none() && crate::spec::approved_buildkit_config(config) {
+        let policy = format!(
+            "sha256:{}",
+            hex(&Sha256::digest(b"conjet-oci-buildkit-mode-policy-v1"))
+        );
+        chain_id(Some(&policy), diff_id)
+    } else {
+        chain_id(parent, diff_id)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extent {
+    layer: usize,
+    start: u64,
+    end: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    version: u32,
+    parent: Option<String>,
+    diff_id: String,
+    blob: String,
+    depth: usize,
+    root: Root,
+    extents: BTreeMap<String, Extent>,
+}
+
+impl Receipt {
+    fn tree(self, config: &str) -> anyhow::Result<Tree> {
+        let root = Root {
+            config_digest: config.to_owned(),
+            records: self.root.records,
+        }
+        .validate_disk_metadata()?;
+        let mut tree = Tree::new();
+        let mut links = Vec::new();
+        let mut files = 0;
+        for record in root.records {
+            if record.kind == Kind::Hardlink {
+                links.push((record.path, record.target));
+                continue;
+            }
+            let (layer, data) = if record.kind == Kind::File {
+                let extent = self
+                    .extents
+                    .get(&record.path)
+                    .context("missing snapshot extent")?;
+                ensure!(
+                    extent.layer < self.depth
+                        && extent.start <= extent.end
+                        && extent.end <= packed::BYTE_LIMIT,
+                    "invalid snapshot extent"
+                );
+                files += 1;
+                (extent.layer, extent.start..extent.end)
+            } else {
+                (0, 0..0)
+            };
+            tree.insert(
+                record.path,
+                Arc::new(Entry {
+                    mode: record.mode,
+                    uid: record.uid,
+                    gid: record.gid,
+                    kind: record.kind,
+                    layer,
+                    data,
+                    target: record.target,
+                }),
+            );
+        }
+        ensure!(files == self.extents.len(), "unexpected snapshot extents");
+        for (path, target) in links {
+            let entry = tree
+                .get(&target)
+                .context("invalid snapshot hardlink")?
+                .clone();
+            tree.insert(path, entry);
+        }
+        Ok(tree)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    pub chain: String,
+    pub manifest: String,
+}
+
+#[derive(Default, Clone, Copy, Serialize)]
+pub struct Timings {
+    pub validation_ns: u64,
+    pub extraction_ns: u64,
+    pub sync_ns: u64,
+    pub publication_ns: u64,
+}
+impl Timings {
+    pub fn add(&mut self, other: Self) {
+        self.validation_ns += other.validation_ns;
+        self.extraction_ns += other.extraction_ns;
+        self.sync_ns += other.sync_ns;
+        self.publication_ns += other.publication_ns;
+    }
+}
+pub struct Store {
+    root: PathBuf,
+    used: Arc<AtomicU64>,
+    timings: Mutex<BTreeMap<String, Timings>>,
+}
+
+pub(crate) struct Charge {
+    used: Arc<AtomicU64>,
+    bytes: u64,
+}
+impl Charge {
+    pub(crate) fn reserve(&mut self, bytes: u64) -> anyhow::Result<()> {
+        let mut used = self.used.load(Ordering::Acquire);
+        loop {
+            let next = used
+                .checked_add(bytes)
+                .filter(|next| *next <= DISK_LIMIT)
+                .context("layer store disk quota exceeded")?;
+            match self
+                .used
+                .compare_exchange_weak(used, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(current) => used = current,
+            }
+        }
+        self.bytes += bytes;
+        Ok(())
+    }
+    fn commit(mut self) {
+        self.bytes = 0;
+    }
+}
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.used.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+fn allocated(root: &Path) -> anyhow::Result<u64> {
+    let mut pending = vec![root.to_owned()];
+    let mut inodes = std::collections::BTreeSet::new();
+    let mut bytes = 0u64;
+    while let Some(path) = pending.pop() {
+        for item in path.read_dir()? {
+            let item = item?;
+            let meta = item.path().symlink_metadata()?;
+            ensure!(
+                inodes.len() <= 64 * packed::RECORD_LIMIT,
+                "layer store inventory exceeds bound"
+            );
+            if meta.is_dir() {
+                pending.push(item.path());
+            } else if meta.is_file() && inodes.insert((meta.dev(), meta.ino())) {
+                bytes = bytes
+                    .checked_add(meta.len())
+                    .context("layer store size overflow")?;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+impl Store {
+    /// Open only after the owner has excluded concurrent recovery. Committed
+    /// content survives; only transactions that were never published are removed.
+    pub fn open(root: PathBuf) -> anyhow::Result<Self> {
+        fs::create_dir_all(&root)?;
+        let metadata = root.symlink_metadata()?;
+        ensure!(
+            metadata.is_dir() && metadata.uid() == unsafe { libc::geteuid() },
+            "invalid layer store owner or directory"
+        );
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o711))?;
+        for name in ["blobs", "snapshots", "staging", "images"] {
+            let path = root.join(name);
+            match fs::create_dir(&path) {
+                Ok(()) => fs::set_permissions(&path, fs::Permissions::from_mode(0o711))?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    let meta = path.symlink_metadata()?;
+                    ensure!(
+                        meta.is_dir() && meta.uid() == metadata.uid() && meta.mode() & 0o022 == 0,
+                        "invalid layer store subdirectory"
+                    );
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        for entry in root.join("staging").read_dir()? {
+            let entry = entry?;
+            ensure!(
+                entry.file_name().to_string_lossy().starts_with(".tmp"),
+                "unexpected layer transaction"
+            );
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        File::open(&root)?.sync_all()?;
+        File::open(root.parent().context("missing store parent")?)?.sync_all()?;
+        let used = allocated(&root)?;
+        ensure!(used <= DISK_LIMIT, "layer store disk quota exceeded");
+        Ok(Self {
+            root,
+            used: Arc::new(AtomicU64::new(used)),
+            timings: Mutex::default(),
+        })
+    }
+
+    pub fn take_timings(&self, chain: &str) -> Timings {
+        self.timings
+            .lock()
+            .unwrap()
+            .remove(chain)
+            .unwrap_or_default()
+    }
+
+    fn charge(&self) -> Charge {
+        Charge {
+            used: self.used.clone(),
+            bytes: 0,
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    pub(crate) fn spool(&self) -> anyhow::Result<(tempfile::NamedTempFile, Charge)> {
+        Ok((
+            tempfile::NamedTempFile::new_in(self.root.join("staging"))?,
+            self.charge(),
+        ))
+    }
+
+    pub fn bindings(&self) -> anyhow::Result<BTreeMap<String, Binding>> {
+        let mut images = BTreeMap::new();
+        for item in self.root.join("images").read_dir()? {
+            let item = item?;
+            ensure!(
+                item.file_type()?.is_file() && item.metadata()?.len() <= 65536,
+                "invalid layer image binding"
+            );
+            let config = format!(
+                "sha256:{}",
+                item.file_name().to_str().context("invalid image name")?
+            );
+            suffix(&config)?;
+            let binding: Binding = serde_json::from_reader(File::open(item.path())?)?;
+            suffix(&binding.manifest)?;
+            ensure!(
+                self.contains(&binding.chain, &config)?,
+                "missing image snapshot"
+            );
+            ensure!(images.len() < 16, "layer image limit exceeded");
+            images.insert(config, binding);
+        }
+        Ok(images)
+    }
+
+    pub fn bind(&self, config: &str, manifest: &str, chain: &str) -> anyhow::Result<()> {
+        suffix(manifest)?;
+        ensure!(
+            self.contains(chain, config)?,
+            "cannot bind an incomplete snapshot"
+        );
+        let destination = self.root.join("images").join(suffix(config)?);
+        let images = self.bindings()?;
+        if let Some(existing) = images.get(config) {
+            ensure!(
+                existing.chain == chain,
+                "config already names another snapshot"
+            );
+            return Ok(());
+        }
+        ensure!(images.len() < 16, "layer image limit exceeded");
+        let mut charge = self.charge();
+        let mut pending = tempfile::NamedTempFile::new_in(self.root.join("staging"))?;
+        serde_json::to_writer(
+            &mut pending,
+            &Binding {
+                chain: chain.to_owned(),
+                manifest: manifest.to_owned(),
+            },
+        )?;
+        charge.reserve(pending.as_file().metadata()?.len())?;
+        pending.as_file().sync_all()?;
+        pending
+            .persist_noclobber(destination)
+            .map_err(|e| e.error)?;
+        charge.commit();
+        File::open(self.root.join("images"))?.sync_all()?;
+        Ok(())
+    }
+
+    /// Caller excludes preparations and transfers and checks container pins.
+    /// Dropping an image binding does not remove content still used by another.
+    pub fn remove(&self, config: &str) -> anyhow::Result<()> {
+        fs::remove_file(self.root.join("images").join(suffix(config)?))?;
+        File::open(self.root.join("images"))?.sync_all()?;
+        self.prune()
+    }
+
+    pub fn prune(&self) -> anyhow::Result<()> {
+        let mut snapshots = std::collections::BTreeSet::new();
+        let mut blobs = std::collections::BTreeSet::new();
+        for (config, binding) in self.bindings()? {
+            blobs.insert(config);
+            blobs.insert(binding.manifest);
+            let mut chain = Some(binding.chain);
+            while let Some(current) = chain {
+                if !snapshots.insert(current.clone()) {
+                    break;
+                }
+                let receipt = self.receipt(&current)?;
+                suffix(&receipt.blob)?;
+                blobs.insert(receipt.blob);
+                chain = receipt.parent;
+            }
+        }
+        for (name, retain) in [("snapshots", snapshots), ("blobs", blobs)] {
+            for item in self.root.join(name).read_dir()? {
+                let item = item?;
+                let digest = format!(
+                    "sha256:{}",
+                    item.file_name().to_str().context("invalid stored name")?
+                );
+                suffix(&digest)?;
+                if !retain.contains(&digest) {
+                    if item.file_type()?.is_dir() {
+                        fs::remove_dir_all(item.path())?;
+                    } else {
+                        fs::remove_file(item.path())?;
+                    }
+                }
+            }
+            File::open(self.root.join(name))?.sync_all()?;
+        }
+        self.used.store(allocated(&self.root)?, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn blob(&self, digest: &str) -> anyhow::Result<PathBuf> {
+        Ok(self.root.join("blobs").join(suffix(digest)?))
+    }
+
+    pub fn snapshot(&self, chain: &str) -> anyhow::Result<PathBuf> {
+        Ok(self.root.join("snapshots").join(suffix(chain)?))
+    }
+
+    pub fn has_blob(&self, digest: &str, size: u64) -> anyhow::Result<bool> {
+        let path = self.blob(digest)?;
+        match path.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(
+                    meta.is_file() && meta.len() == size,
+                    "committed layer blob has invalid type or length"
+                );
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Spool and hash with bounded buffers. No committed name exists until bytes
+    /// and the containing transaction have reached stable storage.
+    pub fn put_blob(
+        &self,
+        digest: &str,
+        size: u64,
+        source: &mut impl Read,
+        check: &impl Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            size > 0 && size <= packed::BYTE_LIMIT,
+            "layer blob exceeds bound"
+        );
+        let mut charge = self.charge();
+        charge.reserve(size)?;
+        let destination = self.blob(digest)?;
+        let mut staged = tempfile::NamedTempFile::new_in(self.root.join("staging"))?;
+        let mut hash = Sha256::new();
+        let mut remaining = size;
+        let mut buffer = [0; 64 * 1024];
+        while remaining > 0 {
+            check()?;
+            let length = remaining.min(buffer.len() as u64) as usize;
+            source.read_exact(&mut buffer[..length])?;
+            staged.write_all(&buffer[..length])?;
+            hash.update(&buffer[..length]);
+            remaining -= length as u64;
+        }
+        ensure!(
+            hex(&hash.finalize()) == suffix(digest)?,
+            "layer blob digest mismatch"
+        );
+        staged.as_file().sync_all()?;
+        check()?;
+        staged.persist_noclobber(destination).map_err(|e| e.error)?;
+        charge.commit();
+        File::open(self.root.join("blobs"))?.sync_all()?;
+        Ok(())
+    }
+
+    fn receipt(&self, chain: &str) -> anyhow::Result<Receipt> {
+        let path = self.snapshot(chain)?.join("receipt.json");
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        ensure!(
+            file.metadata()?.is_file() && file.metadata()?.len() <= RECEIPT_LIMIT,
+            "snapshot receipt exceeds bound"
+        );
+        let receipt: Receipt = serde_json::from_reader(BufReader::new(file))?;
+        ensure!(
+            receipt.version == VERSION
+                && (1..=64).contains(&receipt.depth)
+                && snapshot_chain(
+                    receipt.parent.as_deref(),
+                    &receipt.diff_id,
+                    &receipt.root.config_digest
+                )? == chain,
+            "invalid snapshot chain receipt"
+        );
+        Ok(receipt)
+    }
+
+    pub fn contains(&self, chain: &str, config: &str) -> anyhow::Result<bool> {
+        match self.snapshot(chain)?.symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_dir()
+                    && meta.uid() == unsafe { libc::geteuid() }
+                    && meta.mode() & 0o022 == 0,
+                "invalid snapshot directory"
+            ),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        }
+        self.receipt(chain)?.tree(config)?;
+        ensure!(
+            self.snapshot(chain)?
+                .join("root")
+                .symlink_metadata()?
+                .is_dir(),
+            "committed snapshot root is missing"
+        );
+        Ok(true)
+    }
+
+    pub fn prepare(
+        &self,
+        parent: Option<&str>,
+        diff_id: &str,
+        blob: &str,
+        media_type: &str,
+        config: &str,
+        check: &impl Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<String> {
+        check()?;
+        let started = Instant::now();
+        let mut timings = Timings::default();
+        let chain = snapshot_chain(parent, diff_id, config)?;
+        if self.contains(&chain, config)? {
+            return Ok(chain);
+        }
+        let (mut tree, depth) = if let Some(parent) = parent {
+            ensure!(self.contains(parent, config)?, "missing parent snapshot");
+            let receipt = self.receipt(parent)?;
+            let depth = receipt.depth;
+            (receipt.tree(config)?, depth)
+        } else {
+            (Tree::new(), 0)
+        };
+        ensure!(depth < 64, "snapshot history exceeds bound");
+        // Map inherited payloads back to one immutable parent inode. This
+        // retains hardlinks without copying unchanged bytes or mutating parents.
+        let inherited: BTreeMap<_, _> = tree
+            .iter()
+            .filter(|(_, e)| e.kind == Kind::File)
+            .map(|(path, e)| ((e.layer, e.data.start, e.data.end), path.clone()))
+            .collect();
+        let transaction = tempfile::tempdir_in(self.root.join("staging"))?;
+        let mut decoded = tempfile::tempfile_in(transaction.path())?;
+        let mut decoded_charge = self.charge();
+        let mut snapshot_charge = self.charge();
+        let path = self.blob(blob)?;
+        let mut source = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        ensure!(
+            source.metadata()?.is_file() && source.metadata()?.len() <= packed::BYTE_LIMIT,
+            "invalid layer blob"
+        );
+        let mut hash = Sha256::new();
+        copy_checked(
+            &mut source,
+            &mut io::sink(),
+            packed::BYTE_LIMIT,
+            &mut hash,
+            check,
+            None,
+        )?;
+        ensure!(
+            hex(&hash.finalize()) == suffix(blob)?,
+            "committed blob digest mismatch"
+        );
+        source.rewind()?;
+        let mut reader: Box<dyn Read> = match media_type {
+            "application/vnd.oci.image.layer.v1.tar" => Box::new(source),
+            "application/vnd.oci.image.layer.v1.tar+gzip"
+            | "application/vnd.docker.image.rootfs.diff.tar.gzip" => {
+                Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(source)))
+            }
+            _ => anyhow::bail!("unsupported layer media type"),
+        };
+        let mut hash = Sha256::new();
+        let size = copy_checked(
+            &mut reader,
+            &mut decoded,
+            packed::BYTE_LIMIT,
+            &mut hash,
+            check,
+            Some(&mut decoded_charge),
+        )?;
+        ensure!(
+            hex(&hash.finalize()) == suffix(diff_id)?,
+            "layer DiffID mismatch"
+        );
+        decoded.rewind()?;
+        let entries =
+            layer_format::archive(&mut decoded, size, depth, packed::RECORD_LIMIT, config)?;
+        check()?;
+        layer_format::apply(&mut tree, entries, packed::RECORD_LIMIT)?;
+        let root = Root {
+            config_digest: config.to_owned(),
+            records: layer_format::records(&tree)
+                .map(|(record, _)| record)
+                .collect(),
+        }
+        .validate_disk_metadata()?;
+        timings.validation_ns = started.elapsed().as_nanos() as u64;
+        let extraction = Instant::now();
+        let image = transaction.path().join("root");
+        fs::create_dir(&image)?;
+        let mut extents = BTreeMap::new();
+        for record in &root.records {
+            check()?;
+            let target = image.join(&record.path);
+            match record.kind {
+                Kind::Directory => fs::create_dir(&target)?,
+                Kind::Symlink => {
+                    symlink(&record.target, &target)?;
+                    owner(&target, record)?;
+                }
+                Kind::Hardlink => fs::hard_link(image.join(&record.target), &target)?,
+                Kind::File => {
+                    let entry = &tree[&record.path];
+                    let length = entry.data.end - entry.data.start;
+                    extents.insert(
+                        record.path.clone(),
+                        Extent {
+                            layer: entry.layer,
+                            start: entry.data.start,
+                            end: entry.data.end,
+                        },
+                    );
+                    if entry.layer < depth {
+                        let original = inherited
+                            .get(&(entry.layer, entry.data.start, entry.data.end))
+                            .context("missing inherited file")?;
+                        let source = self
+                            .snapshot(parent.context("missing snapshot parent")?)?
+                            .join("root")
+                            .join(original);
+                        ensure!(
+                            source.symlink_metadata()?.is_file(),
+                            "invalid inherited file"
+                        );
+                        fs::hard_link(source, &target)?;
+                    } else {
+                        decoded.seek(SeekFrom::Start(entry.data.start))?;
+                        snapshot_charge.reserve(length)?;
+                        let mut file = File::create_new(&target)?;
+                        let mut hash = Sha256::new();
+                        ensure!(
+                            copy_checked(
+                                &mut (&mut decoded).take(length),
+                                &mut file,
+                                length,
+                                &mut hash,
+                                check,
+                                None
+                            )? == length,
+                            "truncated layer extent"
+                        );
+                        owner(&target, record)?;
+                        #[cfg(not(target_os = "linux"))]
+                        file.sync_all()?;
+                    }
+                }
+            }
+        }
+        // Set directory permissions after descendants; never chmod/chown an
+        // inherited regular inode shared with an already committed snapshot.
+        for record in root
+            .records
+            .iter()
+            .rev()
+            .filter(|r| r.kind == Kind::Directory)
+        {
+            check()?;
+            owner(&image.join(&record.path), record)?;
+            #[cfg(not(target_os = "linux"))]
+            File::open(image.join(&record.path))?.sync_all()?;
+        }
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o755))?;
+        #[cfg(not(target_os = "linux"))]
+        File::open(&image)?.sync_all()?;
+        write_json(
+            &transaction.path().join("hardlinks.json"),
+            &root.link_groups(),
+        )?;
+        write_json(
+            &transaction.path().join("receipt.json"),
+            &Receipt {
+                version: VERSION,
+                parent: parent.map(str::to_owned),
+                diff_id: diff_id.to_owned(),
+                blob: blob.to_owned(),
+                depth: depth + 1,
+                root,
+                extents,
+            },
+        )?;
+        snapshot_charge.reserve(
+            transaction.path().join("receipt.json").metadata()?.len()
+                + transaction.path().join("hardlinks.json").metadata()?.len(),
+        )?;
+        fs::set_permissions(transaction.path(), fs::Permissions::from_mode(0o711))?;
+        // Discard the anonymous decoded spool before flushing the filesystem.
+        // Its bytes are validation scratch, not part of the committed snapshot.
+        drop(decoded);
+        drop(decoded_charge);
+        timings.extraction_ns = extraction.elapsed().as_nanos() as u64;
+        let synchronization = Instant::now();
+        let directory = File::open(transaction.path())?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            if unsafe { libc::syncfs(directory.as_raw_fd()) } != 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        directory.sync_all()?;
+        timings.sync_ns = synchronization.elapsed().as_nanos() as u64;
+        check()?;
+        let destination = self.snapshot(&chain)?;
+        ensure!(
+            !destination.try_exists()?,
+            "snapshot reservation was not exclusive"
+        );
+        let publication = Instant::now();
+        fs::rename(transaction.path(), destination)?;
+        snapshot_charge.commit();
+        File::open(self.root.join("snapshots"))?.sync_all()?;
+        timings.publication_ns = publication.elapsed().as_nanos() as u64;
+        self.timings.lock().unwrap().insert(chain.clone(), timings);
+        Ok(chain)
+    }
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
+    let mut file = File::create_new(path)?;
+    serde_json::to_writer(&mut file, value)?;
+    ensure!(
+        file.metadata()?.len() <= RECEIPT_LIMIT,
+        "snapshot metadata exceeds bound"
+    );
+    file.sync_all()?;
+    Ok(())
+}
+
+fn copy_checked(
+    source: &mut impl Read,
+    target: &mut impl Write,
+    limit: u64,
+    hash: &mut Sha256,
+    check: &impl Fn() -> anyhow::Result<()>,
+    mut charge: Option<&mut Charge>,
+) -> anyhow::Result<u64> {
+    let mut copied = 0u64;
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        check()?;
+        let length = source.read(&mut buffer)?;
+        if length == 0 {
+            return Ok(copied);
+        }
+        copied = copied
+            .checked_add(length as u64)
+            .context("layer size overflow")?;
+        ensure!(copied <= limit, "layer exceeds decoded byte bound");
+        if let Some(charge) = charge.as_mut() {
+            charge.reserve(length as u64)?;
+        }
+        hash.update(&buffer[..length]);
+        target.write_all(&buffer[..length])?;
+    }
+}
+
+fn owner(path: &Path, record: &crate::oci::Record) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        let result = unsafe {
+            libc::lchown(
+                path.as_ptr(),
+                crate::spec::UID_BASE + record.uid,
+                crate::spec::GID_BASE + record.gid,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    if record.kind != Kind::Symlink {
+        fs::set_permissions(path, fs::Permissions::from_mode(record.mode))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const CONFIG: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
+
+    fn archive(entries: &[(&str, u8, &str)]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        for &(path, kind, data) in entries {
+            let mut header = tar::Header::new_ustar();
+            header.set_entry_type(tar::EntryType::new(kind));
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_mode(if kind == b'5' { 0o755 } else { 0o644 });
+            if matches!(kind, b'1' | b'2') {
+                header.set_link_name(data).unwrap();
+            }
+            let bytes = if kind == b'0' { data.as_bytes() } else { &[] };
+            header.set_size(bytes.len() as u64);
+            tar.append_data(&mut header, path, bytes).unwrap();
+        }
+        tar.into_inner().unwrap()
+    }
+
+    fn put(store: &Store, bytes: &[u8]) -> String {
+        let digest = format!("sha256:{}", hex(&Sha256::digest(bytes)));
+        if !store.has_blob(&digest, bytes.len() as u64).unwrap() {
+            store
+                .put_blob(&digest, bytes.len() as u64, &mut &*bytes, &|| Ok(()))
+                .unwrap();
+        }
+        digest
+    }
+
+    #[test]
+    fn durable_prefixes_preserve_links_and_apply_whiteouts_without_mutating_parents() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let base = put(
+            &store,
+            &archive(&[
+                ("keep", b'0', "original"),
+                ("alias", b'1', "keep"),
+                ("directory", b'5', ""),
+                ("directory/old", b'0', "old"),
+                ("removed", b'0', "gone"),
+                ("symbol", b'2', "keep"),
+            ]),
+        );
+        let parent = store
+            .prepare(None, &base, &base, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let patch = put(
+            &store,
+            &archive(&[
+                (".wh.removed", b'0', ""),
+                ("directory/.wh..wh..opq", b'0', ""),
+                ("directory/new", b'0', "new"),
+                ("symbol", b'0', "replacement"),
+            ]),
+        );
+        let child = store
+            .prepare(Some(&parent), &patch, &patch, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let p = store.snapshot(&parent).unwrap().join("root");
+        let c = store.snapshot(&child).unwrap().join("root");
+        assert!(p.join("removed").exists());
+        assert!(!c.join("removed").exists());
+        assert!(p.join("directory/old").exists());
+        assert!(!c.join("directory/old").exists());
+        assert_eq!(fs::read(c.join("directory/new")).unwrap(), b"new");
+        assert_eq!(fs::read_link(p.join("symbol")).unwrap(), Path::new("keep"));
+        assert_eq!(fs::read(c.join("symbol")).unwrap(), b"replacement");
+        assert_eq!(
+            p.join("keep").metadata().unwrap().ino(),
+            c.join("keep").metadata().unwrap().ino()
+        );
+        assert_eq!(
+            c.join("alias").metadata().unwrap().ino(),
+            c.join("keep").metadata().unwrap().ino()
+        );
+        assert_eq!(
+            store
+                .prepare(Some(&parent), &patch, &patch, TAR, CONFIG, &|| Ok(()))
+                .unwrap(),
+            child
+        );
+        assert_eq!(store.root.join("snapshots").read_dir().unwrap().count(), 2);
+        let pending = store.root.join("staging/.tmp-interrupted");
+        fs::create_dir(&pending).unwrap();
+        fs::write(pending.join("partial"), b"incomplete").unwrap();
+        let path = store.root.clone();
+        drop(store);
+        let store = Store::open(path).unwrap();
+        assert!(!pending.exists());
+        assert!(store.contains(&child, CONFIG).unwrap());
+        assert_eq!(
+            c.join("keep").metadata().unwrap().ino(),
+            p.join("keep").metadata().unwrap().ino()
+        );
+    }
+
+    #[test]
+    fn identical_layers_on_different_parents_have_distinct_snapshot_histories() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let a = put(&store, &archive(&[("base", b'0', "a")]));
+        let b = put(&store, &archive(&[("base", b'0', "b")]));
+        let patch = put(&store, &archive(&[("new", b'0', "same")]));
+        let pa = store
+            .prepare(None, &a, &a, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let pb = store
+            .prepare(None, &b, &b, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let ca = store
+            .prepare(Some(&pa), &patch, &patch, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let cb = store
+            .prepare(Some(&pb), &patch, &patch, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        assert_ne!(ca, cb);
+        assert_eq!(
+            fs::read(store.snapshot(&ca).unwrap().join("root/base")).unwrap(),
+            b"a"
+        );
+        assert_eq!(
+            fs::read(store.snapshot(&cb).unwrap().join("root/base")).unwrap(),
+            b"b"
+        );
+    }
+
+    #[test]
+    fn corruption_truncation_and_cancellation_never_publish_partial_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let bytes = archive(&[("file", b'0', "payload")]);
+        let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        assert!(
+            store
+                .put_blob(&digest, bytes.len() as u64, &mut &bytes[..32], &|| Ok(()))
+                .is_err()
+        );
+        assert!(!store.blob(&digest).unwrap().exists());
+        assert!(
+            store
+                .put_blob(
+                    CONFIG,
+                    bytes.len() as u64,
+                    &mut bytes.as_slice(),
+                    &|| Ok(())
+                )
+                .is_err()
+        );
+        assert!(!store.blob(CONFIG).unwrap().exists());
+        put(&store, &bytes);
+        let calls = std::cell::Cell::new(0);
+        assert!(
+            store
+                .prepare(None, &digest, &digest, TAR, CONFIG, &|| {
+                    calls.set(calls.get() + 1);
+                    ensure!(calls.get() < 5, "cancelled");
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
+        assert!(!store.contains(&digest, CONFIG).unwrap());
+        fs::write(store.blob(&digest).unwrap(), b"corrupt").unwrap();
+        assert!(
+            store
+                .prepare(None, &digest, &digest, TAR, CONFIG, &|| Ok(()))
+                .is_err()
+        );
+        assert!(!store.contains(&digest, CONFIG).unwrap());
+    }
+
+    #[test]
+    fn image_removal_retains_shared_prefixes_and_rejects_corrupt_receipts() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let base = put(&store, &archive(&[("base", b'0', "base")]));
+        let patch = put(&store, &archive(&[("new", b'0', "new")]));
+        let parent = store
+            .prepare(None, &base, &base, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let child = store
+            .prepare(Some(&parent), &patch, &patch, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let other = format!("sha256:{}", "b".repeat(64));
+        store.bind(CONFIG, &base, &parent).unwrap();
+        store.bind(&other, &patch, &child).unwrap();
+        store.remove(CONFIG).unwrap();
+        assert!(store.contains(&parent, CONFIG).unwrap());
+        assert!(store.contains(&child, &other).unwrap());
+        assert!(
+            store
+                .has_blob(&base, store.blob(&base).unwrap().metadata().unwrap().len())
+                .unwrap()
+        );
+        let receipt = store.snapshot(&child).unwrap().join("receipt.json");
+        let good = fs::read(&receipt).unwrap();
+        fs::write(&receipt, b"{invalid}").unwrap();
+        assert!(store.contains(&child, &other).is_err());
+        fs::write(&receipt, good).unwrap();
+        store.remove(&other).unwrap();
+        assert_eq!(store.root.join("snapshots").read_dir().unwrap().count(), 0);
+        assert_eq!(store.root.join("blobs").read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn pinned_helper_mode_policy_cannot_alias_sanitized_histories() {
+        let ordinary = snapshot_chain(None, CONFIG, CONFIG).unwrap();
+        let helper = snapshot_chain(None, CONFIG, crate::spec::BUILDKIT_CONFIG).unwrap();
+        assert_ne!(ordinary, helper);
+        assert_eq!(
+            helper,
+            snapshot_chain(None, CONFIG, crate::spec::BUILDKIT_DEFAULT_CONFIG).unwrap()
+        );
+    }
+
+    #[test]
+    fn quota_exhaustion_releases_transactions_without_publishing() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        store.used.store(DISK_LIMIT, Ordering::Release);
+        let error = store
+            .put_blob(CONFIG, 1, &mut b"x".as_slice(), &|| Ok(()))
+            .unwrap_err();
+        assert!(error.to_string().contains("quota"));
+        assert!(!store.blob(CONFIG).unwrap().exists());
+        assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
+        assert_eq!(store.used.load(Ordering::Acquire), DISK_LIMIT);
+    }
+
+    #[test]
+    fn gzip_diffid_and_rejected_unsafe_history_preserve_atomicity() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let bytes = archive(&[("file", b'0', "payload")]);
+        let diff = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&bytes).unwrap();
+        let blob = put(&store, &encoder.finish().unwrap());
+        assert!(
+            store
+                .prepare(
+                    None,
+                    CONFIG,
+                    &blob,
+                    "application/vnd.oci.image.layer.v1.tar+gzip",
+                    CONFIG,
+                    &|| Ok(())
+                )
+                .is_err()
+        );
+        assert!(!store.contains(CONFIG, CONFIG).unwrap());
+        assert_eq!(
+            store
+                .prepare(
+                    None,
+                    &diff,
+                    &blob,
+                    "application/vnd.oci.image.layer.v1.tar+gzip",
+                    CONFIG,
+                    &|| Ok(())
+                )
+                .unwrap(),
+            diff
+        );
+        let unsafe_layer = put(
+            &store,
+            &archive(&[("link", b'2', "file"), ("link/escape", b'0', "bad")]),
+        );
+        assert!(
+            store
+                .prepare(
+                    Some(&diff),
+                    &unsafe_layer,
+                    &unsafe_layer,
+                    TAR,
+                    CONFIG,
+                    &|| Ok(())
+                )
+                .is_err()
+        );
+        assert_eq!(store.root.join("snapshots").read_dir().unwrap().count(), 1);
+    }
+}
