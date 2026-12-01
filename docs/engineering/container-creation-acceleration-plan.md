@@ -1,6 +1,6 @@
 # Container creation acceleration: implement, then profile
 
-Status: CC-001 implemented and baseline profiled; CC-002–008 pending. No optimization accepted yet.
+Status: CC-001 complete; CC-002 candidate passed focused checks and directional paired profiles; CC-003–008 pending. Final performance acceptance remains open.
 Branch: `feat/persistent-host-shares-compose`, PR #55; baseline `71a5d85`.
 
 ## Scope and success boundary
@@ -128,7 +128,7 @@ Is blocked by task: CC-001.
 Problem and Evidence: Guest sha2 0.10 lacks explicit asm selection; decoded hashing measured 3.071 CPU seconds. Actual binary selection is unverified.
 Approach: Inspect resolved target features and guest CPU capabilities; retain safe fallback. If accelerated already, record no-change evidence and skip modification. Otherwise enable supported acceleration in the guest build and verify actual backend selection.
 Acceptance Criteria: Known digest, bad digest, DiffID mismatch and cancellation checks pass; identical-byte create profile reports hash CPU/bytes and complete creation latency. Never force unsupported CPU instructions or replace OCI hashes.
-Evidence: Pending; backend identity and before/after CC-002 profile.
+Evidence: [CC-002 feature graphs, tests and paired profiles](../qa/container-creation-acceleration/cc002/README.md); candidate retained for final repetition.
 Source: guest/launch-service/Cargo.toml; layer_stream.rs; pinned sha2 0.10.9 backend.
 Review: Pending.
 Next Action: Resolve Linux feature graph before editing dependencies.
@@ -207,7 +207,7 @@ Next Action: Inspect the remaining largest measured phase and propose the next s
 
 ## INPROGRESS
 
-CC-002: actual guest SHA2 HWCAP confirmed; Linux software SHA backend established.
+CC-003: compare one Linux gzip backend; SHA candidate retained for matched final repetition.
 
 ## UNDERREVIEW
 

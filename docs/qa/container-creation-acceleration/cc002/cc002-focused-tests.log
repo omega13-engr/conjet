@@ -1,0 +1,44 @@
+
+running 1 test
+test layer_store::tests::sha256_known_vectors_match_for_single_and_multiple_blocks ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.44643595902016386, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::streaming_extract_verifies_both_digests_and_writes_payload_once ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.10s
+
+
+{"elapsed_seconds": 0.10847912495955825, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::streaming_length_digest_and_cancellation_fail_before_publication ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.00657229102216661, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::streamed_snapshot_failures_release_staging_and_quota_without_publication ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.05s
+
+
+{"elapsed_seconds": 0.05785966699477285, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::streaming_parser_matches_seek_validator_and_rejects_bad_archives ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.0047329170047305524, "exit": 0, "cleanup": true, "timeout": false}

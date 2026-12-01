@@ -1342,6 +1342,22 @@ mod tests {
     const CONFIG: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
 
+    #[test]
+    fn sha256_known_vectors_match_for_single_and_multiple_blocks() {
+        assert_eq!(
+            hex(&Sha256::digest(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let mut hash = Sha256::new();
+        for _ in 0..1000 {
+            hash.update([b'a'; 1000]);
+        }
+        assert_eq!(
+            hex(&hash.finalize()),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+
     fn archive(entries: &[(&str, u8, &str)]) -> Vec<u8> {
         let mut tar = tar::Builder::new(Vec::new());
         for &(path, kind, data) in entries {
