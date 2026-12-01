@@ -31,7 +31,7 @@ from compatibility.identity import DockerConnection, production_sockets
 from compatibility.lost_reply import configure_native, native_probe
 from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
-from compatibility.native_cold import NATIVE_CASES
+from compatibility.native_cold import NATIVE_CASES, stop_session
 from compatibility.native_cold import run_case as run_cold_case
 from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
@@ -290,7 +290,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
             call('approve-migrations', [tools / 'conjet', 'profile', 'share', 'add',
                  (chum_mem_project / 'infra/migrations').resolve(strict=True), '--read-only'])
         with (root / 'daemon.log').open('w') as log:
-            proc = subprocess.Popen([daemon, '--serve'], env=env, stdout=log, stderr=log)
+            proc = subprocess.Popen([daemon, '--serve'], env=env, stdout=log, stderr=log, start_new_session=True)
         deadline = time.monotonic() + 10
         while not control.is_socket():
             if proc.poll() is not None or time.monotonic() >= deadline:
@@ -300,7 +300,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
         if args.chum_mem_project:
             LAUNCH['stop_owned'](proc, control, tools, report, request_timeout=4, wait_timeout=2)
             with (root / 'daemon.log').open('a') as log:
-                proc = subprocess.Popen([daemon, '--serve'], env=env, stdout=log, stderr=log)
+                proc = subprocess.Popen([daemon, '--serve'], env=env, stdout=log, stderr=log, start_new_session=True)
             deadline = time.monotonic() + remaining_case_timeout(10)
             while not control.is_socket():
                 if proc.poll() is not None or time.monotonic() >= deadline:
@@ -824,9 +824,8 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
             try:
                 try:
                     if proc is not None:
-                        LAUNCH['stop_owned'](proc, control, tools, report,
-                                            request_timeout=remaining_case_timeout(20),
-                                            wait_timeout=remaining_case_timeout(4))
+                        stop_session(proc, control, LAUNCH['daemon_request'], report,
+                                     request_timeout=8, wait_timeout=2)
                 finally:
                     LAUNCH['stop_owned'](None, control, core.parent, report)
                 leftovers = [path for path in LAUNCH['processes']().values() if path.is_relative_to(app)]
@@ -846,6 +845,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                 if not report['runtime_cleanup'] or not report['production_unchanged']:
                     raise RuntimeError('cleanup or production verification failed')
             finally:
+                report['production_unchanged'] = production_snapshot() == before
                 logs = home / 'logs'
                 timing_log = logs / 'native-docker.stderr.log'
                 if timing_log.is_file():
@@ -921,7 +921,7 @@ def main(argv=None, *, production_snapshot=production):
     if (args.compatibility_profile in NATIVE_CASES and not args.upgrade_baseline
             and args.cpus == 2 and args.memory_mib == 2048):
         return run_cold_case(args, LAUNCH, production_snapshot)
-    if args.compatibility_profile or args.chum_mem_project:
+    if args.compatibility_profile or (args.chum_mem_project and args.startup_warm_samples is None):
         cases = selection(args.compatibility_profile) if args.compatibility_profile else [
             {'id': 'ChumMem'},
         ]
@@ -946,10 +946,10 @@ def main(argv=None, *, production_snapshot=production):
         registry_context = reserve_registry() if with_registry else nullcontext()
         bounded_lane = args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project
         # Leave room for writing the receipt and removing the temporary profile.
-        wall_seconds, cleanup_reserve = 295, 35
+        wall_seconds, cleanup_reserve = (180, 15) if args.startup_warm_samples is not None else (295, 35)
         started = chum_mem_started if chum_mem_started is not None else time.monotonic()
         work_deadline = started + wall_seconds - cleanup_reserve if bounded_lane else None
-        deadline = preparation_deadline(wall_seconds, cleanup_reserve) if bounded_lane else nullcontext()
+        deadline = preparation_deadline(wall_seconds, cleanup_reserve, started=started) if bounded_lane else nullcontext()
         with (deadline as enter_cleanup,
               tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
               registry_context as token_server):
@@ -964,8 +964,9 @@ def main(argv=None, *, production_snapshot=production):
     finally:
         if chum_mem_started is not None:
             elapsed = time.monotonic() - chum_mem_started
-            report.update(elapsed_seconds=elapsed, wall_budget_seconds=300)
-            if elapsed > 300:
+            budget = 180 if args.startup_warm_samples is not None else 300
+            report.update(elapsed_seconds=elapsed, wall_budget_seconds=budget)
+            if elapsed > budget:
                 report['passed'] = False
                 report['timed_out'] = True
         args.evidence.write_text(json.dumps(report, indent=2) + '\n')

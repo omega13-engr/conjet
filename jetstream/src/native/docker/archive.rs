@@ -236,6 +236,7 @@ pub(super) fn decompress(mut file: &File, scratch: &Path) -> anyhow::Result<Opti
 }
 
 pub(super) fn read(mut file: &File, layer_limit: u64) -> anyhow::Result<Vec<Import<'_>>> {
+    let _parse = super::timing::Span::new("", 0, "archive_parse");
     file.rewind()?;
     let length = file.metadata()?.len();
     ensure!(

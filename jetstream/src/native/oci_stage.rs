@@ -7,6 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::docker::timing::Span;
 use anyhow::{ensure, Context};
 use base64::Engine;
 use clap::Args;
@@ -598,6 +599,7 @@ fn verify(layout: &Path, manifest_digest: &str) -> anyhow::Result<(Root, Value)>
 }
 
 pub(super) fn digest_file(file: &mut File, size: u64) -> anyhow::Result<String> {
+    let _hash = Span::new("", 0, "hash_file").bytes(size);
     file.rewind()?;
     let mut hash = Sha256::new();
     ensure!(
@@ -658,6 +660,8 @@ fn disk_layer(
         digest_file(&mut source, descriptor.size as u64)? == digest,
         "OCI blob digest mismatch"
     );
+    let _decode = Span::new(&descriptor.digest, 0, "layer_decompression_diffid")
+        .bytes(descriptor.size as u64);
     let mut output = tempfile::tempfile_in(workspace)?;
     let mut verified = DigestWriter::new(&mut output);
     let size = match descriptor.media_type.as_str() {
@@ -700,6 +704,7 @@ fn write_disk_package(
             "uncompressed OCI diff ID mismatch"
         );
         budget -= size;
+        let parse = Span::new(&descriptor.digest, 0, "layer_archive_parse").bytes(size);
         let entries = archive(
             &mut BufReader::new(&mut layer),
             size,
@@ -707,9 +712,12 @@ fn write_disk_package(
             packed::RECORD_LIMIT,
             &manifest.config.digest,
         )?;
+        drop(parse);
+        let _apply = Span::new(&descriptor.digest, 0, "layer_apply");
         apply(&mut tree, entries, packed::RECORD_LIMIT)?;
         layers.push(layer);
     }
+    let flatten = Span::new(&manifest.config.digest, 0, "flatten_package");
     let mut package = OpenOptions::new()
         .read(true)
         .write(true)
@@ -736,7 +744,10 @@ fn write_disk_package(
     let size = package.metadata()?.len();
     package.rewind()?;
     packed::Index::read(&mut BufReader::new(&mut package), size)?;
+    drop(flatten);
+    let sync = Span::new(&manifest.config.digest, 0, "package_sync").bytes(size);
     package.sync_all()?;
+    drop(sync);
     receipt["rootfs_entries"] = json!(tree.len());
     receipt["package_encoding"] = json!(oci::PackageEncoding::DiskV2);
     Ok((sha256, receipt))
@@ -782,6 +793,7 @@ pub(super) fn publish_with_encoding(
     output: &Path,
     encoding: oci::PackageEncoding,
 ) -> anyhow::Result<String> {
+    let _publish = Span::new(manifest, 0, "image_publication");
     let parent = output.parent().context("missing OCI output parent")?;
     let staged = tempfile::tempdir_in(parent)?;
     let write = |name: &str, data: &[u8]| -> std::io::Result<()> {

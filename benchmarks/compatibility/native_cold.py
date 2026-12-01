@@ -1,21 +1,25 @@
 """Run one bounded case against the packaged native engine."""
 
-from contextlib import suppress
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
 import time
+from contextlib import suppress
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .deadline import CASE_WALL_SECONDS
-from .identity import DockerConnection, SCRATCH, production_sockets, sha256
+from .identity import SCRATCH, DockerConnection, production_sockets, sha256
 from .registry_tls_lane import native_fixture as tls_fixture
-from .run import CleanupDeadline, preparation_deadline, record_lane, remaining_case_timeout
-
+from .run import (
+    CleanupDeadline,
+    preparation_deadline,
+    record_lane,
+    remaining_case_timeout,
+)
 
 # Review fixture operations and teardown before adding cases to this lane.
 API_CASES = {'DC-001', 'DC-002', 'DC-003', 'DC-129', 'DC-130', 'DC-131', 'DC-132', 'DC-133', 'DC-134', 'DC-135', 'DC-136', 'DC-137', 'DC-138', 'DC-139', 'DC-141', 'DC-142'}
@@ -45,15 +49,15 @@ def session_members(sessions):
     return members
 
 
-def stop_session(process, control, request, report):
+def stop_session(process, control, request, report, *, request_timeout=1.5, wait_timeout=0.75):
     if process.poll() is None and control.is_socket():
         try:
-            request(control, process.pid, 'stop', timeout=remaining_case_timeout(1.5))
+            request(control, process.pid, 'stop', timeout=remaining_case_timeout(request_timeout))
             # Wake the server so it can leave accept after its stop response.
             with suppress(FileNotFoundError, ConnectionRefusedError), socket.socket(socket.AF_UNIX) as wake:
                 wake.settimeout(remaining_case_timeout(0.2))
                 wake.connect(str(control))
-            process.wait(timeout=remaining_case_timeout(0.75))
+            process.wait(timeout=remaining_case_timeout(wait_timeout))
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
             report['graceful_stop_error'] = str(error)
     members = session_members({process.pid})

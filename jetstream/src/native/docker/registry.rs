@@ -1006,8 +1006,11 @@ impl Store {
                         oci_stage::digest_file(&mut file, blob.len())? == expected,
                         "cached Docker archive blob digest differs"
                     );
+                    let _reuse =
+                        super::timing::Span::new(&digest, 0, "blob_reused").bytes(blob.len());
                     continue;
                 }
+                let _unique = super::timing::Span::new(&digest, 0, "blob_unique").bytes(blob.len());
                 free = free
                     .checked_sub(blob.len())
                     .context("ExternalSSD OCI image capacity exceeded")?;

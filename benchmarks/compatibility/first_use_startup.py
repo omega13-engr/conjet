@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from .run import remaining_case_timeout
 from .startup_comparison import verify_owned
+from .startup_observations import event_record, health_record
 
 
 def measure(engine, project, archive, warm_count, result=None):
@@ -128,6 +129,7 @@ def measure(engine, project, archive, warm_count, result=None):
                 with socket.socket() as probe:
                     probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     probe.bind(("127.0.0.1", port))
+            event_since = time.time()
             origin = time.monotonic_ns()
             stopped = threading.Event()
 
@@ -192,6 +194,10 @@ def measure(engine, project, archive, warm_count, result=None):
                 row["verified_ready_seconds"] = (time.monotonic_ns() - origin) / 1e9
                 ids = command(compose + ["ps", "--all", "--quiet"])[1].split()
                 states = json.loads(command(["inspect", *ids])[1])
+                row["health"] = [{"container_id": state["Id"], **health_record(state)} for state in states]
+                _, events = command(["events", "--since", f"{event_since:.9f}",
+                                     "--until", f"{time.time():.9f}", "--format", "{{json .}}"])
+                row["events"] = [event_record(json.loads(line)) for line in events.splitlines()[:4096]]
                 row["oom_killed"] = [
                     state["State"].get("OOMKilled") for state in states
                 ]

@@ -1,0 +1,162 @@
+{
+  "archive_sha256": "9d039874b803fcb4e6a80172f56e32bd62a910a7980fd90ab47074527f4ca649",
+  "archive_bytes": 321387008,
+  "stages": {
+    "host_monotonic:archive_parse": {
+      "seconds": 0.194082458,
+      "count": 1,
+      "bytes": 0
+    },
+    "host_monotonic:blob_unique": {
+      "seconds": 0.9776736269999998,
+      "count": 38,
+      "bytes": 321349097
+    },
+    "host_monotonic:hash_file": {
+      "seconds": 0.9241260819999999,
+      "count": 40,
+      "bytes": 1534415591
+    },
+    "host_monotonic:layer_decompression_diffid": {
+      "seconds": 4.222292415,
+      "count": 33,
+      "bytes": 366056433
+    },
+    "host_monotonic:layer_archive_parse": {
+      "seconds": 0.054985002,
+      "count": 33,
+      "bytes": 1153579008
+    },
+    "host_monotonic:layer_apply": {
+      "seconds": 0.37080179199999996,
+      "count": 33,
+      "bytes": 0
+    },
+    "host_monotonic:flatten_package": {
+      "seconds": 2.118298085,
+      "count": 4,
+      "bytes": 0
+    },
+    "host_monotonic:package_sync": {
+      "seconds": 0.07563004300000001,
+      "count": 4,
+      "bytes": 1123619928
+    },
+    "host_monotonic:image_publication": {
+      "seconds": 7.264549875,
+      "count": 4,
+      "bytes": 0
+    },
+    "host_monotonic:blob_reused": {
+      "seconds": 1.0790999999999999e-05,
+      "count": 3,
+      "bytes": 44739230
+    },
+    "host_monotonic:create_ledger_wait": {
+      "seconds": 2.456013999,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:mount_preparation": {
+      "seconds": 0.017177792,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:image_transfer": {
+      "seconds": 6.9348058340000005,
+      "count": 4,
+      "bytes": 1123619928
+    },
+    "guest_monotonic:spool_write_ns": {
+      "seconds": 0.313197792,
+      "count": 4,
+      "bytes": 1123619928
+    },
+    "guest_monotonic:hash_ns": {
+      "seconds": 3.4614754609999996,
+      "count": 4,
+      "bytes": 1123619928
+    },
+    "guest_monotonic:validation_ns": {
+      "seconds": 0.12465891700000001,
+      "count": 4,
+      "bytes": 1123619928
+    },
+    "guest_monotonic:extraction_ns": {
+      "seconds": 1.306659501,
+      "count": 4,
+      "bytes": 1123619928
+    },
+    "guest_monotonic:publication_ns": {
+      "seconds": 5.8624999999999995e-05,
+      "count": 4,
+      "bytes": 1123619928
+    },
+    "guest_monotonic:commit_ledger_wait_ns": {
+      "seconds": 1.166e-06,
+      "count": 4,
+      "bytes": 1123619928
+    },
+    "host_monotonic:guest_image_commit": {
+      "seconds": 1.5410208749999998,
+      "count": 4,
+      "bytes": 0
+    },
+    "host_monotonic:image_preparation": {
+      "seconds": 9.164825833,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:create_total": {
+      "seconds": 11.696309999,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:container_control_wait": {
+      "seconds": 3.912500000000001e-05,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:bind_lease_preparation": {
+      "seconds": 0.0018292920000000002,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:guest_channel_wait": {
+      "seconds": 1.1583e-05,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:guest_launch_request": {
+      "seconds": 0.052158251,
+      "count": 5,
+      "bytes": 0
+    },
+    "guest_monotonic:root_mount_ns": {
+      "seconds": 0.000584249,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:execution_confirmation_wait": {
+      "seconds": 0.09248604199999999,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:network_readiness": {
+      "seconds": 0.135878667,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:start_response": {
+      "seconds": 0.20032466699999998,
+      "count": 5,
+      "bytes": 0
+    },
+    "host_monotonic:health_probe": {
+      "seconds": 0.430642582,
+      "count": 10,
+      "bytes": 0
+    }
+  },
+  "compose_sha256": "302b571690b81a95c29fea0f857e3d09d9b9fd920710cccea15e5caeb70b6093"
+}

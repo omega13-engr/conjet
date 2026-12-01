@@ -34,7 +34,7 @@ mod registry_tls;
 mod request;
 mod restart_policy;
 mod swarm;
-mod timing;
+pub(super) mod timing;
 mod volume;
 mod websocket;
 mod workload_copy;
@@ -812,6 +812,9 @@ fn wait_for_native(
             "native guest startup remained unresolved"
         );
         if state["exec"] == "confirmed" {
+            if execution.is_some() {
+                timing::guest(&item.container.id, &state);
+            }
             drop(execution.take());
         }
         if requested == 0 && item.container.healthcheck.is_some() && state["phase"] == "running" {

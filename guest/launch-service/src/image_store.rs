@@ -73,6 +73,8 @@ struct Pending {
     written: u64,
     hash: Sha256,
     seen: Instant,
+    write_ns: u128,
+    hash_ns: u128,
 }
 
 struct Image {
@@ -177,6 +179,7 @@ impl Store {
     ) -> Result<Value, Failure> {
         self.check_write(transfer, owner, offset, data.len())?;
         let state = self.transfer(transfer, owner)?;
+        let started = Instant::now();
         if let Err(error) = state.file.write_all(data) {
             self.pending = None;
             return Err(storage_failure(
@@ -184,7 +187,10 @@ impl Store {
                 ("capacity", "cannot write guest OCI transfer spool"),
             ));
         }
+        state.write_ns += started.elapsed().as_nanos();
+        let started = Instant::now();
         state.hash.update(data);
+        state.hash_ns += started.elapsed().as_nanos();
         state.written += data.len() as u64;
         state.seen = Instant::now();
         Ok(json!({"offset":state.written}))
@@ -261,6 +267,8 @@ impl Store {
                     written: 0,
                     hash: Sha256::new(),
                     seen: Instant::now(),
+                    write_ns: 0,
+                    hash_ns: 0,
                 });
                 Ok(json!({"offset":0}))
             }
@@ -296,25 +304,40 @@ impl Store {
                     }
                 };
                 let malformed = ("integrity", "invalid staged OCI root");
+                let validation = Instant::now();
+                let mut timings = json!({"spool_write_ns":state.write_ns,"hash_ns":state.hash_ns,
+                    "bytes":state.size, "sync_performed":false, "sync_ns":0});
                 let result = match state.encoding {
                     PackageEncoding::Json => {
                         let root = Root::read_file(state.file).map_err(|_| malformed)?;
                         validate_image(&root)?;
-                        install(&root, &state.transfer, deadline, |record, target| {
-                            let data = base64::engine::general_purpose::STANDARD
-                                .decode(&record.data)
-                                .map_err(io::Error::other)?;
-                            target.write_all(&data)
-                        })
+                        timings["validation_ns"] = json!(validation.elapsed().as_nanos());
+                        install(
+                            &root,
+                            &state.transfer,
+                            deadline,
+                            &mut timings,
+                            |record, target| {
+                                let data = base64::engine::general_purpose::STANDARD
+                                    .decode(&record.data)
+                                    .map_err(io::Error::other)?;
+                                target.write_all(&data)
+                            },
+                        )
                     }
                     PackageEncoding::DiskV2 => {
                         let mut file = io::BufReader::new(state.file);
                         let index =
                             packed::Index::read(&mut file, state.size).map_err(|_| malformed)?;
                         validate_image(&index.root)?;
-                        install(&index.root, &state.transfer, deadline, |record, target| {
-                            index.copy_file(&mut file, &record.path, target)
-                        })
+                        timings["validation_ns"] = json!(validation.elapsed().as_nanos());
+                        install(
+                            &index.root,
+                            &state.transfer,
+                            deadline,
+                            &mut timings,
+                            |record, target| index.copy_file(&mut file, &record.path, target),
+                        )
                     }
                 };
                 result.map_err(|error| {
@@ -330,7 +353,9 @@ impl Store {
                         package_digest: format!("sha256:{}", hex(&state.package_digest)),
                     },
                 );
-                Ok(json!({"config_digest":state.config_digest,"state":"installed"}))
+                Ok(
+                    json!({"config_digest":state.config_digest,"state":"installed","timings":timings}),
+                )
             }
             Action::Abort { transfer } => {
                 self.transfer(&transfer, owner)?;
@@ -411,8 +436,10 @@ fn install(
     root: &Root,
     transfer: &str,
     deadline: Instant,
+    timings: &mut Value,
     mut write_file: impl FnMut(&Record, &mut File) -> io::Result<()>,
 ) -> io::Result<()> {
+    let extraction = Instant::now();
     let directory = store_directory()?;
     let staging = directory.join(format!(".{transfer}"));
     fs::DirBuilder::new().mode(0o700).create(&staging)?;
@@ -468,7 +495,11 @@ fn install(
                 "guest OCI image already exists",
             ));
         }
-        fs::rename(&staging, &path)
+        timings["extraction_ns"] = json!(extraction.elapsed().as_nanos());
+        let publication = Instant::now();
+        fs::rename(&staging, &path)?;
+        timings["publication_ns"] = json!(publication.elapsed().as_nanos());
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(staging);

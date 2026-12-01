@@ -552,6 +552,7 @@ struct Record {
     exec: &'static str,
     exit: Option<Value>,
     helper_failed: bool,
+    root_mount_ns: Option<u64>,
     network_cleanup: &'static str,
     network_enabled: bool,
     networks: Vec<NetworkAttachment>,
@@ -626,6 +627,7 @@ impl Record {
         let mut state = json!({
             "handle": self.handle, "revision": self.revision, "phase": self.phase.name(),
             "exec": self.exec, "exit": self.exit, "helper_failed": self.helper_failed,
+            "root_mount_ns": self.root_mount_ns,
             "network_cleanup": self.network_cleanup,
             "cleanup": match self.phase {
                 Phase::Removed => "complete",
@@ -1750,6 +1752,7 @@ impl FreshFixture {
             exec: "pending",
             exit: None,
             helper_failed: false,
+            root_mount_ns: None,
             network_cleanup: if bridge { "pending" } else { "not_applicable" },
             network_enabled: scope.is_some(),
             networks: endpoints
@@ -2238,6 +2241,13 @@ impl FreshFixture {
                 crate::exec_fixture::receive_event(peer.as_raw_fd())?
             {
                 match event {
+                    b'D' if !exit_received => {
+                        let mut duration = [0; 8];
+                        peer.read_exact(&mut duration)?;
+                        self.update(&workload, |record| {
+                            record.root_mount_ns = Some(u64::from_le_bytes(duration));
+                        });
+                    }
                     b'P' => self.update(&workload, |record| {
                         if !record.cancelled {
                             record.change(Phase::Preparing);
@@ -3444,6 +3454,7 @@ impl FreshFixture {
             }
         };
         let mut guard = self.ledger.lock().expect("fresh ledger");
+        let ledger_wait_ns = arrival.elapsed().as_nanos();
         if guard
             .exec_output
             .as_ref()
@@ -3609,13 +3620,16 @@ impl FreshFixture {
                     .active()
                     .map(|record| record.image_digest.clone())
                     .collect();
-                let response = guard.images.handle(
+                let mut response = guard.images.handle(
                     request,
                     connection,
                     &self.image_digest,
                     &live_images,
                     expires,
                 )?;
+                if let Some(timings) = response.get_mut("timings") {
+                    timings["commit_ledger_wait_ns"] = json!(ledger_wait_ns);
+                }
                 Ok((Kind::Image, response))
             }
             Kind::Memory => {

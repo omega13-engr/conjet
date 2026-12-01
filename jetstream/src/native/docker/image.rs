@@ -1154,6 +1154,7 @@ pub(super) fn install_reader(
     } else {
         CHUNK
     };
+    let upload = super::timing::Span::new(image, 0, "image_transfer").bytes(size);
     let mut buffer = vec![0; chunk_size];
     while offset < size {
         ensure!(
@@ -1180,6 +1181,8 @@ pub(super) fn install_reader(
             "unexpected OCI transfer acknowledgement"
         );
     }
+    drop(upload);
+    let _commit = super::timing::Span::new(image, 0, "guest_image_commit");
     // A lost commit reply may have published the image. Drop the
     // connection and use Inspect to reconcile before attempting again.
     let budget = deadline
@@ -1197,5 +1200,6 @@ pub(super) fn install_reader(
         reply["state"] == "installed" && reply["config_digest"] == image,
         "invalid OCI installation acknowledgement"
     );
+    super::timing::guest(image, &reply["timings"]);
     Ok(reply)
 }

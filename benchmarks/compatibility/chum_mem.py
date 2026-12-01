@@ -207,6 +207,8 @@ def exercise(project: Path, docker, report, *, probe_shell=None,
             return json.loads(response.read(1024 * 1024)) if response.status == 200 else None
         finally:
             client.close()
+    from .startup_observations import event_record, health_record
+
     def observe():
         prior = {}
         while not stopped.is_set():
@@ -222,13 +224,10 @@ def exercise(project: Path, docker, report, *, probe_shell=None,
                 for container in inspect("/containers/json?all=1") or []:
                     identity = container["Id"]
                     detail = inspect("/containers/" + identity + "/json") or {}
-                    state = detail.get("State", {})
-                    observed = (state.get("Status"), state.get("Health", {}).get("Status"), state.get("OOMKilled"))
+                    observed = health_record(detail)
                     if prior.get(identity) != observed and len(startup["health"]) < 4096:
-                        startup["health"].append({"container_id": identity, "elapsed_ns": time.monotonic_ns()-origin,
-                            "status":observed[0], "health":observed[1], "oom_killed":observed[2], "docker_started_at":state.get("StartedAt"),
-                            "probes": [{k: probe.get(k) for k in ("Start", "End", "ExitCode")}
-                                for probe in state.get("Health", {}).get("Log", [])[-5:]]})
+                        startup["health"].append({"container_id": identity,
+                            "elapsed_ns": time.monotonic_ns() - origin, **observed})
                         prior[identity] = observed
             except (OSError, ValueError, http.client.HTTPException):
                 pass
@@ -261,9 +260,7 @@ def exercise(project: Path, docker, report, *, probe_shell=None,
                 startup["events_unavailable"] = response.status
             else:
                 records = response.read(1024 * 1024).splitlines()
-                startup["events"] = [{key: event.get(key) for key in
-                    ("Type", "Action", "id", "time", "timeNano")}
-                    for event in (json.loads(line) for line in records[:4096])]
+                startup["events"] = [event_record(json.loads(line)) for line in records[:4096]]
         except (OSError, ValueError, http.client.HTTPException) as error:
             startup["events_unavailable"] = type(error).__name__
         finally:

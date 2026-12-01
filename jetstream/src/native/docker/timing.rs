@@ -10,15 +10,21 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 static ENABLED: OnceLock<bool> = OnceLock::new();
 static ORIGIN: OnceLock<Instant> = OnceLock::new();
 
-pub(super) struct Span<'a> {
+pub(crate) struct Span<'a> {
     id: &'a str,
     generation: u64,
     stage: &'static str,
     started: Option<Instant>,
+    bytes: Option<u64>,
 }
 
 impl<'a> Span<'a> {
-    pub(super) fn new(id: &'a str, generation: u64, stage: &'static str) -> Self {
+    pub(crate) fn bytes(mut self, bytes: u64) -> Self {
+        self.bytes = Some(bytes);
+        self
+    }
+
+    pub(crate) fn new(id: &'a str, generation: u64, stage: &'static str) -> Self {
         let enabled =
             *ENABLED.get_or_init(|| std::env::var("CONJET_TRACE_STARTUP").as_deref() == Ok("1"));
         if enabled {
@@ -29,6 +35,7 @@ impl<'a> Span<'a> {
             generation,
             stage,
             started: enabled.then(Instant::now),
+            bytes: None,
         }
     }
 }
@@ -62,7 +69,35 @@ impl Drop for Span<'_> {
             "container_id":self.id, "generation":self.generation, "stage":self.stage,
             "start_ns":started.duration_since(*ORIGIN.get().expect("enabled origin")).as_nanos(),
             "elapsed_ns":started.elapsed().as_nanos(),
-            "host_load":available.then_some(load)})
+            "bytes":self.bytes, "host_load":available.then_some(load)})
         );
+    }
+}
+
+/// Forward durations measured entirely in the guest; never compare clock origins.
+pub(crate) fn guest(image: &str, timings: &serde_json::Value) {
+    if !*ENABLED.get_or_init(|| std::env::var("CONJET_TRACE_STARTUP").as_deref() == Ok("1")) {
+        return;
+    }
+    for stage in [
+        "spool_write_ns",
+        "hash_ns",
+        "validation_ns",
+        "extraction_ns",
+        "publication_ns",
+        "commit_ledger_wait_ns",
+        "root_mount_ns",
+    ] {
+        if let Some(elapsed) = timings[stage].as_u64() {
+            if COUNT.fetch_add(1, Ordering::Relaxed) >= LIMIT {
+                return;
+            }
+            eprintln!(
+                "{}",
+                json!({"kind":"conjet_startup_timing", "clock":"guest_monotonic",
+                "subject_id":image, "stage":stage, "elapsed_ns":elapsed,
+                "bytes":timings["bytes"].as_u64(), "sync_performed":timings["sync_performed"].as_bool()})
+            );
+        }
     }
 }
