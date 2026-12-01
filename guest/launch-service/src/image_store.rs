@@ -118,10 +118,43 @@ fn directory() -> &'static Path {
 
 pub(crate) fn imported_root(config_digest: &str) -> Option<PathBuf> {
     let (suffix, _) = digest(config_digest).ok()?;
+    let binding = Path::new(crate::layer_service::DIRECTORY)
+        .join("images")
+        .join(suffix);
+    if binding.try_exists().ok()? {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(binding)
+            .ok()?;
+        if file.metadata().ok()?.len() > 65536 {
+            return None;
+        }
+        let binding: crate::layer_store::Binding = serde_json::from_reader(file).ok()?;
+        let (chain, _) = digest(&binding.chain).ok()?;
+        return Some(
+            Path::new(crate::layer_service::DIRECTORY)
+                .join("snapshots")
+                .join(chain),
+        );
+    }
     Some(directory().join(suffix))
 }
 
 impl Store {
+    pub(crate) fn register_layer(&mut self, config: &str, chain: &str) {
+        self.images.insert(
+            config.to_owned(),
+            Image {
+                bytes: 0,
+                package_digest: format!("layer:{chain}"),
+            },
+        );
+    }
+    pub(crate) fn forget_layer(&mut self, config: &str) {
+        self.images.remove(config);
+    }
+
     pub(crate) fn contains(&self, config_digest: &str) -> bool {
         self.images.contains_key(config_digest)
     }

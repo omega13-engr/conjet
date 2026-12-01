@@ -59,6 +59,37 @@ impl Server {
     fn capabilities(&self) -> &'static [&'static str] {
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         if let Some(fresh) = &self.fresh {
+            if fresh.has_layers() && fresh.has_core_admission() {
+                return &[
+                    "ping",
+                    "shutdown",
+                    "native_oci_arm64_v1",
+                    crate::spec::MAPPED_IDS_CAPABILITY,
+                    "memory",
+                    crate::core_admission::PENDING_WATCH_CAPABILITY,
+                    crate::wire::COPY_DOWNLOAD_CAPABILITY,
+                    crate::wire::COPY_UPLOAD_CAPABILITY,
+                    crate::wire::IMAGE_CHUNK_CAPABILITY,
+                    crate::wire::IMAGE_UPLOAD_CAPABILITY,
+                    crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+                    crate::layer_store::CAPABILITY,
+                ];
+            }
+            if fresh.has_layers() && fresh.is_oci() {
+                return &[
+                    "ping",
+                    "shutdown",
+                    "native_oci_arm64_v1",
+                    crate::spec::MAPPED_IDS_CAPABILITY,
+                    "memory",
+                    crate::wire::COPY_DOWNLOAD_CAPABILITY,
+                    crate::wire::COPY_UPLOAD_CAPABILITY,
+                    crate::wire::IMAGE_CHUNK_CAPABILITY,
+                    crate::wire::IMAGE_UPLOAD_CAPABILITY,
+                    crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+                    crate::layer_store::CAPABILITY,
+                ];
+            }
             if fresh.has_core_admission() {
                 return &[
                     "ping",

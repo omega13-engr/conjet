@@ -1114,6 +1114,7 @@ pub(crate) struct FreshFixture {
     allow_crash: bool,
     intent: Intent,
     ledger: Mutex<Ledger>,
+    layers: Option<crate::layer_service::Service>,
     build_runtime: Mutex<BuildRuntime>,
     build_registry: Mutex<Option<BuildRegistry>>,
     private_networks: Arc<
@@ -1137,6 +1138,9 @@ pub(crate) struct ConnectionLease<'a> {
 
 impl Drop for ConnectionLease<'_> {
     fn drop(&mut self) {
+        if let Some(layers) = &self.fresh.layers {
+            layers.disconnect(self.id);
+        }
         let mut ledger = self.fresh.ledger.lock().expect("fresh ledger");
         ledger.images.disconnect(self.id);
         ledger.copies.disconnect(self.id);
@@ -1306,6 +1310,17 @@ impl FreshFixture {
                 .env_clear()
                 .status()?
                 .success();
+        let layers = if oci && image_store::disk_store_enabled() {
+            Some(crate::layer_service::Service::open()?)
+        } else {
+            None
+        };
+        let mut ledger = Ledger::default();
+        if let Some(layers) = &layers {
+            for (config, binding) in layers.bindings()? {
+                ledger.images.register_layer(&config, &binding.chain);
+            }
+        }
         Ok(Arc::new(Self {
             image_digest,
             benchmark_digest,
@@ -1319,7 +1334,8 @@ impl FreshFixture {
             bridge_available,
             allow_crash,
             intent,
-            ledger: Mutex::new(Ledger::default()),
+            ledger: Mutex::new(ledger),
+            layers,
             build_runtime: Mutex::default(),
             build_registry: Mutex::default(),
             private_networks: Default::default(),
@@ -3598,6 +3614,7 @@ impl FreshFixture {
                     "workload": guard.records.back().map(Record::state),
                     "installed_images": guard.images.snapshot(),
                     "disk_image_store": crate::image_store::disk_store_enabled(),
+                    "layer_store_bytes": self.layers.as_ref().map(|layers| layers.used_bytes()),
                     "exec_active": guard.exec_active,
                     "exec_streams": guard.exec_streams,
                     "active_workloads": guard.active().map(Record::state).collect::<Vec<_>>(),
@@ -4260,16 +4277,30 @@ impl FreshFixture {
             if !request.valid() {
                 return Err(("malformed", "invalid image upload bounds"));
             }
-            let mut guard = self.ledger.lock().expect("fresh ledger");
+            let guard = self.ledger.lock().expect("fresh ledger");
             if guard.closing {
                 return Err(("busy", "fresh fixture is draining"));
             }
-            guard.images.check_write(
-                &request.transfer,
-                connection,
-                request.offset,
-                request.length,
-            )?;
+            drop(guard);
+            if let Some(layers) = &self.layers
+                && layers.owns(&request.transfer, connection)
+            {
+                layers
+                    .check_write(
+                        &request.transfer,
+                        connection,
+                        request.offset,
+                        request.length,
+                    )
+                    .map_err(|_| ("malformed", "invalid layer upload"))?;
+            } else {
+                self.ledger.lock().unwrap().images.check_write(
+                    &request.transfer,
+                    connection,
+                    request.offset,
+                    request.length,
+                )?;
+            }
             Ok(request)
         };
         let request = match prepare() {
@@ -4292,18 +4323,140 @@ impl FreshFixture {
         let mut bytes = vec![0; request.length];
         stream.read_exact(&mut bytes)?;
         let result = {
-            let mut guard = self.ledger.lock().expect("fresh ledger");
+            let guard = self.ledger.lock().expect("fresh ledger");
             if guard.closing {
                 Err(("busy", "fresh fixture is draining"))
             } else {
-                guard
-                    .images
-                    .write_bytes(&request.transfer, connection, request.offset, &bytes)
+                drop(guard);
+                if let Some(layers) = &self.layers
+                    && layers.owns(&request.transfer, connection)
+                {
+                    layers
+                        .write(&request.transfer, connection, request.offset, &bytes)
+                        .map_err(|error| {
+                            if error
+                                .downcast_ref::<io::Error>()
+                                .is_some_and(|e| e.raw_os_error() == Some(libc::ENOSPC))
+                            {
+                                (crate::wire::IMAGE_STORAGE_FULL, "no space left on device")
+                            } else if error.to_string().contains("quota")
+                                || error.to_string().contains("image limit exceeded")
+                            {
+                                ("capacity", "layer store disk quota exceeded")
+                            } else {
+                                ("layer_write_failed", "layer transfer write failed")
+                            }
+                        })
+                } else {
+                    self.ledger.lock().unwrap().images.write_bytes(
+                        &request.transfer,
+                        connection,
+                        request.offset,
+                        &bytes,
+                    )
+                }
             }
         };
         match result {
             Ok(reply) => Frame::write(stream, Kind::ImageUpload, frame.id, &reply),
             Err((code, message)) => write_error(stream, frame.id, code, message),
+        }
+    }
+
+    pub(crate) fn has_layers(&self) -> bool {
+        self.layers.is_some()
+    }
+
+    fn layer_operation(
+        &self,
+        frame: &Frame,
+        stream: &mut Stream,
+        boot: &str,
+        connection: ConnectionId,
+    ) -> Result<(), WireError> {
+        use anyhow::{Context, ensure};
+        let outcome = (|| -> anyhow::Result<Value> {
+            let service = self.layers.as_ref().context("layer store is unavailable")?;
+            let request: crate::layer_service::Request = frame.decode()?;
+            ensure!(request.boot_id == boot, "stale layer-store generation");
+            ensure!(
+                (1..=30000).contains(&request.budget_ms),
+                "invalid layer deadline"
+            );
+            let end = Instant::now() + Duration::from_millis(request.budget_ms);
+            let check = || -> anyhow::Result<()> {
+                ensure!(Instant::now() < end, "layer preparation deadline elapsed");
+                ensure!(!self.ledger.lock().unwrap().closing, "guest is draining");
+                let mut event = libc::pollfd {
+                    fd: stream.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let result = unsafe { libc::poll(&mut event, 1, 0) };
+                ensure!(
+                    result >= 0
+                        && event.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0,
+                    "layer preparation connection closed"
+                );
+                if event.revents & libc::POLLIN != 0 {
+                    let mut byte = 0u8;
+                    let size = unsafe {
+                        libc::recv(
+                            stream.as_raw_fd(),
+                            (&mut byte as *mut u8).cast(),
+                            1,
+                            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                        )
+                    };
+                    ensure!(size != 0, "layer preparation disconnected");
+                }
+                Ok(())
+            };
+            service.handle(
+                request,
+                connection,
+                end,
+                check,
+                |config, chain| {
+                    let mut ledger = self.ledger.lock().unwrap();
+                    ensure!(
+                        !ledger.closing && config != self.image_digest,
+                        "cannot publish guest image"
+                    );
+                    ledger.images.register_layer(config, chain);
+                    Ok(())
+                },
+                |config| {
+                    let mut ledger = self.ledger.lock().unwrap();
+                    ensure!(
+                        !ledger.closing
+                            && config != self.image_digest
+                            && !ledger.active().any(|record| record.image_digest == config),
+                        "image is pinned by a container"
+                    );
+                    ledger.images.forget_layer(config);
+                    Ok(())
+                },
+            )
+        })();
+        stream.deadline(Some(Instant::now() + Duration::from_secs(2)));
+        match outcome {
+            Ok(value) => Frame::write(stream, Kind::Image, frame.id, &value),
+            Err(error) => {
+                let code = if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.raw_os_error() == Some(libc::ENOSPC))
+                {
+                    crate::wire::IMAGE_STORAGE_FULL
+                } else if error.to_string().contains("quota")
+                    || error.to_string().contains("image limit exceeded")
+                {
+                    "capacity"
+                } else {
+                    "layer_preparation_failed"
+                };
+                write_error(stream, frame.id, code, &format!("{error:#}"))
+            }
         }
     }
 
@@ -4314,6 +4467,15 @@ impl FreshFixture {
         boot: &str,
         connection: ConnectionId,
     ) -> Result<(), WireError> {
+        if frame.kind == Kind::Image
+            && frame.decode::<Value>().is_ok_and(|value| {
+                value["operation"]["action"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("layer_"))
+            })
+        {
+            return self.layer_operation(&frame, stream, boot, connection);
+        }
         let reply = self.operation(&frame, boot, connection);
         if let Some(dropped) = &self.lost_exec_reply
             && frame.kind == Kind::Exec

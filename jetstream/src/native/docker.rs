@@ -40,7 +40,7 @@ mod websocket;
 mod workload_copy;
 mod workload_input;
 
-pub(super) use image::{install, InstallOptions};
+pub(super) use image::{InstallOptions, install};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -51,18 +51,18 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{ensure, Context};
+use anyhow::{Context, ensure};
 use base64::Engine;
 use clap::Args;
-use conjet_launch_service::handshake::{hex, random, Key};
-use conjet_launch_service::spec::{workload_output_limit, BridgeScope, REGISTRY_CONFIG};
+use conjet_launch_service::handshake::{Key, hex, random};
+use conjet_launch_service::spec::{BridgeScope, REGISTRY_CONFIG, workload_output_limit};
 use conjet_launch_service::wire::{Kind, WireError};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::{client, session};
 
@@ -185,7 +185,7 @@ fn private_directory(directory: &Path, root: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 #[test]
 fn managed_paths_require_the_same_canonical_private_profile_root() {
-    use std::os::unix::fs::{symlink, DirBuilderExt};
+    use std::os::unix::fs::{DirBuilderExt, symlink};
 
     let workspace = tempfile::tempdir().unwrap();
     let directory = workspace.path().canonicalize().unwrap();
@@ -1427,6 +1427,13 @@ fn registered_network_addresses(
     Ok(registered)
 }
 
+struct ImagePreparation<'a>(&'a Owner);
+impl Drop for ImagePreparation<'_> {
+    fn drop(&mut self) {
+        self.0.image_preparations.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 struct Owner {
     vcpu_count: u8,
     memory_bytes: u64,
@@ -1436,6 +1443,8 @@ struct Owner {
     native: Mutex<Native>,
     ledger: Mutex<Ledger>,
     volume_prune: Mutex<()>,
+    image_preparations: AtomicUsize,
+    layer_store: bool,
     store: Option<Mutex<registry::Store>>,
     archive_root: Option<PathBuf>,
     retain_containers: bool,
@@ -1483,6 +1492,8 @@ impl Owner {
             image,
             boot_image_recorded: image_time::from_system_time(SystemTime::now()),
             mapped_ids: native.mapped_ids,
+            layer_store: native.pool.first().is_some_and(|peer| peer.layer_store),
+            image_preparations: AtomicUsize::new(0),
             archive_root: store.as_ref().map(|store| store.root().to_owned()),
             retain_containers,
             bind_root,
@@ -2120,11 +2131,17 @@ impl Owner {
 
     fn list_networks(&self, filters: &discovery::Filters) -> Value {
         let ledger = self.ledger.lock().unwrap();
-        json!(std::iter::once(&self.built_in_bridge)
-            .chain(&ledger.networks)
-            .filter(|network| filters.matches_network(&network.name, &network.id, &network.labels))
-            .map(|network| network.inspect(json!({})))
-            .collect::<Vec<_>>())
+        json!(
+            std::iter::once(&self.built_in_bridge)
+                .chain(&ledger.networks)
+                .filter(|network| filters.matches_network(
+                    &network.name,
+                    &network.id,
+                    &network.labels
+                ))
+                .map(|network| network.inspect(json!({})))
+                .collect::<Vec<_>>()
+        )
     }
 
     fn list_containers(&self, filters: &discovery::Filters, all: bool) -> Value {
@@ -3271,7 +3288,7 @@ impl Owner {
         &self,
         reference: &str,
         credentials: Option<&registry_auth::Credentials>,
-        cancelled: impl Fn() -> bool,
+        cancelled: impl Fn() -> bool + Sync,
     ) -> Result<Value, Rejected> {
         let connected = || {
             if cancelled() {
@@ -3315,6 +3332,9 @@ impl Owner {
         if let Some(reference) = &tagged {
             ledger.tags.check_tag(&reference.name, reference.tag)?;
         }
+        self.image_preparations.fetch_add(1, Ordering::AcqRel);
+        let _pin = ImagePreparation(self);
+        drop(ledger);
         let (image, verified_pull) = match &tagged {
             Some(reference) => store
                 .prepare_tagged(reference, credentials)
@@ -3332,6 +3352,50 @@ impl Owner {
             }
         })?;
         connected()?;
+        let plan = if self.layer_store
+            && image.metadata.config_digest != self.image.config_digest
+            && !store
+                .installed(&image)
+                .map_err(|e| Rejected::internal(e.to_string()))?
+        {
+            Some(
+                store
+                    .layer_plan(&image)
+                    .map_err(|e| Rejected::internal(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        drop(store);
+        let mut layered = plan
+            .as_ref()
+            .map(|plan| self.install_layer_plan(plan, &cancelled));
+        let mut ledger = self.ledger.lock().unwrap();
+        if ledger.closing || ledger.poisoned {
+            return Err(Rejected(409, "native state is unresolved".into()));
+        }
+        let mut store = self.image_store(&ledger)?;
+        if !owned && self.image_preparations.load(Ordering::Acquire) == 1
+            && layered.as_ref().is_some_and(|result| result.as_ref().is_err_and(|error|
+                matches!(error.downcast_ref::<WireError>(), Some(WireError::PeerError(code)) if code == "capacity"))) {
+            connected()?;
+            let active = ledger.active.iter().filter_map(|item| item.container.spec["image_digest"].as_str()).collect();
+            let mut peer = self.scoped_peer()?;
+            store.evict_idle_guest_roots(&mut peer, &active).map_err(Rejected::guest)?;
+            drop(peer);
+            drop(store);
+            drop(ledger);
+            layered = Some(self.install_layer_plan(plan.as_ref().expect("layered preparation"), &cancelled));
+            ledger = self.ledger.lock().unwrap();
+            if ledger.closing || ledger.poisoned { return Err(Rejected(409, "native state is unresolved".into())); }
+            store = self.image_store(&ledger)?;
+        }
+        if let Some(plan) = plan
+            .as_ref()
+            .filter(|_| layered.as_ref().is_some_and(Result::is_ok))
+        {
+            store.record_layer(plan);
+        }
         // A running service can own a pooled channel and keeps its guest root.
         // A scoped channel can install new images without disturbing either.
         let active = ledger
@@ -3339,7 +3403,9 @@ impl Owner {
             .iter()
             .filter_map(|item| item.container.spec["image_digest"].as_str())
             .collect();
-        let install = if image.metadata.config_digest == self.image.config_digest {
+        let install = if let Some(result) = layered {
+            result.map_err(Rejected::guest)
+        } else if image.metadata.config_digest == self.image.config_digest {
             // The verified image config includes the rootfs diff IDs. A
             // registry alias of the boot image shares the resident root.
             Ok(())
@@ -3565,10 +3631,13 @@ impl Owner {
         if !archive::matches_platform(store.root(), manifest, platforms)
             .map_err(|error| Rejected::internal(format!("read image platform: {error:#}")))?
         {
-            return Err(Rejected(404, format!(
-                "image with reference {name} was found but does not provide the specified platform ({})",
-                archive::platform_list(platforms)
-            )));
+            return Err(Rejected(
+                404,
+                format!(
+                    "image with reference {name} was found but does not provide the specified platform ({})",
+                    archive::platform_list(platforms)
+                ),
+            ));
         }
         Ok(())
     }
@@ -3651,10 +3720,16 @@ impl Owner {
         }
 
         let mut ledger = self.ledger.lock().unwrap();
+        if self.image_preparations.load(Ordering::Acquire) != 0 {
+            return Err(Rejected(409, "image preparation pins are active".into()));
+        }
         if ledger.poisoned || ledger.closing {
             return Err(Rejected(409, "native OCI state is unresolved".into()));
         }
         let mut store = self.image_store(&ledger)?;
+        store
+            .prune_guest_content(&mut self.scoped_peer()?)
+            .map_err(Rejected::guest)?;
         let failed = |error| Rejected::internal(format!("cannot prune images: {error:#}"));
         let mut aliases = BTreeMap::<String, Vec<String>>::new();
         for (tag, reference) in ledger.tags.entries() {
@@ -3836,6 +3911,9 @@ impl Owner {
 
     fn remove_image(&self, reference: &str, force: bool, prune: bool) -> Result<Value, Rejected> {
         let mut ledger = self.ledger.lock().unwrap();
+        if self.image_preparations.load(Ordering::Acquire) != 0 {
+            return Err(Rejected(409, "image preparation pins are active".into()));
+        }
         if ledger.poisoned || ledger.closing {
             return Err(Rejected(409, "native OCI state is unresolved".into()));
         }
@@ -4424,18 +4502,132 @@ impl Owner {
         self.event_changed.notify_all();
     }
 
-    fn create(&self, name: Option<&str>, config: Value) -> Result<Arc<Item>, Rejected> {
+    fn create(
+        &self,
+        name: Option<&str>,
+        config: Value,
+        client: &std::os::unix::net::UnixStream,
+    ) -> Result<Arc<Item>, Rejected> {
         if name.is_some_and(build_api::private_worker_name) {
             return Err(Rejected::bad("reserved default BuildKit worker name"));
         }
-        self.create_item(name, config, None)
+        self.create_item_cancellable(name, config, None, Some(client))
+    }
+
+    fn install_layer_plan(
+        &self,
+        plan: &registry::LayerPlan,
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> anyhow::Result<()> {
+        let mut peer = self
+            .scoped_peer()
+            .map_err(|Rejected(_, message)| anyhow::anyhow!(message))?;
+        let cancellation = peer.cancellation_stream()?;
+        let finished = Arc::new((Mutex::new(false), Condvar::new()));
+        struct StopWatch(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for StopWatch {
+            fn drop(&mut self) {
+                *self.0.0.lock().unwrap() = true;
+                self.0.1.notify_all();
+            }
+        }
+        thread::scope(|scope| {
+            let watched = finished.clone();
+            scope.spawn(move || {
+                let mut done = watched.0.lock().unwrap();
+                while !*done {
+                    if STOP.load(Ordering::Acquire) || cancelled() {
+                        let _ = cancellation.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
+                    done = watched
+                        .1
+                        .wait_timeout(done, Duration::from_millis(25))
+                        .unwrap()
+                        .0;
+                }
+            });
+            let _stop = StopWatch(finished);
+            plan.install(&mut peer)
+        })?;
+        Ok(())
+    }
+
+    fn prepare_create_image(
+        &self,
+        reference: &str,
+        restoring: bool,
+        client: Option<&std::os::unix::net::UnixStream>,
+    ) -> Result<Option<ImagePreparation<'_>>, Rejected> {
+        if !self.layer_store || self.store.is_none() {
+            return Ok(None);
+        }
+        let ledger = self.ledger.lock().unwrap();
+        if ledger.closing || ledger.poisoned {
+            return Err(Rejected(409, "native state is unresolved".into()));
+        }
+        let reference = ledger.tags.resolve(reference);
+        if self.boot_reference(reference) {
+            return Ok(None);
+        }
+        let store = self.image_store(&ledger)?;
+        let image = if let Some(prefix) = image::id_prefix(reference) {
+            Self::image_by_id(&store, &ledger, prefix)?
+        } else if let Some(manifest) = reference
+            .rsplit_once('@')
+            .filter(|_| restoring)
+            .and_then(|(_, target)| ledger.tags.retired(target))
+        {
+            store
+                .get_manifest(reference, manifest)
+                .map_err(|e| Rejected::internal(e.to_string()))?
+        } else {
+            Self::staged_image(&store, &ledger, reference)
+                .map_err(|e| Rejected::bad(e.to_string()))?
+        };
+        let Some(image) = image else {
+            return Ok(None);
+        };
+        if image.metadata.config_digest == self.image.config_digest
+            || store
+                .installed(&image)
+                .map_err(|e| Rejected::internal(e.to_string()))?
+        {
+            return Ok(None);
+        }
+        let plan = store
+            .layer_plan(&image)
+            .map_err(|e| Rejected::internal(e.to_string()))?;
+        self.image_preparations.fetch_add(1, Ordering::AcqRel);
+        let pin = ImagePreparation(self);
+        drop(store);
+        drop(ledger);
+        self.install_layer_plan(&plan, &|| client.is_some_and(http::client_disconnected))
+            .map_err(Rejected::guest)?;
+        self.store
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .record_layer(&plan);
+        Ok(Some(pin))
     }
 
     fn create_item(
         &self,
         name: Option<&str>,
+        config: Value,
+        restored: Option<(&str, &container_store::Record)>,
+    ) -> Result<Arc<Item>, Rejected> {
+        self.create_item_cancellable(name, config, restored, None)
+    }
+
+    fn create_item_cancellable(
+        &self,
+        name: Option<&str>,
         mut config: Value,
         restored: Option<(&str, &container_store::Record)>,
+        client: Option<&std::os::unix::net::UnixStream>,
     ) -> Result<Arc<Item>, Rejected> {
         if name.is_some_and(|name| !request::name(name)) {
             return Err(Rejected::bad("invalid container name"));
@@ -4446,6 +4638,11 @@ impl Owner {
                 .map_err(|_| Rejected::internal("cannot allocate container identity"))?),
         };
         let _create = timing::Span::new(&id, 0, "create_total");
+        let reference = restored
+            .map(|(_, record)| record.image.as_str())
+            .or_else(|| config["Image"].as_str())
+            .unwrap_or_default();
+        let _image_pin = self.prepare_create_image(reference, restored.is_some(), client)?;
         let queue = timing::Span::new(&id, 0, "create_ledger_wait");
         let mut ledger = self.ledger.lock().unwrap();
         drop(queue);
@@ -5496,10 +5693,12 @@ impl Owner {
                 spec["bridge_ipam"] = json!(ipam);
             }
             if !additional.is_empty() {
-                spec["additional_networks"] = json!(additional
-                    .iter()
-                    .map(network::Attachment::guest)
-                    .collect::<Vec<_>>());
+                spec["additional_networks"] = json!(
+                    additional
+                        .iter()
+                        .map(network::Attachment::guest)
+                        .collect::<Vec<_>>()
+                );
             }
         } else {
             spec["network"] = json!("none");

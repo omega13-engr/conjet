@@ -20,7 +20,9 @@ use crate::oci::{Kind, Root, packed};
 pub const CAPABILITY: &str = "native_oci_layer_store_v1";
 const RECEIPT_LIMIT: u64 = 64 * 1024 * 1024;
 const VERSION: u32 = 1;
-const DISK_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+// Includes original blobs, extracted payloads and transactional disk spools.
+// The legacy 2 GiB limit counted whole-image packages, not these combined bytes.
+const DISK_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
 fn suffix(digest: &str) -> anyhow::Result<&str> {
     let value = digest
@@ -265,6 +267,10 @@ impl Store {
             used: Arc::new(AtomicU64::new(used)),
             timings: Mutex::default(),
         })
+    }
+
+    pub fn used_bytes(&self) -> u64 {
+        self.used.load(Ordering::Acquire)
     }
 
     pub fn take_timings(&self, chain: &str) -> Timings {

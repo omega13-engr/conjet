@@ -1,6 +1,6 @@
 //! Bounded, opt-in, payload-free host timings. Guest clocks stay separate.
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use serde_json::json;
@@ -84,6 +84,7 @@ pub(crate) fn guest(image: &str, timings: &serde_json::Value) {
         "hash_ns",
         "validation_ns",
         "extraction_ns",
+        "sync_ns",
         "publication_ns",
         "commit_ledger_wait_ns",
         "root_mount_ns",

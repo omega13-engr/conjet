@@ -9,16 +9,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use anyhow::{ensure, Context};
+use anyhow::{Context, ensure};
 use conjet_launch_service::handshake::unhex;
 use conjet_launch_service::oci::PackageEncoding;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::public_registry::{DOCKER_LIST, DOCKER_MANIFEST, IMAGE_INDEX, IMAGE_MANIFEST};
 use super::{
-    archive, client, image, private_directory, public_registry, registry_auth, request, Rejected,
-    STOP,
+    Rejected, STOP, archive, client, image, private_directory, public_registry, registry_auth,
+    request,
 };
 use crate::native::oci_stage;
 
@@ -51,6 +51,110 @@ pub(super) struct Store {
     encoding: PackageEncoding,
     installed: BTreeMap<String, String>,
     _lock: File,
+}
+
+pub(super) struct LayerPlan {
+    root: PathBuf,
+    receipt: Value,
+    config: String,
+    manifest: String,
+    chain: String,
+}
+impl LayerPlan {
+    pub(super) fn install(&self, peer: &mut client::Connection) -> anyhow::Result<()> {
+        use conjet_launch_service::handshake::{hex, random};
+        ensure!(
+            peer.binary_image_upload,
+            "layer store requires binary upload"
+        );
+        let mut blobs = BTreeMap::new();
+        for digest in Store::references(&self.receipt)? {
+            let path = self.root.join("blobs/sha256").join(suffix(&digest)?);
+            let size =
+                oci_stage::open_bounded(&self.root, &path, PackageEncoding::DiskV2.byte_limit())?
+                    .metadata()?
+                    .len();
+            blobs.insert(digest, (path, size));
+        }
+        let query = image::image_request(
+            peer,
+            json!({"action":"layer_query", "blobs":blobs.iter()
+            .map(|(digest, (_, size))| json!({"digest":digest,"size":size})).collect::<Vec<_>>()}),
+            1000,
+        )?;
+        let missing = query["missing"]
+            .as_array()
+            .context("missing layer query result")?;
+        let deadline = Instant::now() + Duration::from_secs(180);
+        for digest in missing {
+            remaining(deadline)?;
+            let digest = digest.as_str().context("invalid missing blob identity")?;
+            let (path, size) = blobs
+                .get(digest)
+                .context("guest requested unknown content")?;
+            let transfer = hex(&random::<16>()?);
+            let begin = image::image_request(
+                peer,
+                json!({"action":"layer_begin", "transfer":transfer,
+                "digest":digest, "size":size}),
+                30_000,
+            )?;
+            if begin["offset"].as_u64() == Some(*size) {
+                continue;
+            }
+            ensure!(begin["offset"] == 0, "unexpected layer upload offset");
+            let result = (|| -> anyhow::Result<()> {
+                let _transfer = super::timing::Span::new(digest, 0, "layer_transfer").bytes(*size);
+                let mut file = oci_stage::open_bounded(&self.root, path, *size)?;
+                let mut buffer = vec![0; conjet_launch_service::wire::IMAGE_UPLOAD_LIMIT];
+                let mut offset = 0;
+                while offset < *size {
+                    remaining(deadline)?;
+                    let length = (*size - offset).min(buffer.len() as u64) as usize;
+                    file.read_exact(&mut buffer[..length])?;
+                    let reply = peer.upload_image_chunk(&transfer, offset, &buffer[..length])?;
+                    offset += length as u64;
+                    ensure!(
+                        reply["offset"].as_u64() == Some(offset),
+                        "invalid layer upload acknowledgement"
+                    );
+                }
+                let reply = image::image_request(
+                    peer,
+                    json!({"action":"layer_commit","transfer":transfer}),
+                    30_000,
+                )?;
+                ensure!(
+                    reply["state"] == "committed" && reply["digest"] == digest,
+                    "invalid blob commit acknowledgement"
+                );
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = image::image_request(
+                    peer,
+                    json!({"action":"layer_abort","transfer":transfer}),
+                    1000,
+                );
+            }
+            result?;
+        }
+        let _prepare = super::timing::Span::new(&self.manifest, 0, "guest_layer_preparation");
+        let reply = image::image_request(
+            peer,
+            json!({"action":"layer_install","manifest":self.manifest}),
+            30_000,
+        )?;
+        let chain = self.chain.clone();
+        ensure!(
+            reply["state"] == "installed"
+                && reply["config_digest"] == self.config
+                && reply["chain"] == chain,
+            "invalid snapshot installation acknowledgement"
+        );
+        super::timing::guest(&self.manifest, &reply["timings"]);
+        Ok(())
+    }
 }
 
 struct Reference<'a> {
@@ -271,13 +375,15 @@ impl Store {
             .into_iter()
             .flatten()
             .filter_map(|image| {
-                Some((
-                    image["config_digest"].as_str()?.to_owned(),
-                    image["package_digest"]
-                        .as_str()?
-                        .strip_prefix("sha256:")?
-                        .to_owned(),
-                ))
+                Some((image["config_digest"].as_str()?.to_owned(), {
+                    let stored = image["package_digest"].as_str()?;
+                    if let Some(chain) = stored.strip_prefix("layer:") {
+                        suffix(chain).ok()?;
+                        stored.to_owned()
+                    } else {
+                        stored.strip_prefix("sha256:")?.to_owned()
+                    }
+                }))
             })
             .collect();
         let store = Self {
@@ -1842,6 +1948,47 @@ impl Store {
         registry_auth::token_response(&raw)
     }
 
+    fn chain(image: &Image) -> anyhow::Result<String> {
+        let diffs = image.receipt["diff_ids"]
+            .as_array()
+            .context("missing image DiffIDs")?;
+        let mut parent: Option<String> = None;
+        for diff in diffs {
+            parent = Some(conjet_launch_service::layer_store::snapshot_chain(
+                parent.as_deref(),
+                diff.as_str().context("invalid DiffID")?,
+                &image.metadata.config_digest,
+            )?);
+        }
+        parent.context("empty image layer history")
+    }
+
+    pub(super) fn layer_plan(&self, image: &Image) -> anyhow::Result<LayerPlan> {
+        Ok(LayerPlan {
+            root: self.root.clone(),
+            receipt: image.receipt.clone(),
+            config: image.metadata.config_digest.clone(),
+            manifest: image.manifest.clone(),
+            chain: Self::chain(image)?,
+        })
+    }
+
+    pub(super) fn record_layer(&mut self, plan: &LayerPlan) {
+        self.installed
+            .insert(plan.config.clone(), format!("layer:{}", plan.chain));
+    }
+
+    fn ensure_layers(
+        &mut self,
+        peer: &mut client::Connection,
+        image: &Image,
+    ) -> anyhow::Result<()> {
+        let plan = self.layer_plan(image)?;
+        plan.install(peer)?;
+        self.record_layer(&plan);
+        Ok(())
+    }
+
     pub(super) fn ensure_guest(
         &mut self,
         peer: &mut client::Connection,
@@ -1849,6 +1996,9 @@ impl Store {
     ) -> anyhow::Result<()> {
         if self.installed(image)? {
             return Ok(());
+        }
+        if peer.layer_store && self.encoding == PackageEncoding::DiskV2 {
+            return self.ensure_layers(peer, image);
         }
         let digest = &image.metadata.config_digest;
         let (package_path, package_receipt) = self.ensure_package(image)?;
@@ -1879,6 +2029,13 @@ impl Store {
         let Some(hash) = self.installed.get(&image.metadata.config_digest) else {
             return Ok(false);
         };
+        if let Some(chain) = hash.strip_prefix("layer:") {
+            ensure!(
+                Self::chain(image)? == chain,
+                "guest config has a different layer history"
+            );
+            return Ok(true);
+        }
         // A second manifest can name an already-installed config. Materialize
         // its compatibility package only now, to verify content equality before
         // reusing the guest root instead of attempting a conflicting Begin.
@@ -1907,14 +2064,30 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn prune_guest_content(&self, peer: &mut client::Connection) -> anyhow::Result<()> {
+        if peer.layer_store {
+            image::image_request(peer, json!({"action":"layer_prune"}), 30_000)?;
+        }
+        Ok(())
+    }
+
     fn remove_guest_root(
         &mut self,
         peer: &mut client::Connection,
         digest: &str,
     ) -> anyhow::Result<()> {
+        let action = if self
+            .installed
+            .get(digest)
+            .is_some_and(|value| value.starts_with("layer:"))
+        {
+            "layer_remove"
+        } else {
+            "remove"
+        };
         image::image_request(
             peer,
-            serde_json::json!({"action":"remove", "config_digest":digest}),
+            serde_json::json!({"action":action, "config_digest":digest}),
             1000,
         )?;
         self.installed.remove(digest);
@@ -1926,6 +2099,9 @@ impl Store {
         peer: &mut client::Connection,
         image: Image,
     ) -> anyhow::Result<u64> {
+        if !self.installed.contains_key(&image.metadata.config_digest) {
+            self.prune_guest_content(peer)?;
+        }
         if self.installed.contains_key(&image.metadata.config_digest) {
             // Another manifest can share the same config and the installed root.
             let mut keep = false;
@@ -2119,7 +2295,10 @@ fn local_request(
 ) -> anyhow::Result<LocalResponse> {
     let mut socket = TcpStream::connect_timeout(&address, remaining(deadline)?)?;
     socket.set_write_timeout(Some(remaining(deadline)?))?;
-    write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/octet-stream\r\n")?;
+    write!(
+        socket,
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/octet-stream\r\n"
+    )?;
     if let Some(header) = authorization {
         write!(socket, "Authorization: {header}\r\n")?;
     }
@@ -2308,15 +2487,21 @@ mod tests {
         assert_eq!(store.ensure_package(&image).unwrap().0, path);
         assert!(store.stored_bytes().unwrap() > size);
         assert!(!store.path(&manifests[1]).unwrap().join("fallback").exists());
-        store.installed.insert(image.metadata.config_digest.clone(),
-            receipt["package_sha256"].as_str().unwrap().to_owned());
+        store.installed.insert(
+            image.metadata.config_digest.clone(),
+            receipt["package_sha256"].as_str().unwrap().to_owned(),
+        );
         assert!(store.installed(&image).unwrap());
         store.remove_cached_image(&image).unwrap();
         // Pruning one image must retain the other image's shared content.
         assert_eq!(root.join("blobs/sha256").read_dir().unwrap().count(), 3);
-        let remaining = store.get_manifest(
-            &format!("{}@{}", archive::LOCAL, manifests[1]), &manifests[1]
-        ).unwrap().unwrap();
+        let remaining = store
+            .get_manifest(
+                &format!("{}@{}", archive::LOCAL, manifests[1]),
+                &manifests[1],
+            )
+            .unwrap()
+            .unwrap();
         assert!(store.ensure_package(&remaining).is_ok());
     }
 
@@ -2334,11 +2519,13 @@ mod tests {
             &json!({"disk_image_store":true}),
         )
         .unwrap();
-        assert!(store
-            .import(vec![layer_import("/probe", true)])
-            .unwrap_err()
-            .to_string()
-            .contains("diff ID"));
+        assert!(
+            store
+                .import(vec![layer_import("/probe", true)])
+                .unwrap_err()
+                .to_string()
+                .contains("diff ID")
+        );
         assert_eq!(root.join("images").read_dir().unwrap().count(), 0);
         assert_eq!(root.join("blobs/sha256").read_dir().unwrap().count(), 0);
     }
@@ -2371,9 +2558,11 @@ mod tests {
         assert!(download.hub.is_some());
         assert!(download.local.is_none());
         let wrong = registry_auth::Credentials::from_json(br#"{"username":"u","password":"p","serveraddress":"https://index.docker.io.evil/v1/"}"#).unwrap();
-        assert!(store
-            .authenticate_using(&wrong, |_| panic!("untrusted origin reached Hub"))
-            .is_err());
+        assert!(
+            store
+                .authenticate_using(&wrong, |_| panic!("untrusted origin reached Hub"))
+                .is_err()
+        );
         assert!(store.download(Origin::Public, Some(&wrong)).is_err());
         drop(store);
         let disabled = Store::open(
@@ -2384,9 +2573,11 @@ mod tests {
             &json!({}),
         )
         .unwrap();
-        assert!(disabled
-            .authenticate_using(&credentials, |_| panic!("disabled Hub exchange"))
-            .is_err());
+        assert!(
+            disabled
+                .authenticate_using(&credentials, |_| panic!("disabled Hub exchange"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -2510,9 +2701,11 @@ mod tests {
             assert_eq!(chain.last().unwrap().bytes, inner);
             assert!(store.index_descriptors(&pinned, &config).is_err());
             assert!(store.uses_manifest(&reference, &child).unwrap());
-            assert!(store
-                .uses_manifest(&format!("127.0.0.1:9000/fixture@{child}"), &child)
-                .unwrap());
+            assert!(
+                store
+                    .uses_manifest(&format!("127.0.0.1:9000/fixture@{child}"), &child)
+                    .unwrap()
+            );
             assert!(!store.uses_manifest(&reference, &config).unwrap());
             assert_eq!(
                 image.metadata.reference,
@@ -2533,16 +2726,18 @@ mod tests {
         assert!(store.uses_manifest(&reference, &child).is_err());
         assert!(store.get_manifest(&reference, &child).is_err());
         assert!(store.index_descriptors(&pinned, &child).is_err());
-        assert!(store
-            .get(&reference)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains(if nested {
-                "lacks an available"
-            } else {
-                "digest mismatch"
-            }));
+        assert!(
+            store
+                .get(&reference)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(if nested {
+                    "lacks an available"
+                } else {
+                    "digest mismatch"
+                })
+        );
     }
 
     #[test]

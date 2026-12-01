@@ -1,0 +1,430 @@
+//! Authenticated layer protocol. Content work never owns the container ledger.
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{Read, Seek, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
+
+use anyhow::{Context, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::handshake::{hex, unhex};
+use crate::image_store::ConnectionId;
+use crate::layer_jobs::{Jobs, Reservation, Ticket};
+use crate::layer_store::{Binding, Charge, Store};
+
+pub(crate) const DIRECTORY: &str = "/run/conjet/volume-disk/.conjet-oci-layers";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Request {
+    pub boot_id: String,
+    pub budget_ms: u64,
+    operation: Action,
+}
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Action {
+    #[serde(rename = "layer_prune")]
+    Prune,
+    #[serde(rename = "layer_query")]
+    Query { blobs: Vec<Blob> },
+    #[serde(rename = "layer_begin")]
+    Begin {
+        transfer: String,
+        digest: String,
+        size: u64,
+    },
+    #[serde(rename = "layer_commit")]
+    Commit { transfer: String },
+    #[serde(rename = "layer_abort")]
+    Abort { transfer: String },
+    #[serde(rename = "layer_install")]
+    Install { manifest: String },
+    #[serde(rename = "layer_remove")]
+    Remove { config_digest: String },
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Blob {
+    digest: String,
+    size: u64,
+}
+struct Transfer {
+    owner: ConnectionId,
+    digest: String,
+    size: u64,
+    written: u64,
+    file: tempfile::NamedTempFile,
+    charge: Charge,
+    reservation: Option<Reservation>,
+}
+#[derive(Default)]
+struct State {
+    transfers: BTreeMap<String, Arc<Mutex<Transfer>>>,
+    // A query pins all named content through install, abort or disconnect.
+    leases: BTreeMap<ConnectionId, BTreeSet<String>>,
+}
+pub(crate) struct Service {
+    store: Store,
+    jobs: Arc<Jobs>,
+    state: Mutex<State>,
+    maintenance: RwLock<()>,
+    publication: Mutex<()>,
+}
+impl Service {
+    pub fn open() -> anyhow::Result<Self> {
+        Ok(Self {
+            store: Store::open(PathBuf::from(DIRECTORY))?,
+            jobs: Arc::default(),
+            state: Mutex::default(),
+            maintenance: RwLock::new(()),
+            publication: Mutex::new(()),
+        })
+    }
+    pub fn used_bytes(&self) -> u64 {
+        self.store.used_bytes()
+    }
+
+    pub fn bindings(&self) -> anyhow::Result<BTreeMap<String, Binding>> {
+        self.store.bindings()
+    }
+    pub fn disconnect(&self, owner: ConnectionId) {
+        let removed = {
+            let mut state = self.state.lock().unwrap();
+            state.leases.remove(&owner);
+            let ids: Vec<_> = state
+                .transfers
+                .iter()
+                .filter(|(_, t)| t.lock().unwrap().owner == owner)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| state.transfers.remove(&id))
+                .collect::<Vec<_>>()
+        };
+        drop(removed);
+    }
+    fn transfer(&self, id: &str, owner: ConnectionId) -> anyhow::Result<Arc<Mutex<Transfer>>> {
+        let transfer = self
+            .state
+            .lock()
+            .unwrap()
+            .transfers
+            .get(id)
+            .cloned()
+            .context("unknown layer transfer")?;
+        ensure!(
+            transfer.lock().unwrap().owner == owner,
+            "layer transfer owner differs"
+        );
+        Ok(transfer)
+    }
+    pub fn owns(&self, id: &str, owner: ConnectionId) -> bool {
+        self.transfer(id, owner).is_ok()
+    }
+    pub fn check_write(
+        &self,
+        id: &str,
+        owner: ConnectionId,
+        offset: u64,
+        length: usize,
+    ) -> anyhow::Result<()> {
+        let transfer = self.transfer(id, owner)?;
+        let transfer = transfer.lock().unwrap();
+        ensure!(
+            length > 0
+                && length <= crate::wire::IMAGE_UPLOAD_LIMIT
+                && offset == transfer.written
+                && offset
+                    .checked_add(length as u64)
+                    .is_some_and(|end| end <= transfer.size),
+            "invalid layer chunk bounds"
+        );
+        Ok(())
+    }
+    pub fn write(
+        &self,
+        id: &str,
+        owner: ConnectionId,
+        offset: u64,
+        bytes: &[u8],
+    ) -> anyhow::Result<Value> {
+        self.check_write(id, owner, offset, bytes.len())?;
+        let transfer = self.transfer(id, owner)?;
+        let mut transfer = transfer.lock().unwrap();
+        ensure!(offset == transfer.written, "layer transfer offset changed");
+        transfer.charge.reserve(bytes.len() as u64)?;
+        transfer.file.write_all(bytes)?;
+        transfer.written += bytes.len() as u64;
+        Ok(json!({"offset":transfer.written}))
+    }
+
+    pub fn handle(
+        &self,
+        request: Request,
+        owner: ConnectionId,
+        deadline: Instant,
+        check: impl Fn() -> anyhow::Result<()>,
+        publish: impl Fn(&str, &str) -> anyhow::Result<()>,
+        withdraw: impl Fn(&str) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Value> {
+        check()?;
+        if matches!(&request.operation, Action::Prune) {
+            let _exclusive = self.maintenance.write().unwrap();
+            ensure!(
+                self.state.lock().unwrap().leases.is_empty(),
+                "layer preparations are pinned"
+            );
+            self.store.prune()?;
+            return Ok(json!({"state":"pruned"}));
+        }
+        if let Action::Remove { config_digest } = request.operation {
+            let _exclusive = self.maintenance.write().unwrap();
+            ensure!(
+                self.state.lock().unwrap().leases.is_empty(),
+                "layer preparations are pinned"
+            );
+            // The callback checks active containers and removes ledger visibility
+            // before deletion, while new preparations are excluded.
+            withdraw(&config_digest)?;
+            self.store.remove(&config_digest)?;
+            return Ok(json!({"state":"removed"}));
+        }
+        let _pin = self.maintenance.read().unwrap();
+        match request.operation {
+            Action::Query { blobs } => {
+                ensure!(
+                    !blobs.is_empty() && blobs.len() <= 66,
+                    "invalid layer query length"
+                );
+                let mut missing = Vec::new();
+                let mut pins = BTreeSet::new();
+                for blob in blobs {
+                    check()?;
+                    ensure!(
+                        blob.size > 0 && blob.size <= crate::oci::packed::BYTE_LIMIT,
+                        "invalid blob size"
+                    );
+                    if !self.store.has_blob(&blob.digest, blob.size)? {
+                        missing.push(blob.digest.clone());
+                    }
+                    pins.insert(blob.digest);
+                }
+                self.state.lock().unwrap().leases.insert(owner, pins);
+                Ok(json!({"missing":missing}))
+            }
+            Action::Begin {
+                transfer,
+                digest,
+                size,
+            } => {
+                unhex::<16>(&transfer)?;
+                ensure!(
+                    self.state
+                        .lock()
+                        .unwrap()
+                        .leases
+                        .get(&owner)
+                        .is_some_and(|pins| pins.contains(&digest)),
+                    "layer transfer was not queried"
+                );
+                ensure!(
+                    size > 0 && size <= crate::oci::packed::BYTE_LIMIT,
+                    "invalid layer transfer size"
+                );
+                if self.store.has_blob(&digest, size)? {
+                    return Ok(json!({"offset":size}));
+                }
+                let ticket = self
+                    .jobs
+                    .acquire(
+                        &format!("blob:{digest}"),
+                        crate::wire::IMAGE_UPLOAD_LIMIT,
+                        deadline,
+                        &|| check().map_err(|e| e.to_string()),
+                        &admission,
+                    )
+                    .map_err(anyhow::Error::msg)?;
+                let reservation = match ticket {
+                    Ticket::Shared(_) => {
+                        ensure!(
+                            self.store.has_blob(&digest, size)?,
+                            "shared blob is missing"
+                        );
+                        return Ok(json!({"offset":size}));
+                    }
+                    Ticket::Owner(reservation) => reservation,
+                };
+                if self.store.has_blob(&digest, size)? {
+                    reservation.finish(Ok(digest)).map_err(anyhow::Error::msg)?;
+                    return Ok(json!({"offset":size}));
+                }
+                let (file, charge) = self.store.spool()?;
+                let mut state = self.state.lock().unwrap();
+                ensure!(
+                    state.transfers.len() < 2 && !state.transfers.contains_key(&transfer),
+                    "layer transfer capacity is occupied"
+                );
+                state.transfers.insert(
+                    transfer,
+                    Arc::new(Mutex::new(Transfer {
+                        owner,
+                        digest,
+                        size,
+                        written: 0,
+                        file,
+                        charge,
+                        reservation: Some(reservation),
+                    })),
+                );
+                Ok(json!({"offset":0}))
+            }
+            Action::Commit { transfer } => {
+                let pending = self.transfer(&transfer, owner)?;
+                let result = (|| {
+                    let mut pending = pending.lock().unwrap();
+                    ensure!(pending.written == pending.size, "truncated layer transfer");
+                    pending.file.rewind()?;
+                    let digest = pending.digest.clone();
+                    let size = pending.size;
+                    self.store
+                        .put_blob(&digest, size, &mut pending.file, &check)?;
+                    pending
+                        .reservation
+                        .take()
+                        .context("missing layer reservation")?
+                        .finish(Ok(digest.clone()))
+                        .map_err(anyhow::Error::msg)?;
+                    Ok(json!({"state":"committed","digest":digest}))
+                })();
+                self.state.lock().unwrap().transfers.remove(&transfer);
+                result
+            }
+            Action::Abort { transfer } => {
+                self.transfer(&transfer, owner)?;
+                self.state.lock().unwrap().transfers.remove(&transfer);
+                Ok(json!({"state":"aborted"}))
+            }
+            Action::Install { manifest } => {
+                let manifest_bytes = self.metadata(&manifest)?;
+                let manifest_value: Value = serde_json::from_slice(&manifest_bytes)?;
+                ensure!(
+                    manifest_value["schemaVersion"] == 2,
+                    "invalid OCI manifest version"
+                );
+                let config = manifest_value["config"]["digest"]
+                    .as_str()
+                    .context("missing config digest")?;
+                let config_bytes = self.metadata(config)?;
+                ensure!(
+                    manifest_value["config"]["size"].as_u64() == Some(config_bytes.len() as u64),
+                    "config size differs"
+                );
+                let config_value: Value = serde_json::from_slice(&config_bytes)?;
+                ensure!(
+                    config_value["os"] == "linux"
+                        && config_value["architecture"] == "arm64"
+                        && config_value["rootfs"]["type"] == "layers",
+                    "invalid OCI platform or rootfs"
+                );
+                let diffs = config_value["rootfs"]["diff_ids"]
+                    .as_array()
+                    .context("missing DiffIDs")?;
+                let layers = manifest_value["layers"]
+                    .as_array()
+                    .context("missing layers")?;
+                ensure!(
+                    !layers.is_empty() && layers.len() <= 64 && layers.len() == diffs.len(),
+                    "invalid layer history"
+                );
+                let mut timings = crate::layer_store::Timings::default();
+                let mut parent: Option<String> = None;
+                for (layer, diff) in layers.iter().zip(diffs) {
+                    check()?;
+                    let blob = layer["digest"].as_str().context("invalid blob digest")?;
+                    let size = layer["size"].as_u64().context("invalid blob size")?;
+                    ensure!(self.store.has_blob(blob, size)?, "layer content is missing");
+                    let diff = diff.as_str().context("invalid DiffID")?;
+                    let media = layer["mediaType"]
+                        .as_str()
+                        .context("invalid layer encoding")?;
+                    let chain =
+                        crate::layer_store::snapshot_chain(parent.as_deref(), diff, config)?;
+                    if !self.store.contains(&chain, config)? {
+                        match self
+                            .jobs
+                            .acquire(
+                                &format!("snapshot:{chain}"),
+                                128 * 1024,
+                                deadline,
+                                &|| check().map_err(|e| e.to_string()),
+                                &admission,
+                            )
+                            .map_err(anyhow::Error::msg)?
+                        {
+                            Ticket::Shared(_) => ensure!(
+                                self.store.contains(&chain, config)?,
+                                "shared snapshot is missing"
+                            ),
+                            Ticket::Owner(reservation) => {
+                                let result = self
+                                    .store
+                                    .prepare(parent.as_deref(), diff, blob, media, config, &check)
+                                    .map_err(|e| format!("{e:#}"));
+                                reservation.finish(result).map_err(anyhow::Error::msg)?;
+                                timings.add(self.store.take_timings(&chain));
+                            }
+                        }
+                    }
+                    parent = Some(chain);
+                }
+                let chain = parent.context("empty image history")?;
+                check()?;
+                let _publish = self.publication.lock().unwrap();
+                self.store.bind(config, &manifest, &chain)?;
+                publish(config, &chain)?;
+                self.state.lock().unwrap().leases.remove(&owner);
+                Ok(
+                    json!({"state":"installed","config_digest":config,"chain":chain,"timings":timings}),
+                )
+            }
+            Action::Remove { .. } | Action::Prune => unreachable!(),
+        }
+    }
+    fn metadata(&self, digest: &str) -> anyhow::Result<Vec<u8>> {
+        let mut file = File::open(self.store.blob(digest)?)?;
+        ensure!(
+            file.metadata()?.len() <= 64 * 1024,
+            "OCI metadata exceeds bound"
+        );
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        ensure!(
+            format!("sha256:{}", hex(&Sha256::digest(&bytes))) == digest,
+            "OCI metadata digest differs"
+        );
+        Ok(bytes)
+    }
+}
+
+fn admission() -> usize {
+    // Core remains responsible for dynamic memory. Reduce new work when guest
+    // headroom is small; never relax existing Core admission or container caps.
+    let available = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                line.strip_prefix("MemAvailable:")
+                    .and_then(|value| value.split_whitespace().next()?.parse::<u64>().ok())
+            })
+        });
+    if available.is_some_and(|kib| kib >= 256 * 1024) {
+        2
+    } else {
+        1
+    }
+}

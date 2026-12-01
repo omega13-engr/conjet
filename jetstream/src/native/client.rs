@@ -6,22 +6,22 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, ensure, Context};
+use anyhow::{Context, bail, ensure};
 use base64::Engine;
 use clap::{Args, ValueEnum};
-use conjet_launch_service::handshake::{hex, host, random, unhex, Key};
-use conjet_launch_service::socket::{read_key, Stream};
+use conjet_launch_service::handshake::{Key, hex, host, random, unhex};
+use conjet_launch_service::socket::{Stream, read_key};
 use conjet_launch_service::spec::{
     ExecOverrides, LaunchRequest, LaunchSpec, NATIVE_LIMITS, WORKLOAD_GID, WORKLOAD_UID,
 };
 use conjet_launch_service::wire::{
-    ExecConsole, Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT,
-    COPY_UPLOAD_CAPABILITY, HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+    COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT, COPY_UPLOAD_CAPABILITY, ExecConsole, Frame,
+    HEALTH_TIMEOUT_OUTPUT_CAPABILITY, Kind, RequestId, WireError,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::session::{Identity, ENDPOINT, KEY, LOCK, MANIFEST};
+use super::session::{ENDPOINT, Identity, KEY, LOCK, MANIFEST};
 
 #[derive(Debug, Args)]
 pub(super) struct Target {
@@ -80,6 +80,7 @@ pub(super) struct Connection {
     pub(super) copy_upload: bool,
     pub(super) large_image_chunks: bool,
     pub(super) binary_image_upload: bool,
+    pub(super) layer_store: bool,
     pub(super) health_timeout_output: bool,
     stream: Stream,
 }
@@ -156,7 +157,7 @@ mod image_upload_tests {
     }
     #[test]
     fn binary_upload_preserves_bytes_and_requires_both_correlated_acknowledgements() {
-        use conjet_launch_service::wire::{ImageUpload, IMAGE_UPLOAD_LIMIT};
+        use conjet_launch_service::wire::{IMAGE_UPLOAD_LIMIT, ImageUpload};
         let bytes: Vec<u8> = (0..IMAGE_UPLOAD_LIMIT).map(|n| n as u8).collect();
         let request = ImageUpload {
             boot_id: "a".repeat(32),
@@ -210,6 +211,10 @@ mod image_upload_tests {
 }
 
 impl Connection {
+    pub(super) fn cancellation_stream(&self) -> io::Result<Stream> {
+        self.stream.try_clone()
+    }
+
     pub(super) fn poll_host_gateway(&mut self) -> anyhow::Result<Option<std::net::SocketAddr>> {
         let response = self.exchange(
             Kind::HostGateway,
@@ -329,6 +334,10 @@ impl Connection {
                 .capabilities
                 .iter()
                 .any(|value| value == COPY_DOWNLOAD_CAPABILITY),
+            layer_store: hello
+                .capabilities
+                .iter()
+                .any(|value| value == conjet_launch_service::layer_store::CAPABILITY),
             binary_image_upload: hello
                 .capabilities
                 .iter()

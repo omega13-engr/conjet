@@ -1,0 +1,15 @@
+# Snapshot-backed launch integration
+
+The versioned `native_oci_layer_store_v1` capability connects preserved host OCI content to durable guest snapshots. The host queries missing digests, uploads verified original blobs through bounded binary frames, and installs the parent-dependent snapshot chain. Existing guests receive a lazily materialized legacy package. Containers use the immutable committed root as their OverlayFS lower directory with private writable upper/work directories.
+
+Create and pull preparation use scoped authenticated connections outside the global host container ledger. Guest transfer, validation, extraction and synchronization also run outside its container ledger. Two content reservations bound preparation and suppress duplicate work; memory pressure reduces admission to one. Disconnect/deadline checks cancel preparation, release reservations and discard unpublished staging. Host HTTP cancellation shuts down the scoped guest connection, and the watcher is joined before returning. Registry download still owns the host storage mutex; this change does not remove every host storage serialization point.
+
+In-flight host preparations pin content against image removal/prune. Guest queries pin blobs until install or connection teardown; maintenance excludes preparation. Image bindings and container checks retain live roots, while prune follows parent histories and cleans abandoned committed content. Restart restores bindings from the separate durable layer directory. Existing image receipts and the old guest protocol remain supported without destructive migration.
+
+## Verification
+
+The final staged app passed the isolated ChumMem fixture in **70.661 seconds**, within its approved 180-second deadline including cleanup. Four snapshot bindings were identical across VM restart. Database/API/web readiness, the real read-only migrations share, worker communication, ingestion/retrieval, Codex session import and data survival through recreation passed. The inspected dashboard screenshot shows both retained sessions. Image prune removed unused guest bindings. Owned processes were reaped and production state was unchanged. See `functional.json` and `dashboard.png`.
+
+Release test binaries passed **94 guest + 154 native + 136 Core tests**, with two pre-existing Core tests ignored. Bounded runner elapsed times were 2.775, 1.018 and 0.405 seconds respectively, with no timeouts or process-group leaks. Storage and reservation component tests cover whiteouts/opaque directories, replacement, links, permissions, corruption, truncation, cancellation, quota exhaustion and shared-prefix retention. Existing unsupported extended attributes remain rejected by the shared safe parser; this change does not add xattr support.
+
+The Linux ARM64 guest and release host built successfully. Live disk-full injection, forced interruption during synchronization, and adversarial concurrent create/prune are not established by the component tests or this application fixture. Those remain qualification gaps. Matched performance results are recorded separately; functional success does not establish a speedup.
