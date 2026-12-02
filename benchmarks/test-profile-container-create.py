@@ -92,6 +92,26 @@ class CreateProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid client duration'):
             m.analyze(data, identities)
 
+    def test_timing_only_reuse_requires_bindings_and_complete_trace(self):
+        root = Path(__file__).resolve().parents[1] / 'docs/qa'
+        data = json.loads((root / 'container-creation-acceleration/cc005/failed-restart-analyzer.json').read_text())
+        identities = json.loads((root / 'streamed-layer-preparation/identities.json').read_text())
+        # The retained run stays failed. This copy tests the new validator only.
+        with self.assertRaisesRegex(ValueError, 'fixture not qualified'):
+            m.analyze(data, identities)
+        data['passed'] = True
+        self.assertTrue(m.analyze(data, identities)['timing_only_reuse'])
+        with self.assertRaisesRegex(ValueError, 'missing host or guest detail'):
+            m.detail.analyze(data)
+        binding = next(iter(data['creation_bindings']))
+        value = data['creation_bindings'].pop(binding)
+        with self.assertRaisesRegex(ValueError, 'identity lacks'):
+            m.analyze(data, identities)
+        data['creation_bindings'][binding] = value
+        data['startup_trace_footers'][0]['dropped'] = 1
+        with self.assertRaisesRegex(ValueError, 'trace loss'):
+            m.analyze(data, identities)
+
     def test_guest_memory_sampling_loss_is_explicit(self):
         root = Path(__file__).resolve().parents[1] / "docs/qa/startup-profile/live/receipts"
         data = json.loads((root / "shared-1-detail.json").read_text())

@@ -7,7 +7,7 @@ from compatibility import first_use_startup as m
 
 
 class CreationOnlyTests(unittest.TestCase):
-    def exercise(self, running=False):
+    def exercise(self, running=False, cache_state="cold"):
         calls = []
         identifiers = [str(i) * 64 for i in range(1, 5)]
         removed = False
@@ -44,12 +44,13 @@ class CreationOnlyTests(unittest.TestCase):
             engine = {'name': 'native', 'config': Path('/unused'), 'endpoint': Path('/unused/socket'), 'peer_pid': 1}
             if running:
                 with self.assertRaisesRegex(AssertionError, 'stopped/created'):
-                    m.measure(engine, Path('/unused'), Path('/unused/archive'), 0, result, create_only=True)
+                    m.measure(engine, Path('/unused'), Path('/unused/archive'), 0, result, create_only=True, skip_load=cache_state != "cold", cache_state=cache_state)
             else:
-                m.measure(engine, Path('/unused'), Path('/unused/archive'), 0, result, create_only=True)
+                m.measure(engine, Path('/unused'), Path('/unused/archive'), 0, result, create_only=True, skip_load=cache_state != "cold", cache_state=cache_state)
                 self.assertTrue(result['passed'])
                 self.assertNotIn('readiness_ns', result['samples'][0])
             sampler.return_value.close.assert_called_once()
+        self.assertEqual(any(args[0] == 'load' for args in calls), cache_state == 'cold')
         self.assertTrue(removed)
         self.assertTrue(any('create' in args for args in calls))
         self.assertTrue(any('--volumes' in args for args in calls))
@@ -60,3 +61,8 @@ class CreationOnlyTests(unittest.TestCase):
 
     def test_running_container_fails_and_cleans(self):
         self.assertFalse(self.exercise(running=True)['passed'])
+
+    def test_prepared_reuse_skips_import_and_never_starts(self):
+        result = self.exercise(cache_state='reuse')
+        self.assertEqual(result['image_load_seconds'], 0)
+        self.assertEqual(result['samples'][0]['scenario'], 'reuse-create')

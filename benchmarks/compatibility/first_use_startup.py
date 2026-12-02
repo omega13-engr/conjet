@@ -22,7 +22,7 @@ from .startup_observations import event_record, health_record
 from .startup_resources import Sampler
 
 
-def measure(engine, project, archive, warm_count, result=None, *, create_only=False):
+def measure(engine, project, archive, warm_count, result=None, *, create_only=False, skip_load=False, cache_state="cold"):
     verify_owned([engine])
     result = {} if result is None else result
     result.update({"engine": engine["name"], "samples": [], "passed": False})
@@ -101,8 +101,10 @@ def measure(engine, project, archive, warm_count, result=None, *, create_only=Fa
                                 vm_baseline=engine.get('vm_baseline'), native_probe=engine.get('native_memory_probe'))
     try:
         start = time.monotonic()
-        command(["load", "-i", archive])
-        result["image_load_seconds"] = time.monotonic() - start
+        if not skip_load:
+            command(["load", "-i", archive])
+        result["image_load_seconds"] = 0 if skip_load else time.monotonic() - start
+        result["image_load_skipped"] = skip_load
         result["compose_version"] = command(["compose", "version"])[1].strip()
         result["docker_version"] = command(["version", "--format", "{{json .Client}}"])[
             1
@@ -123,10 +125,10 @@ def measure(engine, project, archive, warm_count, result=None, *, create_only=Fa
         if create_only:
             from .create_observer import Observer
             result['measurement'] = 'creation-only'
-            result['cache_state'] = 'host archive loaded; fresh guest has no prepared images'
+            result['cache_state'] = cache_state
             result['client_clock'] = 'observer monotonic, independent from daemon/guest origins'
             result['client_latency_scope'] = 'upstream Docker HTTP client connect/request through complete response read; Compose buffering remains in CLI duration'
-            row = {'scenario': 'first-use', 'index': 0, 'load_before': os.getloadavg()}
+            row = {'scenario': cache_state + '-create', 'index': 0, 'load_before': os.getloadavg()}
             result['samples'].append(row)
             since = time.time()
             try:

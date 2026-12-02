@@ -16,7 +16,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def analyze(data):
+def analyze(data, *, allow_timing_only=False):
     require(
         all(data.get(k) for k in ("passed", "runtime_cleanup", "production_unchanged")),
         "fixture not qualified",
@@ -165,11 +165,11 @@ def analyze(data):
                 )
     require(not links, "undrained guest reports")
     require(len(boots) <= 1, "guest boot changed within profile")
-    require(
-        any(k.startswith("guest/") for k in stages)
-        and any(k.startswith("host/") for k in stages),
-        "missing host or guest detail",
-    )
+    timing_only = (allow_timing_only and not profiles and len(host_spans) >= 4
+                   and all(row['clock'] == 'host_monotonic' for row in data['startup_timings']))
+    require(timing_only or (any(k.startswith("guest/") for k in stages)
+                            and any(k.startswith("host/") for k in stages)),
+            "missing host or guest detail")
     peaks = defaultdict(int)
     device_windows = defaultdict(list)
     for observation in device_observations:
@@ -181,7 +181,7 @@ def analyze(data):
                     "start_ns" if side == "device_before" else "end_ns"
                 ]
                 device_windows[device].append((timestamp, counters))
-    require(peaks, "no guest disk observations")
+    require(peaks or timing_only, "no guest disk observations")
     disk_windows = {}
     for device, observations in device_windows.items():
         observations.sort(key=lambda item: item[0])
@@ -214,6 +214,8 @@ def analyze(data):
 
     return {
         "requests": len(groups),
+        "timing_only": timing_only,
+        "guest_observation_scope": "unmeasured in timing-only reuse" if timing_only else "correlated profiled work",
         "guest_boot_ids": sorted(boots),
         "records": len(profiles),
         "stages": dict(sorted(stages.items())),

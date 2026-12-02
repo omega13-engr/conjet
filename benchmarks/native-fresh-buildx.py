@@ -342,17 +342,57 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                     raise RuntimeError('memory observer session ownership differs')
                 native_memory_probe = (session, ready['pid'])
             if args.creation_only:
-                ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
-                state = json.loads(call('creation-baseline-state', [core, 'native', '--experimental', 'status',
-                                                                   '--session', ready['session']]).stdout)
-                state = state.get('result', state)
-                if state.get('installed_images'):
+                def creation_state(label):
+                    ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+                    response = json.loads(call(label, [core, 'native', '--experimental', 'status',
+                                                      '--session', ready['session']]).stdout)
+                    return response.get('result', response)
+
+                initial = creation_state('creation-baseline-state')
+                if initial.get('installed_images'):
                     raise AssertionError('cold creation guest already has installed images')
+                report['creation_initial_guest'] = initial
+                if args.creation_cache_state != 'cold':
+                    preparation = report['creation_preparation'] = {}
+                    measure({'name': 'native', 'endpoint': endpoint, 'config': config,
+                             'peer_pid': adapter_pid, 'resource_pid': proc.pid},
+                            chum_mem_project, args.service_images, 0, preparation, create_only=True)
+                    before_reuse = creation_state('creation-prepared-state')
+                    expected = {row['config_digest']: row['package_digest']
+                                for row in before_reuse.get('installed_images', [])}
+                    if len(expected) != 4 or not all(v.startswith('layer:') for v in expected.values()):
+                        raise AssertionError('creation preparation did not persist four layer bindings')
+                    if args.creation_cache_state == 'restart':
+                        LAUNCH['daemon_request'](control, proc.pid, 'vm-stop', timeout=remaining_case_timeout(15))
+                        # Keep the completed preparation epoch, including its footer.
+                        # The new runtime gets a separate log and independent clocks.
+                        timing_log = home / 'logs/native-docker.stderr.log'
+                        report['creation_preparation_trace_lines'] = timing_log.read_text().splitlines()
+                        timing_log.unlink()
+                        old_pid = adapter_pid
+                        adapter_pid = start()
+                        if adapter_pid == old_pid:
+                            raise AssertionError('creation restart did not replace Docker peer')
+                    state = creation_state('creation-reuse-state')
+                    actual = {row['config_digest']: row['package_digest']
+                              for row in state.get('installed_images', [])}
+                    if actual != expected:
+                        raise AssertionError('prepared layer bindings changed before reuse')
+                    if args.creation_cache_state == 'restart' and state['boot_id'] == before_reuse['boot_id']:
+                        raise AssertionError('creation restart retained the guest boot identity')
+                    report['creation_bindings'] = actual
+                else:
+                    state = initial
                 report['creation_guest_before'] = state
+                if args.sample_native_memory:
+                    ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+                    native_memory_probe = (Path(ready['session']), ready['pid'])
             measure(
                 {'name':'native', 'endpoint':endpoint, 'config':config, 'peer_pid':adapter_pid, 'resource_pid':proc.pid, 'native_memory_probe':native_memory_probe},
                 chum_mem_project, args.service_images, args.startup_warm_samples, result,
-                create_only=args.creation_only)
+                create_only=args.creation_only,
+                skip_load=args.creation_only and args.creation_cache_state != 'cold',
+                cache_state=args.creation_cache_state)
             if args.memory_map_summary:
                 from compatibility.startup_resources import native_memory, process_usage
                 ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
@@ -978,6 +1018,20 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                     analyze = runpy.run_path(str(HERE / 'profile-container-create.py'))['analyze']
                     identities = json.loads((HERE.parent / 'docs/qa/streamed-layer-preparation/identities.json').read_text())
                     analyze(report, identities)
+                    if args.creation_cache_state == 'restart':
+                        epoch = {**report, 'startup_timings': [], 'startup_profiles': [], 'startup_trace_footers': []}
+                        fields = {'conjet_startup_timing': 'startup_timings',
+                                  'conjet_startup_profile': 'startup_profiles',
+                                  'conjet_startup_trace_footer': 'startup_trace_footers'}
+                        for line in report['creation_preparation_trace_lines']:
+                            try:
+                                row = json.loads(line)
+                                if row.get('kind') in fields:
+                                    epoch[fields[row['kind']]].append(row)
+                            except ValueError:
+                                pass
+                        runpy.run_path(str(HERE / 'analyze-startup-profile.py'))['analyze'](epoch)
+                        report['creation_preparation_trace_verified'] = True
                     report['creation_attribution_verified'] = True
 
 
@@ -1003,6 +1057,8 @@ def main(argv=None, *, production_snapshot=production):
     mode.add_argument('--chum-mem-project', type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument('--creation-only', action='store_true',
                         help='create the same four service specs without start/up/readiness')
+    parser.add_argument('--creation-cache-state', choices=('cold', 'reuse', 'restart'), default='cold',
+                        help='creation-only prepared-content state, setup recorded separately')
     parser.add_argument('--layer-recovery-images', type=Path,
                         help='owned static Linux test archive for ENOSPC/interruption/reboot checks')
     parser.add_argument('--layer-race-qa', action='store_true',
@@ -1039,6 +1095,8 @@ def main(argv=None, *, production_snapshot=production):
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args(argv)
+    if args.creation_cache_state != 'cold' and not args.creation_only:
+        parser.error('--creation-cache-state requires --creation-only')
     if args.creation_only and (args.startup_warm_samples != 0 or args.startup_tracing == 'coarse'
                                or args.layer_recovery_images or args.layer_store_qa or args.layer_view_qa
                                or args.layer_race_qa or args.layer_stream_fault_qa):

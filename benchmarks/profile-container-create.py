@@ -8,6 +8,7 @@ import importlib.util
 import itertools
 import json
 import math
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -86,10 +87,12 @@ def concurrency(windows):
 
 
 def analyze(data, identities):
-    detail.analyze(data)
-    cold = [
-        s for s in data["startup_comparison"]["samples"] if s["scenario"] == "first-use"
-    ]
+    comparison = data["startup_comparison"]
+    creation_only = comparison.get('measurement') == 'creation-only'
+    reuse = creation_only and comparison.get('cache_state') in ('reuse', 'restart')
+    detail.analyze(data, allow_timing_only=reuse)
+    cold = [s for s in comparison['samples']
+            if s['scenario'] == 'first-use' or (creation_only and s['scenario'].endswith('-create'))]
     require(len(cold) == 1, "expected one cold sample")
     ids = {e["id"] for e in cold[0]["events"] if e.get("Action") == "create" and e.get("Type") == "container"}
     host = [
@@ -128,16 +131,25 @@ def analyze(data, identities):
         }
         image_ids = transfer & images
         labels = {identities[d] for d in transfer if d in identities}
-        require(
-            len(image_ids) == len(labels) == 1,
-            "image identity cannot be established from transferred content",
-        )
+        if reuse and not image_ids:
+            created = {r['container_id']: r['image'] for r in cold[0].get('created', [])}
+            config = created.get(root['container_id'])
+            require(config in images and config in identities and config in data.get('creation_bindings', {}),
+                    'reuse image identity lacks inspected/persisted binding')
+            binding = data['creation_bindings'][config]
+            inspected = {r['config_digest']: r['package_digest']
+                         for r in data.get('creation_guest_before', {}).get('installed_images', [])}
+            require(isinstance(binding, str) and re.fullmatch(r'layer:sha256:[a-f0-9]{64}', binding)
+                    and inspected.get(config) == binding, 'reuse guest binding differs from inspection')
+            image_ids, labels = {config}, {identities[config]}
+        require(len(image_ids) == len(labels) == 1,
+                "image identity cannot be established from transferred content")
         manifests = {
             r["container_id"]
             for r in descendants
             if r["stage"] in ("guest_layer_preparation", "guest_layer_finalize")
         }
-        require(len(manifests) == 1, "missing/ambiguous manifest correlation")
+        require(len(manifests) == 1 or (reuse and not manifests), "missing/ambiguous manifest correlation")
         exclusive, segments = partition(
             descendants, root["start_ns"], root["end_ns"], lambda r: r["stage"]
         )
@@ -215,7 +227,7 @@ def analyze(data, identities):
                     "guest_cpu_ns": guest_root["cpu_ns"],
                 }
             )
-        require(requests, "no correlated guest requests")
+        require(requests or reuse, "no correlated guest requests")
         guest_union = intervals.duration(guest_windows)
         require(
             guest_union == sum(b - a for a, b in guest_windows),
@@ -233,7 +245,9 @@ def analyze(data, identities):
                 "container_id": root["container_id"],
                 "image_config_digest": next(iter(image_ids)),
                 "image_label": next(iter(labels)),
-                "manifest_digest": next(iter(manifests)),
+                "manifest_digest": next(iter(manifests), None),
+                "image_identity_source": "inspected config and persisted guest binding" if reuse else "transferred config and finalize manifest",
+                "guest_snapshot_binding": data.get('creation_bindings', {}).get(next(iter(image_ids))),
                 "host_create_span_id": root["span_id"],
                 "owner_entry_relative_ns": root["start_ns"] - first,
                 "owner_return_relative_ns": root["end_ns"] - first,
@@ -295,6 +309,8 @@ def analyze(data, identities):
         "clock_policy": "Host relative clock and guest OS monotonic clock remain separate. Aggregate envelopes are never wall coverage.",
         "missing_api_entry_response_timeline": True,
         "critical_path_inferred": False,
+        "timing_only_reuse": reuse and not data['startup_profiles'],
+        "guest_work_scope": "correlated profiled requests only; absent requests are not a guest CPU measurement",
     }
 
 
