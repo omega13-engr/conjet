@@ -112,6 +112,13 @@ class CreateProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'trace loss'):
             m.analyze(data, identities)
 
+    def test_subsecond_timeline_has_visible_units_and_endpoint(self):
+        result = {'schedule': {'host_owner_envelope_ns': 100_000_000}, 'containers': []}
+        svg = m.timeline(result, maximum=500_000_000)
+        self.assertIn('>50ms</text>', svg)
+        self.assertIn('>500ms</text>', svg)
+        self.assertNotIn('>20s</text>', svg)
+
     def test_guest_memory_sampling_loss_is_explicit(self):
         root = Path(__file__).resolve().parents[1] / "docs/qa/startup-profile/live/receipts"
         data = json.loads((root / "shared-1-detail.json").read_text())

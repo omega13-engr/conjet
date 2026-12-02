@@ -7,7 +7,6 @@ import html
 import importlib.util
 import itertools
 import json
-import math
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -346,14 +345,14 @@ def timeline(result, maximum=None):
         '<text x="16" y="48" font-size="12">HTTP entry/parsing: not timed → owner create spans below → HTTP response serialization/write: not timed</text>',
         '<text x="16" y="68" font-size="12">Zero = first measured owner entry. Guest work is correlated by IDs, never placed on this axis.</text>',
     ]
-    for tick in range(0, math.ceil(maximum / 1e9) + 1, 2):
-        position = x(tick * 1e9)
-        if position > left + plot_width:
-            continue
+    unit, divisor = ('ms', 1e6) if maximum < 1e9 else ('s', 1e9)
+    for index in range(11):
+        tick = maximum * index / 10
+        position = x(tick)
         parts.extend(
             [
                 f'<line x1="{position:.2f}" x2="{position:.2f}" y1="90" y2="340" stroke="#e2e8f0"/>',
-                f'<text x="{position:.2f}" y="86" font-size="11">{tick}s</text>',
+                f'<text x="{position:.2f}" y="86" font-size="11">{tick / divisor:.3g}{unit}</text>',
             ]
         )
     for i, container in enumerate(result["containers"]):

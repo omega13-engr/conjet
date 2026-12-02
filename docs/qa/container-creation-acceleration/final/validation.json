@@ -1,0 +1,27 @@
+{
+  "final_fixtures_passed": 42,
+  "focused_python_tests_passed": 25,
+  "report_reproduction": {
+    "elapsed_seconds": 4.383320167020429,
+    "exit": 0,
+    "cleanup": true,
+    "timeout": false
+  },
+  "byte_identical_reproduced_files": 157,
+  "fixture_sockets_absent": 42,
+  "qa_executables_remaining": 0,
+  "ruff": "passed",
+  "diff_whitespace": "passed",
+  "visual_review": "cold and subsecond representative previews inspected; all36 use checked fixed axes",
+  "graphify": "updated; unrelated graphify-out preserved",
+  "production": "all42fixtures verified unchanged; no production lifecycle command issued",
+  "scratch_root": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-create-qa",
+  "scratch_removed": true,
+  "limitations": [
+    "persistent no-replay index unmet/deferred",
+    "EROFS deferred",
+    "memory/idle/historicalEOF open",
+    "specificEIO/in-sync/postrename/hardwarepowerloss unqualified",
+    "fullstartup andKiri comparison unmeasured"
+  ]
+}

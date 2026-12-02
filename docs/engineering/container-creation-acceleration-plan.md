@@ -1,6 +1,8 @@
 # Container creation acceleration: implement, then profile
 
-Status: CC-001 complete; CC-002 candidate passed focused checks and directional paired profiles; CC-003 decoder candidate measured and not adopted; CC-004 bounded reuse candidate verified; CC-005/006 deferred at integrity/prerequisite gates; CC-007 audit and focused flush checks complete with interruption gaps open; CC-008 pending. Final performance acceptance remains open.
+Status: selected CC-001/002/004 implementation and CC-008 matched creation report complete.
+CC-003 decoder not adopted. CC-005 no-replay index unmet/deferred; CC-006 gated defer.
+CC-007 audit/flush checks passed, with interruption/EIO/power-loss gaps open. PR remains draft.
 Branch: `feat/persistent-host-shares-compose`, PR #55; baseline `71a5d85`.
 
 ## Scope and success boundary
@@ -200,22 +202,22 @@ Is blocked by task: CC-002–007 decisions recorded; selected changes pass focus
 Problem and Evidence: One-sample improvements and historical Kiri data cannot establish superiority.
 Approach: Run the bounded final paired creation profiles described above, shared/unique and clearly separated reuse states. Use the same image identities, scale and phase categories; show missing boundaries, loss, failures and resource differences. Do not run Compose up or readiness tests.
 Acceptance Criteria: Raw receipts, per-image medians/ranges, creation envelope, CPU/bytes/memory, CSV, SVG and PNG are reproducible; complete correlation and cleanup verified. Report targets as met/unmet/unmeasured. Cold <5s, warm <1s end-to-end and Kiri superiority remain unqualified by this scope.
-Evidence: Pending; docs/qa/container-creation-acceleration/final/.
+Evidence: [CC-008 final matched report](../qa/container-creation-acceleration/final/README.md): all 42 fixtures passed, 144 per-container rows, 36 fixed-scale timelines; memory/reliability gates remain open.
 Source: retained streamed-layer-preparation report; existing profile analyzers.
 Review: Pending.
 Next Action: Inspect the remaining largest measured phase and propose the next single change only if warranted.
 
 ## INPROGRESS
 
-CC-008: separate cold/reuse/restart creation evidence and final matched comparison.
+None in this bounded iteration. See UNDERREVIEW for unresolved acceptance.
 
 ## UNDERREVIEW
 
-None for this iteration. Prior ST/CP gates retain their existing status.
+CC-002/004: matched cold-create improvement observed; independent cache benefit and no-memory-regression acceptance are not established. CC-005 persistent index is unmet; CC-006 deferred. CC-007 specific EIO, in-sync/post-rename interruption and hardware power-loss qualification remain open. Prior idle and historical EOF gates remain open.
 
 ## DONE
 
-CC-001: create-only fixture and independently correlated client timing; focused checks and fresh-disk baselines retained.
+CC-001 create-only fixture; CC-002 Linux SHA implementation; CC-003 measured decoder rejection; CC-004 bounded metadata reuse; CC-005 integrity contract/defer decision; CC-006 gated defer decision; CC-007 source audit and actual flush/error checks; CC-008 matched create-only report. These decisions do not mark deferred implementations or reliability gates satisfied.
 
 ## References
 
