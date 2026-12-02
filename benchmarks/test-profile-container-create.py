@@ -15,6 +15,30 @@ def span(a, b, depth, stage, kind="span"):
 
 
 class CreateProfileTests(unittest.TestCase):
+    def test_stream_io_requires_exact_unique_request_and_complete_counters(self):
+        import copy
+        wire = "a" * 32
+        operations = [{"kind": "aggregate", "stage": stage, "bytes": 100,
+                       "count": 2, "failed": 0}
+                      for stage in ("stream_source_read", "stream_socket_write")]
+        pages = [{"domain": "host", "subject": "stream-request:" + wire,
+                  "host_parent": 2, "profile": {"rows": operations}}]
+        request = {"request": "b" * 32 + ":" + wire}
+        result = m.correlate_stream_io(pages, [request], 1, {2: [2, 1]})
+        self.assertEqual(result[0]["guest_request"], request["request"])
+        self.assertEqual(m.correlate_stream_io(pages, [], 3, {2: [2, 1]}), [])
+        for requests in ([], [request, {"request": "c" * 32 + ":" + wire}]):
+            with self.assertRaisesRegex(ValueError, "missing/ambiguous"):
+                m.correlate_stream_io(pages, requests, 1, {2: [2, 1]})
+        for key in ("bytes", "count", "failed"):
+            bad = copy.deepcopy(pages)
+            bad[0]["profile"]["rows"][0][key] += 1
+            with self.assertRaisesRegex(ValueError, "counts differ"):
+                m.correlate_stream_io(bad, [request], 1, {2: [2, 1]})
+        pages[0]["profile"]["rows"].pop()
+        with self.assertRaisesRegex(ValueError, "missing stream I/O"):
+            m.correlate_stream_io(pages, [request], 1, {2: [2, 1]})
+
     def test_timeline_keys_and_caption_match_rendered_segments(self):
         import xml.etree.ElementTree as ET
         result = {"schedule": {"host_owner_envelope_ns": 300}, "containers": [{

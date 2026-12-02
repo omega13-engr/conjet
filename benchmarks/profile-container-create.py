@@ -85,6 +85,32 @@ def concurrency(windows):
     }
 
 
+def correlate_stream_io(profiles, requests, root, chains):
+    """Join exact wire IDs within one create lineage; never align clocks."""
+    pages = defaultdict(list)
+    for record in profiles:
+        if (record["domain"] == "host"
+                and record.get("subject", "").startswith("stream-request:")
+                and root in chains[record["host_parent"]]):
+            pages[record["subject"]].append(record)
+    result = []
+    for subject, records in pages.items():
+        wire_id = subject.removeprefix("stream-request:")
+        require(re.fullmatch(r"[a-f0-9]{32}", wire_id), "invalid stream wire request ID")
+        matches = [r["request"] for r in requests if r["request"].endswith(":" + wire_id)]
+        require(len(matches) == 1, "stream I/O guest request correlation missing/ambiguous")
+        parents = {r["host_parent"] for r in records}
+        require(len(parents) == 1, "stream I/O host parent mismatch")
+        work = [r for page in records for r in page["profile"]["rows"] if r["kind"] == "aggregate"]
+        require({r["stage"] for r in work} == {"stream_source_read", "stream_socket_write"}
+                and len(work) == 2, "missing stream I/O aggregates")
+        require(work[0]["bytes"] == work[1]["bytes"] and work[0]["count"] == work[1]["count"]
+                and all(r["failed"] == 0 for r in work), "stream I/O counts differ or operation failed")
+        result.append({"guest_request": matches[0], "wire_request_id": wire_id,
+                       "host_parent": records[0]["host_parent"], "operations": work})
+    return result
+
+
 def analyze(data, identities):
     comparison = data["startup_comparison"]
     creation_only = comparison.get('measurement') == 'creation-only'
@@ -224,8 +250,16 @@ def analyze(data, identities):
                     "guest_start_ns": guest_root["start_ns"],
                     "guest_end_ns": guest_root["end_ns"],
                     "guest_cpu_ns": guest_root["cpu_ns"],
+                    "nested_work": [{k: r[k] for k in ("id", "parent", "kind", "stage", "elapsed_ns", "cpu_ns", "count", "bytes", "items")} for r in rows],
                 }
             )
+        stream_io = correlate_stream_io(data["startup_profiles"], requests, root["span_id"], chains)
+        if stream_io:
+            payloads = {r["span_id"]: r for r in descendants if r["stage"] == "stream_payload_send"}
+            require({r["host_parent"] for r in stream_io} == set(payloads), "incomplete stream I/O coverage")
+            for transfer in stream_io:
+                require(all(r["bytes"] == payloads[transfer["host_parent"]]["bytes"]
+                            for r in transfer["operations"]), "stream I/O payload bytes differ")
         require(requests or reuse, "no correlated guest requests")
         guest_union = intervals.duration(guest_windows)
         require(
@@ -260,6 +294,7 @@ def analyze(data, identities):
                     for s in segments
                 ],
                 "guest_requests": requests,
+                "host_stream_io": stream_io,
                 "guest_action_counts": dict(Counter(r["action"] for r in requests)),
                 "guest_request_union_ns": guest_union,
                 "guest_exclusive_coverage_ns": dict(guest_exclusive),

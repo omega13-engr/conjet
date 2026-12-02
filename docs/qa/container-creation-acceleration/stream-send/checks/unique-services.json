@@ -1,0 +1,38 @@
+{
+  "source_sha256": "569cf040ff26764d095a484cb1f1e913097ebfcdc9a8eb38d7703a333fcdce35",
+  "images": [
+    {
+      "tags": [
+        "pgvector/pgvector:pg18"
+      ],
+      "layer_sha256": "ea8fef61b3c440eb7c7fa799c6f33b546e2a0a7698bbfcd90ef834dde3c07350",
+      "layer_bytes": 487137280,
+      "preparation_seconds": 5.8447661669924855
+    },
+    {
+      "tags": [
+        "chum-mem-api:latest"
+      ],
+      "layer_sha256": "8b854a5372f6858af41dea2df7bb25fc71a87f4698b45b802f6c918a5c7f2cc4",
+      "layer_bytes": 189655040,
+      "preparation_seconds": 1.7362842920119874
+    },
+    {
+      "tags": [
+        "chum-mem-worker:latest"
+      ],
+      "layer_sha256": "2ee542c3872de73c4e9b7ae71da10380093a83c2b4383fa951edd4bfb53ab784",
+      "layer_bytes": 156528640,
+      "preparation_seconds": 1.505777542013675
+    },
+    {
+      "tags": [
+        "chum-mem-web:latest"
+      ],
+      "layer_sha256": "fc2a4f25140540ed4e70b9af3e3513ff7bed0d258b82b06f29ac8cec665793a3",
+      "layer_bytes": 310302720,
+      "preparation_seconds": 3.047662125027273
+    }
+  ],
+  "archive_sha256": "49af78eda23e60ed03037385fcde91aa8e4b88c2bb43dfb056b2019f97c4cb9d"
+}

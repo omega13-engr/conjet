@@ -6,22 +6,22 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{bail, ensure, Context};
 use base64::Engine;
 use clap::{Args, ValueEnum};
-use conjet_launch_service::handshake::{Key, hex, host, random, unhex};
-use conjet_launch_service::socket::{Stream, read_key};
+use conjet_launch_service::handshake::{hex, host, random, unhex, Key};
+use conjet_launch_service::socket::{read_key, Stream};
 use conjet_launch_service::spec::{
     ExecOverrides, LaunchRequest, LaunchSpec, NATIVE_LIMITS, WORKLOAD_GID, WORKLOAD_UID,
 };
 use conjet_launch_service::wire::{
-    COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT, COPY_UPLOAD_CAPABILITY, ExecConsole, Frame,
-    HEALTH_TIMEOUT_OUTPUT_CAPABILITY, Kind, RequestId, WireError,
+    ExecConsole, Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT,
+    COPY_UPLOAD_CAPABILITY, HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use super::session::{ENDPOINT, Identity, KEY, LOCK, MANIFEST};
+use super::session::{Identity, ENDPOINT, KEY, LOCK, MANIFEST};
 
 #[derive(Debug, Args)]
 pub(super) struct Target {
@@ -171,18 +171,22 @@ fn transfer_layer_stream(
             let payload =
                 super::docker::timing::Span::new(expected_chain, 0, "stream_payload_send")
                     .bytes(size);
-            let mut buffer = [0; conjet_launch_service::wire::LAYER_STREAM_BUFFER];
-            let mut sent = 0;
-            while sent < size {
-                let length = (size - sent).min(buffer.len() as u64) as usize;
-                file.read_exact(&mut buffer[..length]).with_context(|| {
-                    format!("layer source read failed after {sent}/{size} bytes")
-                })?;
-                stream.write_all(&buffer[..length]).with_context(|| {
-                    format!("layer payload send failed after {sent}/{size} bytes")
-                })?;
-                sent += length as u64;
-            }
+            // The guest report includes a connection prefix plus this exact wire ID.
+            // Join by the unique suffix within the enclosing host create lineage.
+            let correlation = if super::docker::timing::profiling() {
+                format!("stream-request:{}", hex(&id))
+            } else {
+                String::new()
+            };
+            let detail = super::docker::timing::Detail::new(&correlation);
+            let phase = conjet_launch_service::startup_profile::Span::new(
+                "stream_payload_io",
+                expected_chain,
+                false,
+            );
+            send_layer_payload(stream, file, size)?;
+            phase.success(size);
+            detail.success();
             drop(payload);
         }
         _ => bail!("invalid streamed preparation staging state"),
@@ -196,6 +200,30 @@ fn transfer_layer_stream(
         "invalid streamed preparation acknowledgement"
     );
     Ok(reply)
+}
+
+fn send_layer_payload(
+    stream: &mut impl Write,
+    file: &mut impl Read,
+    size: u64,
+) -> anyhow::Result<()> {
+    use conjet_launch_service::startup_profile::Operation;
+    let mut buffer = [0; conjet_launch_service::wire::LAYER_STREAM_BUFFER];
+    let mut sent = 0;
+    while sent < size {
+        let length = (size - sent).min(buffer.len() as u64) as usize;
+        let reading = Operation::new("stream_source_read");
+        file.read_exact(&mut buffer[..length])
+            .with_context(|| format!("layer source read failed after {sent}/{size} bytes"))?;
+        reading.success(length as u64);
+        let writing = Operation::new("stream_socket_write");
+        stream
+            .write_all(&buffer[..length])
+            .with_context(|| format!("layer payload send failed after {sent}/{size} bytes"))?;
+        writing.success(length as u64);
+        sent += length as u64;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -220,6 +248,56 @@ mod image_upload_tests {
             Ok(())
         }
     }
+    #[test]
+    fn stream_io_aggregates_are_bounded_and_failures_remain_visible() {
+        use conjet_launch_service::startup_profile::{Scope, Span};
+        let bytes = vec![37; 3 * conjet_launch_service::wire::LAYER_STREAM_BUFFER + 17];
+        let scope = Scope::start(true, "stream-io-test".into());
+        let phase = Span::new("stream_payload_io", "test", false);
+        let mut source = Cursor::new(&bytes);
+        let mut output = Vec::new();
+        send_layer_payload(&mut output, &mut source, bytes.len() as u64 - 1).unwrap();
+        phase.success(output.len() as u64);
+        let report = scope.finish(true).unwrap();
+        assert_eq!(output, bytes[..bytes.len() - 1]);
+        assert_eq!(source.position(), output.len() as u64);
+        assert_eq!(report.rows.len(), 3);
+        for stage in ["stream_source_read", "stream_socket_write"] {
+            let row = report.rows.iter().find(|r| r.stage == stage).unwrap();
+            assert_eq!(row.count, 4);
+            assert_eq!(row.bytes, output.len() as u64);
+            assert_eq!(row.failed, 0);
+            assert!(row.cpu_ns.is_some());
+        }
+        let scope = Scope::start(true, "stream-read-failure".into());
+        assert!(send_layer_payload(&mut Vec::new(), &mut Cursor::new(b"short"), 100).is_err());
+        let report = scope.finish(false).unwrap();
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].stage, "stream_source_read");
+        assert_eq!(report.rows[0].failed, 1);
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "injected"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let scope = Scope::start(true, "stream-write-failure".into());
+        assert!(send_layer_payload(&mut Broken, &mut Cursor::new(b"abc"), 3).is_err());
+        let report = scope.finish(false).unwrap();
+        assert_eq!(
+            report
+                .rows
+                .iter()
+                .find(|r| r.stage == "stream_socket_write")
+                .unwrap()
+                .failed,
+            1
+        );
+    }
+
     #[test]
     fn streamed_layer_requires_correlated_staging_and_verified_completion() {
         let chain = format!("sha256:{}", "b".repeat(64));
@@ -282,7 +360,7 @@ mod image_upload_tests {
 
     #[test]
     fn binary_upload_preserves_bytes_and_requires_both_correlated_acknowledgements() {
-        use conjet_launch_service::wire::{IMAGE_UPLOAD_LIMIT, ImageUpload};
+        use conjet_launch_service::wire::{ImageUpload, IMAGE_UPLOAD_LIMIT};
         let bytes: Vec<u8> = (0..IMAGE_UPLOAD_LIMIT).map(|n| n as u8).collect();
         let request = ImageUpload {
             boot_id: "a".repeat(32),

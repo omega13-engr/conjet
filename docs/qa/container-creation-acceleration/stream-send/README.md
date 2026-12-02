@@ -1,0 +1,76 @@
+# Stream-send follow-up
+
+SS-001 instruments the unchanged 64 KiB host payload loop. Each transferred layer
+emits two bounded aggregates under `stream_payload_send`: `stream_source_read`
+and `stream_socket_write`. They retain wall time, current-thread CPU, logical
+`read_exact`/`write_all` call counts, successful bytes and failures. Counts are not
+kernel syscall counts; bytes from a partially completed failing call are unknown.
+Output is bounded by layer requests, not payload chunks. Trace loss and missing or
+ambiguous request correlation invalidate qualified analysis.
+
+Host `stream-request:<wire-id>` records join the unique guest
+`<connection-id>:<wire-id>` within that container's host parent lineage. Request
+IDs establish identity only: independent clocks are never aligned. Guest spans
+and aggregates are nested work totals; they must not be summed as exclusive wall
+coverage or added to host elapsed time. Non-CPU socket-write duration does not
+identify whether guest computation, scheduling or transport caused the wait.
+The existing durable verified ACK and timeline boundaries are unchanged.
+
+The report command is `benchmarks/report-stream-send.py`. Its index describes a
+small serial cold-create experiment, not the previous 42-case matrix. It checks
+image/archive identities, same-binary trace controls, capacity, runtime cleanup,
+production preservation and the 180-second fixture limit. `host-io.csv` and
+`guest-requests.csv` join by request ID; `containers.csv` retains exclusive owner
+coverage and independent client duration. Numbered SVG/PNG timelines retain the
+previous fixed 20-second axis. No container start/readiness measurement is made.
+
+## Qualification status
+
+SS-001 passed four serial fresh-disk fixtures, 26.35–28.51 seconds including
+cleanup. All reported zero loss, complete host/guest correlation, stopped
+containers, no start events and unchanged production. The actual guest SHA256
+`357b10f8ea262315bff97e20aa84a01af97ca79e3e63a795c5aa047f9b6d74e3`
+is byte-identical to the retained CC final candidate. Guest inspection reports
+Linux 6.12.86-conjet, ARM64 SHA2 available, and no EROFS registered.
+
+| Workload | Detail create | Same-binary off | Observed difference |
+|---|---:|---:|---:|
+| shared | 11.255 s | 10.912 s | +0.343 s (+3.1%) |
+| unique | 8.359 s | 8.108 s | +0.251 s (+3.1%) |
+
+These are one-pair observations, not isolated stable instrumentation overhead.
+Host resource samples cover import/create/inspection/cleanup, not create alone;
+dynamic targets range from 448 to 4096 MiB. No RSS improvement is claimed.
+The unique archive is byte-identical to the retained fixture. Shared tar packaging
+changed (`569cf040ff26764d095a484cb1f1e913097ebfcdc9a8eb38d7703a333fcdce35`),
+but all 34 source blobs were rehashed and the four config/layer identities are
+unchanged; this archive stays fixed for the new comparisons.
+
+Shared workload, seconds, sums within each container (requests can overlap):
+
+| Image | Source read wall | Socket write wall | Socket write CPU | Correlated guest request CPU |
+|---|---:|---:|---:|---:|
+| pgvector/pgvector:pg18 | 0.021 | 2.624 | 0.139 | 4.444 |
+| chum-mem-api:latest | 0.006 | 0.765 | 0.040 | 1.208 |
+| chum-mem-web:latest | 0.012 | 1.882 | 0.079 | 4.192 |
+| chum-mem-worker:latest | 0.001 | 0.079 | 0.005 | 0.468 |
+
+Source-read time is small in this observation. Most socket-write wall time is
+non-CPU, while correlated guest processing is substantial. This motivates the
+bounded host-buffer comparison; it does not justify a receive/extraction pipeline
+or identify a kernel/HVF cause. SS-002 and SS-003 remain pending.
+
+Focused checks: two native binary tests (bounded I/O success/failures, staging and
+verified ACK correlation), 14 analyzer tests and four cohort validation tests
+passed within 15 seconds each with cleanup. Rust formatting, Ruff and diff checks
+pass. Build logs retain existing deprecation/Swift capture warnings. The initial
+lib-test invocation matched zero tests and was excluded; the binary-test
+invocations in `checks/` each executed one test.
+
+![Shared baseline](baseline/timelines/ss001-shared-detail.png)
+![Unique baseline](baseline/timelines/ss001-unique-detail.png)
+
+Prior RSS/idle, historical EOF, EIO/in-sync/post-rename interruption and hardware
+power-loss gates remain open. No production memory, concurrency or CPU policy has
+changed. There is no app UI change; exported timeline previews are the meaningful
+visual QA surface for this work.
