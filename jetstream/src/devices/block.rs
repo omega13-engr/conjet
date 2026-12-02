@@ -234,3 +234,26 @@ fn parse_header(bytes: &[u8]) -> Result<RequestHeader, BlockError> {
         sector: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
     })
 }
+
+#[cfg(test)]
+mod flush_tests {
+    use super::*;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn kernel_sync_failure_returns_io_error() {
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let file = File::from(OwnedFd::from(socket));
+        assert!(file.sync_data().is_err());
+        // A socket is deliberately not a block backing file. Exercise error
+        // propagation without invalid descriptors or a product fault switch.
+        let device = RawBlockDevice {
+            file,
+            identifier: "sync-error-test".into(),
+            read_only: false,
+            capacity_bytes: 512,
+        };
+        assert_eq!(device.flush().0, Status::IoError);
+    }
+}

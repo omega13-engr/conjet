@@ -1,0 +1,7 @@
+{
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: aarch64-apple-darwin\nrelease: 1.100.1\nLLVM version: 23.1.6\n",
+  "installed_std_unix_source": "/opt/homebrew/Cellar/rust/1.100.1/lib/rustlib/src/rust/library/std/src/sys/fs/unix.rs",
+  "installed_std_unix_sha256": "8d14b07d1e105b3a4ba1276b462b2f0360809494033da0bdaed7b9acfe6d80b4",
+  "apple_sdk_f_fullfsync": 51,
+  "product_flush_changed": false
+}

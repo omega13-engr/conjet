@@ -1,6 +1,6 @@
 # Container creation acceleration: implement, then profile
 
-Status: CC-001 complete; CC-002 candidate passed focused checks and directional paired profiles; CC-003 decoder candidate measured and not adopted; CC-004 bounded reuse candidate verified; CC-005–008 pending. Final performance acceptance remains open.
+Status: CC-001 complete; CC-002 candidate passed focused checks and directional paired profiles; CC-003 decoder candidate measured and not adopted; CC-004 bounded reuse candidate verified; CC-005/006 deferred at integrity/prerequisite gates; CC-007 audit and focused flush checks complete with interruption gaps open; CC-008 pending. Final performance acceptance remains open.
 Branch: `feat/persistent-host-shares-compose`, PR #55; baseline `71a5d85`.
 
 ## Scope and success boundary
@@ -164,7 +164,7 @@ Is blocked by task: CC-004; written index integrity/publication contract reviewe
 Problem and Evidence: Restart/reuse paths still validate history through replay; RAM-only caching cannot solve restart reuse.
 Approach: Bind the index to chain identity, policy/schema version and all required dependencies. Preserve corruption detection: a marker or self-reported checksum alone is not sufficient. Select verified immutable backing or retain necessary checks; keep old receipts readable. Publish index only after dependencies are durable. Lease dependencies against prune; partial index falls back safely.
 Acceptance Criteria: Cold/reuse/restart creation profiles separated; no ancestry replay only where equivalent validation is established; altered metadata, missing dependencies, cancellation, duplicate preparation and prune race rejected safely. No full resident-tree requirement or silent migration.
-Evidence: Pending; CC-005 profiles, format contract and targeted recovery checks.
+Evidence: [CC-005 integrity contract and defer decision](../qa/container-creation-acceleration/cc005/README.md); no independent trusted index commitment, necessary replay retained.
 Source: layer_store.rs; layer_jobs.rs; layer_views.rs.
 Review: Pending; performance acceptance does not imply power-loss qualification.
 Next Action: Specify exact integrity and invalidation model, then implement.
@@ -176,7 +176,7 @@ Is blocked by task: CC-005 decision; remaining profile shows materialization is 
 Problem and Evidence: EROFS supports tar-to-image and tar-index storage, but Conjet compatibility/performance is unproven.
 Approach: First inspect effective guest kernel and pin erofs-utils. Enable upstream EROFS features only if absent; use supported features of the shipped kernel. Compare one full-image or tar-index representation selected from measured bytes/cost, not both simultaneously. Generate under private staging, preserve digest binding and durable publication, retain existing backend. Include conversion time in create if performed there. Validate native ownership mapping and all required metadata before use.
 Acceptance Criteria: One PostgreSQL create profile and independently bounded read/semantic checks pass; image content/ownership/links match; no startup timing claim. Report artifact size, write amplification, conversion CPU, sync and mount metadata costs. Unsupported semantics or no total win means reject/defer, not force adoption.
-Evidence: Pending; CC-006 report and exact kernel/tool features.
+Evidence: [CC-006 gated defer decision](../qa/container-creation-acceleration/cc006/README.md); EROFS not registered and CC-005 prerequisite unmet.
 Source: EROFS upstream build docs; guest kernel configs; layer_store.rs; layer_views.rs.
 Review: Pending. No custom filesystem or unreviewed upstream patch.
 Next Action: Gate on remaining materialization cost after CC-005; document a defer decision if not justified.
@@ -188,7 +188,7 @@ Is blocked by task: Selected implementation from CC-005/006.
 Problem and Evidence: Existing tests cover ENOSPC and selected SIGKILL boundaries; in-sync interruption/power loss remain open. Host block FLUSH uses File::sync_data().
 Approach: Audit guest sync through virtio to actual macOS flush behavior before changing policy. Inject failures before/after data sync, index publication and directory sync on owned storage. Test EIO/ENOSPC and restart. If flush semantics are deficient, implement a separate correctness increment and reprofile its cost; never remove barriers to win timing.
 Acceptance Criteria: No acknowledged partial image; uncommitted state is invisible/recoverable; errors propagated. Distinguish process crash, VM crash and actual power loss. Keep hardware power-loss qualification explicitly open if not tested; do not interrupt the host or production.
-Evidence: Pending; bounded fault receipts, cleanup, flush-path audit and creation profile after any change.
+Evidence: [CC-007 source audit and focused flush checks](../qa/container-creation-acceleration/cc007/README.md); host already uses F_FULLFSYNC, no product change. Remaining interruption/EIO/power-loss cases stay open.
 Source: layer_store.rs; jetstream/src/devices/block.rs; Linux fsync and Apple synchronization docs.
 Review: Pending.
 Next Action: Audit actual platform synchronization implementation; define permitted isolated failure points.
@@ -207,7 +207,7 @@ Next Action: Inspect the remaining largest measured phase and propose the next s
 
 ## INPROGRESS
 
-CC-005: integrity/publication contract and persisted-index decision.
+CC-008: separate cold/reuse/restart creation evidence and final matched comparison.
 
 ## UNDERREVIEW
 
