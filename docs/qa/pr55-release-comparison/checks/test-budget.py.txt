@@ -1,0 +1,39 @@
+import runpy, sys, subprocess, time, os
+sys.path.insert(0, str(__import__('pathlib').Path.cwd()/'benchmarks'))
+m=runpy.run_path('benchmarks/pr55-comparison-case.py')
+start=time.monotonic()
+p=None
+try:
+ with m['process_budget'](2, reserve=1) as factory:
+  with factory(2,1):
+   p=subprocess.Popen(['/bin/sleep','20'])
+   p.wait()
+except (TimeoutError,subprocess.TimeoutExpired,KeyboardInterrupt): pass
+assert p is not None and p.poll() is not None
+assert time.monotonic()-start<2
+try: os.killpg(p.pid,0)
+except ProcessLookupError: pass
+else: raise AssertionError('owned group survived')
+start=time.monotonic()
+try:
+ with m['process_budget'](2, reserve=1): time.sleep(5)
+except (TimeoutError,KeyboardInterrupt): pass
+assert time.monotonic()-start<2
+print('setup timeout, owned process cancellation/reaping passed')
+
+with m['process_budget'](2, reserve=1):
+ p=subprocess.Popen(['/bin/sh','-c','sleep 20 >/dev/null 2>&1 & exit 0'])
+ assert p.wait()==0
+ for _ in range(50):
+  try: os.killpg(p.pid,0)
+  except ProcessLookupError: break
+  time.sleep(.01)
+ else: raise AssertionError('background child survived exited leader')
+print('exited leader descendant cancellation passed')
+
+try:
+ with m['process_budget'](2,reserve=1):
+  try:time.sleep(3)
+  except OSError:raise AssertionError('workload swallowed cancellation')
+except m['deadlines'].CleanupDeadline:pass
+print('work cancellation bypasses workload OSError handlers')

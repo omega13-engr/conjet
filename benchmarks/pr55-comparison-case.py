@@ -24,7 +24,8 @@ SCRATCH = Path('/Volumes/ExternalSSD/dev_workspace/tmp')
 @contextmanager
 def process_budget(seconds, reserve=20):
     started = time.monotonic()
-    hard = started + seconds
+    # Reserve one second for interpreter/argument setup outside this context.
+    hard = started + seconds - (1 if seconds >= 15 else 0)
     state = {'cleanup': False}
     original = subprocess.Popen
     processes = []
@@ -120,7 +121,7 @@ def process_budget(seconds, reserve=20):
         if state['cleanup']:
             raise deadlines.CleanupDeadline('benchmark cleanup deadline')
         cleanup()
-        raise TimeoutError('benchmark work deadline')
+        raise deadlines.CleanupDeadline('benchmark work deadline')
 
     @contextmanager
     def factory(_seconds, cleanup_reserve, *, started=None):

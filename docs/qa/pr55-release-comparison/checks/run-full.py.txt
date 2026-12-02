@@ -1,6 +1,6 @@
 import fcntl,hashlib,json,os,subprocess,time
 from pathlib import Path
-repo=Path.cwd();q=Path('/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320');out=q/'full'
+repo=Path.cwd();q=Path('/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320');out=q/'full-attempt2'
 manifest=json.loads((repo/'benchmarks/scenarios/docker-comparison-v1.json').read_text())
 lock=open(q.parent/'.conjet-docker-comparison.lock','a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
 out.mkdir(mode=0o700)
@@ -24,7 +24,7 @@ for suite,group in plan:
    with (pair/(engine+'.log')).open('w') as log: result=subprocess.run(argv,env=env,stdout=log,stderr=subprocess.STDOUT)
    path=destination/'launcher.json';receipt=json.loads(path.read_text()) if path.exists() else {}
    clean=(receipt.get('runtime_cleanup') is True if native else all(receipt.get(k) is True for k in ['children_reaped','vm_service_reaped','socket_removed'])) and receipt.get('production_unchanged') is True
-   row={'mode':suite,'group':group,'pair':index,'engine':engine,'exit':result.returncode,'elapsed_seconds':time.monotonic()-start,'cleanup':clean,'receipt':str(path)};results.append(row)
+   row={'mode':suite,'group':group,'pair':index,'engine':engine,'exit':result.returncode,'elapsed_seconds':time.monotonic()-start,'cleanup':clean,'receipt':str(path)};row['deadline_violation']=row['elapsed_seconds'] > (600 if suite=='builds' else 180);results.append(row)
    (out/'progress.json').write_text(json.dumps(results,indent=2)+'\n');print('END',json.dumps(row),flush=True)
-   if not clean:raise SystemExit('HALT: cleanup or production receipt requires investigation')
+   if not clean or row['deadline_violation']:raise SystemExit('HALT: cleanup or production receipt requires investigation')
 (out/'completed.json').write_text(json.dumps({'cases':len(results),'failures':sum(r['exit']!=0 for r in results)},indent=2)+'\n')

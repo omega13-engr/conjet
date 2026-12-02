@@ -1,0 +1,37 @@
+{
+  "source": {
+    "git_head": "44f433722aa4f055055c0e72806326ee4163ce27",
+    "files": 145,
+    "snapshot_sha256": "53e78d621ef31c4a1cf888f93e7d046234f05e2aafda3eeac617e768d86b3ff9"
+  },
+  "images": {
+    "rust": "docker.io/library/rust@sha256:84f97561042dd55e7468b69947699e96dd6bbc2471f7b7912f0623a3a7baf5b8",
+    "debian": "docker.io/library/debian@sha256:2c7d65beae867ab7d97e2dac88cd42dc17224fe1bc8e763c350bc2ce34962a1f",
+    "node": "docker.io/library/node@sha256:818761312e481165909adaaec0a09e23076e2fed626000c8e286f1d9470e4551",
+    "postgres": "docker.io/pgvector/pgvector@sha256:48b9f223ddc9879c5b0d0e07b005ba62f9d3065e2c06c02743b6115e49ef9311",
+    "frontend": "docker.io/docker/dockerfile@sha256:c8678869a83fab70232869ba24acc1c0be661f4d65135c0eeacb6a8e78420fdd"
+  },
+  "dockerfile_replacements": {
+    "Dockerfile.rust": {
+      "# syntax=docker/dockerfile:1.7": "# syntax=docker.io/docker/dockerfile@sha256:c8678869a83fab70232869ba24acc1c0be661f4d65135c0eeacb6a8e78420fdd",
+      "FROM rust:${RUST_VERSION}-slim-${DEBIAN_VERSION} AS build": "FROM docker.io/library/rust@sha256:84f97561042dd55e7468b69947699e96dd6bbc2471f7b7912f0623a3a7baf5b8 AS build",
+      "FROM debian:${DEBIAN_VERSION}-slim AS rust-runtime": "FROM docker.io/library/debian@sha256:2c7d65beae867ab7d97e2dac88cd42dc17224fe1bc8e763c350bc2ce34962a1f AS rust-runtime"
+    },
+    "Dockerfile": {
+      "FROM node:25-alpine AS": "FROM docker.io/library/node@sha256:818761312e481165909adaaec0a09e23076e2fed626000c8e286f1d9470e4551 AS"
+    }
+  },
+  "build_samples_per_engine": {
+    "cold": 1,
+    "cached": 1
+  },
+  "startup_samples_per_engine": {
+    "cold": 1,
+    "warm_restarts": 5
+  },
+  "pairs": 5,
+  "resources": {
+    "cpus": 2,
+    "memory_mib": 4096
+  }
+}

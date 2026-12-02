@@ -62,3 +62,45 @@ background child surviving its shell leader. They passed in 2.184 seconds with
 verified process cleanup. Ruff and `git diff --check` passed. No user-visible app
 surface changed in this benchmark harness; screenshots would not verify its
 process ownership or timing semantics.
+
+## First full attempt: cancellation defect, retained incomplete
+
+The initial full attempt passed its pilot pair, then the first Native
+`alpine-true/none/api` lifecycle case stopped after 1,822 of 2,000 samples
+(ten warmups). Total parent-observed duration was 180.330 seconds, violating the
+180-second budget. Its final cleanup/production receipt was interrupted and the
+orchestrator halted. Recovery verified no owned processes, sockets or temporary
+runtime directory remained. That recovery does not retroactively establish
+`production_unchanged` for this failed case. All raw receipts and partial samples
+remain under `checks/full-attempt1/`; none qualify the lifecycle contract.
+
+Cause: the work deadline raised `TimeoutError`, an `OSError` subtype that the
+frozen lifecycle sample handler catches. The handler could continue consuming
+its cleanup reserve. Work cancellation now uses the existing `CleanupDeadline`
+(`KeyboardInterrupt` subtype), bypassing ordinary per-sample error handlers.
+A regression checks that an `OSError` handler cannot swallow cancellation.
+The focused cancellation checks pass in 3.229 seconds. One second of the
+approved total is reserved for interpreter setup; parent-observed elapsed time
+still determines budget violations. The next full attempt uses a separately
+frozen harness and retains the original sample counts.
+
+## Real ChumMem protocol
+
+`checks/chum-pins.json` freezes the actual project's source snapshot and ARM64
+Rust, Debian, Node, PostgreSQL and Dockerfile frontend digests. The source project
+remains read-only. Only base/syntax references are pinned in the disposable copied
+Dockerfiles; Compose settings and migration mount semantics remain unchanged.
+Run five alternating pairs. Each build case requests one cold and one unchanged
+cached build, then exports four service images within the single 600-second
+budget. Each startup case requests one cold startup and five warm restarts in a
+single 180-second budget. A timeout leaves that case incomplete; counts do not
+shrink. Both engines use two CPUs and 4,096 MiB.
+
+Startup must use an archive from a successful isolated build and cleanup receipt,
+with the same source and pinned bases. Verify identical archive bytes and each
+service tag's image config ID. Record import, create, up-to-healthy, HTTP readiness,
+actual `SELECT 1`, warm restart and cleanup separately. Warm restarts must preserve
+container IDs and advance each start timestamp; recreation or a no-op cannot pass.
+Verify the read-only migration mount and file digest. HTTP readiness ignores host
+proxy configuration. No old timing or successful image build is substituted for
+the requested new measurements.

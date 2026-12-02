@@ -1,0 +1,25 @@
+import sys,json,hashlib,urllib.request,urllib.parse,shutil
+from pathlib import Path
+sys.path.insert(0,str(Path.cwd()/'benchmarks'))
+from compatibility.chum_mem import stage_source
+q=Path(__file__).parent;report={};source=Path('/Users/sly/Workspace/Org/chum-mem');staged=q/'chum-source-pin'
+stage_source(source,staged,report)
+reader=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+accept=', '.join(['application/vnd.oci.image.index.v1+json','application/vnd.docker.distribution.manifest.list.v2+json','application/vnd.oci.image.manifest.v1+json','application/vnd.docker.distribution.manifest.v2+json'])
+def pin(repository,tag):
+ params=urllib.parse.urlencode({'service':'registry.docker.io','scope':f'repository:{repository}:pull'})
+ with reader.open('https://auth.docker.io/token?'+params,timeout=10) as r:token=json.loads(r.read(65536))['token']
+ def fetch(ref):
+  req=urllib.request.Request(f'https://registry-1.docker.io/v2/{repository}/manifests/{ref}',headers={'Authorization':'Bearer '+token,'Accept':accept})
+  with reader.open(req,timeout=10) as r:data=r.read(1024*1024)
+  return json.loads(data),'sha256:'+hashlib.sha256(data).hexdigest()
+ document,digest=fetch(tag)
+ if 'manifests' in document:
+  variants=[v for v in document['manifests'] if v.get('platform',{}).get('os')=='linux' and v['platform'].get('architecture')=='arm64' and v['platform'].get('variant','v8')=='v8']
+  assert len(variants)==1,(repository,len(variants))
+  document,digest=fetch(variants[0]['digest']);assert digest==variants[0]['digest']
+ return 'docker.io/'+repository+'@'+digest
+images={name:pin(repo,tag) for name,repo,tag in [('rust','library/rust','1-slim-bookworm'),('debian','library/debian','bookworm-slim'),('node','library/node','25-alpine'),('postgres','pgvector/pgvector','pg18'),('frontend','docker/dockerfile','1.7')]}
+pins={'source':report['chum_mem_source'],'images':images,'dockerfile_replacements':{'Dockerfile.rust':{'# syntax=docker/dockerfile:1.7':'# syntax='+images['frontend'],'FROM rust:${RUST_VERSION}-slim-${DEBIAN_VERSION} AS build':'FROM '+images['rust']+' AS build','FROM debian:${DEBIAN_VERSION}-slim AS rust-runtime':'FROM '+images['debian']+' AS rust-runtime'},'Dockerfile':{'FROM node:25-alpine AS':'FROM '+images['node']+' AS'}},'build_samples_per_engine':{'cold':1,'cached':1},'startup_samples_per_engine':{'cold':1,'warm_restarts':5},'pairs':5,'resources':{'cpus':2,'memory_mib':4096}}
+(q/'chum-pins.json').write_text(json.dumps(pins,indent=2)+'\n');shutil.rmtree(staged)
+print(json.dumps(pins,indent=2))
