@@ -1,0 +1,110 @@
+[
+  {
+    "label": "ss001-shared-detail",
+    "group": "ss001",
+    "workload": "shared",
+    "tracing": "detail",
+    "started_unix": 1796174796.2496362,
+    "ended_unix": 1796174824.974297,
+    "exit": 0
+  },
+  {
+    "label": "ss001-shared-off",
+    "group": "ss001",
+    "workload": "shared",
+    "tracing": "off",
+    "started_unix": 1796174844.31857,
+    "ended_unix": 1796174870.914834,
+    "exit": 0
+  },
+  {
+    "label": "ss001-unique-detail",
+    "group": "ss001",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796174882.317992,
+    "ended_unix": 1796174909.208968,
+    "exit": 0
+  },
+  {
+    "label": "ss001-unique-off",
+    "group": "ss001",
+    "workload": "unique",
+    "tracing": "off",
+    "started_unix": 1796174920.1254919,
+    "ended_unix": 1796174946.671704,
+    "exit": 0
+  },
+  {
+    "label": "ss002-shared-detail",
+    "group": "ss002",
+    "workload": "shared",
+    "tracing": "detail",
+    "started_unix": 1796175152.533233,
+    "ended_unix": 1796175180.0742762,
+    "exit": 0
+  },
+  {
+    "label": "ss002-shared-off",
+    "group": "ss002",
+    "workload": "shared",
+    "tracing": "off",
+    "started_unix": 1796175190.73063,
+    "ended_unix": 1796175216.555774,
+    "exit": 0
+  },
+  {
+    "label": "ss002-unique-detail",
+    "group": "ss002",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796175225.432808,
+    "ended_unix": 1796175250.141057,
+    "exit": 0
+  },
+  {
+    "label": "ss002-unique-off",
+    "group": "ss002",
+    "workload": "unique",
+    "tracing": "off",
+    "started_unix": 1796175272.3597171,
+    "ended_unix": 1796175299.052029,
+    "exit": 0
+  },
+  {
+    "label": "ss003-shared-detail",
+    "group": "ss003",
+    "workload": "shared",
+    "tracing": "detail",
+    "started_unix": 1796175552.531592,
+    "ended_unix": 1796175579.4369202,
+    "exit": 0
+  },
+  {
+    "label": "ss003-shared-off",
+    "group": "ss003",
+    "workload": "shared",
+    "tracing": "off",
+    "started_unix": 1796175597.929963,
+    "ended_unix": 1796175624.090514,
+    "exit": 0
+  },
+  {
+    "label": "ss003-unique-detail",
+    "group": "ss003",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796175646.4016151,
+    "ended_unix": 1796175670.265973,
+    "exit": 0
+  },
+  {
+    "label": "ss003-unique-off",
+    "group": "ss003",
+    "workload": "unique",
+    "tracing": "off",
+    "started_unix": 1796175696.252768,
+    "ended_unix": 1796175722.409751,
+    "exit": 0
+  }
+]

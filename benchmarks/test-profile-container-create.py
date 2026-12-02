@@ -23,7 +23,8 @@ class CreateProfileTests(unittest.TestCase):
                       for stage in ("stream_source_read", "stream_socket_write")]
         pages = [{"domain": "host", "subject": "stream-request:" + wire,
                   "host_parent": 2, "profile": {"rows": operations}}]
-        request = {"request": "b" * 32 + ":" + wire}
+        request = {"request": "b" * 32 + ":" + wire, "nested_work": [
+            {"kind": "aggregate", "stage": "stream_compressed_read", "bytes": 100}]}
         result = m.correlate_stream_io(pages, [request], 1, {2: [2, 1]})
         self.assertEqual(result[0]["guest_request"], request["request"])
         self.assertEqual(m.correlate_stream_io(pages, [], 3, {2: [2, 1]}), [])
@@ -35,6 +36,10 @@ class CreateProfileTests(unittest.TestCase):
             bad[0]["profile"]["rows"][0][key] += 1
             with self.assertRaisesRegex(ValueError, "counts differ"):
                 m.correlate_stream_io(bad, [request], 1, {2: [2, 1]})
+        bad_request = copy.deepcopy(request)
+        bad_request["nested_work"][0]["bytes"] += 1
+        with self.assertRaisesRegex(ValueError, "host/guest bytes differ"):
+            m.correlate_stream_io(pages, [bad_request], 1, {2: [2, 1]})
         pages[0]["profile"]["rows"].pop()
         with self.assertRaisesRegex(ValueError, "missing stream I/O"):
             m.correlate_stream_io(pages, [request], 1, {2: [2, 1]})

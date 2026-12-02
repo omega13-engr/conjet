@@ -2381,9 +2381,21 @@ mod tests {
             encoder.write_all(bytes).unwrap();
             encoder.finish().unwrap()
         }
-        let bytes = archive(&[("file", b'0', "payload")]);
+        // Exercise multiple decoder input-buffer refills with deterministic,
+        // poorly compressible data, including concatenated member boundaries.
+        let mut seed = 0x1234_5678u32;
+        let payload: String = (0..192 * 1024)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                char::from(33 + (seed % 94) as u8)
+            })
+            .collect();
+        let bytes = archive(&[("file", b'0', &payload)]);
         let diff = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
         let valid = gzip(&bytes);
+        assert!(valid.len() > 64 * 1024);
         let mut members = gzip(&bytes[..512]);
         members.extend(gzip(&bytes[512..]));
         let mut crc = valid.clone();

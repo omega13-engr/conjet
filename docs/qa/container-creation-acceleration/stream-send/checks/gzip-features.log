@@ -1,0 +1,21 @@
+miniz_oxide v0.9.1
+├── miniz_oxide feature "default"
+│   └── flate2 v1.1.11
+│       ├── flate2 feature "any_impl"
+│       │   ├── flate2 feature "miniz_oxide"
+│       │   │   └── flate2 feature "rust_backend"
+│       │   │       └── flate2 feature "default"
+│       │   │           └── conjet-launch-service v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/guest/launch-service)
+│       │   │               └── conjet-launch-service feature "default" (command-line)
+│       │   └── flate2 feature "rust_backend" (*)
+│       ├── flate2 feature "default" (*)
+│       ├── flate2 feature "miniz_oxide" (*)
+│       ├── flate2 feature "runtime_detection"
+│       │   └── flate2 feature "default" (*)
+│       └── flate2 feature "rust_backend" (*)
+├── miniz_oxide feature "simd"
+│   └── flate2 v1.1.11 (*)
+├── miniz_oxide feature "simd-adler32"
+│   └── miniz_oxide feature "simd" (*)
+└── miniz_oxide feature "with-alloc"
+    └── miniz_oxide feature "default" (*)

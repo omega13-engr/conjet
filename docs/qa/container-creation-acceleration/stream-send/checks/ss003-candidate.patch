@@ -1,0 +1,19 @@
+diff --git a/guest/launch-service/src/layer_stream.rs b/guest/launch-service/src/layer_stream.rs
+index 957a697..094a165 100644
+--- a/guest/launch-service/src/layer_stream.rs
++++ b/guest/launch-service/src/layer_stream.rs
+@@ -89,9 +89,11 @@ pub(crate) fn extract(
+     let decoder: Box<dyn Read + '_> = match descriptor.media_type {
+         "application/vnd.oci.image.layer.v1.tar" => Box::new(&mut compressed),
+         "application/vnd.oci.image.layer.v1.tar+gzip"
+-        | "application/vnd.docker.image.rootfs.diff.tar.gzip" => Box::new(
+-            flate2::read::MultiGzDecoder::new(BufReader::new(&mut compressed)),
+-        ),
++        | "application/vnd.docker.image.rootfs.diff.tar.gzip" => {
++            Box::new(flate2::bufread::MultiGzDecoder::new(
++                BufReader::with_capacity(64 * 1024, &mut compressed),
++            ))
++        }
+         _ => anyhow::bail!("unsupported layer media type"),
+     };
+     let mut decoded = Verified::new(decoder, packed::BYTE_LIMIT, check, "diffid_sha256");

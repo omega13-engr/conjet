@@ -1,0 +1,8 @@
+
+running 1 test
+test layer_store::tests::gzip_diffid_and_rejected_unsafe_history_preserve_atomicity ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.96s
+
+
+{"elapsed_seconds": 0.9660510829999112, "exit": 0, "cleanup": true, "timeout": false}

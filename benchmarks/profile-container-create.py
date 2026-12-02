@@ -97,7 +97,7 @@ def correlate_stream_io(profiles, requests, root, chains):
     for subject, records in pages.items():
         wire_id = subject.removeprefix("stream-request:")
         require(re.fullmatch(r"[a-f0-9]{32}", wire_id), "invalid stream wire request ID")
-        matches = [r["request"] for r in requests if r["request"].endswith(":" + wire_id)]
+        matches = [r for r in requests if r["request"].endswith(":" + wire_id)]
         require(len(matches) == 1, "stream I/O guest request correlation missing/ambiguous")
         parents = {r["host_parent"] for r in records}
         require(len(parents) == 1, "stream I/O host parent mismatch")
@@ -106,7 +106,10 @@ def correlate_stream_io(profiles, requests, root, chains):
                 and len(work) == 2, "missing stream I/O aggregates")
         require(work[0]["bytes"] == work[1]["bytes"] and work[0]["count"] == work[1]["count"]
                 and all(r["failed"] == 0 for r in work), "stream I/O counts differ or operation failed")
-        result.append({"guest_request": matches[0], "wire_request_id": wire_id,
+        guest_bytes = sum(r["bytes"] for r in matches[0]["nested_work"]
+                          if r["kind"] == "aggregate" and r["stage"] == "stream_compressed_read")
+        require(guest_bytes == work[0]["bytes"], "stream host/guest bytes differ")
+        result.append({"guest_request": matches[0]["request"], "wire_request_id": wire_id,
                        "host_parent": records[0]["host_parent"], "operations": work})
     return result
 

@@ -1,0 +1,14 @@
+import json, os, subprocess, sys, time
+from pathlib import Path
+qa = Path(__file__).parent
+label, group, workload, tracing = sys.argv[1:]
+app = qa / (group + '-dist/Conjet.app')
+archive = qa / ('services.tar' if workload == 'shared' else 'unique-services.tar')
+command = ['python3', '-B', 'benchmarks/native-fresh-buildx.py', '--app', str(app), '--evidence', str(qa / (label + '.json')), '--docker', '/opt/homebrew/bin/docker', '--buildx', '/opt/homebrew/lib/docker/cli-plugins/docker-buildx', '--compose', '/opt/homebrew/lib/docker/cli-plugins/docker-compose', '--cpus', '2', '--memory-mib', '4096', '--chum-mem-project', '/Users/sly/Workspace/Org/chum-mem', '--service-images', str(archive), '--startup-warm-samples', '0', '--startup-tracing', tracing, '--creation-only', '--creation-cache-state', 'cold', '--sample-native-memory']
+started = time.time()
+with (qa / (label + '.log')).open('w') as log:
+    result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env={**os.environ, 'TMPDIR': str(qa), 'PYTHONDONTWRITEBYTECODE': '1'})
+row = {'label': label, 'group': group, 'workload': workload, 'tracing': tracing, 'started_unix': started, 'ended_unix': time.time(), 'exit': result.returncode}
+index = qa / 'index.json'; rows = json.loads(index.read_text()) if index.exists() else []; rows.append(row); index.write_text(json.dumps(rows, indent=2)+'\n')
+print(json.dumps(row))
+sys.exit(result.returncode)

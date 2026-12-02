@@ -1,0 +1,8 @@
+
+running 1 test
+test layer_store::tests::streamed_gzip_trailer_truncation_and_member_semantics ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.55s
+
+
+{"elapsed_seconds": 0.8790938750025816, "exit": 0, "cleanup": true, "timeout": false}
