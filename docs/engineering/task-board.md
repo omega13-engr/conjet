@@ -1,5 +1,17 @@
 # Conjet speed engineering task board
 
+Latest reliability qualification: [PR55 report](../qa/pr55-reliability/README.md).
+Bounded actual idle convergence now passes for shared/unique workloads and after
+measured pressure, with reboot content validation. The observer was corrected to
+require actual balloon convergence, not merely a lower target. Injected sync EIO,
+post-rename death and process death overlapping an observed running sync pass with
+recovery/reboot checks. A 16-create unique-image soak passes; its lack of EOF does
+not establish the historical cause. Peak-memory non-regression remains unqualified
+(the final unique pair has higher selected footprint), and historical EOF causation
+remains unresolved. Preserve draft status and required review/CI. The
+[follow-up storage plan](post-pr55-storage-plan.md) is prepared for a separate PR
+from merged main; no architecture implementation or merge is claimed.
+
 Current work: [approved ACK/verified ancestry iteration](verified-ancestry-reuse-plan.md), AR-001–004 scoped iteration delivered. [Matched report](../qa/verified-ancestry-reuse/README.md): multi-layer transaction reuse, 13 focused cases and 18 serial create-only fixtures. Shared create improved 20–25% in this cohort; unique results are mixed and single-layer retention was rejected. Historical EOF and existing memory/durability gates remain open.
 
 Previous review: [historical create EOF investigation](../qa/create-eof-investigation/README.md) is UNDERREVIEW; optimization paused. Bounded request/frame diagnostics and the partial-frame EOF reporting fix are verified (17 focused cases; Linux build). The original incident remains unresolved: no failing request/connection/runtime logs were retained. Controlled EOF reproduction and passing recovery do not close it.

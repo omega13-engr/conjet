@@ -138,10 +138,16 @@ fn real_enospc_rolls_back_and_recovers() {
     assert!(started.elapsed() < Duration::from_secs(13));
 }
 
-struct Reaped(Child);
+struct Reaped(Child, Option<libc::pid_t>);
 impl Drop for Reaped {
     fn drop(&mut self) {
         let _ = self.0.kill();
+        if let Some(tid) = self.1.filter(|tid| *tid != self.0.id() as libc::pid_t) {
+            let mut status = 0;
+            // A traced worker must be reaped before its thread-group leader.
+            // ECHILD is expected if it was already detached or reaped.
+            unsafe { libc::waitpid(tid, &mut status, libc::__WALL) };
+        }
         self.0.wait().expect("reap owned child");
     }
 }
@@ -191,7 +197,7 @@ fn killed_transactions_recover_without_partial_snapshots() {
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
-        let mut child = Reaped(child);
+        let mut child = Reaped(child, None);
         while !root.join("ready").exists() {
             assert!(
                 started.elapsed() < Duration::from_secs(8),
@@ -210,6 +216,216 @@ fn killed_transactions_recover_without_partial_snapshots() {
         assert_eq!(store.blob(&digest).unwrap().exists(), stage == "after-sync");
         assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
         prepare(&store, &|| Ok(())).unwrap();
+        verify(&store);
+    }
+    assert!(started.elapsed() < Duration::from_secs(13));
+}
+
+// Trace the real Linux syscall boundary in this test executable. No fault switch
+// or alternate storage path is compiled into the production supervisor.
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "helper only, spawned by the owned syscall-boundary check"]
+fn syscall_child() {
+    let stage = std::env::var("CONJET_LAYER_RECOVERY_STAGE").unwrap();
+    let store = open(qa().join(&stage));
+    assert_eq!(unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) }, 0);
+    assert_eq!(unsafe { libc::raise(libc::SIGSTOP) }, 0);
+    let result = prepare(&store, &|| Ok(()));
+    assert_eq!(stage, "sync-eio"); // post-rename child must be killed before return
+    let error = result.unwrap_err();
+    assert!(
+        error.chain().any(|cause| cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|error| error.raw_os_error() == Some(libc::EIO))),
+        "{error:#}"
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "requires owned ARM64 Linux fixture with parent-child ptrace"]
+fn syscall_eio_and_post_rename_death_recover() {
+    trace_recovery_stages(&["sync-eio", "post-rename"]);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "requires observable in-kernel sync on an owned ARM64 Linux filesystem"]
+fn running_sync_interruption_recovers() {
+    trace_recovery_stages(&["in-sync"]);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "requires the retained owned syscall volume after VM restart"]
+fn syscall_recovery_content_survives_vm_restart() {
+    let stages = std::env::var("CONJET_SYSCALL_RESTART_STAGES").unwrap();
+    assert!(stages == "in-sync" || stages == "sync-eio,post-rename");
+    for stage in stages.split(',') {
+        verify(&open(qa().join(stage)));
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn trace_recovery_stages(stages: &[&str]) {
+    let started = Instant::now();
+    for &stage in stages {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "layer_store::recovery_tests::syscall_child",
+                "--nocapture",
+            ])
+            .env("CONJET_LAYER_RECOVERY_STAGE", stage)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut child = Reaped(child, None);
+        let mut status = 0;
+        // libtest executes the helper on a worker thread; trace its TID, while
+        // Reaped continues to own and kill/wait the whole child process.
+        let pid = unsafe { libc::waitpid(-1, &mut status, libc::__WALL) };
+        assert!(pid > 0);
+        child.1 = Some(pid);
+        assert!(libc::WIFSTOPPED(status));
+        let identity = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        assert!(identity.lines().any(|line| {
+            line.strip_prefix("Tgid:")
+                .is_some_and(|value| value.trim() == child.0.id().to_string())
+        }));
+        let mut entering = true;
+        let mut injecting = false;
+        loop {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "syscall boundary deadline"
+            );
+            assert_eq!(unsafe { libc::ptrace(libc::PTRACE_SYSCALL, pid, 0, 0) }, 0);
+            assert_eq!(
+                unsafe { libc::waitpid(pid, &mut status, libc::__WALL) },
+                pid
+            );
+            assert!(
+                libc::WIFSTOPPED(status),
+                "child exited before selected syscall"
+            );
+            assert_eq!(libc::WSTOPSIG(status), libc::SIGTRAP);
+            // Linux AArch64 NT_PRSTATUS: x0..x30, sp, pc, pstate.
+            let mut regs = [0u64; 34];
+            let mut iov = libc::iovec {
+                iov_base: regs.as_mut_ptr().cast(),
+                iov_len: std::mem::size_of_val(&regs),
+            };
+            assert_eq!(
+                unsafe { libc::ptrace(libc::PTRACE_GETREGSET, pid, 1, &mut iov) },
+                0
+            );
+            assert_eq!(iov.iov_len, std::mem::size_of_val(&regs));
+            if entering && stage == "in-sync" && regs[8] == libc::SYS_syncfs as u64 {
+                // Keep real dirty work on this disposable filesystem so the
+                // kernel operation can be observed; never change VM policy.
+                let mut dirty = File::create(qa().join("sync-dirty-work")).unwrap();
+                let block = [71u8; 65_536];
+                for _ in 0..1024 {
+                    dirty.write_all(&block).unwrap();
+                }
+                drop(dirty);
+                assert_eq!(unsafe { libc::ptrace(libc::PTRACE_SYSCALL, pid, 0, 0) }, 0);
+                loop {
+                    assert!(
+                        started.elapsed() < Duration::from_secs(10),
+                        "in-kernel observation deadline"
+                    );
+                    assert_eq!(
+                        unsafe { libc::waitpid(pid, &mut status, libc::__WALL | libc::WNOHANG) },
+                        0,
+                        "sync exited before an in-kernel observation; case is unqualified"
+                    );
+                    let syscall = fs::read_to_string(format!("/proc/{pid}/syscall"))
+                        .expect("owned syscall observation required");
+                    let wait = fs::read_to_string(format!("/proc/{pid}/wchan"))
+                        .expect("owned kernel wait observation required");
+                    let wait = wait.trim();
+                    if syscall
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        == Some(libc::SYS_syncfs)
+                        && !matches!(wait, "0" | "ptrace_stop" | "do_signal_stop" | "")
+                    {
+                        // PTRACE_SYSCALL prevents another syscall from running
+                        // before an exit stop; reject that race before killing.
+                        assert_eq!(
+                            unsafe {
+                                libc::waitpid(pid, &mut status, libc::__WALL | libc::WNOHANG)
+                            },
+                            0
+                        );
+                        println!("running_sync_observed=true syscall=syncfs kernel_wait={wait}");
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+                break;
+            } else if entering && stage == "sync-eio" && regs[8] == libc::SYS_syncfs as u64 {
+                // Skip this syscall and inject its EIO return at syscall exit.
+                // This tests error handling, not a physical disk failure.
+                // NT_ARM_SYSTEM_CALL updates the kernel's syscall number;
+                // changing x8 alone does not update that separate field.
+                let mut syscall: i32 = -1;
+                let mut syscall_iov = libc::iovec {
+                    iov_base: (&mut syscall as *mut i32).cast(),
+                    iov_len: std::mem::size_of_val(&syscall),
+                };
+                assert_eq!(
+                    unsafe { libc::ptrace(libc::PTRACE_SETREGSET, pid, 0x404, &mut syscall_iov) },
+                    0
+                );
+                injecting = true;
+            } else if !entering && injecting {
+                regs[0] = (-libc::EIO as i64) as u64;
+            } else if entering && stage == "post-rename" && regs[8] == libc::SYS_fsync as u64 {
+                let path = fs::read_link(format!("/proc/{pid}/fd/{}", regs[0])).unwrap();
+                if path == qa().join(stage).join("snapshots") {
+                    break; // rename completed, parent-directory fsync not yet executed
+                }
+            }
+            if injecting {
+                iov.iov_base = regs.as_mut_ptr().cast();
+                assert_eq!(
+                    unsafe { libc::ptrace(libc::PTRACE_SETREGSET, pid, 1, &mut iov) },
+                    0
+                );
+                if !entering {
+                    assert_eq!(unsafe { libc::ptrace(libc::PTRACE_DETACH, pid, 0, 0) }, 0);
+                    child.1 = None;
+                    assert!(child.0.wait().unwrap().success());
+                    break;
+                }
+            }
+            entering = !entering;
+        }
+        if stage == "post-rename" || stage == "in-sync" {
+            child.0.kill().unwrap();
+            if pid != child.0.id() as libc::pid_t {
+                assert_eq!(
+                    unsafe { libc::waitpid(pid, &mut status, libc::__WALL) },
+                    pid
+                );
+                assert!(libc::WIFSIGNALED(status));
+            }
+            assert!(!child.0.wait().unwrap().success());
+        }
+        drop(child);
+        let store = open(qa().join(stage));
+        let (_, digest) = payload();
+        if stage == "sync-eio" || stage == "in-sync" {
+            assert!(!store.contains(&digest, CONFIG).unwrap());
+            assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
+            prepare(&store, &|| Ok(())).unwrap();
+        }
         verify(&store);
     }
     assert!(started.elapsed() < Duration::from_secs(13));

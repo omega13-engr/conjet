@@ -99,6 +99,14 @@ Review: implementation, focused protocol/store tests and shared/unique live diag
 Next Action: ST-004 memory/recovery attribution before final acceptance.
 
 ### ST-004 — Diagnose memory and recovery before acceptance
+Latest qualification: [PR55 reliability](../qa/pr55-reliability/README.md) adds
+actual balloon convergence on shared/unique workloads and after pressure,
+injected EIO, post-rename recovery and observed outstanding-sync process death
+with reboot verification. Earlier target-only idle receipts remain diagnostic.
+Peak-memory non-regression and historical EOF causation remain unresolved;
+process death is not physical power-loss proof. The historical evidence below
+is retained without retroactively changing its outcomes.
+
 Description: demonstrate bounded preparation memory and recoverable publication.
 Is blocked by task: ST-003.
 Problem and Evidence: CP-005 memory gate remains unqualified; EOF cause remains unresolved.

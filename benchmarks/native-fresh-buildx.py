@@ -393,6 +393,23 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                 create_only=args.creation_only,
                 skip_load=args.creation_only and args.creation_cache_state != 'cold',
                 cache_state=args.creation_cache_state)
+            if args.creation_eof_soak_cycles:
+                cycles = report['creation_eof_soak'] = []
+                for cycle in range(args.creation_eof_soak_cycles):
+                    docker(f'soak-prune-{cycle}', 'image', 'prune', '--all', '--force')
+                    state = creation_state(f'soak-empty-{cycle}')
+                    if state.get('installed_images'):
+                        raise AssertionError('EOF soak retained installed image bindings after prune')
+                    row = {'cycle': cycle, 'passed': False}
+                    cycles.append(row)
+                    measure({'name': 'native', 'endpoint': endpoint, 'config': config,
+                             'peer_pid': adapter_pid, 'resource_pid': proc.pid,
+                             'native_memory_probe': native_memory_probe},
+                            chum_mem_project, args.service_images, 0, row,
+                            create_only=True, cache_state='cold')
+            if args.creation_idle_seconds:
+                from compatibility.layer_recovery import observe_idle
+                observe_idle(native_memory_probe, report, seconds=args.creation_idle_seconds)
             if args.memory_map_summary:
                 from compatibility.startup_resources import native_memory, process_usage
                 ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
@@ -417,7 +434,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
             if args.layer_race_qa:
                 from compatibility.layer_races import exercise as exercise_races
                 exercise_races(endpoint, args.service_images, docker, report)
-            if args.layer_store_qa or args.layer_view_qa or args.layer_recovery_images:
+            if args.layer_store_qa or args.layer_view_qa or args.layer_recovery_images or args.layer_syscall_images:
                 from compatibility.chum_mem import exercise, import_codex_session
 
                 def snapshots(label, minimum=4):
@@ -460,7 +477,11 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                     return import_codex_session(args.chum_mem_project / 'scripts/import-sessions.ts',
                                                 root, project_id, call, report)
 
-                if args.layer_recovery_images:
+                if args.layer_syscall_images:
+                    from compatibility.layer_recovery import exercise_syscalls
+                    exercise_syscalls(docker, report, args.layer_syscall_images,
+                                      running_sync=args.layer_running_sync, restart=restart_layers)
+                elif args.layer_recovery_images:
                     from compatibility.layer_recovery import (
                         exercise as exercise_recovery,
                     )
@@ -469,7 +490,8 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                             or LAUNCH['processes']().get(ready['pid']) != core):
                         raise RuntimeError('idle observer ownership differs')
                     exercise_recovery(docker, restart_layers, report, args.layer_recovery_images,
-                                      (Path(ready['session']), ready['pid']))
+                                      (Path(ready['session']), ready['pid']),
+                                      idle_seconds=args.recovery_idle_seconds)
                 elif args.layer_view_qa:
                     from compatibility.layer_views import exercise as exercise_views
                     exercise_views(docker, restart_layers, report, args.layer_semantics_images)
@@ -1075,6 +1097,16 @@ def main(argv=None, *, production_snapshot=production):
                         help='read owned Core vmmap summary after startup measurement')
     parser.add_argument('--sample-native-memory', action='store_true',
                         help='sample read-only owned Core footprint/compression alongside RSS')
+    parser.add_argument('--creation-idle-seconds', type=int, choices=range(1, 121), default=0,
+                        help='observe idle reclamation after create-only work within the 180-second fixture')
+    parser.add_argument('--creation-eof-soak-cycles', type=int, choices=range(1, 6), default=0,
+                        help='additional prune/reimport/create cycles within the same 180-second fixture')
+    parser.add_argument('--layer-syscall-images', type=lambda path: Path(path).resolve(strict=True),
+                        help='owned Linux syscall fault test archive after create-only preparation')
+    parser.add_argument('--layer-running-sync', action='store_true',
+                        help='require an observed in-kernel sync before killing the owned fault-test child')
+    parser.add_argument('--recovery-idle-seconds', type=int, choices=range(1, 121), default=12,
+                        help='post-pressure idle observation inside the existing bounded recovery fixture')
     parser.add_argument('--startup-tracing', choices=('off', 'coarse', 'detail'), default='coarse',
                         help='select opt-in startup instrumentation without changing the binary')
     parser.add_argument('--startup-warm-samples', type=int, choices=range(11),
@@ -1095,12 +1127,28 @@ def main(argv=None, *, production_snapshot=production):
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args(argv)
+    if args.creation_idle_seconds and not (args.creation_only and args.sample_native_memory):
+        parser.error('--creation-idle-seconds requires --creation-only and --sample-native-memory')
+    if args.creation_eof_soak_cycles and not (args.creation_only and args.creation_cache_state == 'cold'):
+        parser.error('--creation-eof-soak-cycles requires cold --creation-only')
+    if args.creation_eof_soak_cycles and args.startup_tracing != 'off':
+        parser.error('EOF soak requires trace-off; detailed creation profiling supports one create cycle')
+    if args.layer_syscall_images and not args.creation_only:
+        parser.error('--layer-syscall-images requires --creation-only')
+    if args.layer_syscall_images and (args.startup_tracing != 'off' or args.layer_recovery_images):
+        parser.error('syscall QA requires trace-off and a separate fixture from --layer-recovery-images')
+    if args.layer_running_sync and not args.layer_syscall_images:
+        parser.error('--layer-running-sync requires --layer-syscall-images')
+    if args.recovery_idle_seconds != 12 and not args.layer_recovery_images:
+        parser.error('--recovery-idle-seconds requires --layer-recovery-images')
     if args.creation_cache_state != 'cold' and not args.creation_only:
         parser.error('--creation-cache-state requires --creation-only')
     if args.creation_only and (args.startup_warm_samples != 0 or args.startup_tracing == 'coarse'
-                               or args.layer_recovery_images or args.layer_store_qa or args.layer_view_qa
+                               or args.layer_store_qa or args.layer_view_qa
                                or args.layer_race_qa or args.layer_stream_fault_qa):
-        parser.error('--creation-only requires warm-samples 0, detail/off tracing and no startup QA modes')
+        parser.error('--creation-only requires warm-samples 0, detail/off tracing and no application startup QA modes')
+    if args.creation_only and args.layer_recovery_images and args.startup_tracing != 'off':
+        parser.error('create-only storage recovery requires trace-off; detailed profiling covers creation only')
     if args.layer_semantics_images and not args.layer_view_qa:
         parser.error('--layer-semantics-images requires --layer-view-qa')
     if (args.layer_store_qa or args.layer_race_qa or args.layer_view_qa or args.layer_stream_fault_qa or args.layer_recovery_images or args.sample_native_memory or args.memory_map_summary) and args.startup_warm_samples is None:

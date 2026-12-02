@@ -1,0 +1,8 @@
+
+running 1 test
+test image_upload::tests::storage_outlasting_payload_budget_delivers_completion ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 0.19s
+
+
+{"elapsed_seconds": 0.20796941698063165, "exit": 0, "cleanup": true, "timeout": false}

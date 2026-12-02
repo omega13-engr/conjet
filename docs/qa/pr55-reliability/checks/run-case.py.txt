@@ -1,0 +1,10 @@
+import subprocess,signal,os,time,json,sys
+from pathlib import Path
+q=Path(__file__).parent;start=time.monotonic();p=subprocess.Popen(sys.argv[1:],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,start_new_session=True,env={**os.environ,'TMPDIR':str(q),'PYTHONDONTWRITEBYTECODE':'1'});timed_out=False
+try:out=p.communicate(timeout=13)[0]
+except subprocess.TimeoutExpired:
+ timed_out=True;os.killpg(p.pid,signal.SIGKILL);out=p.communicate(timeout=max(.001,15-(time.monotonic()-start)))[0]
+try:os.killpg(p.pid,0)
+except ProcessLookupError:clean=True
+else:os.killpg(p.pid,signal.SIGKILL);clean=False
+meta={'elapsed_seconds':time.monotonic()-start,'exit':p.returncode,'cleanup':clean,'timeout':timed_out};print(out);print(json.dumps(meta));sys.exit(0 if p.returncode==0 and clean and not timed_out and meta['elapsed_seconds']<15 else 1)

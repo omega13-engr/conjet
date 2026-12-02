@@ -117,4 +117,60 @@ mod tests {
         let _: Value = Frame::read_reply(&mut host, Kind::ImageUpload, [8; 16], "staging").unwrap();
         assert!(Frame::read(&mut host).is_err());
     }
+
+    #[test]
+    fn completion_waits_for_storage_and_disconnect_is_reported() {
+        for disconnect in [false, true] {
+            let (host, guest) = UnixStream::pair().unwrap();
+            let (entered, storage_entered) = std::sync::mpsc::channel();
+            let (release, storage_release) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let mut guest = Stream::unix(guest, None).unwrap();
+                receive(
+                    &ImageUpload {
+                        boot_id: "boot".into(),
+                        transfer: "transfer".into(),
+                        offset: 0,
+                        length: 4,
+                        budget_ms: 1000,
+                    },
+                    [7; 16],
+                    &mut guest,
+                    |_| {
+                        entered.send(()).unwrap();
+                        storage_release
+                            .recv_timeout(Duration::from_secs(1))
+                            .unwrap();
+                        Ok(json!({"offset":4}))
+                    },
+                )
+            });
+            let mut host = Stream::unix(host, None).unwrap();
+            host.deadline(Some(Instant::now() + Duration::from_secs(1)));
+            let _: Value =
+                Frame::read_reply(&mut host, Kind::ImageUpload, [7; 16], "staging").unwrap();
+            host.write_all(b"data").unwrap();
+            storage_entered
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap();
+            host.deadline(Some(Instant::now() + Duration::from_millis(20)));
+            assert!(
+                matches!(Frame::read(&mut host), Err(WireError::Io(ref error))
+                if error.kind() == std::io::ErrorKind::TimedOut)
+            );
+            if disconnect {
+                drop(host);
+                release.send(()).unwrap();
+                let error = worker.join().unwrap().unwrap_err().to_string();
+                assert!(error.contains("image upload completion write"), "{error}");
+            } else {
+                host.deadline(Some(Instant::now() + Duration::from_secs(1)));
+                release.send(()).unwrap();
+                let reply: Value =
+                    Frame::read_reply(&mut host, Kind::ImageUpload, [7; 16], "completion").unwrap();
+                assert_eq!(reply["offset"], 4);
+                worker.join().unwrap().unwrap();
+            }
+        }
+    }
 }

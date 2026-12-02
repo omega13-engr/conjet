@@ -1,5 +1,10 @@
 # Transaction-scoped verified ancestry reuse
 
+Subsequent [PR55 reliability qualification](../pr55-reliability/README.md) adds
+bounded actual idle/reclaim and process-fault/reboot evidence on the selected
+guest. Peak-memory non-regression and historical EOF causation remain open.
+The original measurements and limits below are unchanged.
+
 Status: multi-layer transaction reuse implemented and scoped comparison complete.
 The all-image variant was rejected; single-layer imports retain the original path. Parent is `662f93e`, including the separate legacy ACK
 fix. Historical unexplained EOF remains open; see the [causal limits](../create-eof-investigation/ack-deadline/README.md).
