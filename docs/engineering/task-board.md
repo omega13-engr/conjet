@@ -1,6 +1,8 @@
 # Conjet speed engineering task board
 
-Current work: [historical create EOF investigation](../qa/create-eof-investigation/README.md) is UNDERREVIEW; optimization paused. Bounded request/frame diagnostics and the partial-frame EOF reporting fix are verified (17 focused cases; Linux build). The original incident remains unresolved: no failing request/connection/runtime logs were retained. Controlled EOF reproduction and passing recovery do not close it.
+Current work: [approved ACK/verified ancestry iteration](verified-ancestry-reuse-plan.md), AR-001 verified; AR-002 measurement in progress.
+
+Previous review: [historical create EOF investigation](../qa/create-eof-investigation/README.md) is UNDERREVIEW; optimization paused. Bounded request/frame diagnostics and the partial-frame EOF reporting fix are verified (17 focused cases; Linux build). The original incident remains unresolved: no failing request/connection/runtime logs were retained. Controlled EOF reproduction and passing recovery do not close it.
 
 Current review: [container creation acceleration — CC-001–008](container-creation-acceleration-plan.md). Selected SHA/bounded ancestry changes and [42-run creation-only report](../qa/container-creation-acceleration/final/README.md) delivered. Persistent no-replay indexing and EROFS deferred; memory, idle, historical EOF and durability gates remain open. PR #55 stays draft.
 Execute one implementation at a time, focused checks, then **container-creation-only** profiling and matching CSV/SVG/PNG evidence. Stream-send follow-up SS-001 is complete; SS-002 is complete (256 KiB rejected); SS-003 is complete (64 KiB gzip rejected) and SS-004 is deferred because its evidence gate is unmet. Full Compose startup and Kiri comparison are outside this iteration. Existing ST/CP qualification gaps remain open.

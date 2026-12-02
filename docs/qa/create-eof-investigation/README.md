@@ -3,8 +3,10 @@
 The original incident remains **unresolved**. This change fixes a diagnostic gap
 and adds evidence to distinguish future transport failures; it does not claim that a
 controlled EOF, successful retry or normal create has reproduced or fixed the
-historical cause. Optimization is paused. No buffers, deadlines, concurrency,
-memory policy, integrity checks or durable acknowledgement rules change.
+historical cause. The initial diagnostic increment changed no buffers, deadlines, concurrency,
+memory policy, integrity checks or durable acknowledgement rules. The subsequent
+[bounded ACK follow-up](ack-deadline/README.md) reproduces and fixes a current
+expired-completion-deadline defect without attributing the historical incident.
 
 ## What the retained incident establishes
 

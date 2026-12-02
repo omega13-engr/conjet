@@ -4393,21 +4393,7 @@ impl FreshFixture {
                 return Ok(());
             }
         };
-        stream.deadline(Some(
-            Instant::now() + Duration::from_millis(request.budget_ms),
-        ));
-        Frame::write(
-            &mut *stream,
-            Kind::ImageUpload,
-            frame.id,
-            &json!({"offset":request.offset}),
-        )
-        .map_err(|error| error.at_request("image upload staging write", frame.kind, frame.id))?;
-        // The authenticated connection limit bounds buffers; never hold the ledger during I/O.
-        let mut bytes = vec![0; request.length];
-        crate::wire::read_counted(stream, &mut bytes, "image upload payload")
-            .map_err(|error| error.at_request("image upload payload", frame.kind, frame.id))?;
-        let result = {
+        crate::image_upload::receive(&request, frame.id, stream, |bytes| {
             let guard = self.ledger.lock().expect("fresh ledger");
             if guard.closing {
                 Err(("busy", "fresh fixture is draining"))
@@ -4417,7 +4403,7 @@ impl FreshFixture {
                     && layers.owns(&request.transfer, connection)
                 {
                     layers
-                        .write(&request.transfer, connection, request.offset, &bytes)
+                        .write(&request.transfer, connection, request.offset, bytes)
                         .map_err(|error| {
                             if error
                                 .downcast_ref::<io::Error>()
@@ -4437,16 +4423,11 @@ impl FreshFixture {
                         &request.transfer,
                         connection,
                         request.offset,
-                        &bytes,
+                        bytes,
                     )
                 }
             }
-        };
-        match result {
-            Ok(reply) => Frame::write(stream, Kind::ImageUpload, frame.id, &reply),
-            Err((code, message)) => write_error(stream, frame.id, code, message),
-        }
-        .map_err(|error| error.at_request("image upload completion write", frame.kind, frame.id))
+        })
     }
 
     pub(crate) fn has_layers(&self) -> bool {
