@@ -233,8 +233,8 @@ CC-001 create-only fixture; CC-002 Linux SHA implementation; CC-003 measured dec
 ## Stream-send follow-up — authorized from 002501b
 
 - SS-001 DONE ([evidence](../qa/container-creation-acceleration/stream-send/README.md)): bounded source-read/socket-write wall, thread CPU, call and byte aggregates; correlate to guest request IDs. Preserve existing span boundaries and durable verified ACK. Establish instrumented create-only baseline plus same-binary trace-off control.
-- SS-002 INPROGRESS: compare host send batching 64 KiB versus 256 KiB, one variable, same images/CPU/concurrency/policy. Accept only total-create improvement, not movement from send to ACK.
-- SS-003 BACKLOG: independently compare current gzip input buffering with 64 KiB after the host-buffer decision. Preserve decoder/trailer/expansion/cancellation checks.
+- SS-002 DONE (256 KiB rejected; 64 KiB retained): compare host send batching 64 KiB versus 256 KiB, one variable, same images/CPU/concurrency/policy. Accept only total-create improvement, not movement from send to ACK.
+- SS-003 INPROGRESS: independently compare current gzip input buffering with 64 KiB after the host-buffer decision. Preserve decoder/trailer/expansion/cancellation checks.
 - SS-004 GATED: a bounded receive/extraction pipeline requires the new correlated evidence to identify a material benefit. Do not implement speculative concurrency.
 
 Use focused 15-second checks and the existing scoped 180-second isolated create-only fixture exception including cleanup. No broad matrix, Compose up/readiness, install/release, production interruption or memory-policy change. Retain failed runs and numbered CSV/SVG/PNG evidence; commit/push each verified increment to the same draft PR. Prior CC/ST/CP gates remain open.

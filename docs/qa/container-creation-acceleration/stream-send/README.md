@@ -74,3 +74,31 @@ Prior RSS/idle, historical EOF, EIO/in-sync/post-rename interruption and hardwar
 power-loss gates remain open. No production memory, concurrency or CPU policy has
 changed. There is no app UI change; exported timeline previews are the meaningful
 visual QA surface for this work.
+
+## SS-002: keep the 64 KiB host buffer
+
+A host-only 256 KiB candidate passed the two focused I/O/ACK tests and four
+isolated fixtures. Only `Conjet Core` changed; the guest and all other measured
+tool hashes are identical. Both arms use the same archive/image identities,
+limits and checks. The candidate patch and signed binary hashes are retained in
+`checks/`; it is not selected in product source.
+
+| Workload / tracing | 64 KiB create | 256 KiB create | Change |
+|---|---:|---:|---:|
+| shared / detail | 11.255 s | 10.878 s | -3.3% |
+| shared / off | 10.912 s | 10.879 s | -0.3% |
+| unique / detail | 8.359 s | 8.445 s | +1.0% |
+| unique / off | 8.108 s | 8.425 s | +3.9% |
+
+Shared detailed creation fell 3.3%, but the same-binary trace-off comparison was
+only 0.3% lower. Unique creation was higher with and without tracing. This single
+pair does not establish a batching benefit or prove a regression; it provides no
+consistent total-create gain to justify the extra 192 KiB per active send buffer.
+Smaller logical call counts and changes to send/ACK partitions are insufficient.
+No repeated runs were used to search for a favorable result. All four candidate
+fixtures passed cleanup and production-preservation checks within 180 seconds.
+
+![Shared 256 KiB](host256/timelines/ss002-shared-detail.png)
+![Unique 256 KiB](host256/timelines/ss002-unique-detail.png)
+
+SS-003 therefore compares gzip input buffering on the unchanged 64 KiB host.

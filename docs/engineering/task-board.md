@@ -1,7 +1,7 @@
 # Conjet speed engineering task board
 
 Current review: [container creation acceleration — CC-001–008](container-creation-acceleration-plan.md). Selected SHA/bounded ancestry changes and [42-run creation-only report](../qa/container-creation-acceleration/final/README.md) delivered. Persistent no-replay indexing and EROFS deferred; memory, idle, historical EOF and durability gates remain open. PR #55 stays draft.
-Execute one implementation at a time, focused checks, then **container-creation-only** profiling and matching CSV/SVG/PNG evidence. Stream-send follow-up SS-001 is INPROGRESS; SS-002/003 are pending and SS-004 is evidence-gated. Full Compose startup and Kiri comparison are outside this iteration. Existing ST/CP qualification gaps remain open.
+Execute one implementation at a time, focused checks, then **container-creation-only** profiling and matching CSV/SVG/PNG evidence. Stream-send follow-up SS-001 is complete; SS-002 is complete (256 KiB rejected); SS-003 is INPROGRESS and SS-004 is evidence-gated. Full Compose startup and Kiri comparison are outside this iteration. Existing ST/CP qualification gaps remain open.
 
 Streamed layer preparation ST-001–003 implementation and ST-005 profiles are delivered: [plan/status](streamed-layer-preparation-plan.md), [matched report](../qa/streamed-layer-preparation/final/README.md). ST-004 memory/idle/historical EOF/in-sync interruption gates remain open; PR #55 stays draft.
 This follows the CP profiling/fixes; retain CP-005's unresolved memory/reliability gates.
