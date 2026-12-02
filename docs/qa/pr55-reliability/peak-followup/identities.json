@@ -1,0 +1,61 @@
+{
+  "case_binaries": [
+    {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "d168791877a9df4e7f91310cd57e0853bebd0019613557f2e462d7cb9de0728f",
+      "conjetd": "7b2462c0dbdaf690d1d8398f6cfa2d77e4754b55a5108c21ec2b0a8a9b20f130",
+      "Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+      "conjet-launchd-linux-arm64": "16dfda99f82d9416cc685dd025db99dc3c365214cb70a6cca96d0f4f0ab4ab11"
+    },
+    {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "d168791877a9df4e7f91310cd57e0853bebd0019613557f2e462d7cb9de0728f",
+      "conjetd": "7b2462c0dbdaf690d1d8398f6cfa2d77e4754b55a5108c21ec2b0a8a9b20f130",
+      "Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+      "conjet-launchd-linux-arm64": "c8e82950d5b6f28cf63f3b6387ffc6f60d4e41934e8760c4db42f73ce3acad02"
+    },
+    {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "d168791877a9df4e7f91310cd57e0853bebd0019613557f2e462d7cb9de0728f",
+      "conjetd": "7b2462c0dbdaf690d1d8398f6cfa2d77e4754b55a5108c21ec2b0a8a9b20f130",
+      "Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+      "conjet-launchd-linux-arm64": "c8e82950d5b6f28cf63f3b6387ffc6f60d4e41934e8760c4db42f73ce3acad02"
+    },
+    {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "d168791877a9df4e7f91310cd57e0853bebd0019613557f2e462d7cb9de0728f",
+      "conjetd": "7b2462c0dbdaf690d1d8398f6cfa2d77e4754b55a5108c21ec2b0a8a9b20f130",
+      "Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+      "conjet-launchd-linux-arm64": "16dfda99f82d9416cc685dd025db99dc3c365214cb70a6cca96d0f4f0ab4ab11"
+    },
+    {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "d168791877a9df4e7f91310cd57e0853bebd0019613557f2e462d7cb9de0728f",
+      "conjetd": "7b2462c0dbdaf690d1d8398f6cfa2d77e4754b55a5108c21ec2b0a8a9b20f130",
+      "Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+      "conjet-launchd-linux-arm64": "16dfda99f82d9416cc685dd025db99dc3c365214cb70a6cca96d0f4f0ab4ab11"
+    },
+    {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "d168791877a9df4e7f91310cd57e0853bebd0019613557f2e462d7cb9de0728f",
+      "conjetd": "7b2462c0dbdaf690d1d8398f6cfa2d77e4754b55a5108c21ec2b0a8a9b20f130",
+      "Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+      "conjet-launchd-linux-arm64": "c8e82950d5b6f28cf63f3b6387ffc6f60d4e41934e8760c4db42f73ce3acad02"
+    }
+  ],
+  "host_source": "212c659",
+  "parent_guest_source": "662f93e",
+  "candidate_guest_source": "f8a32a1"
+}

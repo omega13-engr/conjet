@@ -13,7 +13,7 @@ Options:
 USAGE
 }
 
-ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+ROOT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 VERSION=""
 DIST_DIR="$ROOT_DIR/dist"
 ARCH="$(uname -m)"

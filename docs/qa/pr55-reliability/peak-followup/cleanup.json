@@ -1,0 +1,16 @@
+{
+  "runtime_sockets_absent": [
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-v3io5hy1/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-njr3it9a/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-yjzqlrk3/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-7v8qajy2/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-_b07zsc1/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-lm0ua8nq/h/run/docker.sock"
+  ],
+  "production_unchanged_all_receipts": true,
+  "runtime_cleanup_all_receipts": true,
+  "owned_executable_processes": [],
+  "build_scratch_removal": "removed and absence verified",
+  "scratch_root": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-peak-followup",
+  "scratch_root_removed": true
+}

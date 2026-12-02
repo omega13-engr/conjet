@@ -68,3 +68,8 @@ deadline is unchanged, so arbitrary storage stalls are not qualified.
 Do not merge until peak acceptance, final-head CI and required submitted review
 are satisfied. The separate storage PR waits for that merge. The 8.580-second
 result remains one creation-only observation, not sub-five-second startup.
+
+The authorized [six-case live comparison](peak-followup/README.md) subsequently
+completed with exact workload and guest identities. Mixed pair directions and
+Core accounting variation persist; all raw receipts and a reproducible chart are
+retained. This adds attribution evidence without claiming the broader gate passed.

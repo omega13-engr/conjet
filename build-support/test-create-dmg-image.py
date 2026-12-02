@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Exercise retry classification with a 15s total deadline per case."""
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 SCRIPT = Path(__file__).with_name('create-dmg-image.sh')
 
