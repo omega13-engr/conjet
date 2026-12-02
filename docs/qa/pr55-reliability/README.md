@@ -195,3 +195,6 @@ Peak-memory attribution/non-regression and historical EOF causation are still op
 Physical power-loss guarantees are not established by these process-fault tests.
 PR55 requires actual review and passing checks on its final head; no approval or
 merge gate was bypassed. No architecture PR was opened from an unmerged branch.
+
+See the [packaging and peak-accounting follow-up](follow-up.md) for the next
+CI repair, synchronized peak comparison and independent review scope.
