@@ -112,7 +112,10 @@ def native_memory(probe, *, full=False):
 
 
 class Sampler:
-    def __init__(self, root, result, vm_baseline=None, native_probe=None):
+    def __init__(self, root, result, vm_baseline=None, native_probe=None, *, max_samples=512):
+        if not 1 <= max_samples <= 4096:
+            raise ValueError("invalid resource sample capacity")
+        self.max_samples = max_samples
         self.root, self.result = root, result
         self.vm_baseline = vm_baseline
         self.native_probe = native_probe
@@ -174,7 +177,7 @@ class Sampler:
                 self.rss_peak_sample = sample
             if footprint is not None:
                 self.footprint_peak = max(self.footprint_peak or 0, footprint)
-            if len(self.memory_samples) < 512:
+            if len(self.memory_samples) < self.max_samples:
                 self.memory_samples.append(sample)
             else:
                 self.memory_dropped += 1

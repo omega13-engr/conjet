@@ -140,7 +140,7 @@ def load_chum_mem_services(receipts, docker, report):
 
 
 def qualify(args, root, report, token_server=None, work_deadline=None, enter_cleanup=None,
-            *, production_snapshot=production):
+            *, production_snapshot=production, comparison=None):
     app = root / 'Conjet.app'
     shutil.copytree(args.app, app, symlinks=True)
     tools = app / 'Contents/Resources/ConjetTools'
@@ -184,9 +184,12 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
         configure_pressure(env)
     ports_selected = args.compatibility_profile and any(
         case['id'] == 'DC-055' for case in selection(args.compatibility_profile))
-    if args.cpus != 2 or args.memory_mib != 2048 or ports_selected:
+    if args.cpus != 2 or args.memory_mib != 2048 or ports_selected or comparison is not None:
         (home / 'config.toml').write_text(
             f'[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\ndisk_gib = 16\ncpus = {args.cpus}\nmemory_mib = {args.memory_mib}\nbackend = "hvf-experimental"\n')
+    if comparison is not None:
+        with (home / 'config.toml').open('a') as configuration:
+            configuration.write('enable_host_mounts = true\nenable_removable_host_mounts = true\n')
     if ports_selected:
         with (home / 'config.toml').open('a') as configuration:
             configuration.write('\n[network]\nbind_policy = "docker-strict"\n')
@@ -291,6 +294,8 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
     before = production_snapshot()
     proc = None
     try:
+        if comparison is not None:
+            call('approve-benchmark-root', [tools / 'conjet', 'profile', 'share', 'add', args.evidence.parent, '--read-write'])
         if args.chum_mem_project:
             call('approve-migrations', [tools / 'conjet', 'profile', 'share', 'add',
                  (chum_mem_project / 'infra/migrations').resolve(strict=True), '--read-only'])
@@ -331,6 +336,14 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
             raise RuntimeError(f'Docker API reports different guest capacity: {reported}')
         docker('buildx-version', 'buildx', 'version')
         docker('compose-version', 'compose', 'version')
+        if comparison is not None:
+            ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+            result = report['comparison'] = {}
+            comparison({'name': 'native', 'endpoint': endpoint, 'config': config,
+                        'peer_pid': adapter_pid, 'resource_pid': proc.pid,
+                        'native_memory_probe': (Path(ready['session']), ready['pid'])}, result)
+            report['passed'] = result['passed']
+            return
         if chum_mem_project and getattr(args, 'startup_warm_samples', None) is not None:
             from compatibility.first_use_startup import measure
             result = report['startup_comparison'] = {}
@@ -1057,7 +1070,10 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                     report['creation_attribution_verified'] = True
 
 
-def main(argv=None, *, production_snapshot=production):
+def main(argv=None, *, production_snapshot=production, comparison=None,
+         case_budget=180, deadline_factory=preparation_deadline):
+    if case_budget not in (180, 600) or (comparison is None and case_budget != 180):
+        raise ValueError('extended budget requires an explicit comparison callback')
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', required=True, type=lambda path: Path(path).resolve(strict=True))
@@ -1180,7 +1196,7 @@ def main(argv=None, *, production_snapshot=production):
         ]
         return record_cold_lane_deferral(args.evidence, 'Conjet', cases)
     report = {'calls': {}, 'passed': False}
-    chum_mem_started = time.monotonic() if args.chum_mem_project else None
+    chum_mem_started = time.monotonic() if args.chum_mem_project or comparison is not None else None
 
     def interrupt(signum, _):
         raise KeyboardInterrupt(signal.Signals(signum).name)
@@ -1197,17 +1213,19 @@ def main(argv=None, *, production_snapshot=production):
             report['case_setup_seconds'] = {'DC-079': time.monotonic() - started}
         with_registry = profile and any(case['id'] in {'DC-036', 'DC-091', 'DC-096', 'DC-097', 'DC-107'} for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
-        bounded_lane = args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project
+        bounded_lane = args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project or comparison is not None
         # Leave room for writing the receipt and removing the temporary profile.
         wall_seconds, cleanup_reserve = (180, 15) if args.startup_warm_samples is not None else (295, 35)
+        if comparison is not None:
+            wall_seconds, cleanup_reserve = case_budget, 20
         started = chum_mem_started if chum_mem_started is not None else time.monotonic()
         work_deadline = started + wall_seconds - cleanup_reserve if bounded_lane else None
-        deadline = preparation_deadline(wall_seconds, cleanup_reserve, started=started) if bounded_lane else nullcontext()
+        deadline = deadline_factory(wall_seconds, cleanup_reserve, started=started) if bounded_lane else nullcontext()
         with (deadline as enter_cleanup,
               tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
               registry_context as token_server):
             qualify(args, Path(root), report, token_server, work_deadline, enter_cleanup,
-                    production_snapshot=production_snapshot)
+                    production_snapshot=production_snapshot, comparison=comparison)
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = str(error)
         report['passed'] = False
@@ -1217,13 +1235,13 @@ def main(argv=None, *, production_snapshot=production):
     finally:
         if chum_mem_started is not None:
             elapsed = time.monotonic() - chum_mem_started
-            budget = 180 if args.startup_warm_samples is not None else 300
+            budget = case_budget if comparison is not None else (180 if args.startup_warm_samples is not None else 300)
             report.update(elapsed_seconds=elapsed, wall_budget_seconds=budget)
             if elapsed > budget:
                 report['passed'] = False
                 report['timed_out'] = True
         args.evidence.write_text(json.dumps(report, indent=2) + '\n')
-    return int(bool(args.compatibility_profile or args.chum_mem_project) and not report['passed'])
+    return int(bool(args.compatibility_profile or args.chum_mem_project or comparison is not None) and not report['passed'])
 
 
 if __name__ == '__main__':

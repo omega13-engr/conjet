@@ -27,24 +27,29 @@ def virtual_machines():
             if line.endswith('/com.apple.Virtualization.VirtualMachine')}
 
 
-def main():
+def main(argv=None, *, comparison=None, case_budget=180, memory_mib=4096,
+         deadline_factory=preparation_deadline):
+    if case_budget not in (180, 600) or memory_mib not in (2048, 4096):
+        raise ValueError("unsupported comparison budget/capacity")
+    if comparison is None and (case_budget != 180 or memory_mib != 4096):
+        raise ValueError("extended settings require an explicit comparison callback")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', type=Path, required=True)
     parser.add_argument('--project', type=Path, required=True)
     parser.add_argument('--archive', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--warm-samples', type=int, choices=range(11), required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     output = args.output.resolve()
     if not output.is_relative_to(SCRATCH) or output.exists():
         parser.error('output must be a new file under ExternalSSD scratch')
     started = time.monotonic()
-    result = {'passed': False, 'wall_budget_seconds': 180}
+    result = {'passed': False, 'wall_budget_seconds': case_budget}
     helper = runpy.run_path(str(REPO / 'build-support/run-kiri-speedup.py'))
     before = helper['production_snapshot']()
     proc = None
     try:
-        with (preparation_deadline(180, 15, started=started) as cleanup,
+        with (deadline_factory(case_budget, 20, started=started) as cleanup,
               tempfile.TemporaryDirectory(prefix='kiri-layer-', dir=SCRATCH) as temporary):
             root = Path(temporary)
             executable = args.app.resolve() / 'Contents/MacOS/kiri'
@@ -62,14 +67,15 @@ def main():
                 (root / name).mkdir(mode=0o700)
             plugins = root / 'config/cli-plugins'
             plugins.mkdir(mode=0o700)
+            clients = runpy.run_path(str(REPO / 'benchmarks/docker-comparison.py'))['client_paths']()
             for name in ['compose', 'buildx']:
-                (plugins / ('docker-' + name)).symlink_to('/opt/homebrew/lib/docker/cli-plugins/docker-' + name)
+                (plugins / ('docker-' + name)).symlink_to(clients[name])
             endpoint = root / 'docker.sock'
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith(('KIRI_', 'DOCKER_', 'CONJET_', 'BUILDX_'))}
             env.update(HOME=str(root / 'home'), TMPDIR=str(root / 'tmp'),
                        KIRI_DATA_DIR=str(root / 'data'), KIRI_SOCKET=str(endpoint),
-                       KIRI_NO_FINDER='1', KIRI_CPUS='2', KIRI_MEMORY_MIB='4096',
+                       KIRI_NO_FINDER='1', KIRI_CPUS='2', KIRI_MEMORY_MIB=str(memory_mib),
                        KIRI_HTTP_PORT='18080', KIRI_HTTPS_PORT='18443',
                        DOCKER_CONFIG=str(root / 'config'))
             for port in (18080, 18443, 63000, 63001, 65432):
@@ -87,10 +93,13 @@ def main():
                         raise RuntimeError('Kiri exited before publishing its private socket')
                     time.sleep(0.05)
                 result['startup_comparison'] = {}
-                measure({'name': 'kiri', 'endpoint': endpoint, 'config': root / 'config',
-                         'peer_pid': proc.pid, 'vm_baseline': previous_vms},
-                        args.project.resolve(), args.archive.resolve(),
-                        args.warm_samples, result['startup_comparison'])
+                engine = {'name': 'kiri', 'endpoint': endpoint, 'config': root / 'config',
+                          'peer_pid': proc.pid, 'vm_baseline': previous_vms}
+                if comparison is None:
+                    measure(engine, args.project.resolve(), args.archive.resolve(),
+                            args.warm_samples, result['startup_comparison'])
+                else:
+                    comparison(engine, result['startup_comparison'])
                 observed = result['startup_comparison']['host_resources']['separate_vm_pids']
                 if len(observed) != 1:
                     raise AssertionError('cannot uniquely attribute the Kiri VM service')
@@ -133,7 +142,7 @@ def main():
         result['passed'] &= (result['production_unchanged'] and result.get('children_reaped', False)
                              and result.get('socket_removed', False) and not result.get('forced_kill')
                              and result.get('vm_service_reaped', False)
-                             and result['elapsed_seconds'] <= 180)
+                             and result['elapsed_seconds'] <= case_budget)
         output.write_text(json.dumps(result, indent=2) + '\n')
     return 0 if result['passed'] else 1
 

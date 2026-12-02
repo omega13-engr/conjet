@@ -1,0 +1,30 @@
+import fcntl,hashlib,json,os,subprocess,time
+from pathlib import Path
+repo=Path.cwd();q=Path('/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320');out=q/'full'
+manifest=json.loads((repo/'benchmarks/scenarios/docker-comparison-v1.json').read_text())
+lock=open(q.parent/'.conjet-docker-comparison.lock','a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+out.mkdir(mode=0o700)
+(out/'protocol.json').write_bytes((q/'protocol.json').read_bytes())
+harness_hashes=json.loads((q/'harness-hashes.json').read_text())
+plan=[('pilot',None)]
+plan += [('lifecycle',f'{workload}/{network}/{lane}') for workload in manifest['suites']['lifecycle']['workloads'] for network in manifest['suites']['lifecycle']['networks'] for lane in ['api','cli']]
+plan += [(suite,None) for suite in ['images','builds','compose','control','storage_network','stress']]
+results=[]
+for suite,group in plan:
+ for index,order in enumerate(manifest['session_order'][:manifest['suites'][suite]['sessions']],1):
+  pair=out/(group.replace('/','-') if group else suite)/f'pair-{index}';pair.mkdir(parents=True)
+  (pair/'pair.json').write_text(json.dumps({'order':order,'mode':suite,'pair':index,'group':group},indent=2)+'\n')
+  for engine in order:
+   assert all(hashlib.sha256((repo/path).read_bytes()).hexdigest()==digest for path,digest in harness_hashes.items()), 'harness changed mid-run'
+   native=engine=='conjet';destination=pair/engine
+   argv=['python3','benchmarks/pr55-comparison-case.py','--engine','native' if native else 'kiri','--app',str(q/'dist/Conjet.app') if native else '/Users/sly/Workspace/Personal/conjet/.speedup/tools/kiri-0.2.2/Kiri.app','--output',str(destination),'--source-revision','e2c9f8f0e37b3b878bc52e9df77d49e35ad8c0dd','--mode',suite,'--build-bases','/Volumes/ExternalSSD/dev_workspace/tmp/conjet-speedup-evidence/SPEED-021/oci-bases']
+   if group:argv+=['--group',group]
+   env={k:v for k,v in os.environ.items() if k not in ['DOCKER_HOST','DOCKER_CONTEXT','BUILDX_BUILDER']};env.update(CONJET_BENCHMARK_CLIENTS=str(q/'clients'),PYTHONDONTWRITEBYTECODE='1',TMPDIR=str(q))
+   print('START',suite,group,index,engine,flush=True);start=time.monotonic()
+   with (pair/(engine+'.log')).open('w') as log: result=subprocess.run(argv,env=env,stdout=log,stderr=subprocess.STDOUT)
+   path=destination/'launcher.json';receipt=json.loads(path.read_text()) if path.exists() else {}
+   clean=(receipt.get('runtime_cleanup') is True if native else all(receipt.get(k) is True for k in ['children_reaped','vm_service_reaped','socket_removed'])) and receipt.get('production_unchanged') is True
+   row={'mode':suite,'group':group,'pair':index,'engine':engine,'exit':result.returncode,'elapsed_seconds':time.monotonic()-start,'cleanup':clean,'receipt':str(path)};results.append(row)
+   (out/'progress.json').write_text(json.dumps(results,indent=2)+'\n');print('END',json.dumps(row),flush=True)
+   if not clean:raise SystemExit('HALT: cleanup or production receipt requires investigation')
+(out/'completed.json').write_text(json.dumps({'cases':len(results),'failures':sum(r['exit']!=0 for r in results)},indent=2)+'\n')
