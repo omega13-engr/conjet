@@ -6,6 +6,10 @@ candidate was measured and not adopted. Persistent no-replay indexing and EROFS 
 explicitly deferred at their integrity/prerequisite gates. This report measures
 container creation only, not Compose up, process start, readiness or full startup.
 
+See the [stream-send investigation and numbered color legend](stream-send-investigation.md).
+Charts now distinguish send (01 blue), verified completion (02 orange), and final
+binding (03 green); timings and raw evidence are unchanged.
+
 ## Matched conditions and outcomes
 
 All 42 final fixtures passed: three alternating parent/candidate pairs for each of

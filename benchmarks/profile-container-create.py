@@ -313,35 +313,37 @@ def analyze(data, identities):
     }
 
 
-def timeline(result, maximum=None):
+def timeline(result, maximum=None, caption=""):
     """Standalone host-clock plot; no guest timestamps are drawn on this axis."""
+    # Stable numbered keys keep phases identifiable in grayscale and small previews.
     colors = {
-        "layer_transfer": "#2563eb",
-        "layer_source_read": "#1e40af",
-        "upload_staging_ack": "#60a5fa",
-        "upload_payload_write": "#0284c7",
-        "upload_completion_ack": "#93c5fd",
-        "guest_layer_preparation": "#16a34a",
-        "guest_layer_finalize": "#15803d",
-        "streamed_transfer_preparation": "#0f766e",
-        "stream_payload_send": "#0891b2",
-        "stream_verified_ack": "#14b8a6",
-        "profile_drain": "#a855f7",
-        "create_ledger_wait": "#dc2626",
-        "mount_preparation": "#f59e0b",
-        "image_preparation": "#06b6d4",
-        "unattributed": "#64748b",
+        "stream_payload_send": "#0072B2",
+        "stream_verified_ack": "#D55E00",
+        "guest_layer_finalize": "#228833",
+        "streamed_transfer_preparation": "#882255",
+        "profile_drain": "#AA4499",
+        "create_ledger_wait": "#CC3311",
+        "mount_preparation": "#997700",
+        "image_preparation": "#332288",
+        "unattributed": "#666666",
+        "layer_transfer": "#004488",
+        "layer_source_read": "#663300",
+        "upload_staging_ack": "#447799",
+        "upload_payload_write": "#117777",
+        "upload_completion_ack": "#AA3377",
+        "guest_layer_preparation": "#556B2F",
     }
+    keys = {label: f"{i + 1:02}" for i, label in enumerate(colors)}
     width, left, plot_width = 1280, 280, 960
     measured = result["schedule"]["host_owner_envelope_ns"]
     maximum = measured if maximum is None else maximum
     require(maximum >= measured and maximum > 0, "timeline axis clips measured coverage")
     x = lambda time: left + plot_width * time / maximum
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="470" viewBox="0 0 {width} 470">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="550" viewBox="0 0 {width} 550">',
         '<rect width="100%" height="100%" fill="white"/>',
         '<g font-family="sans-serif" fill="#172033">',
-        '<text x="16" y="25" font-size="19">Container creation — host clock only</text>',
+        f'<text x="16" y="25" font-size="17">Container creation — host clock only{html.escape(" — " + caption if caption else "")}</text>',
         '<text x="16" y="48" font-size="12">HTTP entry/parsing: not timed → owner create spans below → HTTP response serialization/write: not timed</text>',
         '<text x="16" y="68" font-size="12">Zero = first measured owner entry. Guest work is correlated by IDs, never placed on this axis.</text>',
     ]
@@ -369,17 +371,21 @@ def timeline(result, maximum=None):
             parts.append(
                 f'<rect x="{x(a):.3f}" y="{y}" width="{x(b) - x(a):.3f}" height="24" fill="{colors[label]}"><title>{html.escape(label)}: {a / 1e9:.6f}–{b / 1e9:.6f}s; {(b - a) / 1e6:.3f}ms</title></rect>'
             )
+            if x(b) - x(a) >= 34:
+                parts.append(f'<text x="{(x(a) + x(b)) / 2:.3f}" y="{y + 16}" text-anchor="middle" fill="white" font-weight="bold" font-size="11">{keys[label]}</text>')
     for i, (label, color) in enumerate(colors.items()):
-        column, row = i % 4, i // 4
-        xx, yy = 16 + column * 310, 370 + row * 26
+        column, row = i % 3, i // 3
+        xx, yy = 16 + column * 418, 370 + row * 26
         parts.extend(
             [
-                f'<rect x="{xx}" y="{yy - 11}" width="12" height="12" fill="{color}"/>',
-                f'<text x="{xx + 18}" y="{yy}" font-size="12">{label}</text>',
+                f'<rect x="{xx}" y="{yy - 11}" width="27" height="18" fill="{color}"/>',
+                f'<text x="{xx + 13}" y="{yy + 2}" text-anchor="middle" fill="white" font-size="11">{keys[label]}</text>',
+                f'<text x="{xx + 35}" y="{yy + 2}" font-size="13">{label}</text>',
             ]
         )
     parts.append(
-        '<text x="16" y="460" font-size="11">Disjoint host coverage; green is a host-observed guest RPC span, not guest CPU. Overlap does not prove a critical path.</text></g></svg>'
+        '<text x="16" y="512" font-size="12">01 Blue: source reads + sending/backpressure. 02 Orange: wait for verified completion. 03 Green: final bind RPC.</text>'
+        '<text x="16" y="534" font-size="11">Numbered keys match bars and legend. Host intervals are not guest CPU. Overlap does not prove a critical path.</text></g></svg>'
     )
     return "\n".join(parts) + "\n"
 

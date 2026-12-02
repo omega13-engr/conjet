@@ -15,6 +15,25 @@ def span(a, b, depth, stage, kind="span"):
 
 
 class CreateProfileTests(unittest.TestCase):
+    def test_timeline_keys_and_caption_match_rendered_segments(self):
+        import xml.etree.ElementTree as ET
+        result = {"schedule": {"host_owner_envelope_ns": 300}, "containers": [{
+            "image_label": "example", "container_id": "abc", "owner_elapsed_ns": 300,
+            "host_segments_relative_to_first_owner_ns": [
+                {"start_ns": 0, "end_ns": 100, "category": "stream_payload_send"},
+                {"start_ns": 100, "end_ns": 200, "category": "stream_verified_ack"},
+                {"start_ns": 200, "end_ns": 300, "category": "guest_layer_finalize"}]}]}
+        svg = m.timeline(result, caption="candidate <checked>")
+        root = ET.fromstring(svg)
+        ns = {"s": "http://www.w3.org/2000/svg"}
+        bars = [r for r in root.findall('.//s:rect', ns) if r.find('s:title', ns) is not None]
+        self.assertEqual([b.attrib['fill'] for b in bars], ['#0072B2', '#D55E00', '#228833'])
+        texts = [t.text for t in root.findall('.//s:text', ns)]
+        for key in ['01', '02', '03']:
+            self.assertEqual(texts.count(key), 2)  # one on bar, one in legend
+        self.assertIn('candidate &lt;checked&gt;', svg)
+        self.assertIn('source reads + sending/backpressure', svg)
+
     def test_exclusive_not_nested_sum(self):
         totals, _ = m.partition(
             [span(1, 9, 1, "rpc"), span(3, 5, 2, "drain")], 0, 10, lambda r: r["stage"]

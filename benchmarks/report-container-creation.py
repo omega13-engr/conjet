@@ -89,7 +89,7 @@ def main():
             records[-1].update({'guest_peak.' + key: value for key, value in guest_memory.items()})
         (out / 'profiles' / f'{label}.json').write_text(json.dumps(result, indent=2) + '\n')
         svg = out / 'timelines' / f'{label}.svg'
-        svg.write_text(module['timeline'](result, maximum=20_000_000_000 if row['state'] == 'cold' else 500_000_000))
+        svg.write_text(module['timeline'](result, maximum=20_000_000_000 if row['state'] == 'cold' else 500_000_000, caption=f"{row['workload']} / {row['state']} / {row['group']} / sample {row['sample']}"))
         subprocess.run(['rsvg-convert', str(svg), '-o', str(svg.with_suffix('.png'))], check=True)
         schedules.append({**context, **{k: v for k, v in result['schedule'].items() if isinstance(v, (int, float))}})
         for container in result['containers']:
