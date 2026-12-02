@@ -1,0 +1,23 @@
+{
+  "before": {
+    "conjet": "429b9a2a7cbfe9be25ca1077c007e26005a640eb6c443029cb9225e758ecd447",
+    "conjetd": "3c3bb49757fd517d92a643f854fd6677681f0f2496d923b30cf3308b4c6e6b0a",
+    "Conjet Core": "337bdd91855ddfe89bbe985c0712c5e24d6ac5b08eb57ab4f9a5b02621693e61",
+    "conjet-launchd-linux-arm64": "16dfda99f82d9416cc685dd025db99dc3c365214cb70a6cca96d0f4f0ab4ab11",
+    "conjet-network": "8c83db2a941fd6d6ee27018ec8e7ad0b89bf5c50d8a292304b9c94d703eb31d1",
+    "conjet-buildkit-bridge": "a7451e9b04166bdb1c43350c16a098ae9b13f805165429e68c89b852e31c58d5",
+    "conjet-swarm-companion": "c7b38aef2439986e3e646b998d3bb741f099e43de0b3379c23e041d1f5ce8fbb"
+  },
+  "after": {
+    "conjet": "429b9a2a7cbfe9be25ca1077c007e26005a640eb6c443029cb9225e758ecd447",
+    "conjetd": "3c3bb49757fd517d92a643f854fd6677681f0f2496d923b30cf3308b4c6e6b0a",
+    "Conjet Core": "337bdd91855ddfe89bbe985c0712c5e24d6ac5b08eb57ab4f9a5b02621693e61",
+    "conjet-launchd-linux-arm64": "25dcb08fd140b4ed7e93cb3c7040cb49cb0a4f02938d3c1209c581f07111704d",
+    "conjet-network": "8c83db2a941fd6d6ee27018ec8e7ad0b89bf5c50d8a292304b9c94d703eb31d1",
+    "conjet-buildkit-bridge": "a7451e9b04166bdb1c43350c16a098ae9b13f805165429e68c89b852e31c58d5",
+    "conjet-swarm-companion": "c7b38aef2439986e3e646b998d3bb741f099e43de0b3379c23e041d1f5ce8fbb"
+  },
+  "changed": [
+    "conjet-launchd-linux-arm64"
+  ]
+}

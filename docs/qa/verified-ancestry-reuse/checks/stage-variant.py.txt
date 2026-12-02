@@ -1,0 +1,28 @@
+import hashlib, json, shutil, subprocess, sys
+from pathlib import Path
+qa = Path(__file__).parent
+base_group, group, kind, binary = sys.argv[1:]
+source = qa / (base_group + '-dist/Conjet.app'); target = qa / (group + '-dist/Conjet.app')
+assert not target.exists()
+subprocess.run(['/usr/bin/ditto', str(source), str(target)], check=True)
+name = {'host': 'Conjet Core', 'guest': 'conjet-launchd-linux-arm64'}[kind]
+files = list(target.rglob(name)); assert len(files) == 2
+for path in files:
+    shutil.copyfile(binary, path)
+    if kind == 'host':
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--options', 'runtime', '--entitlements', 'build-support/conjet-release.entitlements', str(path)], check=True)
+helper = target / 'Contents/Library/LoginItems/Conjet Menu Bar.app'
+for path in (helper, target):
+    subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--options', 'runtime', str(path)], check=True)
+subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(target)], check=True)
+def digests(app):
+    tools = app / 'Contents/Resources/ConjetTools'
+    result = {}
+    for name in ('conjet', 'conjetd', 'Conjet Core', 'conjet-launchd-linux-arm64', 'conjet-network', 'conjet-buildkit-bridge', 'conjet-swarm-companion'):
+        paths = list(tools.rglob(name)); assert len(paths) == 1
+        with paths[0].open('rb') as stream: result[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    return result
+before, after = digests(source), digests(target)
+changed = [k for k in before if before[k] != after[k]]; assert changed == [name], changed
+(qa / (group + '-binaries.json')).write_text(json.dumps({'before': before, 'after': after, 'changed': changed}, indent=2)+'\n')
+print(json.dumps({'changed': changed, 'app': str(target)}))

@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::handshake::{hex, unhex};
 use crate::image_store::ConnectionId;
 use crate::layer_jobs::{Jobs, Reservation, Ticket};
-use crate::layer_store::{Binding, Store, Upload};
+use crate::layer_store::{Ancestry, AncestryBudget, Binding, Store, Upload};
 
 pub(crate) const DIRECTORY: &str = "/run/conjet/volume-disk/.conjet-oci-layers";
 
@@ -81,11 +81,15 @@ struct Transfer {
     upload: Option<Upload>,
     reservation: Option<Reservation>,
 }
+struct Lease {
+    pins: BTreeSet<String>,
+    ancestry: Arc<Mutex<Ancestry>>,
+}
 #[derive(Default)]
 struct State {
     transfers: BTreeMap<String, Arc<Mutex<Transfer>>>,
     // A query pins all named content through install, abort or disconnect.
-    leases: BTreeMap<ConnectionId, BTreeSet<String>>,
+    leases: BTreeMap<ConnectionId, Lease>,
 }
 pub(crate) struct Service {
     store: Store,
@@ -93,6 +97,7 @@ pub(crate) struct Service {
     state: Mutex<State>,
     maintenance: RwLock<()>,
     publication: Mutex<()>,
+    ancestry_budget: Arc<AncestryBudget>,
     profiles: Mutex<BTreeMap<ConnectionId, Vec<Value>>>,
 }
 impl Service {
@@ -103,9 +108,20 @@ impl Service {
             state: Mutex::default(),
             maintenance: RwLock::new(()),
             publication: Mutex::new(()),
+            ancestry_budget: Arc::default(),
             profiles: Mutex::default(),
         })
     }
+    fn ancestry(&self, owner: ConnectionId) -> Arc<Mutex<Ancestry>> {
+        self.state
+            .lock()
+            .unwrap()
+            .leases
+            .get(&owner)
+            .map(|lease| lease.ancestry.clone())
+            .unwrap_or_else(|| Arc::new(Mutex::new(Ancestry::new(self.ancestry_budget.clone()))))
+    }
+
     pub fn used_bytes(&self) -> u64 {
         self.store.used_bytes()
     }
@@ -253,10 +269,15 @@ impl Service {
                 .get(&owner)
                 .is_some_and(|pins| [request.manifest.as_str(), config, blob]
                     .iter()
-                    .all(|digest| pins.contains(*digest))),
+                    .all(|digest| pins.pins.contains(*digest))),
             "streamed content was not queried"
         );
         metadata.success(0);
+        let transaction = self.ancestry(owner);
+        let mut ancestry = checked_lock(|| transaction.try_lock(), check)?;
+        // The single-layer comparison regressed with retention. It has no
+        // cross-layer parent replay to amortize, so preserve its original path.
+        ancestry.set_enabled(layers.len() > 1);
         let ticket = self
             .jobs
             .acquire(
@@ -271,22 +292,25 @@ impl Service {
         let mut timings = crate::layer_store::Timings::default();
         match ticket {
             Ticket::Shared(result) => ensure!(
-                result == chain && self.store.contains(&chain, config)?,
+                result == chain
+                    && self
+                        .store
+                        .contains_transaction(&chain, config, &mut ancestry, check)?,
                 "shared streamed snapshot differs"
             ),
             Ticket::Owner(reservation) => {
                 let result = (|| -> anyhow::Result<String> {
-                    if self.store.contains(&chain, config)? {
+                    if self.store.contains_transaction(&chain, config, &mut ancestry, check)? {
                         crate::startup_profile::Operation::new("layer_reused").success(0);
                         return Ok(chain.clone());
                     }
                     let local = self.store.has_blob(blob, size)?;
                     Frame::write(&mut *stream, Kind::LayerPrepare, id, &json!({"state":if local { "local" } else { "ready" }, "size":if local { 0 } else { size }, "chain":chain}))?;
                     if local {
-                        self.store.prepare(parent.as_deref(), diff, blob, media, config, check)
+                        self.store.prepare_transaction(crate::layer_store::Preparation { parent: parent.as_deref(), diff_id: diff, blob, media_type: media, config }, None, &mut ancestry, check)
                     } else {
                         crate::startup_profile::Operation::new("stream_reserved_bytes").success(crate::wire::LAYER_STREAM_RESERVATION as u64);
-                        let result = self.store.prepare_stream(crate::layer_store::Preparation { parent: parent.as_deref(), diff_id: diff, blob, media_type: media, config }, stream, size, check);
+                        let result = self.store.prepare_transaction(crate::layer_store::Preparation { parent: parent.as_deref(), diff_id: diff, blob, media_type: media, config }, Some((stream, size)), &mut ancestry, check);
                         if result.is_ok() { received_bytes = size; }
                         result
                     }
@@ -408,7 +432,13 @@ impl Service {
                     }
                     pins.insert(blob.digest);
                 }
-                self.state.lock().unwrap().leases.insert(owner, pins);
+                self.state.lock().unwrap().leases.insert(
+                    owner,
+                    Lease {
+                        pins,
+                        ancestry: Arc::new(Mutex::new(Ancestry::new(self.ancestry_budget.clone()))),
+                    },
+                );
                 Ok(json!({"missing":missing}))
             }
             Action::Begin {
@@ -423,7 +453,7 @@ impl Service {
                         .unwrap()
                         .leases
                         .get(&owner)
-                        .is_some_and(|pins| pins.contains(&digest)),
+                        .is_some_and(|lease| lease.pins.contains(&digest)),
                     "layer transfer was not queried"
                 );
                 ensure!(
@@ -498,9 +528,13 @@ impl Service {
             Action::Abort { transfer } => {
                 self.transfer(&transfer, owner)?;
                 self.state.lock().unwrap().transfers.remove(&transfer);
+                let transaction = self.ancestry(owner);
+                checked_lock(|| transaction.try_lock(), &check)?.clear();
                 Ok(json!({"state":"aborted"}))
             }
             Action::Install { manifest } => {
+                let transaction = self.ancestry(owner);
+                let mut ancestry = checked_lock(|| transaction.try_lock(), &check)?;
                 let manifest_bytes = self.metadata(&manifest)?;
                 let manifest_value: Value = serde_json::from_slice(&manifest_bytes)?;
                 ensure!(
@@ -532,6 +566,7 @@ impl Service {
                     !layers.is_empty() && layers.len() <= 64 && layers.len() == diffs.len(),
                     "invalid layer history"
                 );
+                ancestry.set_enabled(layers.len() > 1);
                 let mut expected = None;
                 for diff in diffs {
                     expected = Some(crate::layer_store::snapshot_chain(
@@ -540,9 +575,12 @@ impl Service {
                         config,
                     )?);
                 }
-                let ready = self
-                    .store
-                    .contains_history(expected.as_deref().context("empty history")?, config)?;
+                let ready = self.store.history_transaction(
+                    expected.as_deref().context("empty history")?,
+                    config,
+                    Some(&mut ancestry),
+                    &check,
+                )?;
                 let mut timings = crate::layer_store::Timings::default();
                 let mut parent: Option<String> = None;
                 for (layer, diff) in layers.iter().zip(diffs) {
@@ -556,7 +594,14 @@ impl Service {
                         .context("invalid layer encoding")?;
                     let chain =
                         crate::layer_store::snapshot_chain(parent.as_deref(), diff, config)?;
-                    if !ready && !self.store.contains(&chain, config)? {
+                    if !ready
+                        && !self.store.contains_transaction(
+                            &chain,
+                            config,
+                            &mut ancestry,
+                            &check,
+                        )?
+                    {
                         match self
                             .jobs
                             .acquire(
@@ -569,13 +614,29 @@ impl Service {
                             .map_err(anyhow::Error::msg)?
                         {
                             Ticket::Shared(_) => ensure!(
-                                self.store.contains(&chain, config)?,
+                                self.store.contains_transaction(
+                                    &chain,
+                                    config,
+                                    &mut ancestry,
+                                    &check
+                                )?,
                                 "shared snapshot is missing"
                             ),
                             Ticket::Owner(reservation) => {
                                 let result = self
                                     .store
-                                    .prepare(parent.as_deref(), diff, blob, media, config, &check)
+                                    .prepare_transaction(
+                                        crate::layer_store::Preparation {
+                                            parent: parent.as_deref(),
+                                            diff_id: diff,
+                                            blob,
+                                            media_type: media,
+                                            config,
+                                        },
+                                        None,
+                                        &mut ancestry,
+                                        &check,
+                                    )
                                     .map_err(|e| format!("{e:#}"));
                                 if result.is_ok() {
                                     timings.add(self.store.take_timings(&chain));
@@ -590,8 +651,15 @@ impl Service {
                 check()?;
                 let _publish = checked_lock(|| self.publication.try_lock(), &check)?;
                 crate::layer_views::publish(&self.store, &chain)?;
-                self.store.bind(config, &manifest, &chain)?;
+                self.store.bind_transaction(
+                    config,
+                    &manifest,
+                    &chain,
+                    Some(&mut ancestry),
+                    &check,
+                )?;
                 publish(config, &chain)?;
+                ancestry.clear();
                 self.state.lock().unwrap().leases.remove(&owner);
                 Ok(
                     json!({"state":"installed","config_digest":config,"chain":chain,"timings":timings}),

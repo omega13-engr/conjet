@@ -1,0 +1,164 @@
+[
+  {
+    "label": "ar002-shared-detail",
+    "group": "parent",
+    "workload": "shared",
+    "tracing": "detail",
+    "started_unix": 1796180805.328365,
+    "ended_unix": 1796180830.987135,
+    "exit": 0
+  },
+  {
+    "label": "ar002-shared-off",
+    "group": "parent",
+    "workload": "shared",
+    "tracing": "off",
+    "started_unix": 1796180900.095777,
+    "ended_unix": 1796180926.8370519,
+    "exit": 0
+  },
+  {
+    "label": "ar002-unique-detail",
+    "group": "parent",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796180926.889696,
+    "ended_unix": 1796180952.28125,
+    "exit": 0
+  },
+  {
+    "label": "ar002-unique-off",
+    "group": "parent",
+    "workload": "unique",
+    "tracing": "off",
+    "started_unix": 1796180952.331902,
+    "ended_unix": 1796180979.415209,
+    "exit": 0
+  },
+  {
+    "label": "ar003-shared-detail",
+    "group": "candidate",
+    "workload": "shared",
+    "tracing": "detail",
+    "started_unix": 1796181286.320881,
+    "ended_unix": 1796181309.5118551,
+    "exit": 0
+  },
+  {
+    "label": "ar003-shared-off",
+    "group": "candidate",
+    "workload": "shared",
+    "tracing": "off",
+    "started_unix": 1796181331.684303,
+    "ended_unix": 1796181356.698072,
+    "exit": 0
+  },
+  {
+    "label": "ar003-unique-detail",
+    "group": "candidate",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796181356.750602,
+    "ended_unix": 1796181383.9739149,
+    "exit": 0
+  },
+  {
+    "label": "ar003-unique-off",
+    "group": "candidate",
+    "workload": "unique",
+    "tracing": "off",
+    "started_unix": 1796181384.022065,
+    "ended_unix": 1796181411.290405,
+    "exit": 0
+  },
+  {
+    "label": "ar004-unique-detail-candidate",
+    "group": "candidate",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796181455.8895612,
+    "ended_unix": 1796181484.642959,
+    "exit": 0
+  },
+  {
+    "label": "ar004-unique-detail-parent",
+    "group": "parent",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796181484.693574,
+    "ended_unix": 1796181511.8385699,
+    "exit": 0
+  },
+  {
+    "label": "ar005-unique-detail",
+    "group": "selected",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796181848.014734,
+    "ended_unix": 1796181874.590435,
+    "exit": 0
+  },
+  {
+    "label": "ar005-unique-off",
+    "group": "selected",
+    "workload": "unique",
+    "tracing": "off",
+    "started_unix": 1796181874.645688,
+    "ended_unix": 1796181901.0798452,
+    "exit": 0
+  },
+  {
+    "label": "ar005-shared-detail",
+    "group": "selected",
+    "workload": "shared",
+    "tracing": "detail",
+    "started_unix": 1796181901.1241758,
+    "ended_unix": 1796181926.3504388,
+    "exit": 0
+  },
+  {
+    "label": "ar005-shared-off",
+    "group": "selected",
+    "workload": "shared",
+    "tracing": "off",
+    "started_unix": 1796181926.391978,
+    "ended_unix": 1796181950.739684,
+    "exit": 0
+  },
+  {
+    "label": "ar006-shared-detail",
+    "group": "final",
+    "workload": "shared",
+    "tracing": "detail",
+    "started_unix": 1796182361.596473,
+    "ended_unix": 1796182385.590471,
+    "exit": 0
+  },
+  {
+    "label": "ar006-shared-off",
+    "group": "final",
+    "workload": "shared",
+    "tracing": "off",
+    "started_unix": 1796182385.6361878,
+    "ended_unix": 1796182410.1845288,
+    "exit": 0
+  },
+  {
+    "label": "ar006-unique-detail",
+    "group": "final",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796182410.23207,
+    "ended_unix": 1796182437.63267,
+    "exit": 0
+  },
+  {
+    "label": "ar006-unique-off",
+    "group": "final",
+    "workload": "unique",
+    "tracing": "off",
+    "started_unix": 1796182437.680236,
+    "ended_unix": 1796182464.328373,
+    "exit": 0
+  }
+]

@@ -1,0 +1,728 @@
+diff --git a/guest/launch-service/src/layer_service.rs b/guest/launch-service/src/layer_service.rs
+index 44b0975..4fa0eed 100644
+--- a/guest/launch-service/src/layer_service.rs
++++ b/guest/launch-service/src/layer_service.rs
+@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
+ use crate::handshake::{hex, unhex};
+ use crate::image_store::ConnectionId;
+ use crate::layer_jobs::{Jobs, Reservation, Ticket};
+-use crate::layer_store::{Binding, Store, Upload};
++use crate::layer_store::{Ancestry, AncestryBudget, Binding, Store, Upload};
+ 
+ pub(crate) const DIRECTORY: &str = "/run/conjet/volume-disk/.conjet-oci-layers";
+ 
+@@ -81,11 +81,15 @@ struct Transfer {
+     upload: Option<Upload>,
+     reservation: Option<Reservation>,
+ }
++struct Lease {
++    pins: BTreeSet<String>,
++    ancestry: Arc<Mutex<Ancestry>>,
++}
+ #[derive(Default)]
+ struct State {
+     transfers: BTreeMap<String, Arc<Mutex<Transfer>>>,
+     // A query pins all named content through install, abort or disconnect.
+-    leases: BTreeMap<ConnectionId, BTreeSet<String>>,
++    leases: BTreeMap<ConnectionId, Lease>,
+ }
+ pub(crate) struct Service {
+     store: Store,
+@@ -93,6 +97,7 @@ pub(crate) struct Service {
+     state: Mutex<State>,
+     maintenance: RwLock<()>,
+     publication: Mutex<()>,
++    ancestry_budget: Arc<AncestryBudget>,
+     profiles: Mutex<BTreeMap<ConnectionId, Vec<Value>>>,
+ }
+ impl Service {
+@@ -103,9 +108,20 @@ impl Service {
+             state: Mutex::default(),
+             maintenance: RwLock::new(()),
+             publication: Mutex::new(()),
++            ancestry_budget: Arc::default(),
+             profiles: Mutex::default(),
+         })
+     }
++    fn ancestry(&self, owner: ConnectionId) -> Arc<Mutex<Ancestry>> {
++        self.state
++            .lock()
++            .unwrap()
++            .leases
++            .get(&owner)
++            .map(|lease| lease.ancestry.clone())
++            .unwrap_or_else(|| Arc::new(Mutex::new(Ancestry::new(self.ancestry_budget.clone()))))
++    }
++
+     pub fn used_bytes(&self) -> u64 {
+         self.store.used_bytes()
+     }
+@@ -253,10 +269,12 @@ impl Service {
+                 .get(&owner)
+                 .is_some_and(|pins| [request.manifest.as_str(), config, blob]
+                     .iter()
+-                    .all(|digest| pins.contains(*digest))),
++                    .all(|digest| pins.pins.contains(*digest))),
+             "streamed content was not queried"
+         );
+         metadata.success(0);
++        let transaction = self.ancestry(owner);
++        let mut ancestry = checked_lock(|| transaction.try_lock(), check)?;
+         let ticket = self
+             .jobs
+             .acquire(
+@@ -271,22 +289,25 @@ impl Service {
+         let mut timings = crate::layer_store::Timings::default();
+         match ticket {
+             Ticket::Shared(result) => ensure!(
+-                result == chain && self.store.contains(&chain, config)?,
++                result == chain
++                    && self
++                        .store
++                        .contains_transaction(&chain, config, &mut ancestry, check)?,
+                 "shared streamed snapshot differs"
+             ),
+             Ticket::Owner(reservation) => {
+                 let result = (|| -> anyhow::Result<String> {
+-                    if self.store.contains(&chain, config)? {
++                    if self.store.contains_transaction(&chain, config, &mut ancestry, check)? {
+                         crate::startup_profile::Operation::new("layer_reused").success(0);
+                         return Ok(chain.clone());
+                     }
+                     let local = self.store.has_blob(blob, size)?;
+                     Frame::write(&mut *stream, Kind::LayerPrepare, id, &json!({"state":if local { "local" } else { "ready" }, "size":if local { 0 } else { size }, "chain":chain}))?;
+                     if local {
+-                        self.store.prepare(parent.as_deref(), diff, blob, media, config, check)
++                        self.store.prepare_transaction(crate::layer_store::Preparation { parent: parent.as_deref(), diff_id: diff, blob, media_type: media, config }, None, &mut ancestry, check)
+                     } else {
+                         crate::startup_profile::Operation::new("stream_reserved_bytes").success(crate::wire::LAYER_STREAM_RESERVATION as u64);
+-                        let result = self.store.prepare_stream(crate::layer_store::Preparation { parent: parent.as_deref(), diff_id: diff, blob, media_type: media, config }, stream, size, check);
++                        let result = self.store.prepare_transaction(crate::layer_store::Preparation { parent: parent.as_deref(), diff_id: diff, blob, media_type: media, config }, Some((stream, size)), &mut ancestry, check);
+                         if result.is_ok() { received_bytes = size; }
+                         result
+                     }
+@@ -408,7 +429,13 @@ impl Service {
+                     }
+                     pins.insert(blob.digest);
+                 }
+-                self.state.lock().unwrap().leases.insert(owner, pins);
++                self.state.lock().unwrap().leases.insert(
++                    owner,
++                    Lease {
++                        pins,
++                        ancestry: Arc::new(Mutex::new(Ancestry::new(self.ancestry_budget.clone()))),
++                    },
++                );
+                 Ok(json!({"missing":missing}))
+             }
+             Action::Begin {
+@@ -423,7 +450,7 @@ impl Service {
+                         .unwrap()
+                         .leases
+                         .get(&owner)
+-                        .is_some_and(|pins| pins.contains(&digest)),
++                        .is_some_and(|lease| lease.pins.contains(&digest)),
+                     "layer transfer was not queried"
+                 );
+                 ensure!(
+@@ -498,9 +525,13 @@ impl Service {
+             Action::Abort { transfer } => {
+                 self.transfer(&transfer, owner)?;
+                 self.state.lock().unwrap().transfers.remove(&transfer);
++                let transaction = self.ancestry(owner);
++                checked_lock(|| transaction.try_lock(), &check)?.clear();
+                 Ok(json!({"state":"aborted"}))
+             }
+             Action::Install { manifest } => {
++                let transaction = self.ancestry(owner);
++                let mut ancestry = checked_lock(|| transaction.try_lock(), &check)?;
+                 let manifest_bytes = self.metadata(&manifest)?;
+                 let manifest_value: Value = serde_json::from_slice(&manifest_bytes)?;
+                 ensure!(
+@@ -540,9 +571,12 @@ impl Service {
+                         config,
+                     )?);
+                 }
+-                let ready = self
+-                    .store
+-                    .contains_history(expected.as_deref().context("empty history")?, config)?;
++                let ready = self.store.history_transaction(
++                    expected.as_deref().context("empty history")?,
++                    config,
++                    Some(&mut ancestry),
++                    &check,
++                )?;
+                 let mut timings = crate::layer_store::Timings::default();
+                 let mut parent: Option<String> = None;
+                 for (layer, diff) in layers.iter().zip(diffs) {
+@@ -556,7 +590,14 @@ impl Service {
+                         .context("invalid layer encoding")?;
+                     let chain =
+                         crate::layer_store::snapshot_chain(parent.as_deref(), diff, config)?;
+-                    if !ready && !self.store.contains(&chain, config)? {
++                    if !ready
++                        && !self.store.contains_transaction(
++                            &chain,
++                            config,
++                            &mut ancestry,
++                            &check,
++                        )?
++                    {
+                         match self
+                             .jobs
+                             .acquire(
+@@ -569,13 +610,29 @@ impl Service {
+                             .map_err(anyhow::Error::msg)?
+                         {
+                             Ticket::Shared(_) => ensure!(
+-                                self.store.contains(&chain, config)?,
++                                self.store.contains_transaction(
++                                    &chain,
++                                    config,
++                                    &mut ancestry,
++                                    &check
++                                )?,
+                                 "shared snapshot is missing"
+                             ),
+                             Ticket::Owner(reservation) => {
+                                 let result = self
+                                     .store
+-                                    .prepare(parent.as_deref(), diff, blob, media, config, &check)
++                                    .prepare_transaction(
++                                        crate::layer_store::Preparation {
++                                            parent: parent.as_deref(),
++                                            diff_id: diff,
++                                            blob,
++                                            media_type: media,
++                                            config,
++                                        },
++                                        None,
++                                        &mut ancestry,
++                                        &check,
++                                    )
+                                     .map_err(|e| format!("{e:#}"));
+                                 if result.is_ok() {
+                                     timings.add(self.store.take_timings(&chain));
+@@ -590,8 +647,15 @@ impl Service {
+                 check()?;
+                 let _publish = checked_lock(|| self.publication.try_lock(), &check)?;
+                 crate::layer_views::publish(&self.store, &chain)?;
+-                self.store.bind(config, &manifest, &chain)?;
++                self.store.bind_transaction(
++                    config,
++                    &manifest,
++                    &chain,
++                    Some(&mut ancestry),
++                    &check,
++                )?;
+                 publish(config, &chain)?;
++                ancestry.clear();
+                 self.state.lock().unwrap().leases.remove(&owner);
+                 Ok(
+                     json!({"state":"installed","config_digest":config,"chain":chain,"timings":timings}),
+diff --git a/guest/launch-service/src/layer_store.rs b/guest/launch-service/src/layer_store.rs
+index 02c908c..4ddf6fe 100644
+--- a/guest/launch-service/src/layer_store.rs
++++ b/guest/launch-service/src/layer_store.rs
+@@ -22,6 +22,13 @@ use crate::startup_profile::{Operation as ProfileOperation, Span as ProfileSpan}
+ #[path = "layer_recovery_tests.rs"]
+ mod recovery_tests;
+ 
++#[path = "layer_ancestry.rs"]
++mod ancestry;
++pub(crate) use ancestry::Ancestry;
++#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++pub(crate) use ancestry::Budget as AncestryBudget;
++use ancestry::{Proof, Verified};
++
+ pub const CAPABILITY: &str = "native_oci_layer_store_v1";
+ const RECEIPT_LIMIT: u64 = 64 * 1024 * 1024;
+ const ANCESTRY_CACHE_BYTES: usize = 8 * 1024 * 1024;
+@@ -513,11 +520,24 @@ impl Store {
+     }
+ 
+     pub fn bind(&self, config: &str, manifest: &str, chain: &str) -> anyhow::Result<()> {
++        self.bind_transaction(config, manifest, chain, None, &|| Ok(()))
++    }
++
++    pub(crate) fn bind_transaction(
++        &self,
++        config: &str,
++        manifest: &str,
++        chain: &str,
++        ancestry: Option<&mut Ancestry>,
++        check: &impl Fn() -> anyhow::Result<()>,
++    ) -> anyhow::Result<()> {
+         suffix(manifest)?;
+-        ensure!(
+-            self.contains(chain, config)?,
+-            "cannot bind an incomplete snapshot"
+-        );
++        check()?;
++        let present = match ancestry {
++            Some(cache) => self.contains_transaction(chain, config, cache, check)?,
++            None => self.contains(chain, config)?,
++        };
++        ensure!(present, "cannot bind an incomplete snapshot");
+         let destination = self.root.join("images").join(suffix(config)?);
+         let images = self.bindings()?;
+         if let Some(existing) = images.get(config) {
+@@ -675,10 +695,20 @@ impl Store {
+     }
+ 
+     fn tree_with_budget(
++        &self,
++        chain: &str,
++        config: &str,
++        cache_left: usize,
++    ) -> anyhow::Result<Tree> {
++        self.reconstruct(chain, config, cache_left, None)
++    }
++
++    fn reconstruct(
+         &self,
+         chain: &str,
+         config: &str,
+         mut cache_left: usize,
++        mut proof: Option<&mut Vec<Proof>>,
+     ) -> anyhow::Result<Tree> {
+         // Retain parsed deltas only within the byte budget. Large histories keep
+         // the original reread-on-apply fallback, never a resident ancestor cache.
+@@ -689,6 +719,9 @@ impl Store {
+         loop {
+             ensure!(pending.len() < 64, "snapshot ancestry exceeds bound");
+             let receipt = self.receipt(&current)?;
++            if let Some(proof) = proof.as_deref_mut() {
++                proof.push(Proof::new(&current, &receipt)?);
++            }
+             ensure!(
+                 expected_depth.is_none_or(|depth| depth == receipt.depth),
+                 "snapshot depth mismatch"
+@@ -719,10 +752,28 @@ impl Store {
+             pending.push((current, cached));
+             current = parent;
+         }
++        if let Some(proof) = proof.as_deref_mut() {
++            proof.reverse();
++        }
+         for (identity, cached) in pending.into_iter().rev() {
+             let receipt = match cached {
+                 Some(receipt) => receipt,
+-                None => self.receipt(&identity)?,
++                None => {
++                    let receipt = self.receipt(&identity)?;
++                    if let Some(proof) = proof.as_deref() {
++                        ensure!(
++                            Verified::receipt_matches(
++                                proof
++                                    .iter()
++                                    .find(|p| p.chain == identity)
++                                    .context("missing ancestry proof")?,
++                                &receipt
++                            )?,
++                            "ancestry receipt changed during reconstruction"
++                        );
++                    }
++                    receipt
++                }
+             };
+             let delta = receipt.delta.context("missing delta")?;
+             ensure!(
+@@ -867,6 +918,17 @@ impl Store {
+     /// a new segment; older deltas are still validated rather than skipped.
+     #[cfg(any(test, target_os = "linux"))]
+     pub(crate) fn contains_history(&self, chain: &str, config: &str) -> anyhow::Result<bool> {
++        self.history_transaction(chain, config, None, &|| Ok(()))
++    }
++
++    #[cfg(any(test, target_os = "linux"))]
++    pub(crate) fn history_transaction(
++        &self,
++        chain: &str,
++        config: &str,
++        mut ancestry: Option<&mut Ancestry>,
++        check: &impl Fn() -> anyhow::Result<()>,
++    ) -> anyhow::Result<bool> {
+         if !self.owned_snapshot(chain)? {
+             return Ok(false);
+         }
+@@ -876,6 +938,7 @@ impl Store {
+         let mut expected_depth = None;
+         let mut count = 0;
+         while let Some(identity) = current {
++            check()?;
+             count += 1;
+             ensure!(count <= 64, "snapshot ancestry exceeds bound");
+             ensure!(
+@@ -889,7 +952,13 @@ impl Store {
+             );
+             expected_depth = Some(receipt.depth - 1);
+             if validate_segment {
+-                self.tree(&identity, config)?;
++                let reused = match ancestry.as_deref_mut() {
++                    Some(cache) => cache.contains(self, &identity, config, check)?,
++                    None => false,
++                };
++                if !reused {
++                    self.tree(&identity, config)?;
++                }
+             }
+             validate_segment = receipt.version == VERSION;
+             current = receipt.parent;
+@@ -899,6 +968,34 @@ impl Store {
+         Ok(true)
+     }
+ 
++    fn verified_tree(&self, chain: &str, config: &str) -> anyhow::Result<Option<Verified>> {
++        if !self.checked_snapshot(chain)? {
++            return Ok(None);
++        }
++        let mut proof = Vec::new();
++        let tree = self.reconstruct(chain, config, ANCESTRY_CACHE_BYTES, Some(&mut proof))?;
++        Ok(Some(Verified { tree, proof }))
++    }
++
++    pub(crate) fn contains_transaction(
++        &self,
++        chain: &str,
++        config: &str,
++        ancestry: &mut Ancestry,
++        check: &impl Fn() -> anyhow::Result<()>,
++    ) -> anyhow::Result<bool> {
++        check()?;
++        if ancestry.contains(self, chain, config, check)? {
++            return Ok(true);
++        }
++        if let Some(verified) = self.verified_tree(chain, config)? {
++            ancestry.put(config, verified);
++            Ok(true)
++        } else {
++            Ok(false)
++        }
++    }
++
+     pub fn contains(&self, chain: &str, config: &str) -> anyhow::Result<bool> {
+         Ok(self.checked_tree(chain, config)?.is_some())
+     }
+@@ -922,6 +1019,7 @@ impl Store {
+             },
+             check,
+             None,
++            None,
+         )
+     }
+ 
+@@ -933,7 +1031,21 @@ impl Store {
+         size: u64,
+         check: &impl Fn() -> anyhow::Result<()>,
+     ) -> anyhow::Result<String> {
+-        self.prepare_input(preparation, check, Some((source, size)))
++        self.prepare_input(preparation, check, Some((source, size)), None)
++    }
++
++    pub(crate) fn prepare_transaction(
++        &self,
++        preparation: Preparation<'_>,
++        incoming: Option<(&mut dyn Read, u64)>,
++        ancestry: &mut Ancestry,
++        check: &impl Fn() -> anyhow::Result<()>,
++    ) -> anyhow::Result<String> {
++        let result = self.prepare_input(preparation, check, incoming, Some(ancestry));
++        if result.is_err() {
++            ancestry.clear();
++        }
++        result
+     }
+ 
+     fn prepare_input(
+@@ -941,6 +1053,7 @@ impl Store {
+         preparation: Preparation<'_>,
+         check: &impl Fn() -> anyhow::Result<()>,
+         incoming: Option<(&mut dyn Read, u64)>,
++        mut ancestry: Option<&mut Ancestry>,
+     ) -> anyhow::Result<String> {
+         let Preparation {
+             parent,
+@@ -955,7 +1068,11 @@ impl Store {
+         let chain = snapshot_chain(parent, diff_id, config)?;
+         let profile = ProfileSpan::new("prepare_layer", &chain, true);
+         let lookup = ProfileSpan::new("snapshot_lookup", &chain, false);
+-        if self.contains(&chain, config)? {
++        let exists = match ancestry.as_deref_mut() {
++            Some(cache) => self.contains_transaction(&chain, config, cache, check)?,
++            None => self.contains(&chain, config)?,
++        };
++        if exists {
+             ensure!(incoming.is_none(), "stream reservation already published");
+             ProfileOperation::new("layer_reused").success(0);
+             lookup.success(0);
+@@ -964,15 +1081,27 @@ impl Store {
+         }
+         lookup.success(0);
+         let parent_profile = ProfileSpan::new("parent_receipt_and_tree", &chain, true);
+-        let (mut tree, depth) = if let Some(parent) = parent {
+-            let tree = self
+-                .checked_tree(parent, config)?
+-                .context("missing parent snapshot")?;
+-            let depth = self.receipt(parent)?.depth;
+-            (tree, depth)
+-        } else {
+-            (Tree::new(), 0)
+-        };
++        let mut proof = Vec::new();
++        let (mut tree, depth) =
++            if let (Some(parent), Some(cache)) = (parent, ancestry.as_deref_mut()) {
++                let verified = match cache.take(self, parent, config, check)? {
++                    Some(verified) => verified,
++                    None => self
++                        .verified_tree(parent, config)?
++                        .context("missing parent snapshot")?,
++                };
++                let depth = verified.depth();
++                proof = verified.proof;
++                (verified.tree, depth)
++            } else if let Some(parent) = parent {
++                let tree = self
++                    .checked_tree(parent, config)?
++                    .context("missing parent snapshot")?;
++                let depth = self.receipt(parent)?.depth;
++                (tree, depth)
++            } else {
++                (Tree::new(), 0)
++            };
+         parent_profile.items_success(tree.len() as u64);
+         ensure!(depth < 64, "snapshot history exceeds bound");
+         let inherited_profile = ProfileSpan::new("inherited_index", &chain, false);
+@@ -1221,32 +1350,33 @@ impl Store {
+             &transaction.path().join("hardlinks.json"),
+             &root.link_groups(),
+         )?;
+-        write_json(
+-            &transaction.path().join("receipt.json"),
+-            &Receipt {
+-                version: if semantic {
+-                    SEMANTIC_VERSION
+-                } else if delta.is_some() {
+-                    DELTA_VERSION
+-                } else {
+-                    VERSION
+-                },
+-                parent: parent.map(str::to_owned),
+-                diff_id: diff_id.to_owned(),
+-                blob: blob.to_owned(),
+-                depth: depth + 1,
+-                root: if delta.is_some() {
+-                    Root {
+-                        config_digest: config.to_owned(),
+-                        records: Vec::new(),
+-                    }
+-                } else {
+-                    root
+-                },
+-                extents,
+-                delta,
++        let receipt = Receipt {
++            version: if semantic {
++                SEMANTIC_VERSION
++            } else if delta.is_some() {
++                DELTA_VERSION
++            } else {
++                VERSION
+             },
+-        )?;
++            parent: parent.map(str::to_owned),
++            diff_id: diff_id.to_owned(),
++            blob: blob.to_owned(),
++            depth: depth + 1,
++            root: if delta.is_some() {
++                Root {
++                    config_digest: config.to_owned(),
++                    records: Vec::new(),
++                }
++            } else {
++                root
++            },
++            extents,
++            delta,
++        };
++        if ancestry.is_some() {
++            proof.push(Proof::new(&chain, &receipt)?);
++        }
++        write_json(&transaction.path().join("receipt.json"), &receipt)?;
+         snapshot_charge.reserve(
+             transaction.path().join("receipt.json").metadata()?.len()
+                 + transaction.path().join("hardlinks.json").metadata()?.len(),
+@@ -1327,6 +1457,9 @@ impl Store {
+         timings.publication_ns = publication.elapsed().as_nanos() as u64;
+         self.timings.lock().unwrap().insert(chain.clone(), timings);
+         publication_profile.success(0);
++        if let Some(cache) = ancestry {
++            cache.put(config, Verified { tree, proof });
++        }
+         profile.success(0);
+         Ok(chain)
+     }
+@@ -1567,6 +1700,163 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn transaction_reuse_preserves_links_and_validates_every_receipt() {
++        let temp = tempfile::tempdir().unwrap();
++        let store = Store::open(temp.path().join("store")).unwrap();
++        let mut cache = Ancestry::new(Arc::default());
++        let base = put(
++            &store,
++            &archive(&[("base", b'0', "data"), ("alias", b'1', "base")]),
++        );
++        let first = store
++            .prepare_transaction(
++                Preparation {
++                    parent: None,
++                    diff_id: &base,
++                    blob: &base,
++                    media_type: TAR,
++                    config: CONFIG,
++                },
++                None,
++                &mut cache,
++                &|| Ok(()),
++            )
++            .unwrap();
++        let scope = crate::startup_profile::Scope::start(true, "transaction-reuse".into());
++        let verified = cache
++            .take(&store, &first, CONFIG, &|| Ok(()))
++            .unwrap()
++            .unwrap();
++        assert!(Arc::ptr_eq(&verified.tree["base"], &verified.tree["alias"]));
++        cache.put(CONFIG, verified);
++        let patch = put(&store, &archive(&[("next", b'0', "next")]));
++        let child = store
++            .prepare_transaction(
++                Preparation {
++                    parent: Some(&first),
++                    diff_id: &patch,
++                    blob: &patch,
++                    media_type: TAR,
++                    config: CONFIG,
++                },
++                None,
++                &mut cache,
++                &|| Ok(()),
++            )
++            .unwrap();
++        assert!(
++            store
++                .history_transaction(&child, CONFIG, Some(&mut cache), &|| Ok(()))
++                .unwrap()
++        );
++        let report = scope.finish(true).unwrap();
++        assert!(
++            report
++                .rows
++                .iter()
++                .filter(|r| r.stage == "verified_ancestry_hit")
++                .map(|r| r.count)
++                .sum::<u64>()
++                >= 3
++        );
++        assert!(
++            !report
++                .rows
++                .iter()
++                .any(|r| r.stage == "parent_tree_reconstruction")
++        );
++        let cached = cache
++            .take(&store, &child, CONFIG, &|| Ok(()))
++            .unwrap()
++            .unwrap();
++        let uncached = store.tree(&child, CONFIG).unwrap();
++        assert_eq!(
++            serde_json::to_value(
++                layer_format::records(&cached.tree)
++                    .map(|(r, _)| r)
++                    .collect::<Vec<_>>()
++            )
++            .unwrap(),
++            serde_json::to_value(
++                layer_format::records(&uncached)
++                    .map(|(r, _)| r)
++                    .collect::<Vec<_>>()
++            )
++            .unwrap()
++        );
++        cache.put(CONFIG, cached);
++        let other = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
++        assert!(
++            cache
++                .take(&store, &child, other, &|| Ok(()))
++                .unwrap()
++                .is_none()
++        );
++        // A validly encoded, identity-preserving ancestor edit must not be hidden.
++        let path = store.snapshot(&first).unwrap().join("receipt.json");
++        let mut receipt = store.receipt(&first).unwrap();
++        receipt
++            .root
++            .records
++            .iter_mut()
++            .find(|r| r.path == "base")
++            .unwrap()
++            .mode = 0o600;
++        fs::write(path, serde_json::to_vec(&receipt).unwrap()).unwrap();
++        assert!(cache.take(&store, &child, CONFIG, &|| Ok(())).is_err());
++        assert!(
++            cache
++                .take(&store, &child, CONFIG, &|| Ok(()))
++                .unwrap()
++                .is_none()
++        );
++    }
++
++    #[test]
++    fn transaction_reuse_rejects_missing_roots_and_cancellation() {
++        let temp = tempfile::tempdir().unwrap();
++        let store = Store::open(temp.path().join("store")).unwrap();
++        let blob = put(&store, &archive(&[("base", b'0', "data")]));
++        let chain = store
++            .prepare(None, &blob, &blob, TAR, CONFIG, &|| Ok(()))
++            .unwrap();
++        let mut cache = Ancestry::new(Arc::default());
++        assert!(
++            store
++                .contains_transaction(&chain, CONFIG, &mut cache, &|| Ok(()))
++                .unwrap()
++        );
++        assert!(
++            cache
++                .take(&store, &chain, CONFIG, &|| anyhow::bail!("cancelled"))
++                .is_err()
++        );
++        assert!(
++            store
++                .contains_transaction(&chain, CONFIG, &mut cache, &|| Ok(()))
++                .unwrap()
++        );
++        fs::rename(
++            store.snapshot(&chain).unwrap().join("root"),
++            temp.path().join("saved-root"),
++        )
++        .unwrap();
++        assert!(cache.take(&store, &chain, CONFIG, &|| Ok(())).is_err());
++        fs::rename(
++            temp.path().join("saved-root"),
++            store.snapshot(&chain).unwrap().join("root"),
++        )
++        .unwrap();
++        assert!(
++            store
++                .contains_transaction(&chain, CONFIG, &mut cache, &|| Ok(()))
++                .unwrap()
++        );
++        File::create(store.snapshot(&chain).unwrap().join("layer-local-v3")).unwrap();
++        assert!(cache.take(&store, &chain, CONFIG, &|| Ok(())).is_err());
++    }
++
+     #[test]
+     fn ancestry_cache_is_bounded_equivalent_and_request_local() {
+         let temp = tempfile::tempdir().unwrap();

@@ -1,6 +1,6 @@
 # Conjet speed engineering task board
 
-Current work: [approved ACK/verified ancestry iteration](verified-ancestry-reuse-plan.md), AR-001 verified; AR-002 measurement in progress.
+Current work: [approved ACK/verified ancestry iteration](verified-ancestry-reuse-plan.md), AR-001–004 scoped iteration delivered. [Matched report](../qa/verified-ancestry-reuse/README.md): multi-layer transaction reuse, 13 focused cases and 18 serial create-only fixtures. Shared create improved 20–25% in this cohort; unique results are mixed and single-layer retention was rejected. Historical EOF and existing memory/durability gates remain open.
 
 Previous review: [historical create EOF investigation](../qa/create-eof-investigation/README.md) is UNDERREVIEW; optimization paused. Bounded request/frame diagnostics and the partial-frame EOF reporting fix are verified (17 focused cases; Linux build). The original incident remains unresolved: no failing request/connection/runtime logs were retained. Controlled EOF reproduction and passing recovery do not close it.
 

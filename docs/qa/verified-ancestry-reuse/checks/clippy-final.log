@@ -1,0 +1,32 @@
+    Checking conjet-launch-service v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/guest/launch-service)
+warning: methods `contains_history` and `prepare_stream` are never used
+    --> guest/launch-service/src/layer_store.rs:920:19
+     |
+ 370 | impl Store {
+     | ---------- methods in this implementation
+...
+ 920 |     pub(crate) fn contains_history(&self, chain: &str, config: &str) -> anyhow::Result<bool> {
+     |                   ^^^^^^^^^^^^^^^^
+...
+1030 |     pub(crate) fn prepare_stream(
+     |                   ^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: this function has too many arguments (8/7)
+   --> guest/launch-service/src/exec_fixture.rs:195:1
+    |
+195 | / pub(crate) fn execute(
+196 | |     pidfd: OwnedFd,
+197 | |     id: [u8; 16],
+198 | |     spec: LaunchSpec,
+...   |
+203 | |     publish: impl FnOnce(&crate::pty::Master),
+204 | | ) -> io::Result<ExecResult> {
+    | |___________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+    = note: `#[warn(clippy::too_many_arguments)]` on by default
+
+warning: `conjet-launch-service` (lib) generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 4.14s
