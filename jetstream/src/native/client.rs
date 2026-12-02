@@ -121,7 +121,8 @@ fn transfer_image_chunk(
     );
     let ready_span = super::docker::timing::Span::new(&request.transfer, 0, "upload_staging_ack");
     Frame::write(&mut *stream, Kind::ImageUpload, id, request)?;
-    let ready: Value = Frame::read(&mut *stream)?.expect(Kind::ImageUpload, id)?;
+    let ready: Value =
+        Frame::read_reply(&mut *stream, Kind::ImageUpload, id, "image upload staging")?;
     ensure!(
         ready["offset"].as_u64() == Some(request.offset),
         "invalid image upload staging acknowledgement"
@@ -133,7 +134,7 @@ fn transfer_image_chunk(
     drop(payload);
     let _completion =
         super::docker::timing::Span::new(&request.transfer, 0, "upload_completion_ack");
-    let reply: Value = Frame::read(stream)?.expect(Kind::ImageUpload, id)?;
+    let reply: Value = Frame::read_reply(stream, Kind::ImageUpload, id, "image upload completion")?;
     ensure!(
         reply["offset"].as_u64() == request.offset.checked_add(request.length as u64),
         "invalid image upload completion acknowledgement"
@@ -155,7 +156,8 @@ fn transfer_layer_stream(
     );
 
     Frame::write(&mut *stream, Kind::LayerPrepare, id, request)?;
-    let ready: Value = Frame::read(&mut *stream)?.expect(Kind::LayerPrepare, id)?;
+    let ready: Value =
+        Frame::read_reply(&mut *stream, Kind::LayerPrepare, id, "layer stream staging")?;
     ensure!(
         ready["chain"] == expected_chain,
         "streamed layer staging identity differs"
@@ -192,9 +194,12 @@ fn transfer_layer_stream(
         _ => bail!("invalid streamed preparation staging state"),
     }
     let _completion = super::docker::timing::Span::new(expected_chain, 0, "stream_verified_ack");
-    let reply: Value = Frame::read(&mut *stream)
-        .context("awaiting streamed layer verified acknowledgement")?
-        .expect(Kind::LayerPrepare, id)?;
+    let reply: Value = Frame::read_reply(
+        &mut *stream,
+        Kind::LayerPrepare,
+        id,
+        "verified layer completion",
+    )?;
     ensure!(
         reply["state"] == "prepared" && reply["chain"] == expected_chain,
         "invalid streamed preparation acknowledgement"
@@ -340,6 +345,12 @@ mod image_upload_tests {
                 3,
             );
             assert_eq!(result.is_ok(), matches!(fault, 0 | 7 | 8), "fault {fault}");
+            if fault == 3 {
+                let diagnostic = format!("{:#}", result.as_ref().unwrap_err());
+                assert!(diagnostic.contains("verified layer completion"));
+                assert!(diagnostic.contains("request=01010101010101010101010101010101"));
+                assert!(diagnostic.contains("0/28 bytes"));
+            }
             let mut sent = Cursor::new(duplex.sent);
             let _: conjet_launch_service::wire::LayerPrepare = Frame::read(&mut sent)
                 .unwrap()
@@ -392,10 +403,14 @@ mod image_upload_tests {
                 replies: Cursor::new(replies),
                 sent: Vec::new(),
             };
-            assert_eq!(
-                transfer_image_chunk(&mut stream, id, &request, &bytes).is_ok(),
-                fault == 0
-            );
+            let result = transfer_image_chunk(&mut stream, id, &request, &bytes);
+            assert_eq!(result.is_ok(), fault == 0);
+            if fault == 3 {
+                let diagnostic = format!("{:#}", result.as_ref().unwrap_err());
+                assert!(diagnostic.contains("image upload completion"));
+                assert!(diagnostic.contains("request=01010101010101010101010101010101"));
+                assert!(diagnostic.contains("0/28 bytes"));
+            }
             let mut sent = Cursor::new(stream.sent);
             let header: ImageUpload = Frame::read(&mut sent)
                 .unwrap()
@@ -575,7 +590,7 @@ impl Connection {
         self.stream.deadline(Some(Instant::now() + timeout));
         let id = random()?;
         Frame::write(&mut self.stream, kind, id, body)?;
-        Frame::read(&mut self.stream)?.expect(response, id)
+        Frame::read_reply(&mut self.stream, response, id, "guest RPC reply")
     }
 
     pub(super) fn prepare_layer_stream(
@@ -955,6 +970,9 @@ mod connection_tests {
     fn retries_transport_closure_but_not_rejected_authentication() {
         let eof = WireError::Io(io::Error::from(io::ErrorKind::UnexpectedEof));
         assert!(transient_open(&eof.into()));
+        let framed = Frame::read_reply::<Value>(&[][..], Kind::Image, [4; 16], "guest RPC reply")
+            .unwrap_err();
+        assert!(transient_open(&framed.into()));
         assert!(!transient_open(&WireError::Unauthorized.into()));
         assert!(!transient_open(&WireError::BadHeader.into()));
         assert!(!transient_open(

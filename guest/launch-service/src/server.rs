@@ -235,7 +235,7 @@ impl Server {
             stream.deadline(Some(Instant::now() + FRAME_TIMEOUT));
             let frame = match Frame::read(&mut stream) {
                 Ok(frame) => frame,
-                Err(WireError::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                Err(error) if error.clean_frame_eof() => {
                     return Ok(());
                 }
                 Err(error) => return Err(error),
@@ -822,6 +822,29 @@ mod tests {
     fn wait_request(boot: &str, budget_ms: u32) -> serde_json::Value {
         json!({"handle": {"boot_id": boot, "workload_id": FIXTURE_WORKLOAD},
                "after_revision": 0, "budget_ms": budget_ms})
+    }
+
+    #[test]
+    fn authenticated_partial_frame_is_not_a_clean_disconnect() {
+        use std::io::Write;
+        let owner = Server::new([19; 32]).unwrap();
+        let mut frame = Vec::new();
+        Frame::write(&mut frame, Kind::Ping, [3; 16], &json!({"budget_ms":500})).unwrap();
+        for length in [1, 29] {
+            let (mut host, worker) = endpoint(&owner);
+            handshake::host(&mut host, &[19; 32]).unwrap();
+            host.write_all(&frame[..length]).unwrap();
+            host.shutdown(std::net::Shutdown::Write).unwrap();
+            let error = worker
+                .join()
+                .unwrap()
+                .expect_err("partial frame silently discarded as a clean close");
+            assert!(matches!(&error, WireError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+        }
+        let (mut host, worker) = endpoint(&owner);
+        handshake::host(&mut host, &[19; 32]).unwrap();
+        host.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(worker.join().unwrap().is_ok());
     }
 
     #[test]

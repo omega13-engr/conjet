@@ -4322,7 +4322,11 @@ impl FreshFixture {
             }
         }
         match result {
-            Ok(reply) => Frame::write(stream, Kind::LayerPrepare, frame.id, &reply),
+            Ok(reply) => {
+                Frame::write(stream, Kind::LayerPrepare, frame.id, &reply).map_err(|error| {
+                    error.at_request("verified layer completion write", frame.kind, frame.id)
+                })
+            }
             Err(error) => {
                 // No attempt to parse another frame after an incomplete body.
                 // Diagnostics contain identities/counts, never archive payload.
@@ -4397,10 +4401,12 @@ impl FreshFixture {
             Kind::ImageUpload,
             frame.id,
             &json!({"offset":request.offset}),
-        )?;
+        )
+        .map_err(|error| error.at_request("image upload staging write", frame.kind, frame.id))?;
         // The authenticated connection limit bounds buffers; never hold the ledger during I/O.
         let mut bytes = vec![0; request.length];
-        stream.read_exact(&mut bytes)?;
+        crate::wire::read_counted(stream, &mut bytes, "image upload payload")
+            .map_err(|error| error.at_request("image upload payload", frame.kind, frame.id))?;
         let result = {
             let guard = self.ledger.lock().expect("fresh ledger");
             if guard.closing {
@@ -4440,6 +4446,7 @@ impl FreshFixture {
             Ok(reply) => Frame::write(stream, Kind::ImageUpload, frame.id, &reply),
             Err((code, message)) => write_error(stream, frame.id, code, message),
         }
+        .map_err(|error| error.at_request("image upload completion write", frame.kind, frame.id))
     }
 
     pub(crate) fn has_layers(&self) -> bool {
@@ -4564,6 +4571,7 @@ impl FreshFixture {
                 write_error(stream, frame.id, code, &format!("{error:#}"))
             }
         }
+        .map_err(|error| error.at_request("layer operation reply write", frame.kind, frame.id))
     }
 
     pub(crate) fn dispatch(
@@ -4601,6 +4609,7 @@ impl FreshFixture {
             Ok((kind, reply)) => Frame::write(stream, kind, frame.id, &reply),
             Err((code, message)) => write_error(stream, frame.id, code, message),
         }
+        .map_err(|error| error.at_request("guest operation reply write", frame.kind, frame.id))
     }
 
     pub(crate) fn dispatch_build(

@@ -1,0 +1,12 @@
+Re-extracting code files in . (no LLM needed)...
+[graphify watch] 311 file(s) not classified (no supported extension or shebang), skipped: .conjetignore, .dockerignore, .git, .gitignore, .gitkeep, 0001-bounded-prompt-page-reporting.patch (+305 more)
+  AST extraction: 64/64 uncached files (100%) [8 workers]
+  warning: 19 code file(s) yielded no symbols (0.05 MB) — a data file, or source this extractor models no symbols for: Casks/conjet.rb, benchmarks/compatibility/clients/dc059/go.mod, benchmarks/compatibility/clients/dc074/Program.cs, benchmarks/compatibility/clients/dc074/go.mod, benchmarks/compatibility/clients/dc074/pom.xml (+14 more)
+[graphify watch] community set changed since labeling (0 saved labels, 500 communities now; renamed 92 community(ies) by their hub). Run `graphify label` to refresh names with the LLM.
+Graph has 15577 nodes (above 5000 limit). Building aggregated community view...
+graph.html written (aggregated: 500 community nodes, 2047 cross-community edges)
+Tip: run with --obsidian for full node-level detail.
+[graphify watch] Rebuilt: 15577 nodes, 43728 edges, 500 communities
+[graphify watch] graph.json, graph.html and GRAPH_REPORT.md updated in graphify-out
+Code graph updated. For doc/paper/image changes run /graphify --update in your AI assistant.
+Tip: set GEMINI_API_KEY or GOOGLE_API_KEY to use Gemini for semantic extraction.

@@ -1,0 +1,726 @@
+    Checking cfg-if v1.0.4
+    Checking typenum v1.20.1
+    Checking libc v0.2.186
+    Checking subtle v2.6.1
+    Checking memchr v2.8.2
+    Checking zerocopy v0.8.66
+    Checking utf8parse v0.2.2
+    Checking itoa v1.0.18
+    Checking serde_core v1.0.228
+    Checking anstyle-parse v1.0.0
+    Checking is_terminal_polyfill v1.70.2
+    Checking anstyle-query v1.1.5
+    Checking bitflags v2.13.0
+    Checking simd-adler32 v0.3.10
+    Checking colorchoice v1.0.5
+    Checking getrandom v0.3.4
+    Checking cpufeatures v0.2.17
+    Checking errno v0.3.14
+    Checking anstyle v1.0.14
+    Checking adler2 v2.0.1
+    Checking aho-corasick v1.1.5
+    Checking rand_core v0.9.5
+    Checking rustix v1.1.4
+    Checking miniz_oxide v0.9.1
+    Checking anstream v1.0.0
+    Checking generic-array v0.14.7
+    Checking getrandom v0.4.3
+    Checking filetime v0.2.30
+    Checking sha2-asm v0.6.4
+    Checking thiserror v2.0.18
+    Checking zmij v1.0.21
+    Checking crc32fast v1.5.5
+    Checking clap_lex v1.1.0
+    Checking bytes v1.12.2
+    Checking fastrand v2.4.1
+    Checking block-buffer v0.10.4
+    Checking crypto-common v0.1.7
+    Checking strsim v0.11.1
+    Checking digest v0.10.7
+    Checking regex-syntax v0.8.11
+    Checking once_cell v1.21.4
+    Checking sha1 v0.10.7
+    Checking http v1.5.0
+    Checking hmac v0.12.1
+    Checking sha2 v0.10.9
+    Checking tempfile v3.27.0
+    Checking clap_builder v4.6.0
+    Checking flate2 v1.1.11
+    Checking tar v0.4.46
+    Checking httparse v1.10.1
+    Checking serde v1.0.228
+    Checking serde_json v1.0.150
+    Checking anyhow v1.0.102
+   Compiling jetstream v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/jetstream)
+    Checking utf-8 v0.7.6
+    Checking log v0.4.35
+    Checking data-encoding v2.11.1
+    Checking base64 v0.22.1
+    Checking memmap2 v0.9.10
+    Checking conjet-launch-service v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/guest/launch-service)
+    Checking regex-automata v0.4.18
+    Checking clap v4.6.1
+    Checking ppv-lite86 v0.2.21
+    Checking rand_chacha v0.9.0
+    Checking rand v0.9.5
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> guest/launch-service/src/server.rs:733:14
+    |
+733 |             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+733 -             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+733 +             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |
+
+    Checking tungstenite v0.28.0
+warning: function `runtime_features` is never used
+   --> guest/launch-service/src/startup_profile.rs:262:15
+    |
+262 | pub(crate) fn runtime_features() -> serde_json::Value {
+    |               ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: using `chunks_exact` with a constant chunk size
+  --> guest/launch-service/src/handshake.rs:87:63
+   |
+87 |     for (byte, pair) in bytes.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+   |                                                               ^^^^^^^^^^^^^^^
+   |
+help: consider using `as_chunks::<2>()` instead
+  --> guest/launch-service/src/handshake.rs:87:63
+   |
+87 |     for (byte, pair) in bytes.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+   |                                                               ^^^^^^^^^^^^^^^
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+   = note: `#[warn(clippy::chunks_exact_to_as_chunks)]` on by default
+
+    Checking regex v1.13.1
+warning: `conjet-launch-service` (lib) generated 3 warnings (run `cargo clippy --fix --lib -p conjet-launch-service -- ` to apply 1 suggestion)
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+  --> jetstream/src/devices/vsock.rs:99:10
+   |
+99 |         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |          ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+99 -         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+99 +         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |
+
+warning: this bound is already specified as the supertrait of `MmioDevice`
+  --> jetstream/src/devices/bus.rs:39:58
+   |
+39 |     pub fn register(&mut self, device: impl MmioDevice + Send + 'static) -> Result<(), MmioError> {
+   |                                                          ^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#implied_bounds_in_impls
+   = note: `#[warn(clippy::implied_bounds_in_impls)]` on by default
+help: try removing this bound
+   |
+39 -     pub fn register(&mut self, device: impl MmioDevice + Send + 'static) -> Result<(), MmioError> {
+39 +     pub fn register(&mut self, device: impl MmioDevice + 'static) -> Result<(), MmioError> {
+   |
+
+warning: explicit call to `.into_iter()` in function argument accepting `IntoIterator`
+   --> jetstream/src/devices/net.rs:309:72
+    |
+309 |         for ((chain, data), drained_chain) in prepared.into_iter().zip(drained.into_iter()) {
+    |                                                                        ^^^^^^^^^^^^^^^^^^^
+    |
+note: this parameter accepts any `IntoIterator`, so you don't need to call `.into_iter()`
+   --> /opt/homebrew/Cellar/rust/1.100.1/lib/rustlib/src/rust/library/core/src/iter/traits/iterator.rs:632:12
+    |
+632 |         U: IntoIterator,
+    |            ^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#useless_conversion
+    = note: `#[warn(clippy::useless_conversion)]` on by default
+help: consider removing the `.into_iter()`
+    |
+309 -         for ((chain, data), drained_chain) in prepared.into_iter().zip(drained.into_iter()) {
+309 +         for ((chain, data), drained_chain) in prepared.into_iter().zip(drained) {
+    |
+
+warning: explicit call to `.into_iter()` in function argument accepting `IntoIterator`
+   --> jetstream/src/devices/vsock.rs:490:72
+    |
+490 |         for ((chain, data), drained_chain) in prepared.into_iter().zip(drained.into_iter()) {
+    |                                                                        ^^^^^^^^^^^^^^^^^^^
+    |
+note: this parameter accepts any `IntoIterator`, so you don't need to call `.into_iter()`
+   --> /opt/homebrew/Cellar/rust/1.100.1/lib/rustlib/src/rust/library/core/src/iter/traits/iterator.rs:632:12
+    |
+632 |         U: IntoIterator,
+    |            ^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#useless_conversion
+help: consider removing the `.into_iter()`
+    |
+490 -         for ((chain, data), drained_chain) in prepared.into_iter().zip(drained.into_iter()) {
+490 +         for ((chain, data), drained_chain) in prepared.into_iter().zip(drained) {
+    |
+
+warning: this loop could be written as a `while let` loop
+    --> jetstream/src/devices/vsock.rs:1079:9
+     |
+1079 | /         loop {
+1080 | |             let Some(reservation) = stream.reserve_guest_credit(MAX_HOST_PAYLOAD) else {
+1081 | |                 break;
+1082 | |             };
+...    |
+1171 | |         }
+     | |_________^ help: try: `while let Some(reservation) = stream.reserve_guest_credit(MAX_HOST_PAYLOAD) { .. }`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#while_let_loop
+     = note: `#[warn(clippy::while_let_loop)]` on by default
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+   --> jetstream/src/hvf/boot.rs:408:10
+    |
+408 |     ) -> Option<Result<(u64, Result<GuestMemorySnapshot, String>), mpsc::TryRecvError>> {
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#type_complexity
+    = note: `#[warn(clippy::type_complexity)]` on by default
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/hvf/boot.rs:856:26
+    |
+856 |                         .is_none_or(|deadline| now >= deadline)
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+    = note: `#[warn(clippy::incompatible_msrv)]` on by default
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+    --> jetstream/src/hvf/boot.rs:1952:6
+     |
+1952 | ) -> Result<mpsc::Receiver<(u64, Result<GuestMemorySnapshot, String>)>, String> {
+     |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#type_complexity
+
+warning: this `if` statement can be collapsed
+    --> jetstream/src/hvf/boot.rs:2102:17
+     |
+2102 | /                 if !self.hard_decommit_only && !self.disable_free_reusable {
+2103 | |                     if self.vm.unmap_memory(chunk.start, size).is_ok() {
+2104 | |                         guest_mapping_detached = true;
+...    |
+2120 | |                 }
+     | |_________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+     = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+     |
+2102 ~                 if !self.hard_decommit_only && !self.disable_free_reusable
+2103 ~                     && self.vm.unmap_memory(chunk.start, size).is_ok() {
+2104 |                         guest_mapping_detached = true;
+ ...
+2118 |                         }
+2119 ~                     }
+     |
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+    --> jetstream/src/hvf/boot.rs:3012:49
+     |
+3012 |                 let active = native_observation.is_none_or(|(_, active, _)| active > 0);
+     |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: this function has too many arguments (9/7)
+    --> jetstream/src/hvf/boot.rs:3546:5
+     |
+3546 | /     fn finish_with_docker_probe(
+3547 | |         &self,
+3548 | |         ok: bool,
+3549 | |         message: impl Into<String>,
+...    |
+3555 | |         stages: Vec<HvfBootStage>,
+3556 | |     ) -> HvfBootReport {
+     | |______________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+     = note: `#[warn(clippy::too_many_arguments)]` on by default
+
+warning: this function has too many arguments (8/7)
+    --> jetstream/src/hvf/boot.rs:3894:1
+     |
+3894 | / fn handle_data_abort(
+3895 | |     vcpu: &Vcpu,
+3896 | |     vm_state: &mut VmState,
+3897 | |     guest_base: u64,
+...    |
+3902 | |     physical_address: u64,
+3903 | | ) -> Result<HandledExit, String> {
+     | |________________________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+
+warning: this function has too many arguments (8/7)
+    --> jetstream/src/hvf/boot.rs:4361:1
+     |
+4361 | / fn apply_core_memory_target_transition(
+4362 | |     controller: &mut CoreMemoryController,
+4363 | |     transition: CoreMemoryTargetTransition,
+4364 | |     now: Instant,
+...    |
+4369 | |     configured_memory_mib: u64,
+4370 | | ) -> bool {
+     | |_________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+
+warning: needless call to `as_bytes`
+    --> jetstream/src/hvf/boot.rs:4846:25
+     |
+4846 |     let preferred_len = preferred.to_string_lossy().as_bytes().len() + 1;
+     |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: `len()` can be called directly on strings: `preferred.to_string_lossy().len()`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_as_bytes
+     = note: `#[warn(clippy::needless_as_bytes)]` on by default
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/hvf/native_memory.rs:109:33
+    |
+109 |                   sample.as_ref().is_none_or(|last| {
+    |  _________________________________^
+110 | |                     now.saturating_duration_since(last.seen) >= MAX_AGE
+111 | |                         || !last.pending.contains(request)
+112 | |                 })
+    | |__________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: struct `GuestMemory` has a public `len` method, but no `is_empty` method
+  --> jetstream/src/vmm/memory.rs:75:5
+   |
+75 |     pub fn len(&self) -> usize {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#len_without_is_empty
+   = note: `#[warn(clippy::len_without_is_empty)]` on by default
+
+warning: `jetstream` (lib) generated 16 warnings (run `cargo clippy --fix --lib -p jetstream -- ` to apply 6 suggestions)
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/archive.rs:524:22
+    |
+524 |                     .is_none_or(|digest| digest == &target.digest),
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: you may want to conditionally increase the MSRV considered by Clippy using the `clippy::msrv` attribute
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+    = note: `#[warn(clippy::incompatible_msrv)]` on by default
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/archive.rs:581:14
+    |
+581 |             .is_none_or(|media| media == media_type),
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: taken reference of right operand
+   --> jetstream/src/native/docker/archive.rs:919:21
+    |
+919 |                     oci_stage::digest_file(&mut source, size)? == &layer.digest["sha256:".len()..],
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^--------------------------------
+    |                                                                   |
+    |                                                                   help: use the right value directly: `layer.digest["sha256:".len()..]`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#op_ref
+    = note: `#[warn(clippy::op_ref)]` on by default
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/bind_fuse_watch.rs:118:26
+    |
+118 |                         .is_none_or(|prior| *prior == conjet_launch_service::bind_events::MODIFY)
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.83.0`
+   --> jetstream/src/native/docker/bind_fuse.rs:255:24
+    |
+255 |             return Err(io::ErrorKind::NotADirectory.into());
+    |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.83.0`
+   --> jetstream/src/native/docker/bind_fuse.rs:456:28
+    |
+456 |                 return Err(io::ErrorKind::NotADirectory.into());
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/build_mirror.rs:107:28
+    |
+107 |                 descriptor.is_none_or(|d| d.manifest),
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: expression can be simplified using `Option::unwrap_or()`
+   --> jetstream/src/native/docker/build_registry.rs:106:25
+    |
+106 |     let (path, query) = url.split_once('?').map_or((url, ""), |pair| pair);
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#map_or_identity
+    = note: `#[warn(clippy::map_or_identity)]` on by default
+help: consider using `unwrap_or`
+    |
+106 -     let (path, query) = url.split_once('?').map_or((url, ""), |pair| pair);
+106 +     let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    |
+
+warning: this function has too many arguments (8/7)
+   --> jetstream/src/native/docker/commit.rs:222:1
+    |
+222 | / fn package<'a>(
+223 | |     root: &std::path::Path,
+224 | |     base: &str,
+225 | |     layer: &'a File,
+...   |
+230 | |     created: &str,
+231 | | ) -> anyhow::Result<archive::Import<'a>> {
+    | |________________________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+    = note: `#[warn(clippy::too_many_arguments)]` on by default
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+  --> jetstream/src/native/docker/container_store.rs:69:48
+   |
+69 |               record.replacement_name.as_deref().is_none_or(|name| {
+   |  ________________________________________________^
+70 | |                 request::name(name)
+71 | |                     && record.name.split_once('_').is_some_and(|(id, suffix)| {
+72 | |                         id.len() == 12
+...  |
+76 | |                     && record.started_at.is_none()
+77 | |             }),
+   | |______________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+  --> jetstream/src/native/docker/container_store.rs:88:46
+   |
+88 |               record.inherited_volume.as_ref().is_none_or(|volume| {
+   |  ______________________________________________^
+89 | |                 volume.valid()
+90 | |                     && super::volume::source(&record.config["HostConfig"]["VolumesFrom"])
+91 | |                         .is_ok_and(|source| source.is_some())
+92 | |             }),
+   | |______________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/container_store.rs:106:18
+    |
+106 |                 .is_none_or(|code| (0..=255).contains(&code))
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/container_store.rs:110:22
+    |
+110 |                     .is_none_or(|time| time.len() <= 64),
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/discovery.rs:110:30
+    |
+110 |             && self.dangling.is_none_or(|dangling| dangling != referenced)
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/discovery.rs:243:34
+    |
+243 |     image["RepoTags"].as_array().is_none_or(Vec::is_empty)
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/discovery.rs:244:44
+    |
+244 |           && image["RepoDigests"].as_array().is_none_or(|digests| {
+    |  ____________________________________________^
+245 | |             // These internal references locate retained local content. A
+246 | |             // real repository digest still names the image without a tag.
+247 | |             digests.iter().all(|digest| {
+...   |
+252 | |             })
+253 | |         })
+    | |__________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+    --> jetstream/src/native/docker/http.rs:1880:26
+     |
+1880 |                         .is_none_or(|start| earliest > start)
+     |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: this function has too many arguments (8/7)
+    --> jetstream/src/native/docker/http.rs:2138:1
+     |
+2138 | / fn output_frames(
+2139 | |     item: &Item,
+2140 | |     enabled: [bool; 2],
+2141 | |     generation: u64,
+...    |
+2146 | |     mut emit: impl FnMut(u8, &[u8]) -> io::Result<()>,
+2147 | | ) -> io::Result<()> {
+     | |___________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+    --> jetstream/src/native/docker/http.rs:2546:41
+     |
+2546 | ...                   &item,
+     |                       ^^^^^ help: change this to: `item`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_borrow
+     = note: `#[warn(clippy::needless_borrow)]` on by default
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/network.rs:403:10
+    |
+403 |         .is_none_or(|entry| entry.network.id != primary.id)
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.80.0`
+   --> jetstream/src/native/docker/registry.rs:341:10
+    |
+341 |         .split_at_checked(4)
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.80.0`
+   --> jetstream/src/native/docker/registry.rs:349:10
+    |
+349 |         .split_at_checked(length)
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/registry.rs:379:22
+    |
+379 |             registry.is_none_or(|address| address.ip().is_loopback() && address.port() > 0),
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+    --> jetstream/src/native/docker/registry.rs:1612:24
+     |
+1612 |                 digest.is_none_or(|expected| expected == manifest_digest),
+     |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+  --> jetstream/src/native/docker/registry_auth.rs:82:18
+   |
+82 |                 .is_none_or(|name| !name.contains(':')),
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/registry_auth.rs:109:39
+    |
+109 |         .all(|field| field.as_deref().is_none_or(str::is_empty))
+    |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/registry_auth.rs:126:43
+    |
+126 |             self.identitytoken.as_deref().is_none_or(str::is_empty),
+    |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/registry_auth.rs:168:35
+    |
+168 |             self.server_address().is_none_or(is_hub_address),
+    |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/registry_auth.rs:292:23
+    |
+292 |                   scope.is_none_or(|value| {
+    |  _______________________^
+293 | |                     value.strip_prefix(&expected).is_some_and(|actions| {
+294 | |                         actions.split(',').any(|action| action == "pull")
+295 | |                             && actions
+...   |
+298 | |                     })
+299 | |                 }),
+    | |__________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/registry_tls.rs:194:19
+    |
+194 |             proxy.is_none_or(|proxy| proxy.ip().is_loopback() && proxy.port() != 0),
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: this function has too many arguments (9/7)
+   --> jetstream/src/native/docker/registry_tls.rs:214:5
+    |
+214 | /     pub fn get(
+215 | |         &self,
+216 | |         origin: &str,
+217 | |         path: &str,
+...   |
+223 | |         output: &mut impl Write,
+224 | |     ) -> anyhow::Result<Reply> {
+    | |______________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker/request.rs:197:31
+    |
+197 |               diff_ids.as_ref().is_none_or(|ids| {
+    |  _______________________________^
+198 | |                 ids.len() <= super::super::oci_stage::LAYERS_LIMIT
+199 | |                     && ids.iter().all(|id| digest(id))
+200 | |             }),
+    | |______________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: this function has too many arguments (8/7)
+   --> jetstream/src/native/docker.rs:494:1
+    |
+494 | / fn serve_endpoint(
+495 | |     socket: PathBuf,
+496 | |     metadata: request::Image,
+497 | |     native: Native,
+...   |
+502 | |     (build_client, swarm): (Option<build_api::Client>, Option<swarm::Gateway>),
+503 | | ) -> anyhow::Result<()> {
+    | |_______________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+   --> jetstream/src/native/docker.rs:806:63
+    |
+806 |             state["cleanup"] != "failed" && teardown_deadline.is_none_or(|deadline| now < deadline),
+    |                                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+    --> jetstream/src/native/docker.rs:2991:28
+     |
+2991 |                     before.is_none_or(|limit| created < limit)
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+    --> jetstream/src/native/docker.rs:2992:34
+     |
+2992 |                         && since.is_none_or(|limit| created > limit)
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+    --> jetstream/src/native/docker.rs:3010:39
+     |
+3010 |                     if entry.recorded.is_none_or(|created| created >= cutoff) {
+     |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: called `.iter().copied().collect()` on a slice to create a `Vec`
+    --> jetstream/src/native/docker.rs:4872:48
+     |
+4872 |             let mut args = BUILDKIT_NATIVE_ARGS.iter().copied().collect::<Vec<_>>();
+     |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#iter_cloned_collect
+     = note: `#[warn(clippy::iter_cloned_collect)]` on by default
+help: calling `.to_vec()` is both faster and more readable
+     |
+4872 -             let mut args = BUILDKIT_NATIVE_ARGS.iter().copied().collect::<Vec<_>>();
+4872 +             let mut args = BUILDKIT_NATIVE_ARGS.to_vec();
+     |
+
+warning: current MSRV (Minimum Supported Rust Version) is `1.78.0` but this item is stable since `1.82.0`
+  --> jetstream/src/native.rs:97:16
+   |
+97 |         parent.is_none_or(|pid| pid > 1),
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#incompatible_msrv
+
+warning: large size difference between variants
+  --> jetstream/src/main.rs:22:1
+   |
+22 | /  enum Command {
+23 | |      /// Run the opt-in static Linux workload experiment.
+24 | |      #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+25 | |      Native(native::Arguments),
+   | |      ------------------------- the largest variant contains at least 504 bytes
+...  |
+45 | |/     Boot {
+46 | ||         #[arg(long)]
+47 | ||         manifest: PathBuf,
+48 | ||         #[arg(long, default_value_t = 512)]
+...  ||
+96 | ||         dry_run: bool,
+97 | ||     },
+   | ||_____- the second-largest variant contains at least 121 bytes
+98 | |  }
+   | |__^ the entire enum is at least 504 bytes
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#large_enum_variant
+   = note: `#[warn(clippy::large_enum_variant)]` on by default
+help: consider boxing the large fields or introducing indirection in some other way to reduce the total size of the enum
+   |
+25 -     Native(native::Arguments),
+25 +     Native(Box<native::Arguments>),
+   |
+
+warning: `jetstream` (bin "jetstream") generated 40 warnings (run `cargo clippy --fix --bin "jetstream" -p jetstream -- ` to apply 4 suggestions)
+    Finished `release` profile [optimized] target(s) in 8.23s

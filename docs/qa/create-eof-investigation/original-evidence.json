@@ -1,0 +1,32 @@
+{
+  "receipt": "docs/qa/startup-profile/live/receipts/excluded-unique-2-off.json",
+  "retained_file_sha256": "e51201ecb551b2efff78c42bd14bbbe61396e52960cd10e871cefc053bbf9e8e",
+  "recorded_original_raw_receipt_sha256": "992e7c811267e9b073c325c581b9734667b361a919ed30c90f27a4d9bce74e64",
+  "elapsed_seconds": 33.08146991604008,
+  "error": "native compose failed:  Network chum-mem_default Creating \n Volume chum-mem_postgres_data Creating \n Volume chum-mem_turbovec_data Creating \n Network chum-mem_default Created \n Volume chum-mem_postgres_data Created \n Container chum-mem-postgres-1 Creating \n Volume chum-mem_turbovec_data Created \n Container chum-mem-postgres-1 Created \n Container chum-mem-api-1 Creating \n Container chum-mem-api-1 Created \n Container chum-mem-web-1 Creating \n Container chum-mem-worker-1 Creating \n Container chum-mem-web-1 Error response from daemon: failed to fill whole buffer \nError response from daemon: failed to fill whole buffer\n",
+  "binaries": {
+    "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+    "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+    "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+    "conjet": "0dec665810361eff685861c6316ff9201eedbc25016b7280bf6973367a903d0e",
+    "conjetd": "b9f8963807e156f1d2f37282715a8efa032a611d59147a9ea0bffa7b7aac596a",
+    "Conjet Core": "8784b8b4550720ad567ccd0ce464718c2389eb4dc4cba040debf7698911075d6",
+    "conjet-launchd-linux-arm64": "8bd09c496a3be1ec7687d9eb3ee12b5068b782aa181a64965062d2aeed245ab1"
+  },
+  "trace_mode": "off",
+  "timing_records": 0,
+  "profile_records": 0,
+  "runtime_logs_present": false,
+  "command_calls_present": false,
+  "shutdown": {
+    "event": "shutdown",
+    "free_page_reporting": true,
+    "guest_cleanup": "complete",
+    "reclaim_failures": 0,
+    "reported_free_bytes": 11074043904,
+    "reported_free_reclaimed_bytes": 11074043904
+  },
+  "runtime_cleanup": true,
+  "production_unchanged": true,
+  "historical_cause_established": false
+}

@@ -1,0 +1,8 @@
+
+running 1 test
+test native::client::image_upload_tests::binary_upload_preserves_bytes_and_requires_both_correlated_acknowledgements ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 155 filtered out; finished in 0.01s
+
+
+{"elapsed_seconds": 0.4751698750187643, "exit": 0, "cleanup": true, "timeout": false}

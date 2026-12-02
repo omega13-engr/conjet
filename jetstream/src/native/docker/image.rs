@@ -1120,12 +1120,20 @@ pub(super) fn image_request(
     if profiling {
         operation["profile"] = json!(true);
     }
-    let reply = peer.exchange(
-        Kind::Image,
-        Kind::Image,
-        &json!({"boot_id":peer.boot, "budget_ms":budget_ms, "operation":operation}),
-        Duration::from_millis(budget_ms + 1000),
-    )?;
+    let reply = peer
+        .exchange(
+            Kind::Image,
+            Kind::Image,
+            &json!({"boot_id":peer.boot, "budget_ms":budget_ms, "operation":operation}),
+            Duration::from_millis(budget_ms + 1000),
+        )
+        .with_context(|| {
+            let action = operation["action"]
+                .as_str()
+                .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+                .unwrap_or("unknown");
+            format!("guest image operation={action}")
+        })?;
     if profiling {
         let subject = operation["manifest"]
             .as_str()

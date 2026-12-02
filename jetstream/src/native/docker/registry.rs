@@ -116,7 +116,8 @@ impl LayerPlan {
                     let length = (*size - offset).min(buffer.len() as u64) as usize;
                     let read = super::timing::Span::new(digest, 0, "layer_source_read")
                         .bytes(length as u64);
-                    file.read_exact(&mut buffer[..length])?;
+                    file.read_exact(&mut buffer[..length]).with_context(||
+                        format!("layer source read digest={digest} offset={offset} length={length} total={size}"))?;
                     drop(read);
                     let reply = peer.upload_image_chunk(&transfer, offset, &buffer[..length])?;
                     image::drain_profile(peer, &reply, digest, &json!("layer_upload"))?;

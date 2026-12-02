@@ -1,0 +1,202 @@
+{
+  "distinct_focused_cases_passed": 17,
+  "expected_old_guard_regression_failed": true,
+  "corrected_guard_passed": true,
+  "cases": [
+    {
+      "log": "final-auth-server-1.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.4676505840034224,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "final-auth-server-2.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.005070374987553805,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "final-auth-server-3.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.004804000025615096,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "final-auth-server-4.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.00459220795892179,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "final-auth-server-5.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.005160166008863598,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "final-auth-server-6.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.005692708014976233,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "final-auth-server-7.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.02594316704198718,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "fixed-guard-regression.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.4045154579798691,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "guest-test-1.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.4498635000200011,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "guest-test-2.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.004633333999663591,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "guest-test-3.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.004620624997187406,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "guest-test-4.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.005078917020000517,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "guest-test-5.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.004692332993727177,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "guest-test-6.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.004926541994791478,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "guest-test-7.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.006224917015060782,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "guest-test-8.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.00514537503477186,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "guest-test-9.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.02599170897156,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "host-test-1.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.4751698750187643,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "host-test-2.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.007389625010546297,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "host-test-3.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.006213291024323553,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "host-test-4.log",
+      "expected_failure": false,
+      "elapsed_seconds": 0.00630929198814556,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "old-guard-regression.log",
+      "expected_failure": true,
+      "elapsed_seconds": 0.483109415974468,
+      "exit": 101,
+      "cleanup": true,
+      "timeout": false
+    }
+  ],
+  "linux_guest_sha256": "940577834b34405c5980b52071d8f97490a8e43e74f49dbc9f4f6d0e7b68f0af",
+  "linux_guest_built": true,
+  "linux_guest_executed": false,
+  "clippy_exit": 0,
+  "clippy_warning_limitations": "Warnings retained; no warnings suppressed. This is not warning-free qualification.",
+  "rustfmt_passed": true,
+  "diff_check_passed": true,
+  "historical_cause_established": false,
+  "historical_incident_fixed": false,
+  "benchmark_runs": 0,
+  "production_runtime_commands": 0,
+  "host_compiler": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "guest_compiler": "rustc 1.94.1 (e408947bf 2026-03-25)",
+  "build_commands": [
+    "CARGO_TARGET_DIR=<ExternalSSD QA>/host cargo test --locked --release -p conjet-launch-service --lib --no-run",
+    "CARGO_TARGET_DIR=<ExternalSSD QA>/host cargo test --locked --release -p jetstream --bin jetstream --no-run",
+    "CARGO_TARGET_DIR=<ExternalSSD QA>/host cargo clippy --locked --release -p jetstream --bin jetstream",
+    "RUSTC=<stable rustc> CARGO_TARGET_DIR=<ExternalSSD QA>/guest CC_aarch64_unknown_linux_musl=<LLVM clang> AR_aarch64_unknown_linux_musl=<LLVM ar> CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=<stable rust-lld> rustup run stable cargo build --locked --release --target aarch64-unknown-linux-musl -p conjet-launch-service --bin conjet-launchd"
+  ]
+}
