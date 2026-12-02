@@ -1,16 +1,30 @@
 # Conjet speed engineering task board
 
-Latest reliability qualification: [PR55 report](../qa/pr55-reliability/README.md).
-Bounded actual idle convergence now passes for shared/unique workloads and after
-measured pressure, with reboot content validation. The observer was corrected to
-require actual balloon convergence, not merely a lower target. Injected sync EIO,
-post-rename death and process death overlapping an observed running sync pass with
-recovery/reboot checks. A 16-create unique-image soak passes; its lack of EOF does
-not establish the historical cause. Peak-memory non-regression remains unqualified
-(the final unique pair has higher selected footprint), and historical EOF causation
-remains unresolved. Preserve draft status and required review/CI. The
-[follow-up storage plan](post-pr55-storage-plan.md) is prepared for a separate PR
-from merged main; no architecture implementation or merge is claimed.
+## Current release preparation — 2026-12-03
+
+Target: **3.2.0**, following the minor-version policy for the new persistent
+profile-share commands and settings UI. Latest published release is 3.1.3.
+The maintainer accepts the [measured memory peaks](../qa/pr55-reliability/peak-followup/README.md)
+for this release. This is a release-scoped acceptance decision, not broad
+peak-memory non-regression proof; retain all failed and mixed observations.
+[Acceptance and release gates](pr55-release-preparation.md).
+
+Required before merge: full existing Native/Kiri benchmark and real ChumMem
+Compose comparison, comparison review, final-head green CI and independent
+submitted approval. Benchmark budgets are explicitly authorized at 600 seconds
+per build case/engine and 180 seconds for other cases, including setup/cleanup.
+Preserve sample counts; timeout means incomplete. No window chaining.
+
+Bounded actual idle convergence, post-pressure/reboot integrity, injected sync
+EIO and scoped process-fault recovery are retained qualification. The 16-create
+soak observed no EOF; historical EOF causation remains unproven. The 8.580-second
+creation-only observation does not demonstrate sub-five-second startup.
+
+Prepare a signed candidate only from the exact reviewed, merged main revision.
+No installation, production restart, tag or publication is authorized here.
+The [storage plan](post-pr55-storage-plan.md) remains a separate post-merge PR.
+Prior iteration status below is historical evidence, not a reversal of this
+maintainer acceptance or permission to bypass the new comparison prerequisite.
 
 Current work: [approved ACK/verified ancestry iteration](verified-ancestry-reuse-plan.md), AR-001–004 scoped iteration delivered. [Matched report](../qa/verified-ancestry-reuse/README.md): multi-layer transaction reuse, 13 focused cases and 18 serial create-only fixtures. Shared create improved 20–25% in this cohort; unique results are mixed and single-layer retention was rejected. Historical EOF and existing memory/durability gates remain open.
 
