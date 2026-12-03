@@ -1,10 +1,49 @@
 # Storage and scheduling exploration after PR55
 
-This is the concrete plan for a separate draft PR, branched from the actual
-merged `main` revision after PR55's reliability, review and CI gates pass.
-It does not authorize merging PR55, releasing, installing, or enabling a
-persistent service. The draft PR must not include PR55's branch history as
-unmerged implementation work.
+User direction updated 2026-12-03: implement and evaluate the opt-in EROFS
+backend inside draft PR55 on `feat/persistent-host-shares-compose`, starting at
+`e931a26337285a5972c073936e3fb16a5b6c1c19`. The earlier separate post-merge PR
+requirement is superseded. Release remains held. Do not install, restart or
+modify production services or switch the default backend. The previous worker
+has handed off the worktree with only unrelated untracked `graphify-out/`.
+
+## EROFS acceptance and measurement contract
+
+- ER-001 (in progress): pin isolated kernel/tools and capability evidence;
+  reconstruct PostgreSQL and retained shared/unique identities; record parent.
+- ER-002 (pending): real immutable artifact construction and verification,
+  durable publication and read-only mount below each private writable overlay.
+  Preserve receipt/config/chain identities and all existing semantic checks.
+- ER-003 (pending): focused semantics, cancellation, corruption, leases/pruning
+  and restart/fault recovery; fail corruption closed. Explicit fallback only
+  for unavailable capability or predeclared unsupported input.
+- ER-004 (pending): serial matched parent/candidate creation measurements and
+  charts, PostgreSQL first. Expand to shared/unique only after semantic gates.
+
+Predeclare three alternating parent/candidate pairs for PostgreSQL cold,
+prepared and restart states with trace-off primary timing; one traced pair
+attributes work. Use identical image digests, two vCPUs, 4096 MiB configured
+memory, existing dynamic-memory policy, isolated disks and identical test kernel
+and tools for both variants. Keep all failed/timeout samples. Cold totals include
+conversion, verification and durable publication; report attachment separately.
+Do not sum overlapping stages. Report milliseconds, disk amplification,
+CPU/peak memory and actual reclamation alongside elapsed time.
+
+The first hypothesis is that immutable images can reduce preparation/attachment
+cost without semantic or resource regressions. A 5% median cold-create reduction
+is the predeclared screening margin, not a statistical or universal performance
+claim. Any correctness failure rejects promotion; mixed timing/resource results
+remain inconclusive. A construction path that retains raw snapshots must report
+the additional space and cannot claim avoided extraction. No scheduling changes,
+Kiri comparisons, full Docker matrix or full-startup claims in this iteration.
+
+Every focused test has a 15-second total deadline. The user explicitly permits
+180 seconds for each isolated EROFS creation/recovery benchmark, including setup
+and verified cleanup. Enforce cancellation and descendant reaping. Temporary
+build/test files belong under ExternalSSD `dev_workspace/tmp`; retain reviewed
+small evidence in the repository and remove owned scratch at completion.
+Screenshot-backed QA applies to meaningful visible surfaces; headless filesystem
+semantics require structured guest evidence, not a staged app screenshot.
 
 The research target is a measured path toward less than five seconds on declared
 workloads. There is no universal latency promise. The previous 8.580-second
