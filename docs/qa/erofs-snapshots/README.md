@@ -87,3 +87,14 @@ target; structured kernel/application receipts and measurement charts are its QA
 
 Retained serial logs normalize CRLF to LF and trailing whitespace; raw logs remain
 in the QA scratch root during evaluation. No result text is removed.
+
+## Retained-mount shutdown correction
+
+The first full VM-restart check caught retained EROFS loop mounts pinning the
+durable volume. Generation teardown now unmounts all boot-local read-only views
+then EROFS lowers after workload owners exit, before closing the volume. It does
+not prune retained snapshots. The reset/remount kernel regression passed; the
+real PostgreSQL restart pilot then passed clean shutdown, binding recovery,
+application persistence, pruning, 30s idle reclamation and final cleanup in
+33.8 seconds. The interrupted [first cohort](first-cohort/README.md) is retained
+and excluded from the corrected-binary cohort.

@@ -127,3 +127,28 @@ pub(crate) fn remove(chain: &str) -> anyhow::Result<()> {
     fs::remove_dir_all(view)?;
     Ok(())
 }
+
+/// PID 1 calls this only after the supervisor/workloads are gone. Boot-local
+/// mounts must release their backing files before the durable disk is unmounted.
+pub(crate) fn reset() -> anyhow::Result<()> {
+    match Path::new(DIRECTORY).read_dir() {
+        Ok(entries) => {
+            owned_directory(Path::new(DIRECTORY))?;
+            for entry in entries {
+                let entry = entry?;
+                owned_directory(&entry.path())?;
+                let chain = format!(
+                    "sha256:{}",
+                    entry
+                        .file_name()
+                        .to_str()
+                        .context("invalid layer view name")?
+                );
+                remove(&chain)?;
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    crate::layer_erofs::mounts::reset()
+}

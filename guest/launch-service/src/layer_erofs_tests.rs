@@ -259,6 +259,17 @@ fn layer_semantics_under_private_writable_overlay() {
     fs::remove_file(target.join("dir/new")).unwrap();
     assert!(lower.join("dir/new").exists());
     fixture.cleanup().unwrap();
+    // Retained snapshots survive generation reset, but boot-local loop mounts
+    // must not pin the durable volume across clean shutdown or recovery.
+    fixture.chains = vec![parent, child.clone()];
+    crate::layer_views::publish(&store, &child).unwrap();
+    assert!(layer_erofs::mounts::count().unwrap() > 0);
+    crate::layer_views::reset().unwrap();
+    assert_eq!(layer_erofs::mounts::count(), Some(0));
+    assert!(store.contains(&child, CONFIG).unwrap());
+    crate::layer_views::publish(&store, &child).unwrap();
+    assert_eq!(fs::read(lower.join("kept")).unwrap(), b"base");
+    crate::layer_views::reset().unwrap();
 }
 
 #[test]

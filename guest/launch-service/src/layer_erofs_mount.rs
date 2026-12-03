@@ -229,3 +229,26 @@ pub(crate) fn remove(chain: &str) -> anyhow::Result<()> {
     fs::remove_dir(path)?;
     Ok(())
 }
+
+/// Only after all workload owners and union views have been drained.
+pub(crate) fn reset() -> anyhow::Result<()> {
+    let entries = match Path::new(BASE).read_dir() {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    directory(Path::new(BASE))?;
+    for entry in entries {
+        let entry = entry?;
+        let chain = format!(
+            "sha256:{}",
+            entry
+                .file_name()
+                .to_str()
+                .context("invalid EROFS mount name")?
+        );
+        directory(&entry.path())?;
+        remove(&chain)?;
+    }
+    Ok(())
+}

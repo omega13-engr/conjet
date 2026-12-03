@@ -427,6 +427,7 @@ impl Store {
 }
 
 pub(crate) fn reset_generation() -> io::Result<()> {
+    crate::layer_views::reset().map_err(io::Error::other)?;
     let path = directory();
     match path.symlink_metadata() {
         Ok(metadata)
