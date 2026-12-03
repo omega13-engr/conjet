@@ -320,6 +320,19 @@ final class ManagedNativeDocker {
                 environment[name] = "1"
             }
         }
+        if let backend = ProcessInfo.processInfo.environment["CONJET_NATIVE_SNAPSHOT_BACKEND"] {
+            guard backend == "raw" || backend == "erofs" else {
+                throw ConjetError.invalidArgument("Native snapshot backend must be raw or erofs")
+            }
+            environment["CONJET_NATIVE_SNAPSHOT_BACKEND"] = backend
+            if backend == "erofs" {
+                guard let tools = ProcessInfo.processInfo.environment["CONJET_NATIVE_EROFS_TOOLS"],
+                      tools.hasPrefix("/") else {
+                    throw ConjetError.invalidArgument("EROFS requires an absolute CONJET_NATIVE_EROFS_TOOLS directory")
+                }
+                environment["CONJET_NATIVE_EROFS_TOOLS"] = tools
+            }
+        }
         return try ConjetCoreRustVMMRun(
             executable: executable, arguments: scoped(options), stdoutPath: stdout.path,
             stderrPath: paths.logsDirectory.appendingPathComponent(stderrName).path,

@@ -9,16 +9,22 @@ has handed off the worktree with only unrelated untracked `graphify-out/`.
 
 ## EROFS acceptance and measurement contract
 
-- ER-001 (in progress): pin isolated kernel/tools and capability evidence;
+- ER-001 (implemented): pin isolated kernel/tools and capability evidence;
   reconstruct PostgreSQL and retained shared/unique identities; record parent.
-- ER-002 (pending): real immutable artifact construction and verification,
+- ER-002 (implemented, opt-in): real immutable artifact construction and verification,
   durable publication and read-only mount below each private writable overlay.
   Preserve receipt/config/chain identities and all existing semantic checks.
-- ER-003 (pending): focused semantics, cancellation, corruption, leases/pruning
+- ER-003 (partial evidence): focused semantics, cancellation, corruption, leases/pruning
   and restart/fault recovery; fail corruption closed. Explicit fallback only
   for unavailable capability or predeclared unsupported input.
-- ER-004 (pending): serial matched parent/candidate creation measurements and
+- ER-004 (in progress): serial matched parent/candidate creation measurements and
   charts, PostgreSQL first. Expand to shared/unique only after semantic gates.
+
+[Current evidence](../qa/erofs-snapshots/README.md): five real-kernel cases and
+33 focused host tests passed. PostgreSQL pilot semantics and pruning passed;
+the EROFS pilot missed three consecutive idle-convergence samples within 30s.
+Retain this failure; the 30s gate and unchanged memory policy remain in force.
+Pilots are harness/debug evidence, excluded from the predeclared timing cohort.
 
 Predeclare three alternating parent/candidate pairs for PostgreSQL cold,
 prepared and restart states with trace-off primary timing; one traced pair

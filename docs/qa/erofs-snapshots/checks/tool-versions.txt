@@ -1,0 +1,4 @@
+mkfs.erofs (erofs-utils) 1.8.10
+available compressors: deflate
+fsck.erofs (erofs-utils) 1.8.10
+available decompressors: deflate

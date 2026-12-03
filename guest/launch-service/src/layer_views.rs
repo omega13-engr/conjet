@@ -1,4 +1,4 @@
-//! Boot-local read-only views. Durable state contains only immutable raw layers;
+//! Boot-local read-only views over durable raw or opt-in EROFS layers;
 //! recovery rebuilds views, and quota inventory never walks mounted union trees.
 use crate::layer_store::Store;
 use anyhow::{Context, ensure};
@@ -40,8 +40,25 @@ fn mounted(path: &Path) -> anyhow::Result<bool> {
     Ok(unsafe { stat.assume_init() }.f_type == 0x794c7630)
 }
 pub(crate) fn publish(store: &Store, chain: &str) -> anyhow::Result<()> {
-    let lowers = store.lower_roots(chain)?;
-    if lowers.len() == 1 {
+    let mut lowers = store.lower_roots(chain)?;
+    let mut erofs = false;
+    if store.erofs_enabled() {
+        for lower in &mut lowers {
+            let snapshot = lower.parent().context("missing snapshot directory")?;
+            let identity = format!(
+                "sha256:{}",
+                snapshot
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .context("invalid snapshot identity")?
+            );
+            if let Some(mount) = crate::layer_erofs::mounts::attach(snapshot, &identity)? {
+                *lower = mount;
+                erofs = true;
+            }
+        }
+    }
+    if lowers.len() == 1 && !erofs {
         return Ok(());
     }
     owned_directory(Path::new(DIRECTORY))?;

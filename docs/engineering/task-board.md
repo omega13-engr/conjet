@@ -4,9 +4,12 @@
 
 PR55 is draft; release preparation is held by explicit user direction. EROFS
 stays in this PR, opt-in only. [Acceptance and task status](post-pr55-storage-plan.md).
-ER-001 kernel/tool and retained-profile research is in progress; ER-002 backend,
-ER-003 semantic/recovery proof, ER-004 matched creation charts remain pending.
-No EROFS implementation or performance result is claimed yet. Starting head:
+ER-001 pinned kernel/tools and ER-002 opt-in backend are implemented;
+ER-003 has real-kernel semantics, corruption, cancellation, SIGKILL recovery and
+shipping-kernel fallback evidence. PostgreSQL pilot semantics/pruning passed;
+EROFS missed the 30-second idle gate. ER-004 matched cohort/charts remain in progress.
+[Implementation and evidence](../qa/erofs-snapshots/README.md). No speed improvement
+or promotion is claimed. Starting head:
 `e931a26337285a5972c073936e3fb16a5b6c1c19`. Previous worker confirmed no live helpers.
 
 ## Prior release preparation — 2026-12-03

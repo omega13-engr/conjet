@@ -1,0 +1,1515 @@
+{
+  "calls": {
+    "approve-benchmark-root": {
+      "argv": [
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/Conjet.app/Contents/Resources/ConjetTools/conjet",
+        "profile",
+        "share",
+        "add",
+        "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03",
+        "--read-write"
+      ],
+      "exit": 0,
+      "elapsed_seconds": 1.2206787500181235,
+      "stdout": "rw  /Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03\nSaved. Restart the profile to apply shared folders.\n",
+      "stderr": "",
+      "stdout_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/approve-benchmark-root.stdout",
+      "stderr_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/approve-benchmark-root.stderr"
+    },
+    "context": {
+      "argv": [
+        "/opt/homebrew/Cellar/docker/29.10.1/bin/docker",
+        "--config",
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/docker",
+        "--host",
+        "unix:///Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/h/run/docker.sock",
+        "context",
+        "create",
+        "cjb",
+        "--docker",
+        "host=unix:///Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/h/run/docker.sock"
+      ],
+      "exit": 0,
+      "elapsed_seconds": 0.04923645901726559,
+      "stdout": "cjb\n",
+      "stderr": "Successfully created context \"cjb\"\n",
+      "stdout_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/context.stdout",
+      "stderr_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/context.stderr"
+    },
+    "docker-version": {
+      "argv": [
+        "/opt/homebrew/Cellar/docker/29.10.1/bin/docker",
+        "--config",
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/docker",
+        "--context",
+        "cjb",
+        "version",
+        "--format",
+        "{{json .}}"
+      ],
+      "exit": 0,
+      "elapsed_seconds": 0.03366416599601507,
+      "stdout": "{\"Client\":{\"Platform\":{\"Name\":\"Docker Engine - Community\"},\"Version\":\"29.10.1\",\"ApiVersion\":\"1.44\",\"DefaultAPIVersion\":\"1.57\",\"GitCommit\":\"c48360f51c\",\"GoVersion\":\"go1.27.4\",\"Os\":\"darwin\",\"Arch\":\"arm64\",\"BuildTime\":\"Tue Nov 24 19:06:31 2026\",\"Context\":\"cjb\"},\"Server\":{\"Platform\":{\"Name\":\"Conjet Native OCI\"},\"Version\":\"0.1.0\",\"ApiVersion\":\"1.44\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"0.1.0\",\"Details\":{\"ApiVersion\":\"1.44\",\"Arch\":\"arm64\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\"}}]}}\n",
+      "stderr": "",
+      "stdout_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/docker-version.stdout",
+      "stderr_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/docker-version.stderr"
+    },
+    "configured-capacity": {
+      "argv": [
+        "/opt/homebrew/Cellar/docker/29.10.1/bin/docker",
+        "--config",
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/docker",
+        "--context",
+        "cjb",
+        "info",
+        "--format",
+        "{{.NCPU}} {{.MemTotal}}"
+      ],
+      "exit": 0,
+      "elapsed_seconds": 0.05870466603664681,
+      "stdout": "2 4294967296\n",
+      "stderr": "",
+      "stdout_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/configured-capacity.stdout",
+      "stderr_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/configured-capacity.stderr"
+    },
+    "buildx-version": {
+      "argv": [
+        "/opt/homebrew/Cellar/docker/29.10.1/bin/docker",
+        "--config",
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/docker",
+        "--context",
+        "cjb",
+        "buildx",
+        "version"
+      ],
+      "exit": 0,
+      "elapsed_seconds": 0.08342529099900275,
+      "stdout": "github.com/docker/buildx v0.39.1 Homebrew\n",
+      "stderr": "",
+      "stdout_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/buildx-version.stdout",
+      "stderr_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/buildx-version.stderr"
+    },
+    "compose-version": {
+      "argv": [
+        "/opt/homebrew/Cellar/docker/29.10.1/bin/docker",
+        "--config",
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/docker",
+        "--context",
+        "cjb",
+        "compose",
+        "version"
+      ],
+      "exit": 0,
+      "elapsed_seconds": 0.06941966700833291,
+      "stdout": "Docker Compose version 5.8.1\n",
+      "stderr": "",
+      "stdout_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/compose-version.stdout",
+      "stderr_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/compose-version.stderr"
+    },
+    "erofs-initial": {
+      "argv": [
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core",
+        "native",
+        "--experimental",
+        "status",
+        "--session",
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/h/run/cn-LQjoC2"
+      ],
+      "exit": 0,
+      "elapsed_seconds": 0.02722208300838247,
+      "stdout": "{\"experimental\":true,\"mode\":\"status\",\"owner\":\"native\",\"result\":{\"active_workloads\":[],\"boot_id\":\"7c8ab1a8a5b1d964f59a0ca813c85684\",\"disk_image_store\":true,\"exec_active\":false,\"exec_streams\":0,\"image_digest\":\"sha256:062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c\",\"installed_images\":[],\"last_sequence\":0,\"layer_store_bytes\":0,\"runtime_features\":{\"architecture\":\"aarch64\",\"erofs_registered\":true,\"kernel_release\":\"6.12.86-conjet\",\"sha2_hwcap\":true},\"workload\":null}}\n",
+      "stderr": "",
+      "stdout_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/erofs-initial.stdout",
+      "stderr_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/erofs-initial.stderr"
+    },
+    "erofs-created": {
+      "argv": [
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core",
+        "native",
+        "--experimental",
+        "status",
+        "--session",
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/h/run/cn-LQjoC2"
+      ],
+      "exit": 0,
+      "elapsed_seconds": 0.029162208025809377,
+      "stdout": "{\"experimental\":true,\"mode\":\"status\",\"owner\":\"native\",\"result\":{\"active_workloads\":[],\"boot_id\":\"7c8ab1a8a5b1d964f59a0ca813c85684\",\"disk_image_store\":true,\"exec_active\":false,\"exec_streams\":0,\"image_digest\":\"sha256:062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c\",\"installed_images\":[{\"config_digest\":\"sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246\",\"package_digest\":\"layer:sha256:01a5f19dc37aff52b9d3cbedd5882321aa868ece95f4a2742fc97f62c880173a\",\"size\":0}],\"last_sequence\":0,\"layer_store_bytes\":653709942,\"runtime_features\":{\"architecture\":\"aarch64\",\"erofs_registered\":true,\"kernel_release\":\"6.12.86-conjet\",\"sha2_hwcap\":true},\"workload\":null}}\n",
+      "stderr": "",
+      "stdout_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/erofs-created.stdout",
+      "stderr_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/erofs-created.stderr"
+    },
+    "final-native-status": {
+      "argv": [
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core",
+        "native",
+        "--experimental",
+        "status",
+        "--session",
+        "/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/h/run/cn-LQjoC2"
+      ],
+      "exit": 0,
+      "elapsed_seconds": 0.03320474998326972,
+      "stdout": "{\"experimental\":true,\"mode\":\"status\",\"owner\":\"native\",\"result\":{\"active_workloads\":[{\"cleanup\":\"pending\",\"exec\":\"confirmed\",\"exit\":null,\"handle\":{\"boot_id\":\"7c8ab1a8a5b1d964f59a0ca813c85684\",\"workload_id\":\"50f2b16642c6ed4908a2e3f8d23bb9f3\"},\"helper_failed\":false,\"network_cleanup\":\"not_applicable\",\"phase\":\"running\",\"pid\":214,\"revision\":4,\"root_mount_ns\":101958}],\"boot_id\":\"7c8ab1a8a5b1d964f59a0ca813c85684\",\"disk_image_store\":true,\"exec_active\":false,\"exec_streams\":0,\"image_digest\":\"sha256:062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c\",\"installed_images\":[{\"config_digest\":\"sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246\",\"package_digest\":\"layer:sha256:01a5f19dc37aff52b9d3cbedd5882321aa868ece95f4a2742fc97f62c880173a\",\"size\":0}],\"last_sequence\":2,\"layer_store_bytes\":653709942,\"runtime_features\":{\"architecture\":\"aarch64\",\"erofs_registered\":true,\"kernel_release\":\"6.12.86-conjet\",\"sha2_hwcap\":true},\"workload\":{\"cleanup\":\"pending\",\"exec\":\"confirmed\",\"exit\":null,\"handle\":{\"boot_id\":\"7c8ab1a8a5b1d964f59a0ca813c85684\",\"workload_id\":\"50f2b16642c6ed4908a2e3f8d23bb9f3\"},\"helper_failed\":false,\"network_cleanup\":\"not_applicable\",\"phase\":\"running\",\"pid\":214,\"revision\":4,\"root_mount_ns\":101958,\"token\":\"7c8ab1a8a5b1d964f59a0ca813c85684.50f2b16642c6ed4908a2e3f8d23bb9f3\"}}}\n",
+      "stderr": "",
+      "stdout_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/final-native-status.stdout",
+      "stderr_path": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/pilot-raw-cold-03/launcher.logs/final-native-status.stderr"
+    }
+  },
+  "passed": false,
+  "startup_trace_mode": "off",
+  "snapshot_backend_requested": "raw",
+  "configured_cpu_count": 2,
+  "configured_memory_mib": 4096,
+  "endpoint": "unix:///Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/h/run/docker.sock",
+  "app_version": "3.2.0",
+  "sha256": {
+    "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+    "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+    "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+    "conjet": "66a38b44c7fd9ddabc9443cf82f1b27fc78b5c8ccf2a8b8cf9bfd36d12ba78ef",
+    "conjetd": "903830473d3722426c7bea90294a6dbc3cb4db8efa66cc89db5bf1f65a4eabe0",
+    "Conjet Core": "710be0dfc3484d0f0b35c0d27931b058543a7911f787fa25614600e13d31726d",
+    "conjet-launchd-linux-arm64": "c8e82950d5b6f28cf63f3b6387ffc6f60d4e41934e8760c4db42f73ce3acad02"
+  },
+  "comparison": {
+    "passed": false,
+    "backend": "raw",
+    "state": "cold",
+    "source_revision": "e931a26337285a5972c073936e3fb16a5b6c1c19",
+    "archive_sha256": "1ef7c496fbfc2fb6f379537fb0a459737b0774cf9b5727eb1af8e456eefb7ea0",
+    "image_config": "sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246",
+    "commands": [
+      {
+        "label": "measured-import",
+        "elapsed_ms": 3005.778124963399,
+        "exit": 0,
+        "stdout": "Loaded image: pgvector/pgvector:pg18\n",
+        "stderr": ""
+      },
+      {
+        "label": "measured-create",
+        "elapsed_ms": 3895.781332976185,
+        "exit": 0,
+        "stdout": "ce2b7e782d46a8a7e7e124018a0d239b2498ac1ee883b0d78303cedcc3c5926c\n",
+        "stderr": ""
+      },
+      {
+        "label": "inspect-created",
+        "elapsed_ms": 48.32629201700911,
+        "exit": 0,
+        "stdout": "[\n    {\n        \"Args\": [\n            \"postgres\"\n        ],\n        \"Config\": {\n            \"AttachStderr\": true,\n            \"AttachStdin\": false,\n            \"AttachStdout\": true,\n            \"Cmd\": null,\n            \"Domainname\": \"\",\n            \"Entrypoint\": null,\n            \"Env\": [\n                \"POSTGRES_PASSWORD=isolated-erofs-only\"\n            ],\n            \"HostConfig\": {\n                \"AutoRemove\": false,\n                \"Binds\": null,\n                \"BlkioDeviceReadBps\": [],\n                \"BlkioDeviceReadIOps\": [],\n                \"BlkioDeviceWriteBps\": [],\n                \"BlkioDeviceWriteIOps\": [],\n                \"BlkioWeight\": 0,\n                \"BlkioWeightDevice\": [],\n                \"CapAdd\": null,\n                \"CapDrop\": null,\n                \"Cgroup\": \"\",\n                \"CgroupParent\": \"\",\n                \"CgroupnsMode\": \"\",\n                \"ConsoleSize\": [\n                    0,\n                    0\n                ],\n                \"ContainerIDFile\": \"\",\n                \"CpuCount\": 0,\n                \"CpuPercent\": 0,\n                \"CpuPeriod\": 0,\n                \"CpuQuota\": 0,\n                \"CpuRealtimePeriod\": 0,\n                \"CpuRealtimeRuntime\": 0,\n                \"CpuShares\": 0,\n                \"CpusetCpus\": \"\",\n                \"CpusetMems\": \"\",\n                \"DeviceCgroupRules\": null,\n                \"DeviceRequests\": null,\n                \"Devices\": [],\n                \"Dns\": null,\n                \"DnsOptions\": [],\n                \"DnsSearch\": [],\n                \"ExtraHosts\": null,\n                \"GroupAdd\": null,\n                \"IOMaximumBandwidth\": 0,\n                \"IOMaximumIOps\": 0,\n                \"IpcMode\": \"\",\n                \"Isolation\": \"\",\n                \"Links\": null,\n                \"LogConfig\": {\n                    \"Config\": {},\n                    \"Type\": \"\"\n                },\n                \"MaskedPaths\": null,\n                \"Memory\": 0,\n                \"MemoryReservation\": 0,\n                \"MemorySwap\": 0,\n                \"MemorySwappiness\": -1,\n                \"NanoCpus\": 0,\n                \"NetworkMode\": \"none\",\n                \"OomKillDisable\": false,\n                \"OomScoreAdj\": 0,\n                \"PidMode\": \"\",\n                \"PidsLimit\": 0,\n                \"PortBindings\": {},\n                \"Privileged\": false,\n                \"PublishAllPorts\": false,\n                \"ReadonlyPaths\": null,\n                \"ReadonlyRootfs\": false,\n                \"RestartPolicy\": {\n                    \"MaximumRetryCount\": 0,\n                    \"Name\": \"no\"\n                },\n                \"SecurityOpt\": null,\n                \"ShmSize\": 0,\n                \"UTSMode\": \"\",\n                \"Ulimits\": null,\n                \"UsernsMode\": \"\",\n                \"VolumeDriver\": \"\",\n                \"VolumesFrom\": null\n            },\n            \"Hostname\": \"\",\n            \"Image\": \"pgvector/pgvector:pg18\",\n            \"Labels\": {},\n            \"NetworkingConfig\": {\n                \"EndpointsConfig\": {}\n            },\n            \"OpenStdin\": false,\n            \"StdinOnce\": false,\n            \"Tty\": false,\n            \"User\": \"\",\n            \"Volumes\": {},\n            \"WorkingDir\": \"\"\n        },\n        \"Created\": \"2026-12-03T02:13:24.569127000Z\",\n        \"Driver\": \"jetstream-native-oci\",\n        \"HostConfig\": {\n            \"AutoRemove\": false,\n            \"Binds\": null,\n            \"BlkioDeviceReadBps\": [],\n            \"BlkioDeviceReadIOps\": [],\n            \"BlkioDeviceWriteBps\": [],\n            \"BlkioDeviceWriteIOps\": [],\n            \"BlkioWeight\": 0,\n            \"BlkioWeightDevice\": [],\n            \"CapAdd\": null,\n            \"CapDrop\": null,\n            \"Cgroup\": \"\",\n            \"CgroupParent\": \"\",\n            \"CgroupnsMode\": \"\",\n            \"ConsoleSize\": [\n                0,\n                0\n            ],\n            \"ContainerIDFile\": \"\",\n            \"CpuCount\": 0,\n            \"CpuPercent\": 0,\n            \"CpuPeriod\": 0,\n            \"CpuQuota\": 0,\n            \"CpuRealtimePeriod\": 0,\n            \"CpuRealtimeRuntime\": 0,\n            \"CpuShares\": 0,\n            \"CpusetCpus\": \"\",\n            \"CpusetMems\": \"\",\n            \"DeviceCgroupRules\": null,\n            \"DeviceRequests\": null,\n            \"Devices\": [],\n            \"Dns\": null,\n            \"DnsOptions\": [],\n            \"DnsSearch\": [],\n            \"ExtraHosts\": null,\n            \"GroupAdd\": null,\n            \"IOMaximumBandwidth\": 0,\n            \"IOMaximumIOps\": 0,\n            \"IpcMode\": \"\",\n            \"Isolation\": \"\",\n            \"Links\": null,\n            \"LogConfig\": {\n                \"Config\": {},\n                \"Type\": \"\"\n            },\n            \"MaskedPaths\": null,\n            \"Memory\": 0,\n            \"MemoryReservation\": 0,\n            \"MemorySwap\": 0,\n            \"MemorySwappiness\": -1,\n            \"NanoCpus\": 0,\n            \"NetworkMode\": \"none\",\n            \"OomKillDisable\": false,\n            \"OomScoreAdj\": 0,\n            \"PidMode\": \"\",\n            \"PidsLimit\": 0,\n            \"PortBindings\": {},\n            \"Privileged\": false,\n            \"PublishAllPorts\": false,\n            \"ReadonlyPaths\": null,\n            \"ReadonlyRootfs\": false,\n            \"RestartPolicy\": {\n                \"MaximumRetryCount\": 0,\n                \"Name\": \"no\"\n            },\n            \"SecurityOpt\": null,\n            \"ShmSize\": 0,\n            \"UTSMode\": \"\",\n            \"Ulimits\": null,\n            \"UsernsMode\": \"\",\n            \"VolumeDriver\": \"\",\n            \"VolumesFrom\": null\n        },\n        \"Id\": \"ce2b7e782d46a8a7e7e124018a0d239b2498ac1ee883b0d78303cedcc3c5926c\",\n        \"Image\": \"sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246\",\n        \"Mounts\": [],\n        \"Name\": \"/erofs-measured\",\n        \"NetworkSettings\": {\n            \"Networks\": {},\n            \"Ports\": {}\n        },\n        \"Path\": \"docker-entrypoint.sh\",\n        \"Platform\": \"linux\",\n        \"RestartCount\": 0,\n        \"State\": {\n            \"Error\": \"\",\n            \"ExitCode\": 0,\n            \"FinishedAt\": \"0001-01-01T00:00:00Z\",\n            \"OOMKilled\": false,\n            \"Paused\": false,\n            \"Pid\": 0,\n            \"Restarting\": false,\n            \"Running\": false,\n            \"StartedAt\": \"0001-01-01T00:00:00Z\",\n            \"Status\": \"created\"\n        }\n    }\n]\n",
+        "stderr": ""
+      },
+      {
+        "label": "proof-start",
+        "elapsed_ms": 50.706875044852495,
+        "exit": 0,
+        "stdout": "erofs-measured\n",
+        "stderr": ""
+      },
+      {
+        "label": "proof-ready",
+        "elapsed_ms": 76.73695799894631,
+        "exit": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      {
+        "label": "proof-ready",
+        "elapsed_ms": 72.62691704090685,
+        "exit": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      {
+        "label": "proof-ready",
+        "elapsed_ms": 67.35366600332782,
+        "exit": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      {
+        "label": "proof-ready",
+        "elapsed_ms": 80.11312497546896,
+        "exit": 0,
+        "stdout": "/var/run/postgresql:5432 - accepting connections\n",
+        "stderr": ""
+      },
+      {
+        "label": "proof-write",
+        "elapsed_ms": 75.89608302805573,
+        "exit": 0,
+        "stdout": "CREATE TABLE\nINSERT 0 1\nCHECKPOINT\n",
+        "stderr": ""
+      },
+      {
+        "label": "proof-restart",
+        "elapsed_ms": 158.3988339989446,
+        "exit": 0,
+        "stdout": "erofs-measured\n",
+        "stderr": ""
+      },
+      {
+        "label": "proof-ready-restart",
+        "elapsed_ms": 77.72320799995214,
+        "exit": 0,
+        "stdout": "/var/run/postgresql:5432 - accepting connections\n",
+        "stderr": ""
+      },
+      {
+        "label": "proof-read",
+        "elapsed_ms": 77.81599997542799,
+        "exit": 0,
+        "stdout": "42\n",
+        "stderr": ""
+      },
+      {
+        "label": "proof-active-image-lease",
+        "elapsed_ms": 57.10404098499566,
+        "exit": 0,
+        "stdout": "Untagged: pgvector/pgvector:pg18\n",
+        "stderr": ""
+      }
+    ],
+    "initial_guest": {
+      "active_workloads": [],
+      "boot_id": "7c8ab1a8a5b1d964f59a0ca813c85684",
+      "disk_image_store": true,
+      "exec_active": false,
+      "exec_streams": 0,
+      "image_digest": "sha256:062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c",
+      "installed_images": [],
+      "last_sequence": 0,
+      "layer_store_bytes": 0,
+      "runtime_features": {
+        "architecture": "aarch64",
+        "erofs_registered": true,
+        "kernel_release": "6.12.86-conjet",
+        "sha2_hwcap": true
+      },
+      "workload": null
+    },
+    "disk_before": {
+      "logical_bytes": 17179869184,
+      "host_allocated_bytes": 4829184
+    },
+    "import_ms": 3005.778124963399,
+    "create_ms": 3895.781332976185,
+    "import_and_create_ms": 6901.622332981788,
+    "host_resources": {
+      "scope": "measured import (cold only) and create; excludes PostgreSQL proof",
+      "sampled_peak_aggregate_rss_bytes": 1944748032,
+      "cpu_seconds": 6.699999999999999,
+      "samples": 14,
+      "sampling_errors": 0,
+      "interval_seconds": 0.5,
+      "separate_vm_pids": [],
+      "sampled_peak_aggregate_physical_footprint_bytes": 1923648728,
+      "rss_peak_sample": {
+        "elapsed_seconds": 7.000366792024579,
+        "processes": [
+          {
+            "pid": 33159,
+            "command": "conjetd",
+            "rss_bytes": 205619200,
+            "cpu_seconds": 0.17,
+            "physical_footprint_bytes": 196887176,
+            "rusage_resident_bytes": 205619200,
+            "process_start_abstime": 11973008585765
+          },
+          {
+            "pid": 33164,
+            "command": "Conjet Core",
+            "rss_bytes": 1717370880,
+            "cpu_seconds": 4.34,
+            "physical_footprint_bytes": 1712031856,
+            "rusage_resident_bytes": 1717387264,
+            "process_start_abstime": 11973020852986
+          },
+          {
+            "pid": 33169,
+            "command": "Conjet Core",
+            "rss_bytes": 21757952,
+            "cpu_seconds": 2.78,
+            "physical_footprint_bytes": 14713312,
+            "rusage_resident_bytes": 21741568,
+            "process_start_abstime": 11973030067682
+          }
+        ],
+        "aggregate_rss_bytes": 1944748032,
+        "aggregate_physical_footprint_bytes": 1923632344,
+        "native_memory_start_seconds": 7.000369250017684,
+        "native_memory": {
+          "pid": 33164,
+          "host_memory": {
+            "resident_bytes": 1717387264,
+            "physical_footprint_bytes": 1712031856,
+            "compressed_bytes": 0,
+            "reusable_bytes": 0,
+            "system_compressor_bytes": 4145414144,
+            "system_compressed_logical_bytes": 8203272192
+          },
+          "configured_mib": 4096,
+          "target_mib": 4096
+        },
+        "native_memory_end_seconds": 7.015212209022138
+      },
+      "per_process_peaks": [
+        {
+          "pid": 33159,
+          "command": "conjetd",
+          "rss_bytes": 205799424,
+          "cpu_seconds": 0.17,
+          "physical_footprint_bytes": 197067400,
+          "rusage_resident_bytes": 205799424,
+          "process_start_abstime": 11973008585765
+        },
+        {
+          "pid": 33164,
+          "command": "Conjet Core",
+          "rss_bytes": 1717387264,
+          "cpu_seconds": 4.34,
+          "physical_footprint_bytes": 1712048240,
+          "rusage_resident_bytes": 1717403648,
+          "process_start_abstime": 11973020852986
+        },
+        {
+          "pid": 33169,
+          "command": "Conjet Core",
+          "rss_bytes": 21757952,
+          "cpu_seconds": 2.78,
+          "physical_footprint_bytes": 14811640,
+          "rusage_resident_bytes": 21741568,
+          "process_start_abstime": 11973030067682
+        }
+      ],
+      "memory_samples": [
+        {
+          "elapsed_seconds": 0.04660054203122854,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205766656,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197034632,
+              "rusage_resident_bytes": 205766656,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 277217280,
+              "cpu_seconds": 0.36,
+              "physical_footprint_bytes": 271107104,
+              "rusage_resident_bytes": 277217280,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 10485760,
+              "cpu_seconds": 0.06,
+              "physical_footprint_bytes": 3899872,
+              "rusage_resident_bytes": 10485760,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 493469696,
+          "aggregate_physical_footprint_bytes": 472041608,
+          "native_memory_start_seconds": 0.046602459042333066,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 277250048,
+              "physical_footprint_bytes": 271139872,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4050337792,
+              "system_compressed_logical_bytes": 7945502720
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 0.06422258401289582
+        },
+        {
+          "elapsed_seconds": 0.6224074169876985,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205766656,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197034632,
+              "rusage_resident_bytes": 205766656,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 277577728,
+              "cpu_seconds": 0.38,
+              "physical_footprint_bytes": 271483936,
+              "rusage_resident_bytes": 277594112,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 10862592,
+              "cpu_seconds": 0.48,
+              "physical_footprint_bytes": 4145656,
+              "rusage_resident_bytes": 10862592,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 494206976,
+          "aggregate_physical_footprint_bytes": 472664224,
+          "native_memory_start_seconds": 0.6224097090307623,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 277610496,
+              "physical_footprint_bytes": 271500320,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4050337792,
+              "system_compressed_logical_bytes": 7945437184
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 0.6473033750080504
+        },
+        {
+          "elapsed_seconds": 1.211329834011849,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205766656,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197034632,
+              "rusage_resident_bytes": 205766656,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 277807104,
+              "cpu_seconds": 0.39,
+              "physical_footprint_bytes": 271729696,
+              "rusage_resident_bytes": 277839872,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 11026432,
+              "cpu_seconds": 0.84,
+              "physical_footprint_bytes": 4309496,
+              "rusage_resident_bytes": 11026432,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 494600192,
+          "aggregate_physical_footprint_bytes": 473073824,
+          "native_memory_start_seconds": 1.211332292004954,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 277839872,
+              "physical_footprint_bytes": 271729696,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4050321408,
+              "system_compressed_logical_bytes": 7945011200
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 1.233832625031937
+        },
+        {
+          "elapsed_seconds": 1.7853882090421394,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205766656,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197034632,
+              "rusage_resident_bytes": 205766656,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 278102016,
+              "cpu_seconds": 0.41,
+              "physical_footprint_bytes": 271991840,
+              "rusage_resident_bytes": 278102016,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 12812288,
+              "cpu_seconds": 1.37,
+              "physical_footprint_bytes": 6095352,
+              "rusage_resident_bytes": 12812288,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 496680960,
+          "aggregate_physical_footprint_bytes": 475121824,
+          "native_memory_start_seconds": 1.7853910000412725,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 278102016,
+              "physical_footprint_bytes": 271991840,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4050239488,
+              "system_compressed_logical_bytes": 7944830976
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 1.8176899590180255
+        },
+        {
+          "elapsed_seconds": 2.374268417013809,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205766656,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197034632,
+              "rusage_resident_bytes": 205766656,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 278118400,
+              "cpu_seconds": 0.43,
+              "physical_footprint_bytes": 272008224,
+              "rusage_resident_bytes": 278118400,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 12812288,
+              "cpu_seconds": 1.95,
+              "physical_footprint_bytes": 6095352,
+              "rusage_resident_bytes": 12812288,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 496697344,
+          "aggregate_physical_footprint_bytes": 475138208,
+          "native_memory_start_seconds": 2.3742718750145286,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 278118400,
+              "physical_footprint_bytes": 272008224,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4050092032,
+              "system_compressed_logical_bytes": 7944601600
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 2.407115084002726
+        },
+        {
+          "elapsed_seconds": 2.9656187090440653,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205766656,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197034632,
+              "rusage_resident_bytes": 205766656,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 277626880,
+              "cpu_seconds": 0.44,
+              "physical_footprint_bytes": 271516704,
+              "rusage_resident_bytes": 277626880,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 12812288,
+              "cpu_seconds": 2.53,
+              "physical_footprint_bytes": 6324728,
+              "rusage_resident_bytes": 13041664,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 496205824,
+          "aggregate_physical_footprint_bytes": 474876064,
+          "native_memory_start_seconds": 2.965622334042564,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 277626880,
+              "physical_footprint_bytes": 271516704,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4050042880,
+              "system_compressed_logical_bytes": 7944486912
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 2.975466000032611
+        },
+        {
+          "elapsed_seconds": 3.529100042011123,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205799424,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197067400,
+              "rusage_resident_bytes": 205799424,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 419921920,
+              "cpu_seconds": 0.87,
+              "physical_footprint_bytes": 424690864,
+              "rusage_resident_bytes": 430702592,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 21643264,
+              "cpu_seconds": 2.65,
+              "physical_footprint_bytes": 14795256,
+              "rusage_resident_bytes": 21643264,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 647364608,
+          "aggregate_physical_footprint_bytes": 636553520,
+          "native_memory_start_seconds": 3.5291027090279385,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 438157312,
+              "physical_footprint_bytes": 432227624,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4049600512,
+              "system_compressed_logical_bytes": 7942930432
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 3.5547182090231217
+        },
+        {
+          "elapsed_seconds": 4.110260459012352,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205799424,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197067400,
+              "rusage_resident_bytes": 205799424,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 694681600,
+              "cpu_seconds": 1.47,
+              "physical_footprint_bytes": 699073904,
+              "rusage_resident_bytes": 704954368,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 21676032,
+              "cpu_seconds": 2.66,
+              "physical_footprint_bytes": 14811640,
+              "rusage_resident_bytes": 21676032,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 922157056,
+          "aggregate_physical_footprint_bytes": 910952944,
+          "native_memory_start_seconds": 4.110263084003236,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 704954368,
+              "physical_footprint_bytes": 699073904,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4049518592,
+              "system_compressed_logical_bytes": 7942635520
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 4.112899166997522
+        },
+        {
+          "elapsed_seconds": 4.6744957090122625,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205799424,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197067400,
+              "rusage_resident_bytes": 205799424,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 853770240,
+              "cpu_seconds": 2.07,
+              "physical_footprint_bytes": 866158080,
+              "rusage_resident_bytes": 871940096,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 21676032,
+              "cpu_seconds": 2.7,
+              "physical_footprint_bytes": 14811640,
+              "rusage_resident_bytes": 21676032,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 1081245696,
+          "aggregate_physical_footprint_bytes": 1078037120,
+          "native_memory_start_seconds": 4.6744989170110784,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 879788032,
+              "physical_footprint_bytes": 874006016,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4049354752,
+              "system_compressed_logical_bytes": 7942078464
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 4.693676249997225
+        },
+        {
+          "elapsed_seconds": 5.251342959003523,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205766656,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197034632,
+              "rusage_resident_bytes": 205766656,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 1046183936,
+              "cpu_seconds": 2.69,
+              "physical_footprint_bytes": 1053542032,
+              "rusage_resident_bytes": 1059225600,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 21676032,
+              "cpu_seconds": 2.74,
+              "physical_footprint_bytes": 14811640,
+              "rusage_resident_bytes": 21676032,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 1273626624,
+          "aggregate_physical_footprint_bytes": 1265388304,
+          "native_memory_start_seconds": 5.251346167002339,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 1067941888,
+              "physical_footprint_bytes": 1062258320,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4049240064,
+              "system_compressed_logical_bytes": 7941783552
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 5.278821209038142
+        },
+        {
+          "elapsed_seconds": 5.84028791700257,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205766656,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 197034632,
+              "rusage_resident_bytes": 205766656,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 1440317440,
+              "cpu_seconds": 3.4,
+              "physical_footprint_bytes": 1446217840,
+              "rusage_resident_bytes": 1451573248,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 21676032,
+              "cpu_seconds": 2.78,
+              "physical_footprint_bytes": 14811640,
+              "rusage_resident_bytes": 21676032,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 1667760128,
+          "aggregate_physical_footprint_bytes": 1658064112,
+          "native_memory_start_seconds": 5.84029045898933,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 1451835392,
+              "physical_footprint_bytes": 1446479984,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4108648448,
+              "system_compressed_logical_bytes": 8096858112
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 5.862237041990738
+        },
+        {
+          "elapsed_seconds": 6.4221253340365365,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205619200,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 196887176,
+              "rusage_resident_bytes": 205619200,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 1698086912,
+              "cpu_seconds": 3.98,
+              "physical_footprint_bytes": 1692846192,
+              "rusage_resident_bytes": 1698201600,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 21676032,
+              "cpu_seconds": 2.78,
+              "physical_footprint_bytes": 14811640,
+              "rusage_resident_bytes": 21676032,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 1925382144,
+          "aggregate_physical_footprint_bytes": 1904545008,
+          "native_memory_start_seconds": 6.422128334001172,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 1698283520,
+              "physical_footprint_bytes": 1692928112,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4145741824,
+              "system_compressed_logical_bytes": 8204058624
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 6.438945042027626
+        },
+        {
+          "elapsed_seconds": 7.000366792024579,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205619200,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 196887176,
+              "rusage_resident_bytes": 205619200,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 1717370880,
+              "cpu_seconds": 4.34,
+              "physical_footprint_bytes": 1712031856,
+              "rusage_resident_bytes": 1717387264,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 21757952,
+              "cpu_seconds": 2.78,
+              "physical_footprint_bytes": 14713312,
+              "rusage_resident_bytes": 21741568,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 1944748032,
+          "aggregate_physical_footprint_bytes": 1923632344,
+          "native_memory_start_seconds": 7.000369250017684,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 1717387264,
+              "physical_footprint_bytes": 1712031856,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4145414144,
+              "system_compressed_logical_bytes": 8203272192
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 7.015212209022138
+        },
+        {
+          "elapsed_seconds": 7.063283791998401,
+          "processes": [
+            {
+              "pid": 33159,
+              "command": "conjetd",
+              "rss_bytes": 205619200,
+              "cpu_seconds": 0.17,
+              "physical_footprint_bytes": 196887176,
+              "rusage_resident_bytes": 205619200,
+              "process_start_abstime": 11973008585765
+            },
+            {
+              "pid": 33164,
+              "command": "Conjet Core",
+              "rss_bytes": 1717387264,
+              "cpu_seconds": 4.34,
+              "physical_footprint_bytes": 1712048240,
+              "rusage_resident_bytes": 1717403648,
+              "process_start_abstime": 11973020852986
+            },
+            {
+              "pid": 33169,
+              "command": "Conjet Core",
+              "rss_bytes": 21741568,
+              "cpu_seconds": 2.78,
+              "physical_footprint_bytes": 14713312,
+              "rusage_resident_bytes": 21741568,
+              "process_start_abstime": 11973030067682
+            }
+          ],
+          "aggregate_rss_bytes": 1944748032,
+          "aggregate_physical_footprint_bytes": 1923648728,
+          "native_memory_start_seconds": 7.0632864169892855,
+          "native_memory": {
+            "pid": 33164,
+            "host_memory": {
+              "resident_bytes": 1717420032,
+              "physical_footprint_bytes": 1712064624,
+              "compressed_bytes": 0,
+              "reusable_bytes": 0,
+              "system_compressor_bytes": 4145414144,
+              "system_compressed_logical_bytes": 8203272192
+            },
+            "configured_mib": 4096,
+            "target_mib": 4096
+          },
+          "native_memory_end_seconds": 7.078968750021886
+        }
+      ],
+      "footprint_sampling_errors": 0,
+      "memory_samples_dropped": 0,
+      "native_memory_sampling_errors": 0,
+      "native_memory_sampling_enabled": true,
+      "memory_clock": "sampler-relative host monotonic; not aligned to runtime span origins",
+      "memory_caveat": "ps RSS and libproc footprint are sequential sampled observations. Per-process peaks are not additive; missing footprint is unknown, never zero. Per-process CPU is cumulative."
+    },
+    "after_create_guest": {
+      "active_workloads": [],
+      "boot_id": "7c8ab1a8a5b1d964f59a0ca813c85684",
+      "disk_image_store": true,
+      "exec_active": false,
+      "exec_streams": 0,
+      "image_digest": "sha256:062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c",
+      "installed_images": [
+        {
+          "config_digest": "sha256:82e3de35fda7cbc7663ee057663acc7b2e883ef2a2b1aafef304f63cd7c06246",
+          "package_digest": "layer:sha256:01a5f19dc37aff52b9d3cbedd5882321aa868ece95f4a2742fc97f62c880173a",
+          "size": 0
+        }
+      ],
+      "last_sequence": 0,
+      "layer_store_bytes": 653709942,
+      "runtime_features": {
+        "architecture": "aarch64",
+        "erofs_registered": true,
+        "kernel_release": "6.12.86-conjet",
+        "sha2_hwcap": true
+      },
+      "workload": null
+    },
+    "disk_after_create": {
+      "logical_bytes": 17179869184,
+      "host_allocated_bytes": 709214208
+    },
+    "memory_after_create": {
+      "ok": true,
+      "message": "ok",
+      "configured_mib": 4096,
+      "target_mib": 4096,
+      "target_pages": 0,
+      "docker_phase_events": {
+        "total": 0,
+        "request": 0,
+        "response": 0,
+        "workload_started": 0,
+        "completed_streams": 0,
+        "completed_workload_streams": 0,
+        "active_workload_streams": 0,
+        "request_bytes": 0,
+        "response_bytes": 0
+      },
+      "event_reclaim": {
+        "requests": 0,
+        "successes": 0,
+        "errors": 0,
+        "no_range_responses": 0,
+        "response_bytes": 0,
+        "parsed_ranges": 0,
+        "parsed_range_bytes": 0,
+        "applied_range_bytes": 0,
+        "last_reason": null,
+        "last_error": null
+      },
+      "core_memory": {
+        "policy_version": 1,
+        "service_shrink_step_mib": 256,
+        "service_headroom_mib": 512,
+        "service_stabilization_dwell_ms": 10000,
+        "enabled": true,
+        "idle_target_mib": 448,
+        "current_target_mib": 4096,
+        "quiet_dwell_ms": 8000,
+        "pending_idle_probe": true,
+        "idle_probe_inflight": false,
+        "workload_expansions": 0,
+        "idle_shrinks": 0,
+        "idle_deferrals": 0,
+        "idle_probes": 0,
+        "idle_sentinel_probes": 0,
+        "transport_activity_events": 0,
+        "transport_quiet_transitions": 0,
+        "transport_quiet_reclaims": 0,
+        "idle_backing_compactions": 0,
+        "idle_backing_hard_decommitted_bytes": 0,
+        "idle_backing_compaction_failures": 0,
+        "service_min_target_mib": 2048,
+        "service_desired_target_mib": 0,
+        "service_learning": false,
+        "service_cooldown": false,
+        "service_probes": 0,
+        "service_shrinks": 0,
+        "service_expansions": 0,
+        "service_feedback_passes": 0,
+        "service_feedback_deferrals": 0,
+        "service_convergence_waits": 0,
+        "service_convergence_timeouts": 0,
+        "service_stabilization_waits": 0,
+        "service_watchdog_probes": 0,
+        "service_watchdog_expansions": 0,
+        "service_generation_resets": 0,
+        "service_refault_bytes": 0,
+        "service_learned_headroom_mib": 0,
+        "restore_retries": 0,
+        "last_reason": "docker workload finished; waiting for guest idle",
+        "last_error": null
+      },
+      "balloon": {
+        "offered_features": 4294967329,
+        "driver_features": 4294967329,
+        "driver_ok": true,
+        "features_ok": true,
+        "must_tell_host_negotiated": true,
+        "page_reporting_negotiated": true,
+        "reporting_queue_index": 2,
+        "reporting_queue_ready": true,
+        "queue_ready": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "queue_size": [
+          256,
+          256,
+          256,
+          256,
+          256
+        ],
+        "queue_descriptor_address": [
+          4306583552,
+          4306599936,
+          4306616320,
+          0,
+          0
+        ],
+        "queue_driver_address": [
+          4306587648,
+          4306604032,
+          4306620416,
+          0,
+          0
+        ],
+        "queue_device_address": [
+          4306591744,
+          4306608128,
+          4306624512,
+          0,
+          0
+        ],
+        "reporting_guard_blocked_notifications": 0,
+        "reporting_notifications": 49,
+        "reporting_queue_notifications": 49,
+        "reporting_queue_acknowledgements": 49,
+        "reporting_queue_pending_descriptors": 0,
+        "free_page_hint_negotiated": false,
+        "free_page_hint_queue_index": null,
+        "free_page_hint_queue_ready": false,
+        "free_page_hint_notifications": 0,
+        "free_page_hint_reported_bytes": 0,
+        "free_page_hint_reclaimed_bytes": 0,
+        "free_page_hint_cmd_id": 0,
+        "actual_pages": 0,
+        "inflate_pages": 0,
+        "deflate_pages": 0,
+        "reported_free_pages": 1014040,
+        "reported_free_bytes": 4153507840,
+        "host_granule_eligible_bytes": 4153507840,
+        "discard_advised_bytes": 4153507840,
+        "discard_failed_bytes": 0,
+        "discard_skipped_bytes": 0,
+        "partial_host_granule_bytes": 0,
+        "soft_reclaimed_bytes": 0,
+        "reusable_reclaimed_bytes": 0,
+        "reusable_restored_bytes": 0,
+        "idle_hard_decommitted_bytes": 0,
+        "idle_hard_decommit_failures": 0,
+        "zero_swept_bytes": 0,
+        "zero_sweep_failed_bytes": 0,
+        "hard_decommitted_bytes": 4153507840,
+        "balloon_owned_reclaimed_bytes": 0,
+        "report_inflight_reclaimed_bytes": 4153507840,
+        "reclaimed_bytes": 4153507840,
+        "reported_free_reclaimed_bytes": 4153507840,
+        "current_balloon_owned_bytes": 0,
+        "current_fully_owned_host_granules": 0,
+        "current_partially_owned_host_granules": 0,
+        "current_balloon_decommitted_bytes": 0,
+        "current_balloon_reusable_bytes": 0,
+        "reclaim_failures": 0,
+        "reuse_failures": 0,
+        "malformed_reports": 0
+      },
+      "memory_ledger": {
+        "guest_visible_bytes": 4294967296,
+        "host_granule_bytes": 16384,
+        "host_granules": 262144,
+        "resident_bytes": 4294967296,
+        "guest_owned_bytes": 4294967296,
+        "pinned_bytes": 0,
+        "balloon_owned_bytes": 0,
+        "report_inflight_bytes": 0,
+        "discarded_soft_bytes": 0,
+        "discarded_hard_zero_bytes": 0,
+        "cumulative_soft_discarded_bytes": 0,
+        "cumulative_hard_decommitted_bytes": 4153507840,
+        "cumulative_balloon_authorized_bytes": 0,
+        "cumulative_report_authorized_bytes": 4153507840,
+        "guest_owned_reclaimed_bytes": 0,
+        "pinned_reclaimed_bytes": 0,
+        "reclaim_without_authority_bytes": 0,
+        "report_acked_before_reclaim_bytes": 0,
+        "state_sum_mismatch_bytes": 0,
+        "ok": true
+      },
+      "host_memory": {
+        "resident_bytes": 1717485568,
+        "physical_footprint_bytes": 1712130160,
+        "compressed_bytes": 0,
+        "reusable_bytes": 0,
+        "system_compressor_bytes": 4145414144,
+        "system_compressed_logical_bytes": 8203255808
+      }
+    }
+  },
+  "final_memory_metrics": {
+    "ok": true,
+    "message": "ok",
+    "configured_mib": 4096,
+    "target_mib": 4096,
+    "target_pages": 0,
+    "docker_phase_events": {
+      "total": 0,
+      "request": 0,
+      "response": 0,
+      "workload_started": 0,
+      "completed_streams": 0,
+      "completed_workload_streams": 0,
+      "active_workload_streams": 0,
+      "request_bytes": 0,
+      "response_bytes": 0
+    },
+    "event_reclaim": {
+      "requests": 1,
+      "successes": 1,
+      "errors": 0,
+      "no_range_responses": 1,
+      "response_bytes": 181,
+      "parsed_ranges": 0,
+      "parsed_range_bytes": 0,
+      "applied_range_bytes": 0,
+      "last_reason": "native.workloadFinished",
+      "last_error": null
+    },
+    "core_memory": {
+      "policy_version": 1,
+      "service_shrink_step_mib": 256,
+      "service_headroom_mib": 512,
+      "service_stabilization_dwell_ms": 10000,
+      "enabled": true,
+      "idle_target_mib": 448,
+      "current_target_mib": 4096,
+      "quiet_dwell_ms": 8000,
+      "pending_idle_probe": false,
+      "idle_probe_inflight": false,
+      "workload_expansions": 0,
+      "idle_shrinks": 0,
+      "idle_deferrals": 0,
+      "idle_probes": 0,
+      "idle_sentinel_probes": 0,
+      "transport_activity_events": 0,
+      "transport_quiet_transitions": 0,
+      "transport_quiet_reclaims": 0,
+      "idle_backing_compactions": 0,
+      "idle_backing_hard_decommitted_bytes": 0,
+      "idle_backing_compaction_failures": 0,
+      "service_min_target_mib": 2048,
+      "service_desired_target_mib": 0,
+      "service_learning": false,
+      "service_cooldown": false,
+      "service_probes": 0,
+      "service_shrinks": 0,
+      "service_expansions": 0,
+      "service_feedback_passes": 0,
+      "service_feedback_deferrals": 0,
+      "service_convergence_waits": 0,
+      "service_convergence_timeouts": 0,
+      "service_stabilization_waits": 0,
+      "service_watchdog_probes": 0,
+      "service_watchdog_expansions": 0,
+      "service_generation_resets": 0,
+      "service_refault_bytes": 0,
+      "service_learned_headroom_mib": 0,
+      "restore_retries": 0,
+      "last_reason": "docker workload active",
+      "last_error": null
+    },
+    "balloon": {
+      "offered_features": 4294967329,
+      "driver_features": 4294967329,
+      "driver_ok": true,
+      "features_ok": true,
+      "must_tell_host_negotiated": true,
+      "page_reporting_negotiated": true,
+      "reporting_queue_index": 2,
+      "reporting_queue_ready": true,
+      "queue_ready": [
+        true,
+        true,
+        true,
+        false,
+        false
+      ],
+      "queue_size": [
+        256,
+        256,
+        256,
+        256,
+        256
+      ],
+      "queue_descriptor_address": [
+        4306583552,
+        4306599936,
+        4306616320,
+        0,
+        0
+      ],
+      "queue_driver_address": [
+        4306587648,
+        4306604032,
+        4306620416,
+        0,
+        0
+      ],
+      "queue_device_address": [
+        4306591744,
+        4306608128,
+        4306624512,
+        0,
+        0
+      ],
+      "reporting_guard_blocked_notifications": 0,
+      "reporting_notifications": 102,
+      "reporting_queue_notifications": 102,
+      "reporting_queue_acknowledgements": 102,
+      "reporting_queue_pending_descriptors": 0,
+      "free_page_hint_negotiated": false,
+      "free_page_hint_queue_index": null,
+      "free_page_hint_queue_ready": false,
+      "free_page_hint_notifications": 0,
+      "free_page_hint_reported_bytes": 0,
+      "free_page_hint_reclaimed_bytes": 0,
+      "free_page_hint_cmd_id": 0,
+      "actual_pages": 0,
+      "inflate_pages": 0,
+      "deflate_pages": 0,
+      "reported_free_pages": 1058812,
+      "reported_free_bytes": 4336893952,
+      "host_granule_eligible_bytes": 4336893952,
+      "discard_advised_bytes": 4336893952,
+      "discard_failed_bytes": 0,
+      "discard_skipped_bytes": 0,
+      "partial_host_granule_bytes": 0,
+      "soft_reclaimed_bytes": 0,
+      "reusable_reclaimed_bytes": 0,
+      "reusable_restored_bytes": 0,
+      "idle_hard_decommitted_bytes": 0,
+      "idle_hard_decommit_failures": 0,
+      "zero_swept_bytes": 0,
+      "zero_sweep_failed_bytes": 0,
+      "hard_decommitted_bytes": 4336893952,
+      "balloon_owned_reclaimed_bytes": 0,
+      "report_inflight_reclaimed_bytes": 4336893952,
+      "reclaimed_bytes": 4336893952,
+      "reported_free_reclaimed_bytes": 4336893952,
+      "current_balloon_owned_bytes": 0,
+      "current_fully_owned_host_granules": 0,
+      "current_partially_owned_host_granules": 0,
+      "current_balloon_decommitted_bytes": 0,
+      "current_balloon_reusable_bytes": 0,
+      "reclaim_failures": 0,
+      "reuse_failures": 0,
+      "malformed_reports": 0
+    },
+    "memory_ledger": {
+      "guest_visible_bytes": 4294967296,
+      "host_granule_bytes": 16384,
+      "host_granules": 262144,
+      "resident_bytes": 4294967296,
+      "guest_owned_bytes": 4294967296,
+      "pinned_bytes": 0,
+      "balloon_owned_bytes": 0,
+      "report_inflight_bytes": 0,
+      "discarded_soft_bytes": 0,
+      "discarded_hard_zero_bytes": 0,
+      "cumulative_soft_discarded_bytes": 0,
+      "cumulative_hard_decommitted_bytes": 4336893952,
+      "cumulative_balloon_authorized_bytes": 0,
+      "cumulative_report_authorized_bytes": 4336893952,
+      "guest_owned_reclaimed_bytes": 0,
+      "pinned_reclaimed_bytes": 0,
+      "reclaim_without_authority_bytes": 0,
+      "report_acked_before_reclaim_bytes": 0,
+      "state_sum_mismatch_bytes": 0,
+      "ok": true
+    },
+    "host_memory": {
+      "resident_bytes": 1726119936,
+      "physical_footprint_bytes": 1720830208,
+      "compressed_bytes": 0,
+      "reusable_bytes": 0,
+      "system_compressor_bytes": 4145348608,
+      "system_compressed_logical_bytes": 8202698752
+    }
+  },
+  "children_reaped": true,
+  "shutdown": {
+    "event": "shutdown",
+    "free_page_reporting": true,
+    "guest_cleanup": "complete",
+    "reclaim_failures": 0,
+    "reported_free_bytes": 4458463232,
+    "reported_free_reclaimed_bytes": 4458463232
+  },
+  "runtime_cleanup": true,
+  "production_unchanged": true,
+  "startup_timings": [],
+  "startup_profiles": [],
+  "startup_trace_footers": [],
+  "runtime_logs": {
+    "daemon.log": "",
+    "native-docker.stderr.log": "",
+    "native-boot.stderr.log": "",
+    "native-docker.jsonl": "{\"backend\":\"jetstream-native-oci\",\"boot_id\":\"7c8ab1a8a5b1d964f59a0ca813c85684\",\"socket\":\"/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/h/run/docker.sock\"}\n",
+    "native-boot.jsonl": "{\"experimental\":false,\"image_digest\":\"sha256:062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c\",\"owner\":\"native\",\"pid\":33164,\"session\":\"/Volumes/ExternalSSD/dev_workspace/tmp/bx-51hqd534/h/run/cn-LQjoC2\"}\n{\"event\":\"shutdown\",\"free_page_reporting\":true,\"guest_cleanup\":\"complete\",\"reclaim_failures\":0,\"reported_free_bytes\":4458463232,\"reported_free_reclaimed_bytes\":4458463232}\n"
+  },
+  "error": "active container did not retain its image lease",
+  "timed_out": false,
+  "elapsed_seconds": 14.480926250049379,
+  "wall_budget_seconds": 180
+}

@@ -1,0 +1,42 @@
+{
+  "kernel_source": {
+    "sha256": "edef22b327c7cbf39cdbf8d717fffa344f1ca299e513990e21705b3bf26dbb5d",
+    "bytes": 148255976
+  },
+  "shipping_config": {
+    "sha256": "7ae817067569d4724a46bf769d83057d6dc2f381633d1f52ea5e97a1b3ca5003",
+    "bytes": 75648
+  },
+  "test_config": {
+    "sha256": "e30a635a53895e1033e86c4bbf852c4f0d317d28e8f377108ddba77bcd2559cc",
+    "bytes": 75915
+  },
+  "test_kernel": {
+    "sha256": "44236cd97f82f3f130c1ce2848dcc8ca94f07b215c62aa3dee7f9156b205d995",
+    "bytes": 14127112
+  },
+  "erofs_source": {
+    "sha256": "b420c42eb27dd4834efb6bffc33656e4249ea3772b9b416d1515a41ed9de2d77",
+    "bytes": 201354
+  },
+  "mkfs": {
+    "sha256": "074dce48203820e522d4016a65b0f7b6a58717850b485b7201146acbc8c58c01",
+    "bytes": 926152
+  },
+  "fsck": {
+    "sha256": "e1e8ea789b9a1a4cbf4119ee810ce40b881f7d6b3ee22f76d6f063e380735b6a",
+    "bytes": 867136
+  },
+  "parent_guest": {
+    "sha256": "c8e82950d5b6f28cf63f3b6387ffc6f60d4e41934e8760c4db42f73ce3acad02",
+    "bytes": 3147360
+  },
+  "candidate_guest": {
+    "sha256": "b2f9016373348e615cda6ee39b8986d0f2ed0d1e81e8025196520e32cf51f009",
+    "bytes": 3197080
+  },
+  "postgres_archive": {
+    "sha256": "1ef7c496fbfc2fb6f379537fb0a459737b0774cf9b5727eb1af8e456eefb7ea0",
+    "bytes": 163102720
+  }
+}

@@ -1,0 +1,9 @@
+
+running 1 test
+test layer_store::erofs_tests::layer_semantics_under_private_writable_overlay ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 147 filtered out; finished in 0.06s
+
+
+CONJET_EROFS_CASE_EXIT=0
+reboot: Power down

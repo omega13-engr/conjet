@@ -166,11 +166,15 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
            'DOCKER_HOST': host, 'TMPDIR': str(tmp), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
            'CONJET_DISABLE_MENU_BAR_APP': '1', 'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
     report['startup_trace_mode'] = args.startup_tracing
+    env['CONJET_NATIVE_SNAPSHOT_BACKEND'] = args.snapshot_backend
+    if args.snapshot_backend == 'erofs':
+        env['CONJET_NATIVE_EROFS_TOOLS'] = str(args.erofs_tools)
+    report['snapshot_backend_requested'] = args.snapshot_backend
     if args.service_images:
         report['service_archive_sha256'] = digest(args.service_images)
-    if chum_mem_project and args.startup_tracing != 'off':
+    if (chum_mem_project or comparison is not None) and args.startup_tracing != 'off':
         env['CONJET_TRACE_STARTUP'] = '1'
-    if chum_mem_project and args.startup_tracing == 'detail':
+    if (chum_mem_project or comparison is not None) and args.startup_tracing == 'detail':
         env['CONJET_PROFILE_STARTUP'] = '1'
     if token_server is not None:
         env['CONJET_NATIVE_QUALIFICATION'] = f'compatibility-registry:{token_server.server_port}'
@@ -338,9 +342,23 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
         docker('compose-version', 'compose', 'version')
         if comparison is not None:
             ready = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+            def restart_comparison():
+                LAUNCH['daemon_request'](control, proc.pid, 'vm-stop', timeout=remaining_case_timeout(15))
+                restarted_pid = start()
+                restarted = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+                return {'peer_pid': restarted_pid,
+                        'native_memory_probe': (Path(restarted['session']), restarted['pid'])}
+            def comparison_status(label):
+                current = json.loads((home / 'logs/native-boot.jsonl').read_text().splitlines()[-1])
+                response = json.loads(call(label, [core, 'native', '--experimental', 'status',
+                                                   '--session', current['session']]).stdout)
+                return response.get('result', response)
             result = report['comparison'] = {}
             comparison({'name': 'native', 'endpoint': endpoint, 'config': config,
                         'peer_pid': adapter_pid, 'resource_pid': proc.pid,
+                        'restart': restart_comparison,
+                        'guest_status': comparison_status,
+                        'volume_disk': home / 'run/native-data/volume.raw',
                         'native_memory_probe': (Path(ready['session']), ready['pid'])}, result)
             report['passed'] = result['passed']
             return
@@ -1082,6 +1100,8 @@ def main(argv=None, *, production_snapshot=production, comparison=None,
         parser.add_argument(f'--{key}', required=True, type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument('--cpus', type=int, default=2, choices=range(1, 5))
     parser.add_argument('--memory-mib', type=int, default=2048, choices=range(512, 8193))
+    parser.add_argument('--snapshot-backend', choices=('raw', 'erofs'), default='raw')
+    parser.add_argument('--erofs-tools', type=lambda path: Path(path).resolve(strict=True))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--expect-baseline', action='store_true')
     mode.add_argument('--identity-only', action='store_true')
@@ -1143,6 +1163,8 @@ def main(argv=None, *, production_snapshot=production, comparison=None,
     parser.add_argument('--upgrade-baseline', type=lambda path: Path(path).resolve(strict=True),
                         help='ExternalSSD folder containing the pinned published Conjet upgrade inputs')
     args = parser.parse_args(argv)
+    if args.snapshot_backend == 'erofs' and args.erofs_tools is None:
+        parser.error('--snapshot-backend erofs requires --erofs-tools')
     if args.creation_idle_seconds and not (args.creation_only and args.sample_native_memory):
         parser.error('--creation-idle-seconds requires --creation-only and --sample-native-memory')
     if args.creation_eof_soak_cycles and not (args.creation_only and args.creation_cache_state == 'cold'):
