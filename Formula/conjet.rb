@@ -1,9 +1,9 @@
 class Conjet < Formula
   desc "Super Sonic Speed containers for macOS developers"
   homepage "https://github.com/omega13-engr/conjet"
-  url "https://github.com/omega13-engr/conjet/releases/download/conjet-v3.2.0/conjet-3.2.0-macos-arm64.dmg"
-  version "3.2.0"
-  sha256 "f26fb32c30563e73dad17c7454ab4af8ad2bf7ba10782ac86b040e92de322b04"
+  url "https://github.com/omega13-engr/conjet/releases/download/conjet-v3.2.1/conjet-3.2.1-macos-arm64.dmg"
+  version "3.2.1"
+  sha256 "db10f4de6597fb7aed7b9e8850cdee5c5f39aacbcd0bccab0f5b7bcedc745908"
   head do
     url "https://github.com/omega13-engr/conjet.git", branch: "main"
     depends_on "go" => :build
