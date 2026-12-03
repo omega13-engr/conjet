@@ -102,12 +102,8 @@ pub(crate) struct Service {
 }
 impl Service {
     pub fn open() -> anyhow::Result<Self> {
-        let mut store = Store::open(PathBuf::from(DIRECTORY))?;
-        if let Some(tools) = crate::layer_erofs::Tools::from_boot()? {
-            store.enable_erofs(tools);
-        }
         Ok(Self {
-            store,
+            store: Store::open(PathBuf::from(DIRECTORY))?,
             jobs: Arc::default(),
             state: Mutex::default(),
             maintenance: RwLock::new(()),
@@ -128,14 +124,6 @@ impl Service {
 
     pub fn used_bytes(&self) -> u64 {
         self.store.used_bytes()
-    }
-
-    pub fn snapshot_backend(&self) -> &'static str {
-        if self.store.erofs_enabled() {
-            "erofs-v1"
-        } else {
-            "raw"
-        }
     }
 
     pub fn bindings(&self) -> anyhow::Result<BTreeMap<String, Binding>> {

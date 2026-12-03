@@ -1,7 +1,0 @@
-{
-  "version": 1,
-  "tool_version": "1.8.10",
-  "source_commit": "51b5939b5f783221310d25146e6a2019ba8129b6",
-  "mkfs_sha256": "074dce48203820e522d4016a65b0f7b6a58717850b485b7201146acbc8c58c01",
-  "fsck_sha256": "e1e8ea789b9a1a4cbf4119ee810ce40b881f7d6b3ee22f76d6f063e380735b6a"
-}

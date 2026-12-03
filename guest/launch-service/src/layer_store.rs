@@ -22,10 +22,6 @@ use crate::startup_profile::{Operation as ProfileOperation, Span as ProfileSpan}
 #[path = "layer_recovery_tests.rs"]
 mod recovery_tests;
 
-#[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
-#[path = "layer_erofs_tests.rs"]
-mod erofs_tests;
-
 #[path = "layer_ancestry.rs"]
 mod ancestry;
 pub(crate) use ancestry::Ancestry;
@@ -100,8 +96,6 @@ struct Receipt {
     extents: BTreeMap<String, Extent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delta: Option<BTreeMap<String, Entry>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    snapshot_backend: Option<String>,
 }
 
 impl Receipt {
@@ -258,8 +252,6 @@ pub struct Store {
     root: PathBuf,
     used: Arc<AtomicU64>,
     timings: Mutex<BTreeMap<String, Timings>>,
-    #[cfg(target_os = "linux")]
-    erofs_tools: Option<crate::layer_erofs::Tools>,
     #[cfg(all(test, target_os = "linux"))]
     test_owner_base: Option<(u32, u32)>,
 }
@@ -269,12 +261,6 @@ pub(crate) struct Charge {
     bytes: u64,
 }
 impl Charge {
-    #[cfg(target_os = "linux")]
-    fn shrink(&mut self, bytes: u64) {
-        assert!(bytes <= self.bytes);
-        self.used.fetch_sub(self.bytes - bytes, Ordering::AcqRel);
-        self.bytes = bytes;
-    }
     pub(crate) fn reserve(&mut self, bytes: u64) -> anyhow::Result<()> {
         let mut used = self.used.load(Ordering::Acquire);
         loop {
@@ -426,8 +412,6 @@ impl Store {
             root,
             used: Arc::new(AtomicU64::new(used)),
             timings: Mutex::default(),
-            #[cfg(target_os = "linux")]
-            erofs_tools: None,
             #[cfg(all(test, target_os = "linux"))]
             test_owner_base: None,
         })
@@ -435,16 +419,6 @@ impl Store {
 
     pub fn used_bytes(&self) -> u64 {
         self.used.load(Ordering::Acquire)
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn enable_erofs(&mut self, tools: crate::layer_erofs::Tools) {
-        self.erofs_tools = Some(tools);
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn erofs_enabled(&self) -> bool {
-        self.erofs_tools.is_some()
     }
 
     pub fn take_timings(&self, chain: &str) -> Timings {
@@ -618,22 +592,6 @@ impl Store {
                 chain = receipt.parent;
             }
         }
-        // Remove every unleased union first: a union may reference several
-        // orphan EROFS lowers, independent of directory enumeration order.
-        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-        if self.root == Path::new(crate::layer_service::DIRECTORY) {
-            for item in self.root.join("snapshots").read_dir()? {
-                let item = item?;
-                let chain = format!(
-                    "sha256:{}",
-                    item.file_name().to_str().context("invalid snapshot name")?
-                );
-                suffix(&chain)?;
-                if !snapshots.contains(&chain) {
-                    crate::layer_views::remove(&chain)?;
-                }
-            }
-        }
         for (name, retain) in [("snapshots", snapshots), ("blobs", blobs)] {
             for item in self.root.join(name).read_dir()? {
                 let item = item?;
@@ -648,7 +606,6 @@ impl Store {
                         && self.root == Path::new(crate::layer_service::DIRECTORY)
                     {
                         crate::layer_views::remove(&digest)?;
-                        crate::layer_erofs::mounts::remove(&digest)?;
                     }
                     if item.file_type()?.is_dir() {
                         fs::remove_dir_all(item.path())?;
@@ -721,7 +678,6 @@ impl Store {
         read.success(0);
         ensure!(
             matches!(receipt.version, VERSION | DELTA_VERSION | SEMANTIC_VERSION)
-                && matches!(receipt.snapshot_backend.as_deref(), None | Some("erofs-v1"))
                 && (receipt.version != VERSION) == receipt.delta.is_some()
                 && (1..=64).contains(&receipt.depth)
                 && snapshot_chain(
@@ -930,23 +886,14 @@ impl Store {
     }
 
     fn checked_snapshot(&self, chain: &str) -> anyhow::Result<bool> {
-        self.checked_snapshot_with_check(chain, &|| Ok(()))
-    }
-
-    fn checked_snapshot_with_check(
-        &self,
-        chain: &str,
-        check: &impl Fn() -> anyhow::Result<()>,
-    ) -> anyhow::Result<bool> {
         if !self.owned_snapshot(chain)? {
             return Ok(false);
         }
-        let receipt = self.receipt(chain)?;
         ensure!(
             self.snapshot(chain)?.join("layer-local-v2").try_exists()?
-                == (receipt.version == DELTA_VERSION)
+                == (self.receipt(chain)?.version == DELTA_VERSION)
                 && self.snapshot(chain)?.join("layer-local-v3").try_exists()?
-                    == (receipt.version == SEMANTIC_VERSION),
+                    == (self.receipt(chain)?.version == SEMANTIC_VERSION),
             "snapshot format marker mismatch"
         );
         ensure!(
@@ -955,11 +902,6 @@ impl Store {
                 .symlink_metadata()?
                 .is_dir(),
             "committed snapshot root is missing"
-        );
-        ensure!(
-            crate::layer_erofs::Artifact::verify(&self.snapshot(chain)?, chain, check)?.is_some()
-                == receipt.snapshot_backend.is_some(),
-            "snapshot EROFS representation is missing or unexpected"
         );
         Ok(true)
     }
@@ -1000,7 +942,7 @@ impl Store {
             count += 1;
             ensure!(count <= 64, "snapshot ancestry exceeds bound");
             ensure!(
-                self.checked_snapshot_with_check(&identity, check)?,
+                self.checked_snapshot(&identity)?,
                 "missing history ancestor"
             );
             let receipt = self.receipt(&identity)?;
@@ -1418,16 +1360,6 @@ impl Store {
             &root.link_groups(),
         )?;
         let receipt = Receipt {
-            snapshot_backend: {
-                #[cfg(target_os = "linux")]
-                {
-                    self.erofs_tools.as_ref().map(|_| "erofs-v1".to_owned())
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    None
-                }
-            },
             version: if semantic {
                 SEMANTIC_VERSION
             } else if delta.is_some() {
@@ -1467,31 +1399,6 @@ impl Store {
         fs::remove_dir_all(&payloads)?;
         extraction_profile.items_success(extraction_records.len() as u64);
         timings.extraction_ns = extraction.elapsed().as_nanos() as u64;
-        // The experimental backend retains raw snapshots for explicit fallback.
-        // Reserve conversion space before the helper writes; its file-size limit
-        // enforces this bound. Both representations participate in the same
-        // durable publication and pruning transaction.
-        #[cfg(target_os = "linux")]
-        let mut erofs_charge = self.charge();
-        #[cfg(target_os = "linux")]
-        if let Some(tools) = &self.erofs_tools {
-            let bound = snapshot_charge
-                .bytes
-                .checked_add(
-                    (extraction_records.len() as u64)
-                        .checked_mul(65536)
-                        .context("EROFS metadata reservation overflow")?,
-                )
-                .and_then(|n| n.checked_add(1024 * 1024))
-                .context("EROFS construction reservation overflow")?;
-            erofs_charge.reserve(
-                bound
-                    .checked_add(4096)
-                    .context("EROFS reservation overflow")?,
-            )?;
-            let actual = tools.construct(transaction.path(), &chain, bound, check)?;
-            erofs_charge.shrink(actual);
-        }
         if let Some(file) = retained {
             check()?;
             let publish = ProfileSpan::new("stream_blob_sync_publish", blob, true);
@@ -1558,8 +1465,6 @@ impl Store {
         let publication_profile = ProfileSpan::new("atomic_publication", &chain, true);
         fs::rename(transaction.path(), destination)?;
         snapshot_charge.commit();
-        #[cfg(target_os = "linux")]
-        erofs_charge.commit();
         File::open(self.root.join("snapshots"))?.sync_all()?;
         timings.publication_ns = publication.elapsed().as_nanos() as u64;
         self.timings.lock().unwrap().insert(chain.clone(), timings);

@@ -1,9 +1,0 @@
-{
-  "failed_case": "pg-restart-01-erofs-off",
-  "guest_shutdown_verified": false,
-  "children_reaped": true,
-  "scratch_root": "/Volumes/ExternalSSD/dev_workspace/tmp/bx-f6904hd3",
-  "scratch_removed": true,
-  "owned_processes_remaining": [],
-  "production_unchanged": true
-}

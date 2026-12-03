@@ -117,11 +117,6 @@ impl Verified {
             );
             let path = store.snapshot(&proof.chain)?;
             ensure!(
-                crate::layer_erofs::Artifact::verify(&path, &proof.chain, check)?.is_some()
-                    == receipt.snapshot_backend.is_some(),
-                "cached EROFS representation is missing or unexpected"
-            );
-            ensure!(
                 path.join("layer-local-v2").try_exists()? == (proof.version == DELTA_VERSION)
                     && path.join("layer-local-v3").try_exists()?
                         == (proof.version == SEMANTIC_VERSION),

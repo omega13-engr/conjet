@@ -1,3 +1,0 @@
-   Compiling conjet-launch-service v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/guest/launch-service)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.16s
-  Executable unittests src/lib.rs (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-erofs-qa/build/aarch64-unknown-linux-musl/debug/deps/conjet_launch_service-0404269a9ac9118e)

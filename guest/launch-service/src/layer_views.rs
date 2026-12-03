@@ -1,4 +1,4 @@
-//! Boot-local read-only views over durable raw or opt-in EROFS layers;
+//! Boot-local read-only views. Durable state contains only immutable raw layers;
 //! recovery rebuilds views, and quota inventory never walks mounted union trees.
 use crate::layer_store::Store;
 use anyhow::{Context, ensure};
@@ -37,31 +37,11 @@ fn mounted(path: &Path) -> anyhow::Result<bool> {
     if unsafe { libc::statfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
-    Ok(matches!(
-        unsafe { stat.assume_init() }.f_type,
-        0x794c7630 | 0xe0f5e1e2
-    ))
+    Ok(unsafe { stat.assume_init() }.f_type == 0x794c7630)
 }
 pub(crate) fn publish(store: &Store, chain: &str) -> anyhow::Result<()> {
-    let mut lowers = store.lower_roots(chain)?;
-    let mut erofs = false;
-    if store.erofs_enabled() {
-        for lower in &mut lowers {
-            let snapshot = lower.parent().context("missing snapshot directory")?;
-            let identity = format!(
-                "sha256:{}",
-                snapshot
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .context("invalid snapshot identity")?
-            );
-            if let Some(mount) = crate::layer_erofs::mounts::attach(snapshot, &identity)? {
-                *lower = mount;
-                erofs = true;
-            }
-        }
-    }
-    if lowers.len() == 1 && !erofs {
+    let lowers = store.lower_roots(chain)?;
+    if lowers.len() == 1 {
         return Ok(());
     }
     owned_directory(Path::new(DIRECTORY))?;
@@ -82,29 +62,6 @@ pub(crate) fn publish(store: &Store, chain: &str) -> anyhow::Result<()> {
         Err(e) => return Err(e.into()),
     }
     if mounted(&root)? {
-        return Ok(());
-    }
-    if lowers.len() == 1 {
-        // A read-only OverlayFS without an upper requires at least two lowers.
-        // The single EROFS lower is already immutable: bind it into the same
-        // view layout used by the private writable workload overlay.
-        let source = CString::new(lowers[0].as_os_str().as_bytes())?;
-        let target = CString::new(root.as_os_str().as_bytes())?;
-        let profile = crate::startup_profile::Span::new("readonly_view_bind", chain, false);
-        if unsafe {
-            libc::mount(
-                source.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                libc::MS_BIND,
-                std::ptr::null(),
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error().into());
-        }
-        profile.success(0);
-        File::open(&view)?.sync_all()?;
         return Ok(());
     }
     let mut lower = Vec::new();
@@ -152,29 +109,4 @@ pub(crate) fn remove(chain: &str) -> anyhow::Result<()> {
     }
     fs::remove_dir_all(view)?;
     Ok(())
-}
-
-/// PID 1 calls this only after the supervisor/workloads are gone. Boot-local
-/// mounts must release their backing files before the durable disk is unmounted.
-pub(crate) fn reset() -> anyhow::Result<()> {
-    match Path::new(DIRECTORY).read_dir() {
-        Ok(entries) => {
-            owned_directory(Path::new(DIRECTORY))?;
-            for entry in entries {
-                let entry = entry?;
-                owned_directory(&entry.path())?;
-                let chain = format!(
-                    "sha256:{}",
-                    entry
-                        .file_name()
-                        .to_str()
-                        .context("invalid layer view name")?
-                );
-                remove(&chain)?;
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    crate::layer_erofs::mounts::reset()
 }

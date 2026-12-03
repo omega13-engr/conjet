@@ -3616,8 +3616,6 @@ impl FreshFixture {
                     "runtime_features": crate::startup_profile::runtime_features(),
                     "disk_image_store": crate::image_store::disk_store_enabled(),
                     "layer_store_bytes": self.layers.as_ref().map(|layers| layers.used_bytes()),
-                    "layer_snapshot_backend": self.layers.as_ref().map(|layers| layers.snapshot_backend()),
-                    "erofs_mounted_lowers": crate::layer_erofs::mounts::count(),
                     "exec_active": guard.exec_active,
                     "exec_streams": guard.exec_streams,
                     "active_workloads": guard.active().map(Record::state).collect::<Vec<_>>(),

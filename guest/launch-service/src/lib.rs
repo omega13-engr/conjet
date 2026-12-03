@@ -33,7 +33,6 @@ pub mod initial_files;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod kernel_fixture;
 mod layer_delta;
-mod layer_erofs;
 pub mod layer_format;
 pub mod layer_jobs;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]

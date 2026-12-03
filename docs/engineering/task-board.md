@@ -1,18 +1,6 @@
 # Conjet speed engineering task board
 
-## Active EROFS iteration — 2026-12-03
-
-PR55 is draft; release preparation is held by explicit user direction. EROFS
-stays in this PR, opt-in only. [Acceptance and task status](post-pr55-storage-plan.md).
-ER-001 pinned kernel/tools and ER-002 opt-in backend are implemented;
-ER-003 has real-kernel semantics, corruption, cancellation, SIGKILL recovery and
-shipping-kernel fallback evidence. PostgreSQL pilot semantics/pruning passed;
-EROFS missed the 30-second idle gate. ER-004 matched cohort/charts remain in progress.
-[Implementation and evidence](../qa/erofs-snapshots/README.md). No speed improvement
-or promotion is claimed. Starting head:
-`e931a26337285a5972c073936e3fb16a5b6c1c19`. Previous worker confirmed no live helpers.
-
-## Prior release preparation — 2026-12-03
+## Current release preparation — 2026-12-03
 
 Target: **3.2.0**, following the minor-version policy for the new persistent
 profile-share commands and settings UI. Latest published release is 3.1.3.
@@ -39,8 +27,7 @@ creation-only observation does not demonstrate sub-five-second startup.
 
 Prepare a signed candidate only from the exact reviewed, merged main revision.
 No installation, production restart, tag or publication is authorized here.
-The [storage plan](post-pr55-storage-plan.md) now runs inside draft PR55; the
-user superseded the earlier separate post-merge PR direction.
+The [storage plan](post-pr55-storage-plan.md) remains a separate post-merge PR.
 Prior iteration status below is historical evidence, not a reversal of this
 maintainer acceptance or permission to bypass the new comparison prerequisite.
 

@@ -137,14 +137,6 @@ pub(crate) fn imported_root(config_digest: &str) -> Option<PathBuf> {
             .join(chain);
         return if snapshot.join("layer-local-v2").try_exists().ok()?
             || snapshot.join("layer-local-v3").try_exists().ok()?
-            || (snapshot
-                .join(crate::layer_erofs::RECEIPT)
-                .try_exists()
-                .ok()?
-                && crate::layer_views::directory(&binding.chain)
-                    .ok()?
-                    .join("root")
-                    .is_dir())
         {
             crate::layer_views::directory(&binding.chain).ok()
         } else {
@@ -427,7 +419,6 @@ impl Store {
 }
 
 pub(crate) fn reset_generation() -> io::Result<()> {
-    crate::layer_views::reset().map_err(io::Error::other)?;
     let path = directory();
     match path.symlink_metadata() {
         Ok(metadata)

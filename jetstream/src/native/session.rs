@@ -124,40 +124,8 @@ struct MemoryHelpers {
 
 struct GuestBootFiles<'a> {
     memory: Option<&'a MemoryHelpers>,
-    erofs: Option<&'a ErofsTools>,
     disk: Option<GuestDisk>,
     bind_filesystem: bool,
-}
-
-struct ErofsTools {
-    manifest: Vec<u8>,
-    mkfs: Vec<u8>,
-    fsck: Vec<u8>,
-}
-
-impl ErofsTools {
-    fn from_environment() -> anyhow::Result<Option<Self>> {
-        match std::env::var("CONJET_NATIVE_SNAPSHOT_BACKEND").as_deref() {
-            Err(std::env::VarError::NotPresent) | Ok("raw") => return Ok(None),
-            Ok("erofs") => {}
-            _ => bail!("CONJET_NATIVE_SNAPSHOT_BACKEND must be raw or erofs"),
-        }
-        let directory = std::env::var_os("CONJET_NATIVE_EROFS_TOOLS")
-            .map(PathBuf::from).context("EROFS opt-in requires CONJET_NATIVE_EROFS_TOOLS")?;
-        let manifest = read_regular(&directory.join("erofs-snapshot.json"), 4096)?;
-        let identity: serde_json::Value = serde_json::from_slice(&manifest)?;
-        ensure!(identity["version"] == 1 && identity["tool_version"] == "1.8.10"
-            && identity["source_commit"] == "51b5939b5f783221310d25146e6a2019ba8129b6",
-            "unsupported experimental EROFS tools manifest");
-        let mkfs = read_regular(&directory.join("mkfs.erofs"), 32 * 1024 * 1024)?;
-        let fsck = read_regular(&directory.join("fsck.erofs"), 32 * 1024 * 1024)?;
-        for (name, bytes) in [("mkfs", &mkfs), ("fsck", &fsck)] {
-            validate_executable(bytes).context("invalid static EROFS helper")?;
-            ensure!(identity[format!("{name}_sha256")] == hex(&Sha256::digest(bytes)),
-                "EROFS {name} helper digest mismatch");
-        }
-        Ok(Some(Self { manifest, mkfs, fsck }))
-    }
 }
 
 struct GuestDisk {
@@ -422,9 +390,6 @@ pub(super) fn serve(
         )
     })?;
     validate_executable(&guest).context("invalid guest supervisor")?;
-    let erofs = ErofsTools::from_environment()?;
-    ensure!(erofs.is_none() || options.disk_image_store,
-        "EROFS snapshots require the native disk image store");
     let memory_helpers = options
         .guest_memd
         .zip(options.guest_reclaimd)
@@ -495,7 +460,6 @@ pub(super) fn serve(
         oci.as_ref(),
         GuestBootFiles {
             memory: memory_helpers.as_ref(),
-            erofs: erofs.as_ref(),
             bind_filesystem: options.bind_filesystem,
             disk: volume.as_ref().map(|disk| GuestDisk {
                 volume: disk.identity.encode(),
@@ -984,11 +948,6 @@ fn build_archive(
     }
     append("init", 0o100755, guest, 0, 0, 0, 0)?;
     append("etc/conjet/launch.key", 0o100600, key, 0, 0, 0, 0)?;
-    if let Some(tools) = files.erofs {
-        append("etc/conjet/erofs-snapshot.json", 0o100400, &tools.manifest, 0, 0, 0, 0)?;
-        append("etc/conjet/mkfs.erofs", 0o100500, &tools.mkfs, 0, 0, 0, 0)?;
-        append("etc/conjet/fsck.erofs", 0o100500, &tools.fsck, 0, 0, 0, 0)?;
-    }
     if let Some(helpers) = files.memory {
         append(
             "etc/conjet/conjet-memd",
@@ -1165,7 +1124,6 @@ mod resource_configuration_tests {
             None,
             GuestBootFiles {
                 memory: None,
-                erofs: None,
                 disk: None,
                 bind_filesystem: false,
             },
