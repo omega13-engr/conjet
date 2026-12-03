@@ -1,0 +1,16 @@
+
+running 1 test
+
+thread 'native::docker::registry::tests::disk_store_accepts_rebuilds_beyond_sixteen_and_survives_reopen' (13588609) panicked at jetstream/src/native/docker/registry.rs:2581:40:
+called `Result::unwrap()` on an `Err` value: ExternalSSD OCI image capacity exceeded
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test native::docker::registry::tests::disk_store_accepts_rebuilds_beyond_sixteen_and_survives_reopen ... FAILED
+
+failures:
+
+failures:
+    native::docker::registry::tests::disk_store_accepts_rebuilds_beyond_sixteen_and_survives_reopen
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 156 filtered out; finished in 2.17s
+
+{"elapsed_seconds": 2.7934147919877432, "timeout": false, "exit_code": 101, "child_reaped": true}

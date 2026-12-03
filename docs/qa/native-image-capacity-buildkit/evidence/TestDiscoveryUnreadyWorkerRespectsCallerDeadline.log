@@ -1,0 +1,4 @@
+=== RUN   TestDiscoveryUnreadyWorkerRespectsCallerDeadline
+--- PASS: TestDiscoveryUnreadyWorkerRespectsCallerDeadline (0.05s)
+PASS
+{"elapsed_seconds": 0.06290800002170727, "timeout": false, "exit_code": 0, "child_reaped": true}

@@ -1,0 +1,4 @@
+=== RUN   TestPlanDefaultExport
+--- PASS: TestPlanDefaultExport (0.00s)
+PASS
+{"elapsed_seconds": 0.01359129196498543, "timeout": false, "exit_code": 0, "child_reaped": true}

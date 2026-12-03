@@ -1,0 +1,7 @@
+
+running 1 test
+test native::docker::registry::tests::hub_login_routes_credentials_and_preserves_failures ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.01s
+
+{"elapsed_seconds": 0.017939250043127686, "timeout": false, "exit_code": 0, "child_reaped": true}

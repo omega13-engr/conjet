@@ -1,0 +1,7 @@
+
+running 1 test
+test native::docker::image::tests::retired_index_keeps_its_leaf_identity_and_can_be_published_again ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.02s
+
+{"elapsed_seconds": 0.024089124985039234, "timeout": false, "exit_code": 0, "child_reaped": true}

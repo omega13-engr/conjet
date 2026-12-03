@@ -21,6 +21,7 @@ on:
       - guest/image/conjet-core/tests/**
       - jetstream/**
       - network-helper/**
+      - buildkit-gateway/**
       - benchmarks/**
       - Formula/**
       - Casks/**
@@ -41,6 +42,7 @@ on:
       - guest/image/conjet-core/tests/**
       - jetstream/**
       - network-helper/**
+      - buildkit-gateway/**
       - benchmarks/**
       - Formula/**
       - Casks/**
@@ -98,6 +100,7 @@ jobs:
       - name: Test host networking
         run: |
           go test -C network-helper ./...
+          go -C buildkit-gateway test -timeout 15s ./...
           cargo test --locked --workspace
 
       - name: Test Conjet

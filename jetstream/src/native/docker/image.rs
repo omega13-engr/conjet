@@ -135,10 +135,8 @@ impl Tags {
             tags.insert_record(repository, tag, record)
                 .map_err(|error| anyhow::anyhow!(error.1))?;
         }
-        ensure!(
-            dangling.len() <= super::registry::MAX_IMAGES + super::registry::MAX_INDEXES,
-            "too many saved dangling images"
-        );
+        // The serialized snapshot bound above limits metadata allocation.
+        // Persistent image identities must not inherit a tiny fixture count cap.
         for (digest, time) in &dangling {
             ensure!(
                 super::request::digest(digest) && time.1 < 1_000_000_000,
@@ -147,8 +145,7 @@ impl Tags {
         }
         tags.dangling = dangling;
         ensure!(
-            pull_origins.len() <= super::registry::MAX_IMAGES
-                && pull_origins.values().map(BTreeSet::len).sum::<usize>() <= MAX_TAGS,
+            pull_origins.values().map(BTreeSet::len).sum::<usize>() <= MAX_TAGS,
             "too many saved pull origins"
         );
         for (manifest, repositories) in &pull_origins {
@@ -191,43 +188,37 @@ impl Tags {
             }
         }
         ensure!(
-            managed_manifests.len() <= super::registry::MAX_IMAGES
-                && managed_manifests
-                    .iter()
-                    .all(|digest| super::request::digest(digest)),
+            managed_manifests
+                .iter()
+                .all(|digest| super::request::digest(digest)),
             "invalid registry-managed manifest set"
         );
         tags.digests = digests;
         tags.managed_manifests = managed_manifests;
         ensure!(
-            retired.len() <= super::registry::MAX_IMAGES + super::registry::MAX_INDEXES
-                && retired.iter().all(|(target, manifest)| {
-                    super::request::digest(target) && super::request::digest(manifest)
-                }),
+            retired.iter().all(|(target, manifest)| {
+                super::request::digest(target) && super::request::digest(manifest)
+            }),
             "invalid retired image targets"
         );
         tags.retired = retired;
         ensure!(
-            parents.len() <= super::registry::MAX_IMAGES
-                && parents.iter().all(|(child, parent)| {
-                    child != parent
-                        && super::request::digest(child)
-                        && super::request::digest(parent)
-                }),
+            parents.iter().all(|(child, parent)| {
+                child != parent && super::request::digest(child) && super::request::digest(parent)
+            }),
             "invalid saved image parents"
         );
         tags.parents = parents;
         ensure!(
-            removed_platforms.len() <= super::registry::MAX_IMAGES + super::registry::MAX_INDEXES
-                && removed_platforms.iter().all(|(target, platform)| {
-                    super::request::digest(target)
-                        && (1..=super::super::oci_stage::METADATA_LIMIT).contains(&platform.size)
-                        && matches!(
-                            platform.media_type.as_str(),
-                            super::public_registry::IMAGE_MANIFEST
-                                | super::public_registry::DOCKER_MANIFEST
-                        )
-                }),
+            removed_platforms.iter().all(|(target, platform)| {
+                super::request::digest(target)
+                    && (1..=super::super::oci_stage::METADATA_LIMIT).contains(&platform.size)
+                    && matches!(
+                        platform.media_type.as_str(),
+                        super::public_registry::IMAGE_MANIFEST
+                            | super::public_registry::DOCKER_MANIFEST
+                    )
+            }),
             "invalid removed image platforms"
         );
         tags.removed_platforms = removed_platforms;
@@ -517,8 +508,7 @@ impl Tags {
         manifest: &str,
         platform: RemovedPlatform,
     ) -> Result<(), Rejected> {
-        if self.removed_platforms.len()
-            >= super::registry::MAX_IMAGES + super::registry::MAX_INDEXES
+        if self.removed_platforms.len() >= MAX_TAG_SNAPSHOT / 64
             && !self.removed_platforms.contains_key(manifest)
         {
             return Err(Rejected(
@@ -756,6 +746,30 @@ mod tests {
         restored.insert("local", "again", reference).unwrap();
         assert!(restored.retired(&target).is_none());
         assert!(!restored.is_retained_leaf(&manifest));
+    }
+
+    #[test]
+    fn managed_image_metadata_above_sixteen_survives_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut tags = Tags::default();
+        for n in 0..40 {
+            let manifest = format!("sha256:{n:064x}");
+            let reference = format!("127.0.0.1:30123/fixture/image@{manifest}");
+            tags.record_digest(&reference, &manifest).unwrap();
+            tags.record_pull_origin(&manifest, &reference);
+            if n > 0 {
+                tags.record_parent(&manifest, &format!("sha256:{:064x}", n - 1));
+            }
+        }
+        tags.save(&root).unwrap();
+        let saved = Tags::load(&root).unwrap();
+        assert_eq!(saved.managed_manifests.len(), 40);
+        assert_eq!(saved.pull_origins.len(), 40);
+        assert_eq!(saved.parents.len(), 39);
+        // Metadata remains size bounded even though the manifest-count cap is gone.
+        std::fs::write(root.join("tags.json"), vec![b' '; MAX_TAG_SNAPSHOT + 1]).unwrap();
+        assert!(Tags::load(&root).is_err());
     }
 
     #[test]

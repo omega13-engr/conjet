@@ -1,0 +1,142 @@
+[
+  {
+    "test": "native::docker::buildkit_hijack::tests::control_accept_keeps_frames_after_the_preface",
+    "passed": true,
+    "log": "rust-case-0.log"
+  },
+  {
+    "test": "native::docker::buildkit_hijack::tests::control_probe_closes_without_requesting_a_worker",
+    "passed": true,
+    "log": "rust-case-1.log"
+  },
+  {
+    "test": "native::docker::image::tests::committed_parent_survives_reopen_and_is_pruned_with_the_child_record",
+    "passed": true,
+    "log": "rust-case-2.log"
+  },
+  {
+    "test": "native::docker::image::tests::digest_alias_clock_and_verified_origin_survive_store_reopen",
+    "passed": true,
+    "log": "rust-case-3.log"
+  },
+  {
+    "test": "native::docker::image::tests::larger_image_writes_fit_the_authenticated_frame_and_preserve_all_bytes",
+    "passed": true,
+    "log": "rust-case-4.log"
+  },
+  {
+    "test": "native::docker::image::tests::loopback_registry_tags_keep_the_authority_and_retarget_atomically",
+    "passed": true,
+    "log": "rust-case-5.log"
+  },
+  {
+    "test": "native::docker::image::tests::managed_image_metadata_above_sixteen_survives_reopen",
+    "passed": true,
+    "log": "rust-case-6.log"
+  },
+  {
+    "test": "native::docker::image::tests::provenance_is_pruned_with_the_staged_manifest",
+    "passed": true,
+    "log": "rust-case-7.log"
+  },
+  {
+    "test": "native::docker::image::tests::removed_digest_keeps_managed_content_and_rebases_retained_tags",
+    "passed": true,
+    "log": "rust-case-8.log"
+  },
+  {
+    "test": "native::docker::image::tests::removed_platform_survives_reopen_until_its_target_is_deleted",
+    "passed": true,
+    "log": "rust-case-9.log"
+  },
+  {
+    "test": "native::docker::image::tests::removing_registry_digest_preserves_the_index_target_of_other_tags",
+    "passed": true,
+    "log": "rust-case-10.log"
+  },
+  {
+    "test": "native::docker::image::tests::retired_index_keeps_its_leaf_identity_and_can_be_published_again",
+    "passed": true,
+    "log": "rust-case-11.log"
+  },
+  {
+    "test": "native::docker::image::tests::saved_tags_survive_retarget_removal_and_reject_invalid_files",
+    "passed": true,
+    "log": "rust-case-12.log"
+  },
+  {
+    "test": "native::docker::image::tests::tag_cutoffs_survive_replacement_and_legacy_snapshot_migration",
+    "passed": true,
+    "log": "rust-case-13.log"
+  },
+  {
+    "test": "native::docker::image::tests::tag_keys_preserve_valid_https_registry_ports_and_reject_invalid_ones",
+    "passed": true,
+    "log": "rust-case-14.log"
+  },
+  {
+    "test": "native::docker::image::tests::tag_namespace_is_bounded_and_cannot_shadow_digests",
+    "passed": true,
+    "log": "rust-case-15.log"
+  },
+  {
+    "test": "native::docker::image::tests::tags_resolve_retarget_and_remove_without_network_access",
+    "passed": true,
+    "log": "rust-case-16.log"
+  },
+  {
+    "test": "native::docker::image::tests::untagged_index_record_survives_reopen_and_follows_child_lifetime",
+    "passed": true,
+    "log": "rust-case-17.log"
+  },
+  {
+    "test": "native::docker::registry::tests::disk_import_preserves_shared_layers_and_defers_compatible_packages",
+    "passed": true,
+    "log": "rust-case-18.log"
+  },
+  {
+    "test": "native::docker::registry::tests::disk_store_accepts_rebuilds_beyond_sixteen_and_survives_reopen",
+    "passed": true,
+    "log": "rust-case-19.log"
+  },
+  {
+    "test": "native::docker::registry::tests::extent_mutation_keeps_the_blob_and_image_private",
+    "passed": true,
+    "log": "rust-case-20.log"
+  },
+  {
+    "test": "native::docker::registry::tests::full_pull_retracts_only_new_manifest_and_blobs",
+    "passed": true,
+    "log": "rust-case-21.log"
+  },
+  {
+    "test": "native::docker::registry::tests::hub_login_routes_credentials_and_preserves_failures",
+    "passed": true,
+    "log": "rust-case-22.log"
+  },
+  {
+    "test": "native::docker::registry::tests::index_identity_survives_reopen_and_rejects_changed_proof",
+    "passed": true,
+    "log": "rust-case-23.log"
+  },
+  {
+    "test": "native::docker::registry::tests::invalid_diffid_does_not_publish_layer_receipt_or_blobs",
+    "passed": true,
+    "log": "rust-case-24.log"
+  },
+  {
+    "test": "native::docker::registry::tests::nested_index_identity_survives_reopen_and_rejects_changed_proof",
+    "passed": true,
+    "log": "rust-case-25.log"
+  },
+  {
+    "test": "native::docker::registry::tests::registry_errors_roll_back_downloaded_objects",
+    "passed": true,
+    "log": "rust-case-26.log"
+  },
+  {
+    "test": "native::docker::registry::tests::tagged_pulls_distinguish_trusted_hub_and_allowlisted_loopback",
+    "passed": true,
+    "log": "rust-case-27.log"
+  }
+]

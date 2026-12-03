@@ -1,0 +1,7 @@
+
+running 1 test
+test native::docker::image::tests::removing_registry_digest_preserves_the_index_target_of_other_tags ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.00s
+
+{"elapsed_seconds": 0.007481750042643398, "timeout": false, "exit_code": 0, "child_reaped": true}

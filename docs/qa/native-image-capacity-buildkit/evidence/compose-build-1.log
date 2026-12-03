@@ -1,0 +1,30 @@
+ Image patch-capacity-worker:latest Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 589B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 68B done
+#2 DONE 0.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [internal] load build context
+#4 transferring context: 26B done
+#4 DONE 0.0s
+
+#5 [1/1] COPY proof /proof
+#5 CACHED
+
+#6 exporting to docker image format
+#6 exporting layers done
+#6 exporting manifest sha256:78868e143717ad2a62b0eb687f549b243a72f846e410872e1a824ebee72d481c done
+#6 exporting config sha256:ca841c80ea882d13d7ac436c3c629a2e2ca3560c7f1a3d2f520f0f6497a04b77 done
+#6 sending tarball done
+#6 DONE 0.0s
+
+#7 resolving provenance for metadata file
+#7 DONE 0.0s
+ Image patch-capacity-worker:latest Built 

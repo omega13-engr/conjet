@@ -1,0 +1,4 @@
+=== RUN   TestSolveCanWaitForAConcurrentOwnedSession
+--- PASS: TestSolveCanWaitForAConcurrentOwnedSession (0.00s)
+PASS
+{"elapsed_seconds": 0.015842291002627462, "timeout": false, "exit_code": 0, "child_reaped": true}

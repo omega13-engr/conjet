@@ -1,0 +1,4 @@
+=== RUN   TestArchiveBudgetAndCommit
+--- PASS: TestArchiveBudgetAndCommit (0.00s)
+PASS
+{"elapsed_seconds": 0.01474029099335894, "timeout": false, "exit_code": 0, "child_reaped": true}
