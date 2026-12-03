@@ -2,7 +2,7 @@
     http_test.go:418: pinned client response:
         Name:   default
         Driver: docker
-        
+
         Nodes:
         Name:             default
         Endpoint:         default

@@ -1,4 +1,4 @@
- Image patch-capacity-worker:latest Building 
+ Image patch-capacity-worker:latest Building
 #1 [internal] load local bake definitions
 #1 reading from stdin 589B done
 #1 DONE 0.0s
@@ -27,4 +27,4 @@
 
 #7 resolving provenance for metadata file
 #7 DONE 0.0s
- Image patch-capacity-worker:latest Built 
+ Image patch-capacity-worker:latest Built

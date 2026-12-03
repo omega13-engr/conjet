@@ -30,6 +30,8 @@ The isolated Compose file contains one service, `worker`, building `FROM scratch
 
 The runtime tests use an isolated copy of installed 3.2.0 with the optimized patched host runtime and bridge, ad-hoc signed for local testing. Receipts identify the exact binaries and unchanged guest/kernel. This is not yet the final Developer ID-signed 3.2.1 DMG. No installed app, production process, context, socket or image was changed. CLI/API behavior has no meaningful GUI screenshot target; raw command logs and structured lifecycle receipts are retained instead.
 
+Retained text logs have trailing whitespace removed; result values and structured receipts are unchanged.
+
 ## Reproduction and release gate
 
 Permanent regressions live in `jetstream/src/native/docker/{registry,image}.rs` and `buildkit-gateway/discovery_test.go`. Compile separately, then execute individual cases under the 15-second setup-to-cleanup deadline. The retained `evidence/run-bounded.py` enforces cancellation/reaping. The Go tests were run with `CONJET_DC063_DOCKER` and `CONJET_DC063_BUILDX` pointing at the pinned installed clients.
