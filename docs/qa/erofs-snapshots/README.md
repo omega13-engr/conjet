@@ -98,3 +98,24 @@ real PostgreSQL restart pilot then passed clean shutdown, binding recovery,
 application persistence, pruning, 30s idle reclamation and final cleanup in
 33.8 seconds. The interrupted [first cohort](first-cohort/README.md) is retained
 and excluded from the corrected-binary cohort.
+
+## Single-layer view correction
+
+The unique-image pilot exposed Linux's requirement for at least two lower
+directories in a read-only OverlayFS without an upper. A single EROFS snapshot
+now uses a read-only bind in the view layout; the container still receives its
+private writable overlay. The small regression passed in 0.515s total. The
+exact flattened PostgreSQL layer passed its isolated creation fixture in 41.63s
+including setup/cleanup (35.45s inside the guest), within the authorized 180s.
+All four unique-image creates subsequently passed with four real EROFS mounts;
+the pilot still failed the 30s idle gate, with clean shutdown/cleanup verified.
+
+Raw fallback over existing EROFS snapshots preserves whiteout/opacity semantics
+without mounting EROFS, verified in the 0.574s kernel case. The corrected guest's
+default raw PostgreSQL path passed VM restart, application persistence, pruning,
+idle reclamation and cleanup in 28.45s. These are pilot/regression receipts, not
+part of the final timing cohort.
+
+The source/config/toolchain recipe and measured artifact hashes are pinned. An
+independent bit-for-bit rebuild was not performed; build timestamps are not
+claimed reproducible.

@@ -1,0 +1,10 @@
+[
+  {
+    "test": "layer_erofs::tests::envelope_accepts_absence_and_verifies_exact_binding",
+    "budget_seconds": 15,
+    "timed_out": false,
+    "cleanup": true,
+    "passed": true,
+    "elapsed_seconds": 0.050649833981879056
+  }
+]

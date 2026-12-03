@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Run one real EROFS kernel case with a 15s setup/work/cleanup deadline."""
+"""Run an isolated kernel test (15s), or external creation fixture (180s total)."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import time
@@ -15,7 +16,7 @@ CASES = ('artifact_mount_identity_links_modes_and_remount',
          'layer_semantics_under_private_writable_overlay',
          'conversion_cancellation_and_unpublished_recovery',
          'killed_publication_recovers_and_retries',
-         'unavailable_kernel_uses_raw_fallback')
+         'unavailable_kernel_uses_raw_fallback', 'single_layer_creation_fixture')
 
 
 def archive(path, files):
@@ -35,16 +36,21 @@ def main():
     for name in ('kernel', 'init', 'tests', 'tools', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--case', choices=CASES, required=True)
+    parser.add_argument('--layer', type=Path, help='pinned external layer; creation fixture has the authorized 180s total budget')
     args = parser.parse_args()
     output = args.output.resolve()
     if not output.is_relative_to(SCRATCH) or output.exists():
         parser.error('output must be a new ExternalSSD scratch path')
+    if bool(args.layer) != (args.case == 'single_layer_creation_fixture'):
+        parser.error('--layer is required only for the external single-layer creation fixture')
+    seconds = 180 if args.layer else 15
+    memory = 4096 if args.layer else 1024
     budget = runpy.run_path(str(HERE / 'pr55-comparison-case.py'))['process_budget']
-    result = {'case': args.case, 'budget_seconds': 15, 'passed': False,
-              'timed_out': False, 'cleanup': False, 'network': 'none', 'memory_mib': 1024, 'cpus': 2}
+    result = {'case': args.case, 'budget_seconds': seconds, 'passed': False,
+              'timed_out': False, 'cleanup': False, 'network': 'none', 'memory_mib': memory, 'cpus': 2}
     started = time.monotonic()
     try:
-        with budget(15, reserve=2):
+        with budget(seconds, reserve=10 if args.layer else 2):
             with args.kernel.open('rb') as kernel:
                 result['kernel_sha256'] = hashlib.file_digest(kernel, 'sha256').hexdigest()
             with tempfile.TemporaryDirectory(prefix='erofs-unit-', dir=output.parent) as temporary:
@@ -62,10 +68,17 @@ def main():
                 archive(root / 'init.cpio', files)
                 del files
                 with (root / 'disk.raw').open('xb') as disk:
-                    disk.truncate(64 * 1024 * 1024)
-                subprocess.run(['/opt/homebrew/opt/e2fsprogs/sbin/mke2fs', '-q', '-F', '-t', 'ext4', str(root / 'disk.raw')], check=True)
+                    disk.truncate(3 * 1024**3 if args.layer else 64 * 1024 * 1024)
+                populate = []
+                if args.layer:
+                    with args.layer.open('rb') as layer:
+                        result['layer_sha256'] = hashlib.file_digest(layer, 'sha256').hexdigest()
+                    (root / 'content').mkdir()
+                    shutil.copyfile(args.layer, root / 'content/input.tar')
+                    populate = ['-d', str(root / 'content')]
+                subprocess.run(['/opt/homebrew/opt/e2fsprogs/sbin/mke2fs', '-q', '-F', '-t', 'ext4', *populate, str(root / 'disk.raw')], check=True)
                 command = ['/opt/homebrew/bin/qemu-system-aarch64', '-machine', 'virt,accel=hvf',
-                           '-cpu', 'host', '-smp', '2', '-m', '1024', '-display', 'none', '-monitor', 'none',
+                           '-cpu', 'host', '-smp', '2', '-m', str(memory), '-display', 'none', '-monitor', 'none',
                            '-serial', 'stdio', '-no-reboot', '-nic', 'none', '-kernel', str(args.kernel),
                            '-initrd', str(root / 'init.cpio'), '-append', 'console=ttyAMA0 quiet rdinit=/init',
                            '-drive', f'file={root / "disk.raw"},if=none,id=data,format=raw',

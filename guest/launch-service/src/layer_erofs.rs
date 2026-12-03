@@ -387,7 +387,7 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        let other = CHAIN.replace('a', "b");
+        let other = format!("sha256:{}", "b".repeat(64));
         assert!(Artifact::verify(dir.path(), &other, &|| Ok(())).is_err());
         fs::write(dir.path().join("receipt.json"), b"changed").unwrap();
         assert!(Artifact::verify(dir.path(), CHAIN, &|| Ok(())).is_err());

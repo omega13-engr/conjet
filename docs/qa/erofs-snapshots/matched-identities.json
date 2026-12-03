@@ -1,0 +1,21 @@
+{
+  "raw": {
+    "conjet": "66a38b44c7fd9ddabc9443cf82f1b27fc78b5c8ccf2a8b8cf9bfd36d12ba78ef",
+    "conjetd": "903830473d3722426c7bea90294a6dbc3cb4db8efa66cc89db5bf1f65a4eabe0",
+    "ConjetCoreVMM/Conjet Core": "710be0dfc3484d0f0b35c0d27931b058543a7911f787fa25614600e13d31726d",
+    "ConjetCoreVMM/conjet-launchd-linux-arm64": "c8e82950d5b6f28cf63f3b6387ffc6f60d4e41934e8760c4db42f73ce3acad02",
+    "ConjetCoreVMM/NativeCore/Image": "44236cd97f82f3f130c1ce2848dcc8ca94f07b215c62aa3dee7f9156b205d995"
+  },
+  "erofs": {
+    "conjet": "66a38b44c7fd9ddabc9443cf82f1b27fc78b5c8ccf2a8b8cf9bfd36d12ba78ef",
+    "conjetd": "903830473d3722426c7bea90294a6dbc3cb4db8efa66cc89db5bf1f65a4eabe0",
+    "ConjetCoreVMM/Conjet Core": "710be0dfc3484d0f0b35c0d27931b058543a7911f787fa25614600e13d31726d",
+    "ConjetCoreVMM/conjet-launchd-linux-arm64": "8fcf39e390fc71bf5250ad518f891e0a4cd77cade7674fc6f86d955662cf3ef2",
+    "ConjetCoreVMM/NativeCore/Image": "44236cd97f82f3f130c1ce2848dcc8ca94f07b215c62aa3dee7f9156b205d995"
+  },
+  "source_revisions": {
+    "raw_guest": "e931a26337285a5972c073936e3fb16a5b6c1c19",
+    "erofs_guest": "f6d07e243c1aa4b5bbee3a3c7d396bc3baa6c460",
+    "common_host": "PR55 plus opt-in boot/environment forwarding from cb66797"
+  }
+}

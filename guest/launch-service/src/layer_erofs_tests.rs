@@ -10,6 +10,36 @@ const CONFIG: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
 
 #[test]
+#[ignore = "requires the pinned external single-layer PostgreSQL creation fixture"]
+fn single_layer_creation_fixture() {
+    let mut fixture = Fixture::new();
+    let store = fixture.store();
+    let mut input = File::open("/qa/erofs/input.tar").unwrap();
+    let size = input.metadata().unwrap().len();
+    let digest = "sha256:ea8fef61b3c440eb7c7fa799c6f33b546e2a0a7698bbfcd90ef834dde3c07350";
+    let chain = store
+        .prepare_stream(
+            Preparation {
+                parent: None,
+                diff_id: digest,
+                blob: digest,
+                media_type: TAR,
+                config: CONFIG,
+            },
+            &mut input,
+            size,
+            &|| Ok(()),
+        )
+        .unwrap();
+    fixture.chains.push(chain.clone());
+    assert!(store.contains(&chain, CONFIG).unwrap());
+    crate::layer_views::publish(&store, &chain).unwrap();
+    let root = crate::layer_views::directory(&chain).unwrap().join("root");
+    assert!(root.join("usr").is_dir());
+    fixture.cleanup().unwrap();
+}
+
+#[test]
 #[ignore = "requires explicit disposable shipping-kernel QA engine"]
 fn unavailable_kernel_uses_raw_fallback() {
     assert!(
@@ -178,6 +208,11 @@ fn artifact_mount_identity_links_modes_and_remount() {
             .unwrap(),
         mounted
     );
+    crate::layer_views::publish(&store, &chain).unwrap();
+    let view = crate::layer_views::directory(&chain).unwrap().join("root");
+    assert_eq!(fs::read(view.join("dir/file")).unwrap(), b"payload");
+    assert!(fs::write(view.join("forbidden"), b"no").is_err());
+    crate::layer_views::remove(&chain).unwrap();
     layer_erofs::mounts::remove(&chain).unwrap();
     drop(store);
     let reopened = Store::open(fixture.dir.path().join("store")).unwrap();
@@ -269,6 +304,13 @@ fn layer_semantics_under_private_writable_overlay() {
     assert!(store.contains(&child, CONFIG).unwrap());
     crate::layer_views::publish(&store, &child).unwrap();
     assert_eq!(fs::read(lower.join("kept")).unwrap(), b"base");
+    crate::layer_views::reset().unwrap();
+    let fallback = Store::open(store.root.clone()).unwrap();
+    crate::layer_views::publish(&fallback, &child).unwrap();
+    assert_eq!(layer_erofs::mounts::count(), Some(0));
+    assert_eq!(fs::read(lower.join("kept")).unwrap(), b"base");
+    assert!(!lower.join("removed").exists());
+    assert!(!lower.join("dir/old").exists());
     crate::layer_views::reset().unwrap();
 }
 

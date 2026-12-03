@@ -1,0 +1,19 @@
+
+running 1 test
+overlayfs: at least 2 lowerdir are needed while upperdir nonexistent
+
+thread 'layer_store::erofs_tests::single_layer_creation_fixture' (84) panicked at guest/launch-service/src/layer_erofs_tests.rs:36:49:
+called `Result::unwrap()` on an `Err` value: Invalid argument (os error 22)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test layer_store::erofs_tests::single_layer_creation_fixture ... FAILED
+
+failures:
+
+failures:
+    layer_store::erofs_tests::single_layer_creation_fixture
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 151 filtered out; finished in 35.13s
+
+
+CONJET_EROFS_CASE_EXIT=101
+reboot: Power down

@@ -37,7 +37,10 @@ fn mounted(path: &Path) -> anyhow::Result<bool> {
     if unsafe { libc::statfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
-    Ok(unsafe { stat.assume_init() }.f_type == 0x794c7630)
+    Ok(matches!(
+        unsafe { stat.assume_init() }.f_type,
+        0x794c7630 | 0xe0f5e1e2
+    ))
 }
 pub(crate) fn publish(store: &Store, chain: &str) -> anyhow::Result<()> {
     let mut lowers = store.lower_roots(chain)?;
@@ -79,6 +82,29 @@ pub(crate) fn publish(store: &Store, chain: &str) -> anyhow::Result<()> {
         Err(e) => return Err(e.into()),
     }
     if mounted(&root)? {
+        return Ok(());
+    }
+    if lowers.len() == 1 {
+        // A read-only OverlayFS without an upper requires at least two lowers.
+        // The single EROFS lower is already immutable: bind it into the same
+        // view layout used by the private writable workload overlay.
+        let source = CString::new(lowers[0].as_os_str().as_bytes())?;
+        let target = CString::new(root.as_os_str().as_bytes())?;
+        let profile = crate::startup_profile::Span::new("readonly_view_bind", chain, false);
+        if unsafe {
+            libc::mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        profile.success(0);
+        File::open(&view)?.sync_all()?;
         return Ok(());
     }
     let mut lower = Vec::new();
