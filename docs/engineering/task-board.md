@@ -9,11 +9,16 @@ for this release. This is a release-scoped acceptance decision, not broad
 peak-memory non-regression proof; retain all failed and mixed observations.
 [Acceptance and release gates](pr55-release-preparation.md).
 
-Required before merge: full existing Native/Kiri benchmark and real ChumMem
-Compose comparison, comparison review, final-head green CI and independent
-submitted approval. Benchmark budgets are explicitly authorized at 600 seconds
-per build case/engine and 180 seconds for other cases, including setup/cleanup.
-Preserve sample counts; timeout means incomplete. No window chaining.
+The narrowed real ChumMem **prebuilt-image Compose up** comparison completed:
+[three alternating pairs](../qa/pr55-release-comparison/up-results.md), six cases
+passed with scoped cleanup and production checks. Required before merge: results
+review, final-head green CI and independent submitted approval.
+The user stopped and deferred the full matrix and build comparison; neither passed.
+Retain partial receipts and cleanup evidence. No further build/pull campaign.
+Use three alternating Native/Kiri pairs, each with one first up on empty disposable
+volumes and one warm up retaining initialized volumes. Import is separate setup;
+time `compose up -d --no-build --pull never` and independently verify HTTP/DB
+readiness. Each case/engine remains bounded to 180 seconds including cleanup.
 
 Bounded actual idle convergence, post-pressure/reboot integrity, injected sync
 EIO and scoped process-fault recovery are retained qualification. The 16-create

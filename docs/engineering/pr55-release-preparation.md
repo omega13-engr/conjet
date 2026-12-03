@@ -18,13 +18,16 @@ require their own final-head checks. Native kernel and Core versions stay pinned
 
 ## Gates and authorized scope
 
-1. Run and review the full existing Native/Kiri comparison and actual
-   `/Users/sly/Workspace/Org/chum-mem` Compose workload. This is a newly required
-   merge prerequisite, not reopening the accepted peak-memory gate. Freeze exact
-   runtime/harness revisions, optimized binaries, kernel, Kiri, clients and images.
-   Use the frozen sample counts and retain incomplete/failed runs. Explicit budgets:
-   600 seconds per build case/engine; 180 seconds for other benchmark cases,
-   including setup and cleanup. Focused tests otherwise retain 15 seconds.
+1. Run and review only the real `/Users/sly/Workspace/Org/chum-mem`
+   prebuilt-image Compose up comparison on optimized Native and Kiri. The user
+   stopped/deferred the full matrix and build tests; partial receipts remain
+   failed/incomplete, not passed. Use existing SHA-verified identical images,
+   real Compose settings, two CPUs/4,096 MiB, isolated disposable volumes and
+   explicit sockets. Three alternating pairs each measure first up and one warm
+   up. Import time is separate from `up -d --no-build --pull never` completion;
+   verify HTTP and DB readiness separately. Each case has 180 seconds including
+   setup/cleanup. No new build or pull campaign. This prerequisite does not reopen
+   the accepted memory gate. Focused checks retain 15 seconds.
 2. Obtain submitted independent approval and final-head green CI. Main protection
    currently requires one approving review, code-owner review and last-push
    approval. An agent's read-only review is not GitHub approval. No self-approval,

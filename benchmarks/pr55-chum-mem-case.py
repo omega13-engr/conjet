@@ -29,7 +29,14 @@ def measure(engine, result, args):
     contract = runpy.run_path(str(HERE / 'docker-comparison.py'))
     pins = json.loads(args.pins.read_text())
     qualified = None
-    if args.mode == 'startup':
+    if args.mode == 'startup-prebuilt':
+        provenance = json.loads(args.archive_provenance.read_text())
+        qualified = {'archive_sha256': provenance['sha256'],
+                     'images': [{'id': image['config'], 'tags': [image['name']]} for image in provenance['images']]}
+        if len(qualified['images']) != 4:
+            raise RuntimeError('prebuilt provenance must identify four service images')
+        result['prebuilt_provenance'] = provenance
+    elif args.mode == 'startup':
         build = json.loads(args.build_receipt.read_text())
         clean = (build.get('runtime_cleanup') is True or all(build.get(key) is True
                  for key in ('children_reaped', 'vm_service_reaped', 'socket_removed')))
@@ -47,7 +54,8 @@ def measure(engine, result, args):
         raise RuntimeError('ChumMem working source changed after protocol freeze')
     # Only immutable base references change in the disposable build context.
     # Compose itself, application settings and mount semantics stay identical.
-    for filename, replacements in pins['dockerfile_replacements'].items():
+    replacements_by_file = pins['dockerfile_replacements'] if args.mode != 'startup-prebuilt' else {}
+    for filename, replacements in replacements_by_file.items():
         path = project / filename
         text = path.read_text()
         for old, new in replacements.items():
@@ -56,7 +64,8 @@ def measure(engine, result, args):
             text = text.replace(old, new)
         path.write_text(text)
     result.update(passed=False, engine=engine['name'], mode=args.mode,
-                  base_images=pins['images'], phases=[], expected_warm_restarts=args.warm_samples)
+                  base_images=pins['images'], phases=[], expected_warm_restarts=args.warm_samples if args.mode != 'startup-prebuilt' else 0,
+                  expected_warm_ups=args.warm_samples if args.mode == 'startup-prebuilt' else 0)
     with ExitStack() as stack:
         clients = contract['configure_clients'](engine['config'], contract['contract'](), stack)
         result['clients'] = clients
@@ -78,14 +87,15 @@ def measure(engine, result, args):
             result['phases'].append(row)
             started = time.monotonic_ns()
             try:
-                proc = subprocess.run([*prefix, *map(str, argv)], env=env, capture_output=True, text=True, check=False)
+                log = args.output / f"{len(result['phases']):03d}-{name}.stdout.log"
+                errors = log.with_name(log.name.replace('.stdout.', '.stderr.'))
+                row.update(log=str(log), stderr_log=str(errors))
+                with log.open('w') as stdout, errors.open('w') as stderr:
+                    proc = subprocess.run([*prefix, *map(str, argv)], env=env, stdout=stdout, stderr=stderr, text=True, check=False)
                 row['exit_code'] = proc.returncode
-                log = args.output / f"{len(result['phases']):03d}-{name}.log"
-                log.write_text(proc.stdout + '\n' + proc.stderr)
-                row['log'] = str(log)
                 if checked and proc.returncode:
                     raise RuntimeError(f'{name} exited {proc.returncode}')
-                return proc.stdout
+                return log.read_text()
             except BaseException as error:
                 row['error'] = str(error) or type(error).__name__
                 raise
@@ -127,12 +137,14 @@ def measure(engine, result, args):
             health = {s['Name']: s['State'].get('Health', {}).get('Status') for s in inspected}
             if any(value not in (None, 'healthy') for value in health.values()):
                 raise RuntimeError('stack did not reach declared health checks')
+            healthy_ms = (time.monotonic_ns() - origin) / 1e6
             database = command(label + '-db-ready', [*compose, 'exec', '-T', 'postgres', 'psql', '-U', 'chum_mem', '-d', 'chum_mem', '-Atc', 'SELECT 1'])
+            database_ms = (time.monotonic_ns() - origin) / 1e6
             if database.strip() != '1':
                 raise RuntimeError('database query canary differs')
             postgres = [s for s in inspected if s.get('Config', {}).get('Labels', {}).get('com.docker.compose.service') == 'postgres']
             mounts = [m for s in postgres for m in s.get('Mounts', []) if m.get('Destination') == '/docker-entrypoint-initdb.d']
-            if len(postgres) != 1 or len(mounts) != 1 or mounts[0].get('RW') is not False:
+            if len(postgres) != 1 or len(mounts) != 1 or mounts[0].get('RW') is not False or mounts[0].get('Type') != 'bind':
                 raise RuntimeError('migration mount is not the declared read-only bind')
             migration = next(p for p in sorted((project / 'infra/migrations').iterdir()) if p.is_file())
             digest = command(label + '-migration-content', [*compose, 'exec', '-T', 'postgres',
@@ -154,7 +166,7 @@ def measure(engine, result, args):
                         if time.monotonic() >= end:
                             raise
                         time.sleep(.05)
-            result.setdefault('readiness', []).append({'sample': label, 'health': health, 'http_verified_ms': http_times, 'start_generations': generations})
+            result.setdefault('readiness', []).append({'sample': label, 'health': health, 'http_verified_ms': http_times, 'database_verified_ms': database_ms, 'health_verified_ms': healthy_ms, 'start_generations': generations})
             return generations
 
         try:
@@ -177,25 +189,59 @@ def measure(engine, result, args):
                 with args.archive.open('rb') as stream:
                     result['archive_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
                 if result['archive_sha256'] != qualified['archive_sha256']:
-                    raise RuntimeError('startup archive bytes differ from qualified build')
+                    raise RuntimeError('startup archive bytes differ from verified provenance')
                 command('same-image-import', ['load', '-i', args.archive])
                 inspect_images()
                 def tagged(images):
                     return {tag: image['id'] for image in images for tag in image['tags']}
                 if tagged(result['images']) != tagged(qualified['images']):
-                    raise RuntimeError('imported image configurations differ from qualified build')
+                    raise RuntimeError('imported image configurations differ from verified provenance')
                 generations = None
                 for index in range(args.warm_samples + 1):
                     label = 'cold' if index == 0 else f'warm-{index}'
                     origin = time.monotonic_ns()
-                    if index == 0:
-                        command('cold-create', [*compose, 'create', '--no-build', '--pull', 'never'])
+                    if args.mode == 'startup-prebuilt':
+                        if index:
+                            command('warm-down-preserve-volumes', [*compose, 'down', '--timeout', '2'])
+                        origin = time.monotonic_ns()
+                        command(label + '-compose-up', [*compose, 'up', '-d', '--no-build', '--pull', 'never'])
+                        up_ms = (time.monotonic_ns() - origin) / 1e6
+                        until = time.monotonic() + 90
+                        while True:
+                            ids = command(label + '-readiness-ids', [*compose, 'ps', '--all', '--quiet']).split()
+                            states = json.loads(command(label + '-readiness-poll', ['inspect', *ids])) if ids else []
+                            healthy = len(states) == 4 and all(s['State']['Running']
+                                and s['State'].get('Health', {}).get('Status', 'healthy') == 'healthy'
+                                and not s['State'].get('OOMKilled') for s in states)
+                            if healthy:
+                                break
+                            if time.monotonic() >= until:
+                                raise TimeoutError('service health readiness deadline')
+                            time.sleep(.2)
+                        verify_capacity()
+                        readiness(label, origin)
+                        cluster = command(label + '-volume-identity', [*compose, 'exec', '-T', 'postgres',
+                                          'psql', '-U', 'chum_mem', '-d', 'chum_mem', '-Atc',
+                                          'SELECT system_identifier FROM pg_control_system()']).strip()
+                        if not cluster.isdecimal():
+                            raise RuntimeError('database cluster identity is empty or nonnumeric')
+                        if index and cluster != result['postgres_cluster_id']:
+                            raise RuntimeError('warm up did not retain the initialized database volume')
+                        result['postgres_cluster_id'] = cluster
+                        result.setdefault('up_samples', []).append({
+                            'state': 'fresh-engine/empty-volumes/after-import' if index == 0 else 'same-engine/initialized-volumes/retained-cache',
+                            'compose_up_ms': up_ms, 'readiness': result['readiness'][-1],
+                            'host_page_cache': 'uncontrolled; no global cache flush',
+                        })
                     else:
-                        command(label + '-restart', [*compose, 'restart', '--timeout', '2'])
-                    command(label + '-up-to-healthy', [*compose, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '90'])
-                    verify_capacity()
-                    generations = readiness(label, origin, generations)
-                result['completed_warm_restarts'] = args.warm_samples
+                        if index == 0:
+                            command('cold-create', [*compose, 'create', '--no-build', '--pull', 'never'])
+                        else:
+                            command(label + '-restart', [*compose, 'restart', '--timeout', '2'])
+                        command(label + '-up-to-healthy', [*compose, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '90'])
+                        verify_capacity()
+                        generations = readiness(label, origin, generations)
+                result['completed_warm_ups' if args.mode == 'startup-prebuilt' else 'completed_warm_restarts'] = args.warm_samples
             result['passed'] = True
         except BaseException as error:
             result['error'] = str(error) or type(error).__name__
@@ -220,20 +266,23 @@ def measure(engine, result, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--engine', choices=['native', 'kiri'], required=True)
-    parser.add_argument('--mode', choices=['builds', 'startup'], required=True)
+    parser.add_argument('--mode', choices=['builds', 'startup', 'startup-prebuilt'], required=True)
     parser.add_argument('--app', type=Path, required=True)
     parser.add_argument('--project', type=Path, required=True)
     parser.add_argument('--pins', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--archive', type=Path)
     parser.add_argument('--build-receipt', type=Path)
+    parser.add_argument('--archive-provenance', type=Path)
     parser.add_argument('--warm-samples', type=int, default=5)
     args = parser.parse_args()
     args.output = args.output.resolve()
-    if args.output.exists() or not args.output.is_relative_to(SCRATCH) or args.warm_samples != 5:
-        parser.error('new ExternalSSD output and the frozen five warm restarts are required')
+    if args.output.exists() or not args.output.is_relative_to(SCRATCH) or args.warm_samples != (1 if args.mode == 'startup-prebuilt' else 5):
+        parser.error('new ExternalSSD output and the frozen warm sample count are required')
     if args.mode == 'startup' and (not args.archive or not args.build_receipt):
         parser.error('startup requires the same qualified archive for both engines')
+    if args.mode == 'startup-prebuilt' and (not args.archive or not args.archive_provenance):
+        parser.error('prebuilt startup requires archive and verified provenance')
     budget = 600 if args.mode == 'builds' else 180
     wrapper = runpy.run_path(str(HERE / 'pr55-comparison-case.py'))
     clients = runpy.run_path(str(HERE / 'docker-comparison.py'))['client_paths']()

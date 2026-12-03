@@ -1,16 +1,37 @@
 # PR55 release comparison protocol
 
-Status: benchmark qualification is in progress. Merge and publication wait for
-comparison review, required independent GitHub approval, and green head CI.
-The maintainer accepted the existing measured peaks for this release; this does
-not establish broad peak-memory non-regression or resolve historical EOF causality.
+[Completed three-pair results and raw receipts](up-results.md): six cases passed, zero failures,
+all scoped runtime cleanup and production checks passed. Results await release review.
+
+Status: the user stopped the full matrix and build tests. They are **deferred,
+not passed**. Current work is only the prebuilt ChumMem Compose-up comparison.
+Merge/publication wait for its results review, independent GitHub approval and
+green head CI. Release-scoped peak acceptance and historical EOF uncertainty stay
+unchanged.
+
+Predeclared plan: three serial pairs in Native/Kiri, Kiri/Native, Native/Kiri order.
+Each fresh isolated engine has two CPUs/4,096 MiB, one first up with empty disposable
+volumes after image import, then one warm up with the same engine/cache and retained
+initialized volumes. `down` between samples preserves volumes. Host page cache is
+uncontrolled and never globally flushed. Time `compose up -d --no-build --pull never`
+completion without `--wait`; verify declared health, `SELECT 1`, API/web HTTP and
+read-only migration bytes separately. Image import is separately reported setup.
+Each case has 180 seconds total, including setup and verified cleanup. These small
+samples support descriptive comparisons, not a full-suite performance claim.
+
+The prebuilt archive is reconstructed from 34 SHA-verified existing blobs; no build
+or pull is needed. Archive SHA-256 is
+`569cf040ff26764d095a484cb1f1e913097ebfcdc9a8eb38d7703a333fcdce35`.
+Verify identical archive bytes and each service tag's config ID on both engines.
+The optional `startup-prebuilt` mode accepts this explicit provenance while the
+original build-gated startup mode retains its qualified-build requirement.
 
 Runtime source is `e2c9f8f0e37b3b878bc52e9df77d49e35ad8c0dd`, locally staged as
 3.2.0 with its freshly compiled guest and ad-hoc signatures for isolated QA.
 This is not a qualified Developer ID release candidate. The required candidate
 must later come from the exact reviewed merged main revision.
 
-## Frozen comparison
+## Earlier full comparison — deferred, not passed
 
 Reuse `benchmarks/scenarios/docker-comparison-v1.json` unchanged (SHA-256
 `2c0875bcd984e256ba25717455ed50360bc7902ed1aa4f7e42794e5279048f68`).
@@ -104,3 +125,12 @@ container IDs and advance each start timestamp; recreation or a no-op cannot pas
 Verify the read-only migration mount and file digest. HTTP readiness ignores host
 proxy configuration. No old timing or successful image build is substituted for
 the requested new measurements.
+
+## User-directed build cancellation
+
+The first isolated Native ChumMem build was canceled at the user's direction.
+Total time was 69.089 seconds. Intermediate Compose cleanup found builder
+resources still present, so the measurement remains failed. Subsequent daemon
+teardown reported complete guest cleanup and zero reclaim failures; runtime
+cleanup and unchanged-production checks passed, and no owned process remained.
+No cached-build or startup result is inferred from this canceled attempt.

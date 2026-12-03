@@ -1,0 +1,62 @@
+[
+  {
+    "pair": 1,
+    "engine": "native",
+    "passed": true,
+    "cleanup": true,
+    "parent_elapsed_seconds": null,
+    "launcher_elapsed_seconds": 37.57439887500368,
+    "receipt": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320/up-pair-1-native/launcher.json",
+    "deadline_violation": false
+  },
+  {
+    "pair": 1,
+    "engine": "kiri",
+    "passed": true,
+    "cleanup": true,
+    "parent_elapsed_seconds": 20.565915082988795,
+    "launcher_elapsed_seconds": 20.403818041959312,
+    "receipt": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320/up-pair-1-kiri/launcher.json",
+    "deadline_violation": false
+  },
+  {
+    "pair": 2,
+    "engine": "kiri",
+    "passed": true,
+    "cleanup": true,
+    "parent_elapsed_seconds": 20.455025458009914,
+    "launcher_elapsed_seconds": 20.285218582954258,
+    "receipt": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320/up-pair-2-kiri/launcher.json",
+    "deadline_violation": false
+  },
+  {
+    "pair": 2,
+    "engine": "native",
+    "passed": true,
+    "cleanup": true,
+    "parent_elapsed_seconds": 35.81029895803658,
+    "launcher_elapsed_seconds": 35.55848866596352,
+    "receipt": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320/up-pair-2-native/launcher.json",
+    "deadline_violation": false
+  },
+  {
+    "pair": 3,
+    "engine": "native",
+    "passed": true,
+    "cleanup": true,
+    "parent_elapsed_seconds": 36.85373224999057,
+    "launcher_elapsed_seconds": 36.60360833397135,
+    "receipt": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320/up-pair-3-native/launcher.json",
+    "deadline_violation": false
+  },
+  {
+    "pair": 3,
+    "engine": "kiri",
+    "passed": true,
+    "cleanup": true,
+    "parent_elapsed_seconds": 20.31454858399229,
+    "launcher_elapsed_seconds": 20.14766212500399,
+    "receipt": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320/up-pair-3-kiri/launcher.json",
+    "deadline_violation": false
+  }
+]
