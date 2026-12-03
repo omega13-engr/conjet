@@ -1,0 +1,8 @@
+{
+  "owned_runtime_processes_remaining": [],
+  "all_nine_benchmark_fixtures_cleaned": true,
+  "full_integration_cleaned": true,
+  "older_guest_fallback_cleaned": true,
+  "production_unchanged_in_all_receipts": true,
+  "baseline_and_candidate_clippy_diagnostics_match": true
+}

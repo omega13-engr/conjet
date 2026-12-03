@@ -1,0 +1,21 @@
+{
+  "cases": {
+    "cp001-tests.log": {
+      "elapsed_seconds": 3.1757716669817455,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    "cp001-jobs-tests.log": {
+      "elapsed_seconds": 0.02151824999600649,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    }
+  },
+  "deadline_seconds": 15,
+  "linux_release_build": "passed",
+  "swift_stage": "passed",
+  "production_unchanged": true,
+  "runtime_cleanup": true
+}

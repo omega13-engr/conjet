@@ -1,0 +1,8 @@
+
+running 1 test
+test image_upload::tests::completion_waits_for_storage_and_disconnect_is_reported ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 0.04s
+
+
+{"elapsed_seconds": 0.46602999995229766, "exit": 0, "cleanup": true, "timeout": false}

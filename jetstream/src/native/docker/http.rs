@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{Item, Owner, Rejected, BACKEND, PLATFORM};
+use super::{BACKEND, Item, Owner, PLATFORM, Rejected};
 
 const MAX_HEADERS: usize = 16384;
 const MAX_BODY: usize = 16384;
@@ -249,11 +249,13 @@ mod framing_tests {
         let (mut reader, _client) = request(
             b"POST /v1.44/session HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nContent-Length: 0\r\n\r\nPRI * HTTP/2.0",
         );
-        assert!(parse(&mut reader, None)
-            .unwrap()
-            .unwrap()
-            .buildkit_upgrade
-            .is_some());
+        assert!(
+            parse(&mut reader, None)
+                .unwrap()
+                .unwrap()
+                .buildkit_upgrade
+                .is_some()
+        );
         let mut frame = String::new();
         reader.read_to_string(&mut frame).unwrap();
         assert_eq!(frame, "PRI * HTTP/2.0");
@@ -267,7 +269,10 @@ mod framing_tests {
             "POST /grpc HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nUpgrade: h2c\r\n\r\n",
         ] {
             let (mut reader, _client) = request(invalid.as_bytes());
-            assert!(matches!(parse(&mut reader, None), Err(Rejected(400, _))), "{invalid}");
+            assert!(
+                matches!(parse(&mut reader, None), Err(Rejected(400, _))),
+                "{invalid}"
+            );
         }
     }
 
@@ -909,6 +914,7 @@ enum Action {
     Reply(Reply),
     Build(File, super::build_api::Options),
     Pull(String),
+    Create(Option<String>, Value),
     Archive(File),
     WorkloadArchive(String, Option<File>),
     ContainerExport(Arc<Item>),
@@ -1149,8 +1155,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                     }
                 }
             }
-            let item = owner.create(query.get("name").map(String::as_str), config)?;
-            Reply::json(201, json!({"Id":item.container.id,"Warnings":[]}))
+            return Ok(Action::Create(query.get("name").cloned(), config));
         }
         ("GET", "/containers/json")
             if query
@@ -1935,10 +1940,12 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
                 .clone();
             config["Tty"] = json!(container.config["Tty"] == true);
             let networks = state.network_settings();
-            host["NetworkMode"] = json!(state
-                .networks
-                .first()
-                .map_or("none", |attachment| attachment.network.name.as_str()));
+            host["NetworkMode"] = json!(
+                state
+                    .networks
+                    .first()
+                    .map_or("none", |attachment| attachment.network.name.as_str())
+            );
             let specs = container.spec["argv"].as_array().expect("validated args");
             let created = container
                 .created
@@ -2381,6 +2388,19 @@ pub(super) fn serve(
                 reply.send(&mut stream, false, true)?;
                 break;
             }
+            Ok(Action::Create(name, config)) => {
+                let result = owner.create(name.as_deref(), config, &stream);
+                if client_disconnected(&stream) {
+                    break;
+                }
+                let reply = match result {
+                    Ok(item) => Reply::json(201, json!({"Id":item.container.id,"Warnings":[]})),
+                    Err(Rejected(status, message)) => {
+                        Reply::json(status, json!({"message":message}))
+                    }
+                };
+                reply.send(&mut stream, false, close)?;
+            }
             Ok(Action::Pull(reference)) => {
                 let cancelled = || client_disconnected(&stream);
                 let result =
@@ -2438,7 +2458,7 @@ pub(super) fn serve(
                     200,
                     "Connection: close\r\nTransfer-Encoding: chunked\r\nContent-Type: application/x-tar\r\n",
                 )?;
-                use conjet_launch_service::wire::{read_exec_stream, EXEC_STREAM_CHUNK};
+                use conjet_launch_service::wire::{EXEC_STREAM_CHUNK, read_exec_stream};
                 let mut buffer = [0; EXEC_STREAM_CHUNK];
                 loop {
                     let (kind, count) = read_exec_stream(&mut source, &mut buffer)?;
@@ -2451,7 +2471,7 @@ pub(super) fn serve(
                         _ => {
                             return Err(io::Error::other(
                                 "native container export did not complete",
-                            ))
+                            ));
                         }
                     }
                 }

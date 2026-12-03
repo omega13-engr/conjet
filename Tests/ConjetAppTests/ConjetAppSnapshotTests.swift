@@ -7,6 +7,32 @@ import XCTest
 
 final class ConjetAppSnapshotTests: XCTestCase {
     @MainActor
+    func testSharedFoldersSnapshot() throws {
+        guard let directory = ProcessInfo.processInfo.environment["CONJET_QA_SCREENSHOT_DIR"] else {
+            throw XCTSkip("Set CONJET_QA_SCREENSHOT_DIR to write QA screenshots.")
+        }
+        let output = URL(fileURLWithPath: directory, isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let tool = ResolvedTool(executable: "/bin/echo", source: "snapshot")
+        let service = ConjetManagementService(
+            environment: ["CONJET_HOME": output.appendingPathComponent("home").path],
+            conjetTool: tool, conjetCoreTool: tool, dockerTool: tool,
+            includeLaunchdEnvironment: false
+        )
+        let app = ConjetAppState(service: service)
+        app.snapshot = Self.qaSnapshot()
+        app.selectedProfileName = "default"
+        var config = ConjetConfig.nativeDockerDefault
+        config.sharedDirectories = [
+            .init(path: "/Users/sly/Workspace/Org/chum-mem/infra/migrations", readOnly: true),
+            .init(path: "/Volumes/Unavailable/shared", readOnly: false)
+        ]
+        app.profileConfigDraft = ProfileConfigDraft(profileName: "default", config: config)
+        app.pendingRestartProfileName = "default"
+        try render(section: .profiles, app: app, to: output.appendingPathComponent("shared-folders.png"))
+    }
+
+    @MainActor
     func testWritesQAScreenshotsWhenRequested() throws {
         guard let directory = ProcessInfo.processInfo.environment["CONJET_QA_SCREENSHOT_DIR"],
               !directory.isEmpty else {

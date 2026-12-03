@@ -1,0 +1,89 @@
+Test Suite 'Selected tests' started at 2026-12-01 15:00:33.924.
+Test Suite 'conjetPackageTests.xctest' started at 2026-12-01 15:00:33.926.
+Test Suite 'ConfigTests' started at 2026-12-01 15:00:33.926.
+Test Case '-[ConjetCoreTests.ConfigTests testAppEnvironmentMergesExecutableFallbackPath]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testAppEnvironmentMergesExecutableFallbackPath]' passed (0.001 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testAppEnvironmentUsesPersistedRuntimeBindingWhenProcessEnvIsMissing]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testAppEnvironmentUsesPersistedRuntimeBindingWhenProcessEnvIsMissing]' passed (0.002 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testConfigRoundTrip]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testConfigRoundTrip]' passed (0.001 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testContainerRuntimeIsValidatedNormalizedAndRendered]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testContainerRuntimeIsValidatedNormalizedAndRendered]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testDefaultPathsRespectExplicitEnvironment]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testDefaultPathsRespectExplicitEnvironment]' passed (0.001 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testDefaultProfileConfigurationMatchesProductionDefaults]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testDefaultProfileConfigurationMatchesProductionDefaults]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testDefaultProfileKeepsLegacyHomeLayout]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testDefaultProfileKeepsLegacyHomeLayout]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testDynamicMemoryPolicyScalesWithConfiguredMemory]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testDynamicMemoryPolicyScalesWithConfiguredMemory]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testEnergyModeIsValidated]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testEnergyModeIsValidated]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testForwardedAppEnvironmentArgumentsOnlyIncludeSupportedKeys]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testForwardedAppEnvironmentArgumentsOnlyIncludeSupportedKeys]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testInvalidConjetCoreRepositoryIsRejected]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testInvalidConjetCoreRepositoryIsRejected]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testInvalidMemoryIsRejected]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testInvalidMemoryIsRejected]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testLongHomeUsesShortRuntimeSocketPaths]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testLongHomeUsesShortRuntimeSocketPaths]' passed (0.002 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testMemoryProfilesUseBoundedDemandPolicies]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testMemoryProfilesUseBoundedDemandPolicies]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testMemorySizeParserUsesMiBForBareNumbersAndSupportsUnits]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testMemorySizeParserUsesMiBForBareNumbersAndSupportsUnits]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testMenuBarRuntimeBindingPersistenceFollowsDisableFlag]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testMenuBarRuntimeBindingPersistenceFollowsDisableFlag]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testNamedProfilePathsAreIsolatedUnderProfilesDirectory]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testNamedProfilePathsAreIsolatedUnderProfilesDirectory]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testNetworkEgressRoundTripsAndRejectsInvalidModes]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testNetworkEgressRoundTripsAndRejectsInvalidModes]' passed (0.001 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testNoPolicyMemoryProfileProducesBoundedDemandPolicy]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testNoPolicyMemoryProfileProducesBoundedDemandPolicy]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testPackagedNativeDefaultDoesNotDependOnBootAssetAvailability]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testPackagedNativeDefaultDoesNotDependOnBootAssetAvailability]' passed (0.001 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testPackagedNativeDockerDefaultsOnlyForFreshProfiles]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testPackagedNativeDockerDefaultsOnlyForFreshProfiles]' passed (0.002 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testProcessEnvironmentWinsOverPersistedRuntimeBinding]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testProcessEnvironmentWinsOverPersistedRuntimeBinding]' passed (0.001 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testProfileMemoryBoundsConstrainSixteenGiBHostsToEightGiB]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testProfileMemoryBoundsConstrainSixteenGiBHostsToEightGiB]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testRemovableHostMountsAreExplicitOptIn]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testRemovableHostMountsAreExplicitOptIn]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testSSHPolicyIsValidated]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testSSHPolicyIsValidated]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testVMBackendIsValidatedAndRendered]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testVMBackendIsValidatedAndRendered]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testVMBackendSelectionStatusReportsRestartAndHVFStartSupport]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testVMBackendSelectionStatusReportsRestartAndHVFStartSupport]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.ConfigTests testVMProfileIsValidatedRenderedAndReportsEffectiveResources]' started.
+Test Case '-[ConjetCoreTests.ConfigTests testVMProfileIsValidatedRenderedAndReportsEffectiveResources]' passed (0.000 seconds).
+Test Suite 'ConfigTests' passed at 2026-12-01 15:00:33.943.
+	 Executed 28 tests, with 0 failures (0 unexpected) in 0.015 (0.017) seconds
+Test Suite 'ConjetAppSnapshotTests' started at 2026-12-01 15:00:33.943.
+Test Case '-[ConjetAppTests.ConjetAppSnapshotTests testSharedFoldersSnapshot]' started.
+Test Case '-[ConjetAppTests.ConjetAppSnapshotTests testSharedFoldersSnapshot]' passed (0.797 seconds).
+Test Suite 'ConjetAppSnapshotTests' passed at 2026-12-01 15:00:34.740.
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.797 (0.797) seconds
+Test Suite 'ConjetAppStateTests' started at 2026-12-01 15:00:34.740.
+Test Case '-[ConjetAppTests.ConjetAppStateTests testProfileConfigDraftPreservesSharedFolders]' started.
+Test Case '-[ConjetAppTests.ConjetAppStateTests testProfileConfigDraftPreservesSharedFolders]' passed (0.001 seconds).
+Test Case '-[ConjetAppTests.ConjetAppStateTests testProfileConfigDraftUsesNativeRuntimeLimits]' started.
+Test Case '-[ConjetAppTests.ConjetAppStateTests testProfileConfigDraftUsesNativeRuntimeLimits]' passed (0.000 seconds).
+Test Case '-[ConjetAppTests.ConjetAppStateTests testRestartLaterKeepsSavedConfigWithoutRuntimeCommand]' started.
+Test Case '-[ConjetAppTests.ConjetAppStateTests testRestartLaterKeepsSavedConfigWithoutRuntimeCommand]' passed (0.007 seconds).
+Test Suite 'ConjetAppStateTests' passed at 2026-12-01 15:00:34.749.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.008 (0.009) seconds
+Test Suite 'SharedDirectoryTests' started at 2026-12-01 15:00:34.749.
+Test Case '-[ConjetCoreTests.SharedDirectoryTests testSharedDirectoriesDefaultEmptyAndRejectMalformedTables]' started.
+Test Case '-[ConjetCoreTests.SharedDirectoryTests testSharedDirectoriesDefaultEmptyAndRejectMalformedTables]' passed (0.000 seconds).
+Test Case '-[ConjetCoreTests.SharedDirectoryTests testSharedDirectoriesPersistCanonicalPathsAndPermissions]' started.
+Test Case '-[ConjetCoreTests.SharedDirectoryTests testSharedDirectoriesPersistCanonicalPathsAndPermissions]' passed (0.003 seconds).
+Test Case '-[ConjetCoreTests.SharedDirectoryTests testSharedDirectoriesRejectRootMissingRelativeAndDuplicates]' started.
+Test Case '-[ConjetCoreTests.SharedDirectoryTests testSharedDirectoriesRejectRootMissingRelativeAndDuplicates]' passed (0.001 seconds).
+Test Suite 'SharedDirectoryTests' passed at 2026-12-01 15:00:34.754.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.005 (0.005) seconds
+Test Suite 'conjetPackageTests.xctest' passed at 2026-12-01 15:00:34.754.
+	 Executed 35 tests, with 0 failures (0 unexpected) in 0.825 (0.828) seconds
+Test Suite 'Selected tests' passed at 2026-12-01 15:00:34.754.
+	 Executed 35 tests, with 0 failures (0 unexpected) in 0.825 (0.830) seconds
+elapsed=1.295s timeout=False process_group_cleanup=sent exit=0

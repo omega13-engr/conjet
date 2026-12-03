@@ -1,0 +1,94 @@
+import csv
+import gzip
+import hashlib
+import json
+import shutil
+import sys
+from pathlib import Path
+
+q = Path(__file__).parent
+out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path('/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/docs/qa/pr55-reliability')
+out.mkdir(parents=True, exist_ok=True)
+(out / 'receipts').mkdir(exist_ok=True)
+(out / 'checks').mkdir(exist_ok=True)
+labels = ['idle-shared', 'idle-parent-shared', 'idle-parent-unique', 'idle-candidate-unique',
+          'post-pressure-idle', 'syscall-faults', 'eof-soak-shared', 'eof-soak-off',
+          'running-sync', 'qualified-running-sync', 'qualified-syscall-faults',
+          'converged-candidate-unique', 'converged-parent-unique', 'converged-parent-shared',
+          'converged-candidate-shared', 'converged-post-pressure']
+runs, memory, idle = [], [], []
+for label in labels:
+    source = q / (label + '.json')
+    data = json.loads(source.read_text())
+    (out / 'receipts' / (label + '.json.gz')).write_bytes(gzip.compress(source.read_bytes(), mtime=0))
+    shutil.copyfile(q / (label + '.log'), out / 'receipts' / (label + '.log'))
+    runs.append({'label': label, 'passed': data['passed'], 'elapsed_seconds': data['elapsed_seconds'],
+                 'timed_out': bool(data.get('timed_out')), 'runtime_cleanup': data['runtime_cleanup'],
+                 'qualification': 'diagnostic_target_only' if label.startswith('idle-') or label == 'post-pressure-idle' else ('scoped_pass' if data['passed'] else 'failed'),
+                 'production_unchanged': data['production_unchanged'], 'error': data.get('error', ''),
+                 'receipt_sha256': hashlib.sha256(source.read_bytes()).hexdigest()})
+    r = data.get('idle_reclaim', data.get('layer_storage_recovery', {}).get('idle_reclaim'))
+    if not r:
+        continue
+    for s in r['samples']:
+        metrics = s['metrics']
+        idle.append({'label': label, 'seconds': s['elapsed_seconds'], 'target_mib': metrics['target_mib'],
+                     **metrics['host_memory'], 'hard_discarded_bytes': metrics['memory_ledger']['discarded_hard_zero_bytes'],
+                     'ledger_ok': metrics['memory_ledger']['ok'], 'reclaim_failures': metrics['balloon']['reclaim_failures']})
+    h = data['startup_comparison']['host_resources']
+    guest = [row['memory'] for p in data['startup_profiles'] if p['domain'] == 'guest'
+             for row in p['profile']['rows'] if row.get('memory')]
+    record = {'label': label, 'idle_seconds': r['elapsed_seconds'],
+              'peak_aggregate_rss_bytes': h['sampled_peak_aggregate_rss_bytes'],
+              'peak_aggregate_footprint_bytes': h['sampled_peak_aggregate_physical_footprint_bytes'],
+              'sampling_errors': h['sampling_errors'], 'footprint_errors': h['footprint_sampling_errors'],
+              'native_errors': h['native_memory_sampling_errors'], 'samples_dropped': h['memory_samples_dropped'],
+              'idle_footprint_before': r['before']['host_memory']['physical_footprint_bytes'],
+              'idle_footprint_after': r['after']['host_memory']['physical_footprint_bytes'],
+              'idle_compressed_after': r['after']['host_memory']['compressed_bytes'],
+              'idle_target_mib': r['after']['target_mib']}
+    for key in ['global.AnonPages', 'global.Cached', 'global.Dirty', 'launch_service.VmRSS', 'launch_service.RssAnon']:
+        record[key] = max((row.get(key, 0) for row in guest), default=None)
+    memory.append(record)
+for name, rows in [('runs', runs), ('memory', memory), ('idle-samples', idle)]:
+    with (out / (name + '.csv')).open('w') as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator='\n')
+        writer.writeheader()
+        writer.writerows(rows)
+for name in ['ack-ordering.log', 'ack-expired.log', 'ack-stalled.log', 'final-harness-tests.log',
+             'linux-final-test-build.log', 'linux-qualified-test-build.log', 'parent-guest-build.log', 'parent-binaries.json',
+             'archive.json', 'unique-services.json', 'stage.log', 'stage-current.log', 'stage-default.log',
+             'stage-native.log', 'parent-stage.log']:
+    if name == 'stage-native.log':
+        (out / 'checks' / name).write_text(''.join(line.rstrip() + '\n' for line in (q / name).read_text().splitlines()))
+    else:
+        shutil.copyfile(q / name, out / 'checks' / name)
+import subprocess
+from html import escape
+panels = [('Shared layers', 'converged-parent-shared', 'converged-candidate-shared'),
+          ('Unique layers', 'converged-parent-unique', 'converged-candidate-unique')]
+svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="440" viewBox="0 0 1100 440">',
+       '<rect width="1100" height="440" fill="white"/>',
+       '<g font-family="Arial,sans-serif" fill="#233044">',
+       '<text x="550" y="28" text-anchor="middle" font-size="19">Core footprint through observed balloon convergence</text>',
+       '<text x="550" y="51" text-anchor="middle" font-size="12">One matched pair per workload; idle-relative clocks; unchanged memory policy</text>']
+for index, (title, parent, candidate) in enumerate(panels):
+    left, top, width, height = 70 + index * 540, 105, 440, 255
+    svg.append(f'<text x="{left}" y="83" font-size="16">{title}</text>')
+    for y in range(6):
+        yy = top + height - y * height / 5
+        svg.append(f'<line x1="{left}" y1="{yy}" x2="{left+width}" y2="{yy}" stroke="#e2e7ed"/>')
+        svg.append(f'<text x="{left-10}" y="{yy+4}" text-anchor="end" font-size="11">{y}</text>')
+    for t in range(0, 121, 30):
+        xx = left + width*t/120
+        svg.append(f'<text x="{xx}" y="382" text-anchor="middle" font-size="11">{t}</text>')
+    for label, legend, color, offset in [(parent, 'Parent 662f93e', '#31688e', 0), (candidate, 'Selected f8a32a1', '#d36c37', 180)]:
+        points = [r for r in idle if r['label'] == label]
+        coords = ' '.join(f"{left+width*r['seconds']/120:.2f},{top+height-height*r['physical_footprint_bytes']/2**30/5:.2f}" for r in points)
+        svg.append(f'<polyline points="{coords}" fill="none" stroke="{color}" stroke-width="2.5"/>')
+        svg.append(f'<text x="{left+offset}" y="410" fill="{color}" font-size="12">{escape(legend)}</text>')
+    svg.append(f'<text x="{left+width/2}" y="432" text-anchor="middle" font-size="11">Seconds since idle observation began</text>')
+svg.append('<text x="16" y="255" transform="rotate(-90 16 255)" text-anchor="middle" font-size="12">Physical footprint (GiB)</text></g></svg>')
+(out / 'idle-footprint.svg').write_text(''.join(svg))
+subprocess.run(['rsvg-convert', str(out/'idle-footprint.svg'), '-o', str(out/'idle-footprint.png')], check=True)
+print(json.dumps({'runs': runs, 'memory': memory}, indent=2))

@@ -1,0 +1,3245 @@
+{
+  "focused-tests": {
+    "invocations": 377,
+    "passed": 377,
+    "max_seconds": 0.47491537500172853,
+    "timeouts": 0,
+    "cleanup_passed": true,
+    "cases": [
+      {
+        "case": "list",
+        "exit": 0,
+        "elapsed_seconds": 0.02445337502285838,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bind_events::tests::notifications_are_inode_scoped_and_probe_is_not_an_event",
+        "exit": 0,
+        "elapsed_seconds": 0.009919499978423119,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_dns::tests::authoritative_case_insensitive_a_answer",
+        "exit": 0,
+        "elapsed_seconds": 0.007803874963428825,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_dns::tests::edns_query_returns_bounded_opt_after_the_ipv4_answer",
+        "exit": 0,
+        "elapsed_seconds": 0.010040875000413507,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_dns::tests::external_miss_uses_upstream_but_local_and_internal_names_do_not",
+        "exit": 0,
+        "elapsed_seconds": 0.012621834001038224,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_dns::tests::malformed_and_unbounded_questions_never_reach_lookup",
+        "exit": 0,
+        "elapsed_seconds": 0.010721415979787707,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_dns::tests::missing_name_and_known_service_without_ipv6_have_distinct_responses",
+        "exit": 0,
+        "elapsed_seconds": 0.008648124989122152,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_dns::tests::shared_service_returns_each_ipv4_answer",
+        "exit": 0,
+        "elapsed_seconds": 0.006759458978194743,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_dns::tests::txt_and_service_discovery_receive_definite_negative_answers",
+        "exit": 0,
+        "elapsed_seconds": 0.008463792037218809,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_dns::tests::upstream_failure_is_servfail_and_negative_answer_is_preserved",
+        "exit": 0,
+        "elapsed_seconds": 0.013580999977421016,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_ipam::tests::ipv4_allocation_excludes_gateway_broadcast_and_occupied_addresses",
+        "exit": 0,
+        "elapsed_seconds": 0.008986666973214597,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "bridge_ipam::tests::ipv6_allocation_requires_a_distinct_ula_inside_the_configured_prefix",
+        "exit": 0,
+        "elapsed_seconds": 0.013106791011523455,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_filter::tests::package_management_and_threads_preserve_namespace_boundary",
+        "exit": 0,
+        "elapsed_seconds": 0.007078499998897314,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_snapshot::bundle::tests::frontend_requires_verified_mount_identity_and_isolation",
+        "exit": 0,
+        "elapsed_seconds": 0.010951958014629781,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_snapshot::bundle::tests::live_bundle_rejects_missing_or_malformed_bind_flags",
+        "exit": 0,
+        "elapsed_seconds": 0.005844833969604224,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_snapshot::bundle::tests::live_run_preserves_only_the_pinned_worker_or_a_fresh_network",
+        "exit": 0,
+        "elapsed_seconds": 0.013262915948871523,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_snapshot::bundle::tests::live_run_preserves_the_mapped_user_and_image_groups",
+        "exit": 0,
+        "elapsed_seconds": 0.010252208972815424,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_snapshot::bundle::tests::live_session_mounts_preserve_the_pinned_policy",
+        "exit": 0,
+        "elapsed_seconds": 0.00911158398957923,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_snapshot::bundle::tests::run_mounts_require_owned_sources_and_nonoverlapping_workload_paths",
+        "exit": 0,
+        "elapsed_seconds": 0.009724292031023651,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_snapshot::tests::bundle_names_are_single_components",
+        "exit": 0,
+        "elapsed_seconds": 0.010053500009234995,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_snapshot::tests::overlay_snapshot_layers_require_an_owned_ordered_writable_mount",
+        "exit": 0,
+        "elapsed_seconds": 0.008606084040366113,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "build_snapshot::tests::worker_snapshot_paths_bind_the_exact_volume_bundle_and_mount",
+        "exit": 0,
+        "elapsed_seconds": 0.00725100003182888,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "datagram::tests::preserves_empty_maximum_and_multiple_distinct_datagrams",
+        "exit": 0,
+        "elapsed_seconds": 0.007140834000892937,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "datagram::tests::rejects_oversized_and_truncated_frames",
+        "exit": 0,
+        "elapsed_seconds": 0.013962082972284406,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "datagram_relay::tests::connected_udp_socket_returns_distinct_packets_and_empty_payloads",
+        "exit": 0,
+        "elapsed_seconds": 0.008825415978208184,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "gateway_redirect::tests::host_targets_are_only_mac_loopback_addresses",
+        "exit": 0,
+        "elapsed_seconds": 0.012389209005050361,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "gateway_redirect::tests::transaction_embeds_the_two_exact_tcp_redirects",
+        "exit": 0,
+        "elapsed_seconds": 0.011784916976466775,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "handshake::tests::guest_rejects_replayed_proof_from_another_nonce",
+        "exit": 0,
+        "elapsed_seconds": 0.01295091601787135,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "handshake::tests::host_rejects_untrusted_guest_before_sending_proof",
+        "exit": 0,
+        "elapsed_seconds": 0.011451833008322865,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "handshake::tests::transcript_matches_v1_wire_vector",
+        "exit": 0,
+        "elapsed_seconds": 0.007470167009159923,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "handshake::tests::verifies_both_peers_over_a_persistent_stream",
+        "exit": 0,
+        "elapsed_seconds": 0.008445291023235768,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "initial_files::tests::initial_files_own_bounded_disjoint_workload_paths_and_redact_bytes",
+        "exit": 0,
+        "elapsed_seconds": 0.009133624960668385,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "intent::tests::records_one_owner_and_keeps_unresolved_or_corrupt_intent",
+        "exit": 0,
+        "elapsed_seconds": 0.0585542909684591,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "intent::tests::scans_scoped_intents_and_only_releases_the_named_owner",
+        "exit": 0,
+        "elapsed_seconds": 0.06470954196993262,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "memory::tests::missing_and_malformed_telemetry_cannot_authorize_preparation",
+        "exit": 0,
+        "elapsed_seconds": 0.010776249982882291,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "namespaces::tests::only_owned_generation_handles_can_request_workload_namespaces",
+        "exit": 0,
+        "elapsed_seconds": 0.00917999999364838,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "oci::packed::tests::indexes_extents_without_putting_contents_in_the_root_metadata",
+        "exit": 0,
+        "elapsed_seconds": 0.010094249970279634,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "oci::packed::tests::indexes_large_sparse_extents_without_reading_payload_into_memory",
+        "exit": 0,
+        "elapsed_seconds": 0.008373499964363873,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "oci::packed::tests::refuses_invalid_paths_links_and_framing",
+        "exit": 0,
+        "elapsed_seconds": 0.009200665983371437,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "oci::tests::accepts_group_inheritance_only_on_directories",
+        "exit": 0,
+        "elapsed_seconds": 0.010614166036248207,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "oci::tests::buildkit_disk_mode_exception_keeps_exact_file_and_identity",
+        "exit": 0,
+        "elapsed_seconds": 0.006154207978397608,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "output::tests::acknowledged_stream_reuses_capacity_without_losing_bytes",
+        "exit": 0,
+        "elapsed_seconds": 0.006726790976244956,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "output::tests::drains_excess_bytes_without_retaining_them",
+        "exit": 0,
+        "elapsed_seconds": 0.008626916038338095,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "output::tests::stale_or_future_acknowledgements_do_not_discard_output",
+        "exit": 0,
+        "elapsed_seconds": 0.008307874959427863,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "overlay_dns::tests::overlay_zone_rejects_duplicate_address_and_keeps_its_original_aliases",
+        "exit": 0,
+        "elapsed_seconds": 0.012773792026564479,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "overlay_dns::tests::overlay_zone_rename_is_atomic_and_preserves_shared_aliases",
+        "exit": 0,
+        "elapsed_seconds": 0.0061900420114398,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "overlay_dns::tests::overlay_zone_rename_validates_all_zones_before_commit",
+        "exit": 0,
+        "elapsed_seconds": 0.013119874987751245,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "prepared::tests::only_one_concurrent_claim_consumes_a_ready_slot",
+        "exit": 0,
+        "elapsed_seconds": 0.008079957973677665,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "prepared::tests::slot_requires_matching_spec_readiness_and_live_lifetime",
+        "exit": 0,
+        "elapsed_seconds": 0.010722999984864146,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "relay::tests::established_relay_accepts_data_after_idle_and_still_cancels",
+        "exit": 0,
+        "elapsed_seconds": 0.14601120800944045,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "relay::tests::flushes_large_stream_and_propagates_half_close_in_both_directions",
+        "exit": 0,
+        "elapsed_seconds": 0.013079792028293014,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "relay::tests::host_close_delivers_output_and_releases_worker_after_guest_eof",
+        "exit": 0,
+        "elapsed_seconds": 0.01003533398034051,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "relay::tests::host_first_eof_drains_buffered_output_and_preserves_reverse_half_close",
+        "exit": 0,
+        "elapsed_seconds": 0.01145141595043242,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "relay::tests::stops_on_cancellation_and_idle_limit",
+        "exit": 0,
+        "elapsed_seconds": 0.030085375008638948,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "server::tests::disconnect_returns_the_pending_wait_reservation",
+        "exit": 0,
+        "elapsed_seconds": 0.011747999989893287,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "server::tests::local_snapshot_connection_cannot_launch_or_stop_host_workloads",
+        "exit": 0,
+        "elapsed_seconds": 0.008344875008333474,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "server::tests::pending_wait_times_out_and_can_be_cancelled_when_connection_is_saturated",
+        "exit": 0,
+        "elapsed_seconds": 0.02980849996674806,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "server::tests::ping_requires_handshake_and_valid_budget",
+        "exit": 0,
+        "elapsed_seconds": 0.007224291970487684,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "server::tests::shutdown_wakes_an_idle_authenticated_connection",
+        "exit": 0,
+        "elapsed_seconds": 0.007622874982189387,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::accepts_a_bare_oci_program_without_relaxing_static_or_relative_paths",
+        "exit": 0,
+        "elapsed_seconds": 0.01154883299022913,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::additional_bridges_require_an_oci_primary_and_distinct_scopes",
+        "exit": 0,
+        "elapsed_seconds": 0.005411916004959494,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::admits_storage_program_size_only_as_a_bounded_ordinary_oci_argument",
+        "exit": 0,
+        "elapsed_seconds": 0.006406000000424683,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::binds_require_distinct_owned_leases_and_safe_nonoverlapping_targets",
+        "exit": 0,
+        "elapsed_seconds": 0.011846792011056095,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::buildkit_worker_requires_the_pinned_native_runtime_and_writable_cache",
+        "exit": 0,
+        "elapsed_seconds": 0.01185970799997449,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::long_commands_are_bounded_and_scoped_to_live_builds",
+        "exit": 0,
+        "elapsed_seconds": 0.016735417011659592,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::named_volumes_allow_workload_directories_and_preserve_runtime_mounts",
+        "exit": 0,
+        "elapsed_seconds": 0.007370500010438263,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::oci_process_accepts_long_option_lists_within_the_wire_budget",
+        "exit": 0,
+        "elapsed_seconds": 0.012723708990961313,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::only_matching_secondary_service_aliases_can_overlap",
+        "exit": 0,
+        "elapsed_seconds": 0.006222915952093899,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::permits_independent_docker_resource_omissions_with_explicit_authority",
+        "exit": 0,
+        "elapsed_seconds": 0.01032416702946648,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::private_bridge_scopes_preserve_wire_identity_and_reject_unallocated_subnets",
+        "exit": 0,
+        "elapsed_seconds": 0.01026900002034381,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::redis_bootstrap_requires_the_pinned_process_and_owned_writable_volume",
+        "exit": 0,
+        "elapsed_seconds": 0.012269374972674996,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::rejects_extra_oci_options_and_ambiguous_environment",
+        "exit": 0,
+        "elapsed_seconds": 0.014914792031049728,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::rejects_paths_with_ambiguous_resolution",
+        "exit": 0,
+        "elapsed_seconds": 0.007049750012811273,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::rejects_unbounded_and_unsupported_resources",
+        "exit": 0,
+        "elapsed_seconds": 0.00568741699680686,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::validates_a_bounded_native_spec",
+        "exit": 0,
+        "elapsed_seconds": 0.014248749997932464,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "spec::tests::validates_namespace_root_but_keeps_build_fixture_identity",
+        "exit": 0,
+        "elapsed_seconds": 0.010066708025988191,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "volume_disk::tests::boot_record_requires_disk_identity_and_valid_epoch",
+        "exit": 0,
+        "elapsed_seconds": 0.010983499989379197,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "volume_disk::tests::registry_names_cannot_escape_the_owned_root",
+        "exit": 0,
+        "elapsed_seconds": 0.010426957975141704,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "volume_disk::tests::volume_owners_accept_mapped_application_accounts_only",
+        "exit": 0,
+        "elapsed_seconds": 0.0070917909615673125,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "wire::image_upload_bounds_tests::binary_image_headers_bound_allocations_offsets_and_deadlines",
+        "exit": 0,
+        "elapsed_seconds": 0.00891508295899257,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "wire::image_upload_bounds_tests::binary_image_kind_preserves_released_ids_and_versions_its_capability",
+        "exit": 0,
+        "elapsed_seconds": 0.014323457959108055,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "wire::tests::exec_output_submits_a_complete_bounded_frame",
+        "exit": 0,
+        "elapsed_seconds": 0.010741250007413328,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "wire::tests::frame_round_trips_and_correlates",
+        "exit": 0,
+        "elapsed_seconds": 0.0067284160177223384,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "wire::tests::malformed_flags_and_truncated_bodies_are_rejected",
+        "exit": 0,
+        "elapsed_seconds": 0.009472125035244972,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "wire::tests::size_is_validated_before_payload_read",
+        "exit": 0,
+        "elapsed_seconds": 0.00800333300139755,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "list",
+        "exit": 0,
+        "elapsed_seconds": 0.016803584003355354,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::balloon_owned_reclaim_records_authority_and_hard_decommit_metrics",
+        "exit": 0,
+        "elapsed_seconds": 0.01414216699777171,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::balloon_target_completion_is_detected_for_retry_sweep",
+        "exit": 0,
+        "elapsed_seconds": 0.015074542025104165,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::coalesced_balloon_reclaim_marks_each_host_granule_decommitted",
+        "exit": 0,
+        "elapsed_seconds": 0.010354832978919148,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::coalesces_ranges_before_host_granule_filtering",
+        "exit": 0,
+        "elapsed_seconds": 0.007200958032626659,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::configuration_encodes_target_and_actual_pages",
+        "exit": 0,
+        "elapsed_seconds": 0.01052637497195974,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::deflate_clears_balloon_host_granule_decommit_state",
+        "exit": 0,
+        "elapsed_seconds": 0.012896790984086692,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::dense_balloon_tracker_stays_small_for_an_eight_gib_guest",
+        "exit": 0,
+        "elapsed_seconds": 0.01187879202188924,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::free_page_hint_ranges_are_reclaimed_not_just_counted",
+        "exit": 0,
+        "elapsed_seconds": 0.010551667015533894,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::hard_decommitted_balloon_memory_is_remapped_before_deflate_returns",
+        "exit": 0,
+        "elapsed_seconds": 0.009886667015962303,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::host_granule_filtering_aligns_relative_to_guest_base",
+        "exit": 0,
+        "elapsed_seconds": 0.00864058401202783,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::host_granule_filtering_rejects_ranges_below_guest_base",
+        "exit": 0,
+        "elapsed_seconds": 0.00952112500090152,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::idle_compaction_converts_reusable_balloon_backing_before_deflate",
+        "exit": 0,
+        "elapsed_seconds": 0.013771165977232158,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::inflate_releases_complete_granules_before_target_but_requires_tell_host",
+        "exit": 0,
+        "elapsed_seconds": 0.011011334019713104,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::ledger_flags_reclaim_without_authority",
+        "exit": 0,
+        "elapsed_seconds": 0.008307792013511062,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::queue_layout_accounts_for_optional_queues",
+        "exit": 0,
+        "elapsed_seconds": 0.013113666966091841,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::queue_layout_places_reporting_at_queue_two_with_current_features",
+        "exit": 0,
+        "elapsed_seconds": 0.01544066600035876,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::queue_layout_skips_unnamed_optional_queues",
+        "exit": 0,
+        "elapsed_seconds": 0.023075709003023803,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::reads_legacy_32_bit_balloon_pfns",
+        "exit": 0,
+        "elapsed_seconds": 0.01763162499992177,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::rejects_free_page_reports_outside_guest_ram",
+        "exit": 0,
+        "elapsed_seconds": 0.03520595794543624,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::rejects_misaligned_pfn_descriptors",
+        "exit": 0,
+        "elapsed_seconds": 0.018540458055213094,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::rejects_unaligned_free_page_reports_without_rounding",
+        "exit": 0,
+        "elapsed_seconds": 0.014502375037409365,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::reported_free_reclaim_records_inflight_authority_before_ack",
+        "exit": 0,
+        "elapsed_seconds": 0.012823166965972632,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::reusable_balloon_memory_is_restored_before_deflate_returns_guest_ownership",
+        "exit": 0,
+        "elapsed_seconds": 0.01004712498979643,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::reusable_restore_failure_keeps_the_balloon_granule_owned",
+        "exit": 0,
+        "elapsed_seconds": 0.012130541959777474,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::skips_partial_host_granules",
+        "exit": 0,
+        "elapsed_seconds": 0.013616500014904886,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::target_completion_coalesces_candidates_across_inflate_batches",
+        "exit": 0,
+        "elapsed_seconds": 0.00885704200481996,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::tracks_balloon_host_granules_across_separate_inflate_batches",
+        "exit": 0,
+        "elapsed_seconds": 0.008958375023212284,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::balloon::tests::transport_metrics_use_negotiated_reporting_queue_index",
+        "exit": 0,
+        "elapsed_seconds": 0.008050750009715557,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::build_egress::tests::build_uplink_allows_public_https_and_only_its_gateway_resolver",
+        "exit": 0,
+        "elapsed_seconds": 0.009331666980870068,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::host_net::tests::fragmented_header_and_payload_survive_would_block",
+        "exit": 0,
+        "elapsed_seconds": 0.007259833975695074,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::host_net::tests::invalid_length_is_rejected_before_allocating_payload",
+        "exit": 0,
+        "elapsed_seconds": 0.010195292008575052,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::host_net::tests::peer_disconnect_is_reported",
+        "exit": 0,
+        "elapsed_seconds": 0.008528750040568411,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::host_net::tests::queue_is_bounded_and_preserves_stream_order",
+        "exit": 0,
+        "elapsed_seconds": 0.009403250005561858,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::host_net::tests::socket_backpressure_preserves_every_frame",
+        "exit": 0,
+        "elapsed_seconds": 0.014620832982473075,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::readiness::tests::receives_split_and_coalesced_frames_without_upgrading_the_legacy_event",
+        "exit": 0,
+        "elapsed_seconds": 0.008488541992846876,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::readiness::tests::rejects_corrupt_frames_and_limits_retained_records",
+        "exit": 0,
+        "elapsed_seconds": 0.00891158398007974,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::rng::tests::caps_large_guest_buffers_and_preserves_the_unused_tail",
+        "exit": 0,
+        "elapsed_seconds": 0.014717624988406897,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::rng::tests::completes_entropy_requests_and_does_not_repeat_completed_buffers",
+        "exit": 0,
+        "elapsed_seconds": 0.011133667023386806,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::rng::tests::entropy_failure_is_not_published_as_random_data",
+        "exit": 0,
+        "elapsed_seconds": 0.008955708995927125,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::rng::tests::rejects_readable_empty_and_oversized_queues_without_using_entropy",
+        "exit": 0,
+        "elapsed_seconds": 0.007340249954722822,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::rng::tests::waits_for_driver_ready_and_host_entropy_is_available",
+        "exit": 0,
+        "elapsed_seconds": 0.007177208026405424,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::diagnostic_tag_requires_a_bounded_http_header_and_valid_hex",
+        "exit": 0,
+        "elapsed_seconds": 0.006599791988264769,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::docker_event_listener_wakes_for_ingress_and_removes_its_socket_on_drop",
+        "exit": 0,
+        "elapsed_seconds": 0.006963249994441867,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::binary_frame_payload_http_get_does_not_trigger_docker_auto_shutdown",
+        "exit": 0,
+        "elapsed_seconds": 0.00655095896217972,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::bridge_rejects_forged_guest_packet_identity",
+        "exit": 0,
+        "elapsed_seconds": 0.006748415995389223,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::buildkit_markers_from_guest_response_increment_phase_counter",
+        "exit": 0,
+        "elapsed_seconds": 0.007107042009010911,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::capacity_workload_paths_cover_image_load_and_service_start",
+        "exit": 0,
+        "elapsed_seconds": 0.006861250032670796,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::chunked_response_decoder_tracks_large_body_without_retaining_it",
+        "exit": 0,
+        "elapsed_seconds": 0.007344708021264523,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::chunked_response_waits_for_terminal_chunk_before_half_closing_host_client",
+        "exit": 0,
+        "elapsed_seconds": 0.00706258398713544,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_build_completion_is_a_workload_completion",
+        "exit": 0,
+        "elapsed_seconds": 0.006948874972295016,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_buildkit_session_completion_is_not_workload_completion",
+        "exit": 0,
+        "elapsed_seconds": 0.0066469580051489174,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_chunked_post_waits_for_terminal_chunk_before_guest_shutdown",
+        "exit": 0,
+        "elapsed_seconds": 0.00705641700187698,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_container_create_rewrites_broad_conjet_cgroup_parent",
+        "exit": 0,
+        "elapsed_seconds": 0.0067273329477757215,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_container_create_stream_rewrites_before_guest_payload",
+        "exit": 0,
+        "elapsed_seconds": 0.006210458988789469,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_get_without_client_half_close_sends_guest_shutdown",
+        "exit": 0,
+        "elapsed_seconds": 0.00595749996136874,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_grpc_upgrade_does_not_auto_shutdown_guest",
+        "exit": 0,
+        "elapsed_seconds": 0.006531374994665384,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_phase_markers_from_guest_response_increment_phase_counter",
+        "exit": 0,
+        "elapsed_seconds": 0.006087291985750198,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_phase_markers_from_host_request_do_not_trigger_reclaim_phase",
+        "exit": 0,
+        "elapsed_seconds": 0.006193374982103705,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_ping_completion_is_not_a_workload_completion",
+        "exit": 0,
+        "elapsed_seconds": 0.006360124971251935,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_post_waits_for_declared_request_body_before_guest_shutdown",
+        "exit": 0,
+        "elapsed_seconds": 0.005985249998047948,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::docker_response_phase_stream_completion_is_workload_completion",
+        "exit": 0,
+        "elapsed_seconds": 0.005840042023919523,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::finished_docker_streams_increment_completion_counter",
+        "exit": 0,
+        "elapsed_seconds": 0.006108792033046484,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::fragmented_binary_tcp_build_request_starts_workload_and_forwards_all_bytes",
+        "exit": 0,
+        "elapsed_seconds": 0.0058745829737745225,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::guest_credit_advances_only_after_host_output_is_written",
+        "exit": 0,
+        "elapsed_seconds": 0.005943582975305617,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::guest_payload_writes_to_host_and_advances_forward_count",
+        "exit": 0,
+        "elapsed_seconds": 0.005771584052126855,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::host_half_close_is_forwarded_without_dropping_stream",
+        "exit": 0,
+        "elapsed_seconds": 0.0061181249911896884,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::native_bridge_forwards_guest_eof_after_the_transport_drains",
+        "exit": 0,
+        "elapsed_seconds": 0.006025791983120143,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::native_bridge_forwards_split_binary_data_without_http_inference",
+        "exit": 0,
+        "elapsed_seconds": 0.00669416697928682,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::native_bridge_queues_a_full_fuse_write_before_the_client_reads",
+        "exit": 0,
+        "elapsed_seconds": 0.0062101250514388084,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::native_listener_notifies_on_ingress_without_consuming_or_polling_bytes",
+        "exit": 0,
+        "elapsed_seconds": 0.11417562502902001,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::native_listener_refuses_existing_paths_and_unlinks_only_its_socket",
+        "exit": 0,
+        "elapsed_seconds": 0.02755795803386718,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::transmit_notification_drains_every_pending_batch",
+        "exit": 0,
+        "elapsed_seconds": 0.013985791010782123,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "devices::vsock::tests::versioned_docker_build_without_query_starts_workload",
+        "exit": 0,
+        "elapsed_seconds": 0.009252957999706268,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::active_service_mode_disables_hard_decommit_fallback",
+        "exit": 0,
+        "elapsed_seconds": 0.012201083009131253,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::balloon_target_pages_clamps_to_configured_guest_memory",
+        "exit": 0,
+        "elapsed_seconds": 0.015131624997593462,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::balloon_target_pages_encodes_guest_target_as_ballooned_pages",
+        "exit": 0,
+        "elapsed_seconds": 0.010988291003741324,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::classified_workload_stream_survives_byte_silence",
+        "exit": 0,
+        "elapsed_seconds": 0.01212720898911357,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::core_memory_controller_uses_configured_capacity_and_idle_floor",
+        "exit": 0,
+        "elapsed_seconds": 0.025588833028450608,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::detects_complete_guest_reclaim_http_body_from_content_length",
+        "exit": 0,
+        "elapsed_seconds": 0.009892374975606799,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::docker_transport_bytes_include_both_stream_directions",
+        "exit": 0,
+        "elapsed_seconds": 0.007000166981015354,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::explicitly_tracked_opaque_transport_refreshes_its_quiet_deadline",
+        "exit": 0,
+        "elapsed_seconds": 0.008729833003599197,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::guest_memory_snapshot_allows_only_quiet_low_working_set_state",
+        "exit": 0,
+        "elapsed_seconds": 0.009156708023510873,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::host_reclaim_chunks_bound_large_free_page_reports",
+        "exit": 0,
+        "elapsed_seconds": 0.006606917013414204,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::hvf_immediate_release_drops_rss_and_preserves_guest_reuse",
+        "exit": 0,
+        "elapsed_seconds": 0.007999334018677473,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::hvf_partial_release_discards_original_nonreusable_backing",
+        "exit": 0,
+        "elapsed_seconds": 0.007918792020063847,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::idle_backing_compaction_waits_for_a_quiet_idle_target",
+        "exit": 0,
+        "elapsed_seconds": 0.006787582999095321,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::live_service_feedback_observes_hierarchical_memory_events",
+        "exit": 0,
+        "elapsed_seconds": 0.006420958030503243,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::live_service_feedback_uses_guest_page_size_for_refault_guard",
+        "exit": 0,
+        "elapsed_seconds": 0.0059492080472409725,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::live_service_target_expands_to_replenish_available_reserve",
+        "exit": 0,
+        "elapsed_seconds": 0.006038666004315019,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::live_service_target_never_consumes_guest_available_reserve",
+        "exit": 0,
+        "elapsed_seconds": 0.006022542016580701,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::live_service_target_tracks_working_set_with_conservative_headroom",
+        "exit": 0,
+        "elapsed_seconds": 0.00615749997086823,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::live_service_transition_is_clamped_above_stopped_idle_floor",
+        "exit": 0,
+        "elapsed_seconds": 0.006042458990123123,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::memory_control_rejects_guest_address_reclaim_commands",
+        "exit": 0,
+        "elapsed_seconds": 0.005905749974772334,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::memory_control_rejects_legacy_target_mutation",
+        "exit": 0,
+        "elapsed_seconds": 0.005905208003241569,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::memory_control_request_decodes_line_protocol_commands",
+        "exit": 0,
+        "elapsed_seconds": 0.006543416995555162,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::memory_control_response_serializes_host_memory_footprint",
+        "exit": 0,
+        "elapsed_seconds": 0.007548583031166345,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::memory_socket_path_falls_back_when_sibling_exceeds_unix_socket_limit",
+        "exit": 0,
+        "elapsed_seconds": 0.007232624979224056,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::memory_socket_path_uses_docker_sibling_when_path_fits",
+        "exit": 0,
+        "elapsed_seconds": 0.006532167026307434,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::missing_global_telemetry_blocks_service_capacity_reduction",
+        "exit": 0,
+        "elapsed_seconds": 0.0076982080354355276,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::parses_guest_reclaim_submission_from_http_response",
+        "exit": 0,
+        "elapsed_seconds": 0.006995500007178634,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::partial_expansion_keeps_pressure_watchdog_active_during_stabilization",
+        "exit": 0,
+        "elapsed_seconds": 0.007845167012419552,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::percent_encode_reason_keeps_safe_reclaim_reason_bytes_readable",
+        "exit": 0,
+        "elapsed_seconds": 0.0074081659549847245,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::production_reclaim_separates_report_and_balloon_paths",
+        "exit": 0,
+        "elapsed_seconds": 0.00750987499486655,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::quiet_transport_arms_guest_reclaim_settle_before_idle_probe",
+        "exit": 0,
+        "elapsed_seconds": 0.006653000018559396,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::repeated_benign_transport_bytes_do_not_arm_quiet_tracking",
+        "exit": 0,
+        "elapsed_seconds": 0.007507875037845224,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::retained_console_output_is_bounded_on_utf8_boundaries",
+        "exit": 0,
+        "elapsed_seconds": 0.007214416982606053,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::rng_notification_and_device_reset_reuse_the_queue_from_zero",
+        "exit": 0,
+        "elapsed_seconds": 0.006427000043913722,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::service_adjustment_waits_for_convergence_and_stabilization",
+        "exit": 0,
+        "elapsed_seconds": 0.005733583006076515,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::boot::tests::service_watchdog_cannot_consume_an_idle_feedback_probe",
+        "exit": 0,
+        "elapsed_seconds": 0.006399291043635458,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::native_memory::tests::a_grant_requires_the_current_sample_and_expires",
+        "exit": 0,
+        "elapsed_seconds": 0.006276250001974404,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::native_memory::tests::approval_wakes_the_consumer_without_waiting_for_the_poll_interval",
+        "exit": 0,
+        "elapsed_seconds": 0.00842395902145654,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::native_memory::tests::malformed_and_lost_telemetry_cannot_make_a_grant",
+        "exit": 0,
+        "elapsed_seconds": 0.007195542042609304,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::native_memory::tests::service_ownership_keeps_its_slot_without_hiding_pending_work",
+        "exit": 0,
+        "elapsed_seconds": 0.0063776670140214264,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::native_memory::tests::traced_grant_distinguishes_first_evaluation_and_capacity_hold",
+        "exit": 0,
+        "elapsed_seconds": 0.006608708004932851,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::native_memory::tests::wake_only_hints_fresh_pending_generation_and_stops_when_unregistered",
+        "exit": 0,
+        "elapsed_seconds": 0.00627508299658075,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::reclaim::tests::balloon_pages_remain_detached_until_deflate",
+        "exit": 0,
+        "elapsed_seconds": 0.006351292016915977,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::reclaim::tests::failed_detach_does_not_discard_or_remap",
+        "exit": 0,
+        "elapsed_seconds": 0.006306499999482185,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::reclaim::tests::failed_discard_restores_mapping_before_fallback_for_both_authorities",
+        "exit": 0,
+        "elapsed_seconds": 0.007032625027932227,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::reclaim::tests::failed_report_remap_is_fatal_to_the_vm",
+        "exit": 0,
+        "elapsed_seconds": 0.006384375039488077,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "hvf::reclaim::tests::reported_pages_are_remapped_before_success",
+        "exit": 0,
+        "elapsed_seconds": 0.006703042017761618,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::boot::tests::appends_page_reporting_order_when_missing",
+        "exit": 0,
+        "elapsed_seconds": 0.00699212501058355,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::boot::tests::computes_page_reporting_order_from_host_granule",
+        "exit": 0,
+        "elapsed_seconds": 0.005931166000664234,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::boot::tests::preserves_explicit_page_reporting_order",
+        "exit": 0,
+        "elapsed_seconds": 0.006094416021369398,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::boot::tests::replaces_legacy_unprefixed_page_reporting_order",
+        "exit": 0,
+        "elapsed_seconds": 0.006691915972623974,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::boot::tests::reporting_delay_defaults_to_prompt_and_preserves_explicit_override",
+        "exit": 0,
+        "elapsed_seconds": 0.0066473750048317015,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::debug_flags::tests::parses_enabled_values",
+        "exit": 0,
+        "elapsed_seconds": 0.009198000014293939,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::macos_memory::tests::reads_darwin_memory_accounting",
+        "exit": 0,
+        "elapsed_seconds": 0.008432459027972072,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::advise_free_at_preserves_mapping_address",
+        "exit": 0,
+        "elapsed_seconds": 0.007021750032436103,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::advise_reusable_at_requires_reuse_before_guest_access",
+        "exit": 0,
+        "elapsed_seconds": 0.007659750001039356,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::advise_zero_at_discards_existing_contents_without_moving_the_mapping",
+        "exit": 0,
+        "elapsed_seconds": 0.007305999984964728,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::decommit_zero_at_drops_host_residency_until_refaulted",
+        "exit": 0,
+        "elapsed_seconds": 0.0074747910257428885,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::decommit_zero_at_preserves_mapping_address_and_zeroes_range",
+        "exit": 0,
+        "elapsed_seconds": 0.007626541017089039,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::decommit_zero_at_preserves_neighboring_pages",
+        "exit": 0,
+        "elapsed_seconds": 0.007441749970894307,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::decommit_zero_replaces_reusable_backing_without_refaulting_it",
+        "exit": 0,
+        "elapsed_seconds": 0.007018333999440074,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::failed_replacement_cancels_reusability_before_returning",
+        "exit": 0,
+        "elapsed_seconds": 0.006506917008664459,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::invalid_decommit_never_replaces_backing",
+        "exit": 0,
+        "elapsed_seconds": 0.00910620897775516,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::partial_decommit_discards_original_nonreusable_backing",
+        "exit": 0,
+        "elapsed_seconds": 0.025911042001098394,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "vmm::memory::tests::wired_page_cannot_be_orphaned_after_advice_succeeds",
+        "exit": 0,
+        "elapsed_seconds": 0.054115334001835436,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "list",
+        "exit": 0,
+        "elapsed_seconds": 0.06045904103666544,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::client::connection_tests::archive_download_requires_exact_bytes_and_correlated_completion",
+        "exit": 0,
+        "elapsed_seconds": 0.03084508399479091,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::client::connection_tests::retries_transport_closure_but_not_rejected_authentication",
+        "exit": 0,
+        "elapsed_seconds": 0.019361292012035847,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::client::image_upload_tests::binary_upload_preserves_bytes_and_requires_both_correlated_acknowledgements",
+        "exit": 0,
+        "elapsed_seconds": 0.02018475002842024,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::archive::tests::archive_and_oci_manifest_share_the_layer_count_bound",
+        "exit": 0,
+        "elapsed_seconds": 0.057831083016935736,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::archive::tests::gzip_requires_a_complete_verified_stream",
+        "exit": 0,
+        "elapsed_seconds": 0.041484624962322414,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::archive::tests::large_image_layers_are_file_backed_and_respect_ingest_budget",
+        "exit": 0,
+        "elapsed_seconds": 0.19796991703333333,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::archive::tests::nested_index_checks_child_size_and_digest",
+        "exit": 0,
+        "elapsed_seconds": 0.027429290988948196,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::archive::tests::oci_archive_checks_descriptors_and_layers_before_import",
+        "exit": 0,
+        "elapsed_seconds": 0.01098154200008139,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind::tests::binds_only_descriptor_relative_directories_on_the_configured_tree",
+        "exit": 0,
+        "elapsed_seconds": 0.015179082984104753,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind::tests::compose_binds_preserve_targets_and_reject_overlap_or_outside_sources",
+        "exit": 0,
+        "elapsed_seconds": 0.020498415979091078,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind::tests::compose_postgres_keeps_named_data_and_readonly_migrations",
+        "exit": 0,
+        "elapsed_seconds": 0.009955250017810613,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind::tests::exact_project_share_is_readonly_and_pinned_to_the_open_directory",
+        "exit": 0,
+        "elapsed_seconds": 0.02398520801216364,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind::tests::regular_bind_sources_must_be_read_only_and_below_the_owned_root",
+        "exit": 0,
+        "elapsed_seconds": 0.023525332973804325,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind::tests::shares_cover_descendants_with_specific_permissions_and_no_symlink_escape",
+        "exit": 0,
+        "elapsed_seconds": 0.032550583011470735,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind_fuse::tests::a_read_only_file_exports_one_leaf_and_follows_the_owned_inode",
+        "exit": 0,
+        "elapsed_seconds": 0.02157566702226177,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind_fuse::tests::coalesced_events_drain_more_than_one_batch_without_loss",
+        "exit": 0,
+        "elapsed_seconds": 0.043307207990437746,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind_fuse::tests::directory_create_and_rename_preserve_guest_identity_and_host_mode",
+        "exit": 0,
+        "elapsed_seconds": 0.0160490830312483,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind_fuse::tests::directory_listing_pages_regular_files_and_releases_the_snapshot",
+        "exit": 0,
+        "elapsed_seconds": 0.030613249982707202,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind_fuse::tests::guest_write_baseline_suppresses_duplicate_host_event",
+        "exit": 0,
+        "elapsed_seconds": 0.018114125006832182,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind_fuse::tests::host_replacement_notifies_old_node_and_reattached_node_gets_write",
+        "exit": 0,
+        "elapsed_seconds": 0.030557583027984947,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::bind_fuse::tests::nested_directories_keep_their_mode_and_remain_below_the_lease",
+        "exit": 0,
+        "elapsed_seconds": 0.010612540994770825,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_api::tests::build_upload_admits_regular_files_and_rejects_a_link",
+        "exit": 0,
+        "elapsed_seconds": 0.013775291969068348,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_api::tests::build_upload_rejects_a_directory_that_would_prevent_cleanup",
+        "exit": 0,
+        "elapsed_seconds": 0.018392250000033528,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_api::tests::default_buildkit_reserves_only_generated_worker_and_cache_names",
+        "exit": 0,
+        "elapsed_seconds": 0.011332999973092228,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_api::tests::only_accepts_local_archive_builds_with_isolated_network",
+        "exit": 0,
+        "elapsed_seconds": 0.014440250000916421,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_mirror::tests::cached_blobs_require_a_manifest_grant_and_matching_content",
+        "exit": 0,
+        "elapsed_seconds": 0.019489500031340867,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_mirror::tests::descriptors_bound_blob_downloads_and_preserve_index_identity",
+        "exit": 0,
+        "elapsed_seconds": 0.010422041988931596,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_mirror::tests::repositories_cannot_change_the_registry_origin_or_query",
+        "exit": 0,
+        "elapsed_seconds": 0.010627332958392799,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_proxy::tests::accepts_web_downloads_but_rejects_ambiguous_destinations",
+        "exit": 0,
+        "elapsed_seconds": 0.016168833011761308,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_proxy::tests::cannot_proxy_to_host_private_or_special_networks",
+        "exit": 0,
+        "elapsed_seconds": 0.013648082967847586,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_proxy::tests::validates_headers_before_connecting_and_strips_hop_fields",
+        "exit": 0,
+        "elapsed_seconds": 0.008840667025651783,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::build_registry::tests::registry_accepts_only_distribution_reads_by_digest",
+        "exit": 0,
+        "elapsed_seconds": 0.01564308302477002,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::buildkit::tests::worker_admission_binds_the_resolved_manifest_and_cache_policy",
+        "exit": 0,
+        "elapsed_seconds": 0.011359374970197678,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::buildkit_hijack::tests::control_accept_keeps_frames_after_the_preface",
+        "exit": 0,
+        "elapsed_seconds": 0.021057458012364805,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::buildkit_hijack::tests::control_probe_closes_without_requesting_a_worker",
+        "exit": 0,
+        "elapsed_seconds": 0.009322499972768128,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::container_store::tests::container_records_retain_identity_configuration_and_exit_state",
+        "exit": 0,
+        "elapsed_seconds": 0.1268314159824513,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::container_store::tests::inherited_volume_record_is_independent_of_the_source_container",
+        "exit": 0,
+        "elapsed_seconds": 0.0966454169829376,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::discovery::tests::exact_labels_and_names_are_project_scoped",
+        "exit": 0,
+        "elapsed_seconds": 0.017565042013302445,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::discovery::tests::explicit_container_status_filters_include_stopped_matches",
+        "exit": 0,
+        "elapsed_seconds": 0.020422375004272908,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::discovery::tests::image_discovery_combines_negated_labels_and_preserves_named_digests",
+        "exit": 0,
+        "elapsed_seconds": 0.010743083024863154,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::discovery::tests::local_volume_driver_and_reference_filters_compose_with_labels",
+        "exit": 0,
+        "elapsed_seconds": 0.008682874962687492,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::discovery::tests::network_id_filter_selects_the_exact_sdk_network_and_supports_prefixes",
+        "exit": 0,
+        "elapsed_seconds": 0.018196374992839992,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::discovery::tests::volume_names_accept_exact_values_and_unanchored_patterns",
+        "exit": 0,
+        "elapsed_seconds": 0.020069749967660755,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::events::tests::event_filters_select_only_owned_container_labels_and_actions",
+        "exit": 0,
+        "elapsed_seconds": 0.011236084043048322,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::events::tests::historical_window_filters_both_bounds_and_rejects_reversed_ranges",
+        "exit": 0,
+        "elapsed_seconds": 0.017002750013489276,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::events::tests::numeric_log_cutoffs_compare_to_daemon_timestamps_at_nanosecond_precision",
+        "exit": 0,
+        "elapsed_seconds": 0.021348375012166798,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::exec::tests::admitted_target_that_exits_before_readiness_cannot_reserve_an_exec",
+        "exit": 0,
+        "elapsed_seconds": 0.11445045802975073,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::exec::tests::console_dimensions_accept_docker_default_and_valid_initial_size",
+        "exit": 0,
+        "elapsed_seconds": 0.013898416014853865,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::exec::tests::sdk_container_fields_do_not_change_the_routed_exec",
+        "exit": 0,
+        "elapsed_seconds": 0.014984832960180938,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::health::tests::compose_shell_healthcheck_preserves_command_and_timeout",
+        "exit": 0,
+        "elapsed_seconds": 0.01148920797277242,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::health::tests::health_generation_starts_fresh_and_requires_the_retry_threshold",
+        "exit": 0,
+        "elapsed_seconds": 0.010766040999442339,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::health::tests::health_output_is_bounded_and_reports_truncation",
+        "exit": 0,
+        "elapsed_seconds": 0.012904667004477233,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::health::tests::health_timeout_reports_the_configured_duration_and_retained_output",
+        "exit": 0,
+        "elapsed_seconds": 0.013344833045266569,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::archive_chunked_body_leaves_next_request_intact",
+        "exit": 0,
+        "elapsed_seconds": 0.013384083053097129,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::archive_framing_rejects_ambiguity_truncation_and_unbounded_chunks",
+        "exit": 0,
+        "elapsed_seconds": 0.028023666993249208,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::buildkit_hijack_accepts_only_a_bodyless_h2c_upgrade",
+        "exit": 0,
+        "elapsed_seconds": 0.03186604200163856,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::chunked_json_respects_body_limit_and_preserves_the_next_request",
+        "exit": 0,
+        "elapsed_seconds": 0.011053791968151927,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::disconnected_stream_releases_darwin_slot_but_half_close_preserves_output",
+        "exit": 0,
+        "elapsed_seconds": 0.01264833303866908,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::dockerode_create_query_requires_matching_body",
+        "exit": 0,
+        "elapsed_seconds": 0.016642791975755244,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::invalid_image_load_platform_consumes_a_small_sent_body",
+        "exit": 0,
+        "elapsed_seconds": 0.013812125020194799,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::invalid_image_load_platform_rejects_before_waiting_for_large_or_expected_body",
+        "exit": 0,
+        "elapsed_seconds": 0.017222916998434812,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::log_chunks_keep_http_and_docker_framing_separate",
+        "exit": 0,
+        "elapsed_seconds": 0.011305332998745143,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::newer_api_routes_are_scoped_before_parsing_bodies_or_upgrades",
+        "exit": 0,
+        "elapsed_seconds": 0.014012416999321431,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::owned_registry_push_accepts_empty_sdk_auth_and_rejects_credentials",
+        "exit": 0,
+        "elapsed_seconds": 0.028275249991565943,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::sdk_header_line_endings_and_container_removal_booleans",
+        "exit": 0,
+        "elapsed_seconds": 0.011159291956573725,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::http::framing_tests::tail_counts_retained_lines_and_preserves_a_partial_last_line",
+        "exit": 0,
+        "elapsed_seconds": 0.019325583009049296,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::committed_parent_survives_reopen_and_is_pruned_with_the_child_record",
+        "exit": 0,
+        "elapsed_seconds": 0.3880119590321556,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::digest_alias_clock_and_verified_origin_survive_store_reopen",
+        "exit": 0,
+        "elapsed_seconds": 0.33865395898465067,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::larger_image_writes_fit_the_authenticated_frame_and_preserve_all_bytes",
+        "exit": 0,
+        "elapsed_seconds": 0.04973295802483335,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::loopback_registry_tags_keep_the_authority_and_retarget_atomically",
+        "exit": 0,
+        "elapsed_seconds": 0.36569387500640005,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::provenance_is_pruned_with_the_staged_manifest",
+        "exit": 0,
+        "elapsed_seconds": 0.01190754200797528,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::removed_digest_keeps_managed_content_and_rebases_retained_tags",
+        "exit": 0,
+        "elapsed_seconds": 0.31140337500255555,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::removed_platform_survives_reopen_until_its_target_is_deleted",
+        "exit": 0,
+        "elapsed_seconds": 0.47491537500172853,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::removing_registry_digest_preserves_the_index_target_of_other_tags",
+        "exit": 0,
+        "elapsed_seconds": 0.03474037500564009,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::retired_index_keeps_its_leaf_identity_and_can_be_published_again",
+        "exit": 0,
+        "elapsed_seconds": 0.04145441600121558,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::saved_tags_survive_retarget_removal_and_reject_invalid_files",
+        "exit": 0,
+        "elapsed_seconds": 0.09421420900616795,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::tag_cutoffs_survive_replacement_and_legacy_snapshot_migration",
+        "exit": 0,
+        "elapsed_seconds": 0.0384495000471361,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::tag_keys_preserve_valid_https_registry_ports_and_reject_invalid_ones",
+        "exit": 0,
+        "elapsed_seconds": 0.030222415982279927,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::tag_namespace_is_bounded_and_cannot_shadow_digests",
+        "exit": 0,
+        "elapsed_seconds": 0.03663475002394989,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::tags_resolve_retarget_and_remove_without_network_access",
+        "exit": 0,
+        "elapsed_seconds": 0.052186665998306125,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image::tests::untagged_index_record_survives_reopen_and_follows_child_lifetime",
+        "exit": 0,
+        "elapsed_seconds": 0.05115187499905005,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::image_time::tests::cutoffs_keep_nanoseconds_for_unix_calendar_and_duration_forms",
+        "exit": 0,
+        "elapsed_seconds": 0.012945749971549958,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::managed_endpoint_recovers_only_a_stopped_socket",
+        "exit": 0,
+        "elapsed_seconds": 0.021668875007890165,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::managed_paths_require_the_same_canonical_private_profile_root",
+        "exit": 0,
+        "elapsed_seconds": 0.020164625020697713,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::namespace::tests::namespace_modes_are_typed_and_distinguish_pid_from_ipc",
+        "exit": 0,
+        "elapsed_seconds": 0.014429458999074996,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::accepts_one_internal_default_ipam_bridge",
+        "exit": 0,
+        "elapsed_seconds": 0.018185082997661084,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::initial_reports_require_every_expected_bridge_and_its_own_addresses",
+        "exit": 0,
+        "elapsed_seconds": 0.008801374991890043,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::overlay_generated_names_do_not_replace_explicit_aliases",
+        "exit": 0,
+        "elapsed_seconds": 0.021062040992546827,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::rejects_wrong_network_and_duplicate_endpoint_selectors",
+        "exit": 0,
+        "elapsed_seconds": 0.012890291982330382,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::resolves_default_modes_only_to_the_built_in_bridge",
+        "exit": 0,
+        "elapsed_seconds": 0.01742620801087469,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::retained_bridge_distinguishes_implicit_and_explicit_names",
+        "exit": 0,
+        "elapsed_seconds": 0.019384833052754402,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::retained_builtin_attachment_uses_name_across_boots",
+        "exit": 0,
+        "elapsed_seconds": 0.009292333968915045,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::retains_multiple_endpoints_in_primary_order_across_boots",
+        "exit": 0,
+        "elapsed_seconds": 0.009760916989762336,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::saved_private_bridges_recover_identity_and_reject_overlapping_scopes",
+        "exit": 0,
+        "elapsed_seconds": 0.061937333026435226,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network::tests::sole_sdk_endpoint_selects_owned_bridge_when_network_mode_is_implicit",
+        "exit": 0,
+        "elapsed_seconds": 0.03796824999153614,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network_ipam::tests::preserves_custom_family_gateways_and_static_endpoint_intent",
+        "exit": 0,
+        "elapsed_seconds": 0.014078875014092773,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::network_ipam::tests::rejects_duplicate_inconsistent_and_public_pools",
+        "exit": 0,
+        "elapsed_seconds": 0.01351395802339539,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::only_verified_command_failures_are_releasable_terminal_results",
+        "exit": 0,
+        "elapsed_seconds": 0.012096999969799072,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::port::tests::accepts_ephemeral_and_explicit_loopback_ports",
+        "exit": 0,
+        "elapsed_seconds": 0.011232417018618435,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::port::tests::accepts_multiple_loopback_mappings_and_preserves_each_target",
+        "exit": 0,
+        "elapsed_seconds": 0.017695999995339662,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::port::tests::accepts_udp_only_at_an_address_authorized_by_the_profile",
+        "exit": 0,
+        "elapsed_seconds": 0.01960154197877273,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::port::tests::failed_second_listener_releases_the_first",
+        "exit": 0,
+        "elapsed_seconds": 0.029038999986369163,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::port::tests::initializes_waiting_tcp_connection_when_a_relay_slot_opens",
+        "exit": 0,
+        "elapsed_seconds": 0.11127454100642353,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::port::tests::omitted_compose_bind_address_publishes_on_loopback",
+        "exit": 0,
+        "elapsed_seconds": 0.007916791015304625,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::port::tests::rejects_wildcards_and_contradictory_exposure",
+        "exit": 0,
+        "elapsed_seconds": 0.008763833029661328,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::process_list::tests::parses_requested_top_titles_without_evaluating_ps_arguments",
+        "exit": 0,
+        "elapsed_seconds": 0.0074447079678066075,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::public_registry::tests::a_single_manifest_is_content_addressed",
+        "exit": 0,
+        "elapsed_seconds": 0.007745999959297478,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::public_registry::tests::docker_hub_repository_names_validate_before_transport",
+        "exit": 0,
+        "elapsed_seconds": 0.007382415991742164,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::public_registry::tests::hub_exchange_is_fixed_origin_bounded_and_does_not_follow_redirects",
+        "exit": 0,
+        "elapsed_seconds": 0.008869250013958663,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::public_registry::tests::pinned_hub_names_normalize_without_accepting_other_registries",
+        "exit": 0,
+        "elapsed_seconds": 0.009876790980342776,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::public_registry::tests::pinned_index_verifies_bytes_before_selecting_arm64",
+        "exit": 0,
+        "elapsed_seconds": 0.006793292006477714,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::public_registry::tests::public_registry_accepts_only_exact_frozen_repository_and_digest",
+        "exit": 0,
+        "elapsed_seconds": 0.007105124997906387,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::public_registry::tests::selects_the_verified_arm64_descriptor_and_rejects_other_platforms",
+        "exit": 0,
+        "elapsed_seconds": 0.006697916018310934,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry::tests::extent_mutation_keeps_the_blob_and_image_private",
+        "exit": 0,
+        "elapsed_seconds": 0.011062209028750658,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry::tests::full_pull_retracts_only_new_manifest_and_blobs",
+        "exit": 0,
+        "elapsed_seconds": 0.023440665972884744,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry::tests::hub_login_routes_credentials_and_preserves_failures",
+        "exit": 0,
+        "elapsed_seconds": 0.019328916969243437,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry::tests::index_identity_survives_reopen_and_rejects_changed_proof",
+        "exit": 0,
+        "elapsed_seconds": 0.01856754202162847,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry::tests::nested_index_identity_survives_reopen_and_rejects_changed_proof",
+        "exit": 0,
+        "elapsed_seconds": 0.03124250000109896,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry::tests::registry_errors_roll_back_downloaded_objects",
+        "exit": 0,
+        "elapsed_seconds": 0.03236474998993799,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry::tests::tagged_pulls_distinguish_trusted_hub_and_allowlisted_loopback",
+        "exit": 0,
+        "elapsed_seconds": 0.018449291004799306,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_auth::tests::decodes_optional_nulls_and_refuses_mismatched_origin",
+        "exit": 0,
+        "elapsed_seconds": 0.00625770800979808,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_auth::tests::https_login_keeps_credentials_at_the_selected_origin_and_requests_no_scope",
+        "exit": 0,
+        "elapsed_seconds": 0.0065869170357473195,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_auth::tests::https_pull_requests_only_pull_for_the_selected_repository",
+        "exit": 0,
+        "elapsed_seconds": 0.00859041599323973,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_auth::tests::login_never_requests_repository_permissions",
+        "exit": 0,
+        "elapsed_seconds": 0.008996290969662368,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_auth::tests::refresh_exchange_preserves_opaque_tokens_as_one_form_value",
+        "exit": 0,
+        "elapsed_seconds": 0.00837545795366168,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_auth::tests::token_challenge_is_scoped_to_the_exact_origin_and_repository",
+        "exit": 0,
+        "elapsed_seconds": 0.007267082983162254,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_push::tests::upload_locations_must_remain_at_the_same_registry_and_repository",
+        "exit": 0,
+        "elapsed_seconds": 0.006724832986947149,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_tls::tests::loads_only_owned_profile_certificates_and_rejects_links_and_private_keys",
+        "exit": 0,
+        "elapsed_seconds": 0.023232000006828457,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_tls::tests::only_an_exact_https_url_can_select_an_approved_redirect_authority",
+        "exit": 0,
+        "elapsed_seconds": 0.008266374992672354,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_tls::tests::only_an_explicit_registry_mapping_can_select_a_separate_token_authority",
+        "exit": 0,
+        "elapsed_seconds": 0.006862167036160827,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::registry_tls::tests::rejects_ambiguous_registry_control_headers",
+        "exit": 0,
+        "elapsed_seconds": 0.007987249991856515,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::request::tests::aliases_are_limited_to_verified_guest_pseudo_devices",
+        "exit": 0,
+        "elapsed_seconds": 0.007486000016797334,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::request::tests::docker_default_capabilities_respect_drop_all_and_no_new_privileges",
+        "exit": 0,
+        "elapsed_seconds": 0.0065912079880945385,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::request::tests::parses_explicit_and_omitted_docker_limits_without_clamping",
+        "exit": 0,
+        "elapsed_seconds": 0.006457832991145551,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::request::tests::rejects_unmapped_ambiguous_and_unnegotiated_identities",
+        "exit": 0,
+        "elapsed_seconds": 0.007409250014461577,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::request::tests::resolves_the_requested_pair_before_the_image_default",
+        "exit": 0,
+        "elapsed_seconds": 0.007964209013152868,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::restart_policy::tests::policies_distinguish_exit_manual_stop_and_daemon_restart",
+        "exit": 0,
+        "elapsed_seconds": 0.012650125019717962,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::restart_policy::tests::rapid_failure_backoff_is_bounded_and_resets_after_a_stable_run",
+        "exit": 0,
+        "elapsed_seconds": 0.013194250001106411,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::swarm::tests::companion_exchange_preserves_http_request_and_response_framing",
+        "exit": 0,
+        "elapsed_seconds": 0.01086379197658971,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::volume::tests::inherited_volume_source_accepts_one_owned_container_and_explicit_access",
+        "exit": 0,
+        "elapsed_seconds": 0.017340791004244238,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::volume::tests::prune_filters_default_to_anonymous_and_validate_all",
+        "exit": 0,
+        "elapsed_seconds": 0.022101290989667177,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::volume::tests::short_mount_syntax_keeps_host_paths_and_flags_out",
+        "exit": 0,
+        "elapsed_seconds": 0.009534667013213038,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::volume::tests::volume_description_matches_nullable_fields_and_formats_creation_time",
+        "exit": 0,
+        "elapsed_seconds": 0.00857979099964723,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::worker_observation_recovers_transport_loss_without_accepting_invalid_replies",
+        "exit": 0,
+        "elapsed_seconds": 0.008512999978847802,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::workload_copy::tests::initial_archive_accepts_compose_absolute_target_only_at_container_root",
+        "exit": 0,
+        "elapsed_seconds": 0.008222542004659772,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::docker::workload_copy::tests::owned_archive_admits_bounded_nested_regular_members",
+        "exit": 0,
+        "elapsed_seconds": 0.007772915996611118,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::oci_stage::tests::digest_writer_hashes_only_bytes_accepted_by_a_short_writer",
+        "exit": 0,
+        "elapsed_seconds": 0.007500291976612061,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::oci_stage::tests::distribution_setid_helpers_are_staged_without_privilege",
+        "exit": 0,
+        "elapsed_seconds": 0.006841291033197194,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::oci_stage::tests::local_pax_paths_override_the_immediately_following_member",
+        "exit": 0,
+        "elapsed_seconds": 0.006888834002893418,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::oci_stage::tests::pax_cannot_override_ownership_or_bypass_root_path_validation",
+        "exit": 0,
+        "elapsed_seconds": 0.0067222919897176325,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::session::resource_configuration_tests::boot_archive_provides_verified_standard_devices",
+        "exit": 0,
+        "elapsed_seconds": 0.011525665991939604,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "native::session::resource_configuration_tests::native_cpu_and_memory_ranges_preserve_legacy_defaults",
+        "exit": 0,
+        "elapsed_seconds": 0.01122449996182695,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      }
+    ]
+  },
+  "swift-tests": {
+    "invocations": 24,
+    "passed": 24,
+    "max_seconds": 0.9585822909721173,
+    "timeouts": 0,
+    "cleanup_passed": true,
+    "cases": [
+      {
+        "case": "ConjetCoreTests.SharedDirectoryTests/testSharedDirectoriesPersistCanonicalPathsAndPermissions",
+        "exit": 0,
+        "elapsed_seconds": 0.08606066700303927,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetCoreTests.SharedDirectoryTests/testSharedDirectoriesRejectRootMissingRelativeAndDuplicates",
+        "exit": 0,
+        "elapsed_seconds": 0.08162562502548099,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetCoreTests.SharedDirectoryTests/testSharedDirectoriesDefaultEmptyAndRejectMalformedTables",
+        "exit": 0,
+        "elapsed_seconds": 0.08047470799647272,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetAppTests.ConjetAppStateTests/testSaveProfileConfigPromptsForRestartWithoutRestarting",
+        "exit": 0,
+        "elapsed_seconds": 0.08691020798869431,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetAppTests.ConjetAppStateTests/testSaveProfileConfigClampsMemoryForSixteenGiBHost",
+        "exit": 0,
+        "elapsed_seconds": 0.08703987498302013,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetAppTests.ConjetAppStateTests/testProfileConfigDraftRejectsInvalidPorts",
+        "exit": 0,
+        "elapsed_seconds": 0.07892324996646494,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetAppTests.ConjetAppStateTests/testProfileConfigDraftUsesNativeRuntimeLimits",
+        "exit": 0,
+        "elapsed_seconds": 0.07976137503283098,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetAppTests.ConjetAppStateTests/testProfileConfigDraftPreservesSharedFolders",
+        "exit": 0,
+        "elapsed_seconds": 0.0809552920400165,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetAppTests.ConjetAppStateTests/testProfileConfigDraftPreservesNetworkEgressWhenSavingOtherSettings",
+        "exit": 0,
+        "elapsed_seconds": 0.08020029199542478,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testNativeCPUCountAcceptsSupportedVMMRange",
+        "exit": 0,
+        "elapsed_seconds": 0.07781287503894418,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testNativeMemoryCeilingAcceptsSupportedVMMRange",
+        "exit": 0,
+        "elapsed_seconds": 0.07941870798822492,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testNativeCrashCleanupRemovesOnlyOwnedPrivateSessionDirectory",
+        "exit": 0,
+        "elapsed_seconds": 0.08269824995659292,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testRetainedApplianceCleanupOnlyRemovesTheOwnedStaleSocket",
+        "exit": 0,
+        "elapsed_seconds": 0.08247166697401553,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testNetworkEnvironmentPreservesOverridesAndRejectsUnknownBackend",
+        "exit": 0,
+        "elapsed_seconds": 0.08028979203663766,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testRustMemoryPolicyForwardsProfileAndPreservesExplicitOverrides",
+        "exit": 0,
+        "elapsed_seconds": 0.0786998329567723,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testControllerOmittedBackendDefaultsToHVF",
+        "exit": 0,
+        "elapsed_seconds": 0.08179062500130385,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testManagedHVFReadinessTimeoutDefaultsToFirstBootSafeWindow",
+        "exit": 0,
+        "elapsed_seconds": 0.08085366600425914,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testManagedHVFReadinessTimeoutCanBeOverriddenByEnvironment",
+        "exit": 0,
+        "elapsed_seconds": 0.07759529101895168,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testManagedHVFReadinessTimeoutRejectsTooSmallOrInvalidOverrides",
+        "exit": 0,
+        "elapsed_seconds": 0.07844404195202515,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testMemoryReclaimRunningStateIncludesManagedHVFRun",
+        "exit": 0,
+        "elapsed_seconds": 0.07945824996568263,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testRustMemorySocketsUseDockerSiblingWhenPathFits",
+        "exit": 0,
+        "elapsed_seconds": 0.08002354198833928,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testRustMemorySocketsFallbackWhenSiblingPathExceedsUnixSocketLimit",
+        "exit": 0,
+        "elapsed_seconds": 0.07928970805369318,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetVZTests.VirtualMachineControllerTests/testRustVMMRunCapturesFailedStartupDiagnosticAndStopsAfterExit",
+        "exit": 0,
+        "elapsed_seconds": 0.13424316700547934,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      },
+      {
+        "case": "ConjetAppTests.ConjetAppSnapshotTests/testSharedFoldersSnapshot",
+        "exit": 0,
+        "elapsed_seconds": 0.9585822909721173,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      }
+    ]
+  },
+  "python-tests": {
+    "invocations": 1,
+    "passed": 1,
+    "max_seconds": 0.210056625015568,
+    "timeouts": 0,
+    "cleanup_passed": true,
+    "cases": [
+      {
+        "case": "list",
+        "exit": 0,
+        "elapsed_seconds": 0.210056625015568,
+        "timed_out": false,
+        "cleanup": true,
+        "passed": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,267 @@
+{
+  "source_revision": "e2c9f8f0e37b3b878bc52e9df77d49e35ad8c0dd",
+  "manifest_sha256": "2c0875bcd984e256ba25717455ed50360bc7902ed1aa4f7e42794e5279048f68",
+  "manifest": {
+    "schema_version": 1,
+    "contract_revision": "7e075c0bc64ee9e587e18ccf2f02fe641822218d",
+    "platform": "linux/arm64",
+    "host_model": "MacBookPro18,3",
+    "host_ram_bytes": 17179869184,
+    "docker_api": "1.44",
+    "virtual_machine": {
+      "cpus": 2,
+      "memory_ceiling_mib": 2048
+    },
+    "participants": {
+      "kiri": {
+        "version": "0.2.2",
+        "executable_sha256": "c5cd8edefc69d3e4de4cf38a8149d07d6c4c4f1d522167c890541c17f2630884"
+      },
+      "conjet": {
+        "baseline_revision": "7e075c0bc64ee9e587e18ccf2f02fe641822218d",
+        "core": "1.3.1",
+        "kernel": "6.12.86"
+      }
+    },
+    "clients": {
+      "docker": {
+        "version": "29.10.1",
+        "sha256": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077"
+      },
+      "buildx": {
+        "version": "0.39.1",
+        "sha256": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f"
+      },
+      "compose": {
+        "version": "5.8.0",
+        "sha256": "429abdc8a6c39bb9cdf218203cae37414a38525c70dd7b0bd8c57ead5b552184"
+      }
+    },
+    "images": {
+      "alpine": {
+        "tag": "3.22",
+        "ref": "docker.io/library/alpine@sha256:e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e",
+        "config_digest": "sha256:062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c"
+      },
+      "golang": {
+        "tag": "1.25-alpine",
+        "ref": "docker.io/library/golang@sha256:ac555adf0aa5588ce5c707a2534b7d2d6f9f3938faa3560ab12eedeb6a18541f"
+      },
+      "rust": {
+        "tag": "1.94-alpine",
+        "ref": "docker.io/library/rust@sha256:c1e4313a36ea7f5b21b04675272e50f90fb5f129eae98e5fff3bc3c87f9f4623"
+      },
+      "node": {
+        "tag": "22-alpine",
+        "ref": "docker.io/library/node@sha256:286344ef340c151df65af44a8c8cf2996c1783073d49b88fabcf90a56ea82023",
+        "config_digest": "sha256:fd6e7c5e242aaf648004a761573a2b930792eb46b1be852862b595dfdaa11b36"
+      },
+      "redis": {
+        "tag": "7.4-alpine",
+        "ref": "docker.io/library/redis@sha256:52d1ea8a654b10f06af3ecda4e9dbcd035c7868b5c49ee7975de917f81de13db"
+      },
+      "registry": {
+        "tag": "2.8.3",
+        "ref": "docker.io/library/registry@sha256:fa647fc1e5d5df7d8d923fb6332aab8e78783f8fca1a1394efb4011f68f5a793"
+      },
+      "buildkit": {
+        "tag": "v0.23.2",
+        "ref": "docker.io/moby/buildkit@sha256:771795ae105f698c5a354aecb1a1be2cf1f1c17c97b348c8b19f7cded83fb97c"
+      }
+    },
+    "common_static_fixture": {
+      "archive_sha256": "7c634cde03b42a156ac14729ceaa54d3a0f3d5aa590b644f4bfa435048578473",
+      "config_digest": "sha256:8b2d95474a9220b9986dd2004dec7bd4b02e2955ea0e1e1fdda58f416d95361c",
+      "executable_sha256": "3d6e591aed52e461f1383970a9cb1aa4bcad82349b42b641f8dffb23a5730ca0",
+      "path": "/bin/probe"
+    },
+    "lifecycle_limits": {
+      "memory_bytes": 16777216,
+      "pids": 4,
+      "cpu_millicores": 500
+    },
+    "service_limits": {
+      "memory_bytes": 134217728,
+      "pids": 64,
+      "cpu_millicores": 500
+    },
+    "concurrency": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "session_order": [
+      [
+        "conjet",
+        "kiri"
+      ],
+      [
+        "kiri",
+        "conjet"
+      ],
+      [
+        "conjet",
+        "kiri"
+      ],
+      [
+        "kiri",
+        "conjet"
+      ],
+      [
+        "conjet",
+        "kiri"
+      ]
+    ],
+    "suites": {
+      "pilot": {
+        "sessions": 1,
+        "samples": 20,
+        "warmups": 10,
+        "timeout_seconds": 180
+      },
+      "lifecycle": {
+        "sessions": 5,
+        "samples_per_session": 2000,
+        "warmups": 10,
+        "timeout_seconds": 30,
+        "networks": [
+          "none",
+          "bridge"
+        ],
+        "workloads": [
+          "alpine-true",
+          "alpine-stream-exit",
+          "common-static"
+        ]
+      },
+      "images": {
+        "sessions": 5,
+        "samples_per_session": 5,
+        "warmups": 1,
+        "timeout_seconds": 180
+      },
+      "builds": {
+        "sessions": 5,
+        "samples_per_session": 3,
+        "warmups": 0,
+        "timeout_seconds": 600,
+        "workloads": [
+          "rust",
+          "go",
+          "node"
+        ]
+      },
+      "compose": {
+        "sessions": 5,
+        "samples_per_session": 5,
+        "warmups": 1,
+        "timeout_seconds": 120
+      },
+      "control": {
+        "sessions": 5,
+        "samples_per_session": 100,
+        "warmups": 10,
+        "timeout_seconds": 30
+      },
+      "storage_network": {
+        "sessions": 5,
+        "samples_per_session": 5,
+        "warmups": 1,
+        "timeout_seconds": 180,
+        "steady_state_seconds": 60
+      },
+      "stress": {
+        "sessions": 5,
+        "samples_per_session": 100,
+        "warmups": 10,
+        "timeout_seconds": 60
+      }
+    },
+    "statistics": {
+      "percentiles": [
+        50,
+        95,
+        99
+      ],
+      "estimator": "nearest-rank",
+      "confidence": 0.95,
+      "bootstrap_resamples": 10000,
+      "bootstrap_seed": 615026,
+      "resampling_unit": "paired session",
+      "minimum_effect_percent": 5
+    }
+  },
+  "case_budgets_seconds": {
+    "builds": 600,
+    "other": 180
+  },
+  "cleanup_reserve_seconds": 20,
+  "counts": "unchanged frozen manifest: 91 pairs",
+  "native_app_files": {
+    "Contents/MacOS/Conjet": "51ab3cca8f8bcceaa772c604f96d4f582894211422c139f7150a7e421d550dc4",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/conjet": "37e2b98672304ad7f1a9836ec01a79a8a39ca0a207ba66951f34ff0032ad9771",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/native-docker-default": "5c0142d45d8c9aa4dc02ce0c276f66c9ed202da05b091775a55311072b6d234c",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/conjet-port-helper": "abf88d14649783547b3ad5ed7b3d29cdfb8fd3feb129b9e554c2d1687f2b89d6",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/conjetd": "0bdb3986dedb4731d21287f5e1f734a6e98aedc044c7d289506fa7b29dd6be3d",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-buildkit-bridge": "8bcd648329bfd5901add4cbafc2a2c45404be880906fbf1205695bdca56348f8",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-network": "419e3fc276f2ca6c7242f58b1a29fe47b0b6c57698658afa6318f7ca219a39f3",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-swarm-peer-linux-arm64": "b49f2db3877c62b921ee16366dab26a2f9b9a2a45d30a45440b84adf5d49f422",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-launchd-linux-arm64": "c8e82950d5b6f28cf63f3b6387ffc6f60d4e41934e8760c4db42f73ce3acad02",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-swarm-companion": "e08a5c7ca1abc4581c5b17e986f2dd5ec01d830f4f6c0bc820f5f8d84755f4fa",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/kernel.sha512": "49c674a398bb2d2af5f1304aa17fae055cc019f51086062286c9158e335f5e8f",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/conjet-memd": "20db2f00d2e9599c268aaec37109ab9f1a2df7c009e98945d6af37845c033590",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/Image": "07afcf622f6389423b6190c76ea68b217de637dd8ad08b3d5625cff16dc6d022",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/conjet-reclaimd": "580cb631353377f0cc30d62891dad43f0f348a2afa39517bd43da869b376c2b1",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/boot-image": "937af51bc001124d7f6bfe551fd2a6d909af35c3808a9fffe34a3b7dddb6ab4a",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/volume.tar.gz": "cb0a87e36efd4eca6ac627f1a535f41ad8a6eb637017e3103361805eed02fefb",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/oci-layout": "561356159fc692da9a55978e206a495b7835abcc4778fa9d13138a0530304878",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/index.json": "1317a5a5680338e8c36aabb780207a49dcd9e4b0ffc15f45d723960cb4792b39",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/oci-layout": "561356159fc692da9a55978e206a495b7835abcc4778fa9d13138a0530304878",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/index.json": "c135f8751bf4cf11c6caf994254aaebbf452d793c498b6d77776d9a427f2ef2b",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/8ff6bca64af355cd0434480a0fd583a7c571211750a5eb806b992017148bab55": "8ff6bca64af355cd0434480a0fd583a7c571211750a5eb806b992017148bab55",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/a5ca0b27295ac877b32fed9056cd9e0685aa103880b5b4608fa018a7b2675ebe": "a5ca0b27295ac877b32fed9056cd9e0685aa103880b5b4608fa018a7b2675ebe",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/6e771e15690e2fabf2332d3a3b744495411d6e0b00b2aea64419b58b0066cf81": "6e771e15690e2fabf2332d3a3b744495411d6e0b00b2aea64419b58b0066cf81",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/aa36b1028406629360655355a568bbc633e8bf0f49a653d0ee81b3d502eec20d": "aa36b1028406629360655355a568bbc633e8bf0f49a653d0ee81b3d502eec20d",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/004bc39645d07373cdbdba56d82408199b5576ba755742a0ff39a6020a50cd3d": "004bc39645d07373cdbdba56d82408199b5576ba755742a0ff39a6020a50cd3d",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/771795ae105f698c5a354aecb1a1be2cf1f1c17c97b348c8b19f7cded83fb97c": "771795ae105f698c5a354aecb1a1be2cf1f1c17c97b348c8b19f7cded83fb97c",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/ad499d8d07ad9998ee30577b376b76036eec716352318f550f5cec2cdfe5bfb1": "ad499d8d07ad9998ee30577b376b76036eec716352318f550f5cec2cdfe5bfb1",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/blobs/sha256/e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e": "e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/blobs/sha256/fea5b91588ca539ff8a89d7d5df6c6d65d6ab7bd89145ba57f32c302cf02ffbe": "fea5b91588ca539ff8a89d7d5df6c6d65d6ab7bd89145ba57f32c302cf02ffbe",
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/blobs/sha256/062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c": "062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c",
+    "Contents/Resources/ConjetTools/conjet": "37e2b98672304ad7f1a9836ec01a79a8a39ca0a207ba66951f34ff0032ad9771",
+    "Contents/Resources/ConjetTools/native-docker-default": "5c0142d45d8c9aa4dc02ce0c276f66c9ed202da05b091775a55311072b6d234c",
+    "Contents/Resources/ConjetTools/conjet-port-helper": "abf88d14649783547b3ad5ed7b3d29cdfb8fd3feb129b9e554c2d1687f2b89d6",
+    "Contents/Resources/ConjetTools/conjetd": "0bdb3986dedb4731d21287f5e1f734a6e98aedc044c7d289506fa7b29dd6be3d",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-buildkit-bridge": "8bcd648329bfd5901add4cbafc2a2c45404be880906fbf1205695bdca56348f8",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-network": "419e3fc276f2ca6c7242f58b1a29fe47b0b6c57698658afa6318f7ca219a39f3",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-swarm-peer-linux-arm64": "b49f2db3877c62b921ee16366dab26a2f9b9a2a45d30a45440b84adf5d49f422",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-launchd-linux-arm64": "c8e82950d5b6f28cf63f3b6387ffc6f60d4e41934e8760c4db42f73ce3acad02",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-swarm-companion": "e08a5c7ca1abc4581c5b17e986f2dd5ec01d830f4f6c0bc820f5f8d84755f4fa",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/kernel.sha512": "49c674a398bb2d2af5f1304aa17fae055cc019f51086062286c9158e335f5e8f",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/conjet-memd": "20db2f00d2e9599c268aaec37109ab9f1a2df7c009e98945d6af37845c033590",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/Image": "07afcf622f6389423b6190c76ea68b217de637dd8ad08b3d5625cff16dc6d022",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/conjet-reclaimd": "580cb631353377f0cc30d62891dad43f0f348a2afa39517bd43da869b376c2b1",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/boot-image": "937af51bc001124d7f6bfe551fd2a6d909af35c3808a9fffe34a3b7dddb6ab4a",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/volume.tar.gz": "cb0a87e36efd4eca6ac627f1a535f41ad8a6eb637017e3103361805eed02fefb",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/oci-layout": "561356159fc692da9a55978e206a495b7835abcc4778fa9d13138a0530304878",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/index.json": "1317a5a5680338e8c36aabb780207a49dcd9e4b0ffc15f45d723960cb4792b39",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/oci-layout": "561356159fc692da9a55978e206a495b7835abcc4778fa9d13138a0530304878",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/index.json": "c135f8751bf4cf11c6caf994254aaebbf452d793c498b6d77776d9a427f2ef2b",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/8ff6bca64af355cd0434480a0fd583a7c571211750a5eb806b992017148bab55": "8ff6bca64af355cd0434480a0fd583a7c571211750a5eb806b992017148bab55",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/a5ca0b27295ac877b32fed9056cd9e0685aa103880b5b4608fa018a7b2675ebe": "a5ca0b27295ac877b32fed9056cd9e0685aa103880b5b4608fa018a7b2675ebe",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/6e771e15690e2fabf2332d3a3b744495411d6e0b00b2aea64419b58b0066cf81": "6e771e15690e2fabf2332d3a3b744495411d6e0b00b2aea64419b58b0066cf81",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/aa36b1028406629360655355a568bbc633e8bf0f49a653d0ee81b3d502eec20d": "aa36b1028406629360655355a568bbc633e8bf0f49a653d0ee81b3d502eec20d",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/004bc39645d07373cdbdba56d82408199b5576ba755742a0ff39a6020a50cd3d": "004bc39645d07373cdbdba56d82408199b5576ba755742a0ff39a6020a50cd3d",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/771795ae105f698c5a354aecb1a1be2cf1f1c17c97b348c8b19f7cded83fb97c": "771795ae105f698c5a354aecb1a1be2cf1f1c17c97b348c8b19f7cded83fb97c",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BuildKitOCI/blobs/sha256/ad499d8d07ad9998ee30577b376b76036eec716352318f550f5cec2cdfe5bfb1": "ad499d8d07ad9998ee30577b376b76036eec716352318f550f5cec2cdfe5bfb1",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/blobs/sha256/e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e": "e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/blobs/sha256/fea5b91588ca539ff8a89d7d5df6c6d65d6ab7bd89145ba57f32c302cf02ffbe": "fea5b91588ca539ff8a89d7d5df6c6d65d6ab7bd89145ba57f32c302cf02ffbe",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore/BootOCI/blobs/sha256/062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c": "062964a69725bb96611dae2ac911a5a1ab3f8d32fe6f096f267d77f09e55a99c"
+  },
+  "native_lifecycle_witness": "existing qualified_lifecycle untimed verification",
+  "merge_hold": "full benchmark comparison review and required GitHub approval",
+  "chum_mem_source_revision": "44f433722aa4f055055c0e72806326ee4163ce27"
+}

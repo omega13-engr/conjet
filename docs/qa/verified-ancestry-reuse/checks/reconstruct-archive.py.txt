@@ -1,0 +1,28 @@
+import hashlib, io, json, tarfile
+from pathlib import Path
+qa = Path(__file__).parent
+provenance = json.loads(Path('docs/qa/container-creation-acceleration/cc001/archive-provenance.json').read_text())
+blobs = Path(provenance['read_only_source'])
+manifest, seen = [], set()
+with tarfile.open(qa / 'services.tar', 'w') as archive:
+    for image in provenance['images']:
+        config = image['config'].removeprefix('sha256:')
+        entries = [(config, config + '.json')]
+        layers = []
+        for layer in image['layers']:
+            digest = layer['digest'].removeprefix('sha256:')
+            name = digest + '/layer.tar'
+            entries.append((digest, name)); layers.append(name)
+        manifest.append({'Config': config + '.json', 'RepoTags': [image['name']], 'Layers': layers})
+        for digest, name in entries:
+            if name in seen: continue
+            source = blobs / digest
+            with source.open('rb') as stream:
+                assert hashlib.file_digest(stream, 'sha256').hexdigest() == digest
+            header = tarfile.TarInfo(name); header.size = source.stat().st_size
+            with source.open('rb') as stream: archive.addfile(header, stream)
+            seen.add(name)
+    data = json.dumps(manifest).encode(); header = tarfile.TarInfo('manifest.json'); header.size = len(data)
+    archive.addfile(header, io.BytesIO(data))
+with (qa / 'services.tar').open('rb') as stream: digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+print(json.dumps({'sha256': digest, 'matches_previous_archive': digest == provenance['sha256'], 'verified_blob_count': len(seen)}))

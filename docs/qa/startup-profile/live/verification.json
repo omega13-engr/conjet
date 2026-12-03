@@ -1,0 +1,69 @@
+{
+  "focused_deadline_seconds": 15,
+  "runner_work_deadline_seconds": 13,
+  "cleanup_reserve_seconds": 2,
+  "tests": [
+    {
+      "log": "guest-tests-final.log",
+      "result": "test result: ok. 98 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.62s",
+      "elapsed_seconds": 2.935526499990374,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "native-tests-final.log",
+      "result": "test result: ok. 154 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s",
+      "elapsed_seconds": 1.8749372499878518,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "core-tests-final.log",
+      "result": "test result: ok. 136 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.09s",
+      "elapsed_seconds": 0.40030029095942155,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "analyzer-tests.log",
+      "result": "Ran 6 tests in 0.000s",
+      "elapsed_seconds": 0.06559654098236933,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "control-tests.log",
+      "result": "Ran 5 tests in 0.008s",
+      "elapsed_seconds": 0.07740016595926136,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    },
+    {
+      "log": "audit-tests.log",
+      "result": "Ran 6 tests in 0.000s",
+      "elapsed_seconds": 0.06449037499260157,
+      "exit": 0,
+      "cleanup": true,
+      "timeout": false
+    }
+  ],
+  "builds": [
+    "cargo test --release --workspace --no-run",
+    "cargo build --locked --release --target aarch64-unknown-linux-musl -p conjet-launch-service --bin conjet-launchd",
+    "stage-macos-app.sh --configuration release --swift-build-system native --signing-identity -"
+  ],
+  "strict_linux_clippy": {
+    "passed": false,
+    "remaining": "pre-existing clippy::too_many_arguments in exec_fixture::execute (8/7)",
+    "suppressed": false
+  },
+  "ruff": "passed",
+  "graphify_update": "passed; AST only; generated graph remains in worktree",
+  "screenshots": "no changed UI; isolated runtime evidence used",
+  "retained_data": "command/runtime logs omitted; raw source receipt hashes retained"
+}

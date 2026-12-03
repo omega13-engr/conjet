@@ -3,18 +3,18 @@ use std::io::{self, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{ensure, Context};
+use anyhow::{Context, ensure};
 use base64::Engine;
 use clap::Args;
 use conjet_launch_service::handshake::{hex, random, unhex};
-use conjet_launch_service::oci::{packed, PackageEncoding, Root};
+use conjet_launch_service::oci::{PackageEncoding, Root, packed};
 use conjet_launch_service::wire::Kind;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::archive::ImageTimestamp;
 use super::image_time::from_system_time;
-use super::{admission_lock, client, private_directory, Rejected, CHUNK};
+use super::{CHUNK, Rejected, admission_lock, client, private_directory};
 
 pub(super) fn id_prefix(reference: &str) -> Option<&str> {
     let digest = reference.strip_prefix("sha256:").unwrap_or(reference);
@@ -643,6 +643,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn larger_image_writes_fit_the_authenticated_frame_and_preserve_all_bytes() {
+        use conjet_launch_service::wire::{Frame, IMAGE_CHUNK_BYTES, MAX_PAYLOAD};
+        let bytes: Vec<_> = (0..IMAGE_CHUNK_BYTES)
+            .map(|index| (index % 256) as u8)
+            .collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let request = json!({"boot_id":"a".repeat(32), "budget_ms":u64::MAX,
+            "operation":{"action":"write", "transfer":"b".repeat(32), "offset":u64::MAX, "data":encoded}});
+        assert!(serde_json::to_vec(&request).unwrap().len() <= MAX_PAYLOAD);
+        let mut frame = Vec::new();
+        Frame::write(&mut frame, Kind::Image, [1; 16], &request).unwrap();
+        let decoded: Value = Frame::read(frame.as_slice())
+            .unwrap()
+            .expect(Kind::Image, [1; 16])
+            .unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(decoded["operation"]["data"].as_str().unwrap())
+                .unwrap(),
+            bytes
+        );
+        assert!(IMAGE_CHUNK_BYTES > CHUNK);
+    }
+
+    #[test]
     fn removed_platform_survives_reopen_until_its_target_is_deleted() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -955,9 +980,10 @@ mod tests {
         let saved = Tags::load(&root).unwrap();
         assert_eq!(saved.resolve(&tagged), second);
         assert_eq!(saved.resolve(&first), first);
-        assert!(tags
-            .insert("127.0.0.1:0/fixture/canary", "mutable", second)
-            .is_err());
+        assert!(
+            tags.insert("127.0.0.1:0/fixture/canary", "mutable", second)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1084,15 +1110,76 @@ pub(in crate::native) fn install(options: InstallOptions, root: &Path) -> anyhow
 
 pub(super) fn image_request(
     peer: &mut client::Connection,
-    operation: Value,
+    mut operation: Value,
     budget_ms: u64,
 ) -> anyhow::Result<Value> {
-    Ok(peer.exchange(
-        Kind::Image,
-        Kind::Image,
-        &json!({"boot_id":peer.boot, "budget_ms":budget_ms, "operation":operation}),
-        Duration::from_millis(budget_ms + 1000),
-    )?)
+    let profiling = super::timing::profiling()
+        && operation["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("layer_") && action != "layer_profile_read");
+    if profiling {
+        operation["profile"] = json!(true);
+    }
+    let reply = peer
+        .exchange(
+            Kind::Image,
+            Kind::Image,
+            &json!({"boot_id":peer.boot, "budget_ms":budget_ms, "operation":operation}),
+            Duration::from_millis(budget_ms + 1000),
+        )
+        .with_context(|| {
+            let action = operation["action"]
+                .as_str()
+                .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+                .unwrap_or("unknown");
+            format!("guest image operation={action}")
+        })?;
+    if profiling {
+        let subject = operation["manifest"]
+            .as_str()
+            .or_else(|| operation["digest"].as_str())
+            .or_else(|| operation["transfer"].as_str())
+            .unwrap_or("maintenance");
+        drain_profile(peer, &reply, subject, &operation["action"])?;
+    }
+    Ok(reply)
+}
+
+pub(super) fn drain_profile(
+    peer: &mut client::Connection,
+    reply: &Value,
+    subject: &str,
+    action: &Value,
+) -> anyhow::Result<()> {
+    if super::timing::profiling() {
+        let summary = &reply["profile"];
+        let pages = summary["pages"].as_u64().unwrap_or(0);
+        super::timing::profile_page(
+            "guest_link",
+            subject,
+            json!({"action":action,"summary":summary}),
+        );
+        if pages > 0 && pages <= 128 {
+            let _drain = super::timing::Span::new(subject, 0, "profile_drain");
+            for page in 0..pages {
+                let value = peer.exchange(
+                    Kind::Image,
+                    Kind::Image,
+                    &json!({"boot_id":peer.boot,"budget_ms":1000,
+                        "operation":{"action":"layer_profile_read","page":page}}),
+                    Duration::from_millis(2000),
+                )?;
+                ensure!(
+                    value["page"] == page
+                        && value["pages"] == pages
+                        && value["metadata"]["request"] == summary["request"],
+                    "profile page correlation differs"
+                );
+                super::timing::profile_page("guest", subject, value);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn install_reader(
@@ -1122,28 +1209,42 @@ pub(super) fn install_reader(
         "unexpected initial OCI transfer offset"
     );
     let mut offset = 0u64;
-    let mut buffer = [0; CHUNK];
+    let chunk_size = if peer.binary_image_upload {
+        conjet_launch_service::wire::IMAGE_UPLOAD_LIMIT
+    } else if peer.large_image_chunks {
+        conjet_launch_service::wire::IMAGE_CHUNK_BYTES
+    } else {
+        CHUNK
+    };
+    let upload = super::timing::Span::new(image, 0, "image_transfer").bytes(size);
+    let mut buffer = vec![0; chunk_size];
     while offset < size {
         ensure!(
             Instant::now() < deadline && !super::STOP.load(std::sync::atomic::Ordering::Acquire),
             "OCI transfer deadline elapsed or the owner stopped"
         );
-        let chunk = &mut buffer[..(size - offset).min(CHUNK as u64) as usize];
+        let chunk = &mut buffer[..(size - offset).min(chunk_size as u64) as usize];
         package.read_exact(chunk)?;
-        let reply = image_request(
-            peer,
-            json!({
-                "action":"write", "transfer":transfer, "offset":offset,
-                "data":base64::engine::general_purpose::STANDARD.encode(&*chunk)
-            }),
-            1000,
-        )?;
+        let reply = if peer.binary_image_upload {
+            peer.upload_image_chunk(&transfer, offset, chunk)?
+        } else {
+            image_request(
+                peer,
+                json!({
+                    "action":"write", "transfer":transfer, "offset":offset,
+                    "data":base64::engine::general_purpose::STANDARD.encode(&*chunk)
+                }),
+                1000,
+            )?
+        };
         offset += chunk.len() as u64;
         ensure!(
             reply["offset"].as_u64() == Some(offset),
             "unexpected OCI transfer acknowledgement"
         );
     }
+    drop(upload);
+    let _commit = super::timing::Span::new(image, 0, "guest_image_commit");
     // A lost commit reply may have published the image. Drop the
     // connection and use Inspect to reconcile before attempting again.
     let budget = deadline
@@ -1161,5 +1262,6 @@ pub(super) fn install_reader(
         reply["state"] == "installed" && reply["config_digest"] == image,
         "invalid OCI installation acknowledgement"
     );
+    super::timing::guest(image, &reply["timings"]);
     Ok(reply)
 }

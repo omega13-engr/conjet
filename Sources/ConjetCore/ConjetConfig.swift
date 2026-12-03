@@ -483,6 +483,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
     public var quietStopMinutes: Int
     public var enableHostMounts: Bool
     public var enableRemovableHostMounts: Bool
+    public var sharedDirectories: [ConjetSharedDirectory]
     public var socketPath: String?
     public var conjetCoreRepository: String
     public var networkBindPolicy: ConjetNetworkBindPolicy
@@ -508,6 +509,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         quietStopMinutes: Int = 30,
         enableHostMounts: Bool = true,
         enableRemovableHostMounts: Bool = false,
+        sharedDirectories: [ConjetSharedDirectory] = [],
         socketPath: String? = nil,
         conjetCoreRepository: String = ConjetCoreReleaseSource.defaultRepository,
         networkBindPolicy: ConjetNetworkBindPolicy = .secureLocal,
@@ -532,6 +534,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         self.quietStopMinutes = quietStopMinutes
         self.enableHostMounts = enableHostMounts
         self.enableRemovableHostMounts = enableRemovableHostMounts
+        self.sharedDirectories = sharedDirectories
         self.socketPath = socketPath
         self.conjetCoreRepository = conjetCoreRepository
         self.networkBindPolicy = networkBindPolicy
@@ -557,6 +560,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         quietStopMinutes: Int = 30,
         enableHostMounts: Bool = true,
         enableRemovableHostMounts: Bool = false,
+        sharedDirectories: [ConjetSharedDirectory] = [],
         socketPath: String? = nil,
         conjetCoreRepository: String = ConjetCoreReleaseSource.defaultRepository,
         networkBindPolicy: ConjetNetworkBindPolicy = .secureLocal,
@@ -582,6 +586,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             quietStopMinutes: quietStopMinutes,
             enableHostMounts: enableHostMounts,
             enableRemovableHostMounts: enableRemovableHostMounts,
+            sharedDirectories: sharedDirectories,
             socketPath: socketPath,
             conjetCoreRepository: conjetCoreRepository,
             networkBindPolicy: networkBindPolicy,
@@ -628,6 +633,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         case quietStopMinutes
         case enableHostMounts
         case enableRemovableHostMounts
+        case sharedDirectories
         case socketPath
         case conjetCoreRepository
         case networkBindPolicy
@@ -665,6 +671,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             quietStopMinutes: try container.decodeIfPresent(Int.self, forKey: .quietStopMinutes) ?? defaults.quietStopMinutes,
             enableHostMounts: try container.decodeIfPresent(Bool.self, forKey: .enableHostMounts) ?? defaults.enableHostMounts,
             enableRemovableHostMounts: try container.decodeIfPresent(Bool.self, forKey: .enableRemovableHostMounts) ?? defaults.enableRemovableHostMounts,
+            sharedDirectories: try container.decodeIfPresent([ConjetSharedDirectory].self, forKey: .sharedDirectories) ?? [],
             socketPath: try container.decodeIfPresent(String.self, forKey: .socketPath) ?? defaults.socketPath,
             conjetCoreRepository: try container.decodeIfPresent(String.self, forKey: .conjetCoreRepository) ?? defaults.conjetCoreRepository,
             networkBindPolicy: try container.decodeIfPresent(ConjetNetworkBindPolicy.self, forKey: .networkBindPolicy) ?? defaults.networkBindPolicy,
@@ -822,9 +829,11 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
     }
 
     public func save(paths: ConjetPaths = .default()) throws {
+        var validated = self
+        validated.sharedDirectories = try ConjetSharedDirectory.validated(sharedDirectories)
         do {
             try paths.ensureBaseDirectories()
-            try renderTOML().write(to: paths.config, atomically: true, encoding: .utf8)
+            try validated.renderTOML().write(to: paths.config, atomically: true, encoding: .utf8)
         } catch {
             throw ConjetConfig.configurationAccessError(path: paths.config, operation: "write Conjet config", underlying: error)
         }
@@ -898,6 +907,16 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         lines.append("transport = \"\(escapeTOML(ssh.transport))\"")
         lines.append("allow_tcp_fallback = \(ssh.allowTCPFallback)")
         lines.append("")
+        for directory in sharedDirectories {
+            lines.append("[[shared_directories]]")
+            // JSON strings are valid TOML basic strings for these paths.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            let encoded = try! encoder.encode(directory.path)
+            lines.append("path = \(String(decoding: encoded, as: UTF8.self))")
+            lines.append("read_only = \(directory.readOnly)")
+            lines.append("")
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -908,6 +927,11 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = stripComment(String(rawLine)).trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty { continue }
+            if line == "[[shared_directories]]" {
+                config.sharedDirectories.append(ConjetSharedDirectory(path: "", readOnly: true))
+                section = "shared_directories"
+                continue
+            }
             if line.hasPrefix("[") && line.hasSuffix("]") {
                 section = String(line.dropFirst().dropLast())
                 continue
@@ -923,6 +947,20 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             let key = section.isEmpty ? parts[0] : "\(section).\(parts[0])"
             let value = parts[1]
             switch key {
+            case "shared_directories.path":
+                guard !config.sharedDirectories.isEmpty,
+                      let data = value.data(using: .utf8),
+                      let path = try? JSONDecoder().decode(String.self, from: data),
+                      path.hasPrefix("/"), path != "/", !path.utf8.contains(0),
+                      !path.contains("\n"), !path.contains("\r") else {
+                    throw ConjetError.decoding("shared_directories.path must be an absolute folder path")
+                }
+                config.sharedDirectories[config.sharedDirectories.count - 1].path = path
+            case "shared_directories.read_only":
+                guard !config.sharedDirectories.isEmpty else {
+                    throw ConjetError.decoding("Use [[shared_directories]] for shared folders")
+                }
+                config.sharedDirectories[config.sharedDirectories.count - 1].readOnly = try parseBool(value, key: key)
             case "vm.cpus":
                 config.vmCPUs = try parseInt(value, key: key)
             case "vm.memory_mib":
@@ -1046,6 +1084,10 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             }
         }
 
+        guard config.sharedDirectories.allSatisfy({ !$0.path.isEmpty }),
+              Set(config.sharedDirectories.map(\.path)).count == config.sharedDirectories.count else {
+            throw ConjetError.decoding("Shared folders require unique absolute paths")
+        }
         guard config.vmCPUs > 0 else {
             throw ConjetError.decoding("vm.cpus must be positive")
         }

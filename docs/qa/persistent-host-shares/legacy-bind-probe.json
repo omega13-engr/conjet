@@ -1,0 +1,12 @@
+{
+  "explicit_mount": {
+    "exit": 1,
+    "error": "Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: /Users/sly/Workspace/Org/chum-mem/infra/migrations"
+  },
+  "compose_style_bind": {
+    "exit": 0,
+    "host_entries": 25,
+    "guest_entries": 0,
+    "error": ""
+  }
+}

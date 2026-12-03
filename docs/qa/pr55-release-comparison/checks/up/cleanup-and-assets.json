@@ -1,0 +1,20 @@
+{
+  "native_staged_assets_match_pre_run_hashes": true,
+  "kiri_executable_matches_predeclared_pin": true,
+  "kiri_guest_assets_post_run_sha256": {
+    "Contents/MacOS/kiri": "c5cd8edefc69d3e4de4cf38a8149d07d6c4c4f1d522167c890541c17f2630884",
+    "Contents/Resources/guest/Image": "f6a13d174467c6e1a72845cf10c68a02c866510c2dc86649d1474b888b5b76ba",
+    "Contents/Resources/guest/initramfs.cpio": "8686d6c6d7645f635cc9529e7239c7c10c616b3dd7e6f12aa229a962375f03f9",
+    "Contents/Resources/guest/data.img.tgz": "26f9325ded82823169e8f04431eb8780eef8b5d71fc9a44e4e697c1084ebe5f4"
+  },
+  "kiri_guest_asset_hash_scope": "post-run inventory; executable was checked before every case",
+  "native_temporary_runtime_roots_absent": [
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-yx4gadti",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-hot2w_f4",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-jugyf90i"
+  ],
+  "six_case_runtime_cleanup_and_production_checks": true,
+  "scratch_root_removed": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-release-320",
+  "removed_at_unix": 1796256200.4548092,
+  "scratch_root_absent": true
+}

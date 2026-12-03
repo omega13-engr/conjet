@@ -13,7 +13,7 @@ Options:
 USAGE
 }
 
-ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+ROOT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 VERSION=""
 DIST_DIR="$ROOT_DIR/dist"
 ARCH="$(uname -m)"
@@ -114,7 +114,8 @@ INSTALL
 /usr/bin/codesign --verify --strict "$STAGING_ROOT/bin/ConjetCoreVMM/Conjet Core"
 /usr/bin/codesign --verify --strict "$STAGING_ROOT/bin/ConjetCoreVMM/conjet-network"
 
-/usr/bin/hdiutil create \
+"$ROOT_DIR/build-support/create-dmg-image.sh" "$DIST_DIR/dmg-diagnostics" \
+  /usr/bin/hdiutil create -verbose \
   -volname "Conjet ${VERSION}" \
   -srcfolder "$STAGING_ROOT" \
   -format UDZO \

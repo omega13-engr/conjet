@@ -1,0 +1,1009 @@
+{
+  "shared": {
+    "kiri": {
+      "import_seconds": {
+        "samples": [
+          1.7785354580264539,
+          1.7006899169646204,
+          1.652412583003752
+        ],
+        "median": 1.7006899169646204,
+        "maximum": 1.7785354580264539
+      },
+      "cold_seconds": {
+        "samples": [
+          8.852368958,
+          8.984446708,
+          8.836513667
+        ],
+        "median": 8.852368958,
+        "maximum": 8.984446708
+      },
+      "combined_seconds": {
+        "samples": [
+          10.630904416026453,
+          10.68513662496462,
+          10.488926250003752
+        ],
+        "median": 10.630904416026453,
+        "maximum": 10.68513662496462
+      },
+      "warm_seconds": {
+        "samples": [
+          3.690276125,
+          3.701113333,
+          3.687174708,
+          3.689716958,
+          3.679936584,
+          3.702010625,
+          3.710670542,
+          3.697925584,
+          3.697720792,
+          3.692234125
+        ],
+        "median": 3.6949774585000004,
+        "maximum": 3.710670542
+      },
+      "failures": 0,
+      "oom_observed": false,
+      "cleanup_passed": true,
+      "cpu_seconds_sum": 38.35,
+      "sampled_peak_aggregate_rss_bytes": 3675947008,
+      "timing_totals_by_fixture": [
+        {},
+        {},
+        {}
+      ]
+    },
+    "native": {
+      "import_seconds": {
+        "samples": [
+          7.06773675000295,
+          7.031419750011992,
+          7.1391062079928815
+        ],
+        "median": 7.06773675000295,
+        "maximum": 7.1391062079928815
+      },
+      "cold_seconds": {
+        "samples": [
+          23.23250175,
+          22.882795917,
+          22.859378459
+        ],
+        "median": 22.882795917,
+        "maximum": 23.23250175
+      },
+      "combined_seconds": {
+        "samples": [
+          30.30023850000295,
+          29.91421566701199,
+          29.99848466699288
+        ],
+        "median": 29.99848466699288,
+        "maximum": 30.30023850000295
+      },
+      "warm_seconds": {
+        "samples": [
+          3.891706417,
+          3.892766459,
+          3.866677458,
+          3.889326667,
+          3.908909666,
+          3.898844042,
+          3.899251583,
+          3.862667916,
+          3.870349916,
+          3.851055667
+        ],
+        "median": 3.8905165420000003,
+        "maximum": 3.908909666
+      },
+      "failures": 0,
+      "oom_observed": false,
+      "cleanup_passed": true,
+      "cpu_seconds_sum": 100.57,
+      "sampled_peak_aggregate_rss_bytes": 4200398848,
+      "timing_totals_by_fixture": [
+        {
+          "archive_parse": {
+            "count": 1,
+            "seconds": 0.190025333,
+            "bytes": 0
+          },
+          "blob_unique": {
+            "count": 38,
+            "seconds": 1.20144609,
+            "bytes": 321349097
+          },
+          "hash_file": {
+            "count": 36,
+            "seconds": 0.24906766599999997,
+            "bytes": 410795663
+          },
+          "layer_decompression_diffid": {
+            "count": 33,
+            "seconds": 4.201551125000001,
+            "bytes": 366056433
+          },
+          "layer_archive_parse": {
+            "count": 33,
+            "seconds": 0.055336956,
+            "bytes": 1153579008
+          },
+          "layer_receipt_publication": {
+            "count": 4,
+            "seconds": 5.120611875,
+            "bytes": 0
+          },
+          "blob_reused": {
+            "count": 3,
+            "seconds": 4.9170000000000005e-06,
+            "bytes": 44739230
+          },
+          "layer_transfer": {
+            "count": 38,
+            "seconds": 2.7839729180000004,
+            "bytes": 321349097
+          },
+          "validation_ns": {
+            "count": 4,
+            "seconds": 8.093846587,
+            "bytes": 0
+          },
+          "extraction_ns": {
+            "count": 4,
+            "seconds": 7.7833666710000005,
+            "bytes": 0
+          },
+          "sync_ns": {
+            "count": 4,
+            "seconds": 0.698324502,
+            "bytes": 0
+          },
+          "publication_ns": {
+            "count": 4,
+            "seconds": 0.006215583,
+            "bytes": 0
+          },
+          "guest_layer_preparation": {
+            "count": 4,
+            "seconds": 16.852143749,
+            "bytes": 0
+          },
+          "create_ledger_wait": {
+            "count": 21,
+            "seconds": 7.6207e-05,
+            "bytes": 0
+          },
+          "mount_preparation": {
+            "count": 21,
+            "seconds": 0.013462456999999999,
+            "bytes": 0
+          },
+          "image_preparation": {
+            "count": 21,
+            "seconds": 0.011494250000000001,
+            "bytes": 0
+          },
+          "create_total": {
+            "count": 21,
+            "seconds": 20.012852499000008,
+            "bytes": 0
+          },
+          "container_control_wait": {
+            "count": 21,
+            "seconds": 0.0002345,
+            "bytes": 0
+          },
+          "bind_lease_preparation": {
+            "count": 21,
+            "seconds": 0.004723168,
+            "bytes": 0
+          },
+          "guest_channel_wait": {
+            "count": 21,
+            "seconds": 7.366599999999998e-05,
+            "bytes": 0
+          },
+          "guest_launch_request": {
+            "count": 21,
+            "seconds": 0.029333665999999998,
+            "bytes": 0
+          },
+          "root_mount_ns": {
+            "count": 21,
+            "seconds": 0.0028710820000000005,
+            "bytes": 0
+          },
+          "execution_confirmation_wait": {
+            "count": 21,
+            "seconds": 0.36312017100000005,
+            "bytes": 0
+          },
+          "network_readiness": {
+            "count": 21,
+            "seconds": 0.4155731649999999,
+            "bytes": 0
+          },
+          "start_response": {
+            "count": 21,
+            "seconds": 0.7908280860000001,
+            "bytes": 0
+          },
+          "health_probe": {
+            "count": 47,
+            "seconds": 1.954760665,
+            "bytes": 0
+          }
+        },
+        {
+          "archive_parse": {
+            "count": 1,
+            "seconds": 0.193901291,
+            "bytes": 0
+          },
+          "blob_unique": {
+            "count": 38,
+            "seconds": 1.206817542,
+            "bytes": 321349097
+          },
+          "hash_file": {
+            "count": 36,
+            "seconds": 0.244219459,
+            "bytes": 410795663
+          },
+          "layer_decompression_diffid": {
+            "count": 33,
+            "seconds": 4.162257415,
+            "bytes": 366056433
+          },
+          "layer_archive_parse": {
+            "count": 33,
+            "seconds": 0.054497834,
+            "bytes": 1153579008
+          },
+          "layer_receipt_publication": {
+            "count": 4,
+            "seconds": 5.0706423759999995,
+            "bytes": 0
+          },
+          "blob_reused": {
+            "count": 3,
+            "seconds": 5.2500000000000006e-06,
+            "bytes": 44739230
+          },
+          "layer_transfer": {
+            "count": 38,
+            "seconds": 2.534061168,
+            "bytes": 321349097
+          },
+          "validation_ns": {
+            "count": 4,
+            "seconds": 8.09647967,
+            "bytes": 0
+          },
+          "extraction_ns": {
+            "count": 4,
+            "seconds": 7.812103212,
+            "bytes": 0
+          },
+          "sync_ns": {
+            "count": 4,
+            "seconds": 0.706814998,
+            "bytes": 0
+          },
+          "publication_ns": {
+            "count": 4,
+            "seconds": 0.005943377,
+            "bytes": 0
+          },
+          "guest_layer_preparation": {
+            "count": 4,
+            "seconds": 16.895757834,
+            "bytes": 0
+          },
+          "create_ledger_wait": {
+            "count": 17,
+            "seconds": 5.8917e-05,
+            "bytes": 0
+          },
+          "mount_preparation": {
+            "count": 17,
+            "seconds": 0.010351125999999999,
+            "bytes": 0
+          },
+          "image_preparation": {
+            "count": 17,
+            "seconds": 0.009398372999999998,
+            "bytes": 0
+          },
+          "create_total": {
+            "count": 17,
+            "seconds": 19.742171373999998,
+            "bytes": 0
+          },
+          "container_control_wait": {
+            "count": 17,
+            "seconds": 0.00014000099999999998,
+            "bytes": 0
+          },
+          "bind_lease_preparation": {
+            "count": 17,
+            "seconds": 0.004204666000000001,
+            "bytes": 0
+          },
+          "guest_channel_wait": {
+            "count": 17,
+            "seconds": 7.4833e-05,
+            "bytes": 0
+          },
+          "guest_launch_request": {
+            "count": 17,
+            "seconds": 0.027905457999999994,
+            "bytes": 0
+          },
+          "root_mount_ns": {
+            "count": 17,
+            "seconds": 0.0027365,
+            "bytes": 0
+          },
+          "execution_confirmation_wait": {
+            "count": 17,
+            "seconds": 0.33282604,
+            "bytes": 0
+          },
+          "network_readiness": {
+            "count": 17,
+            "seconds": 0.382803,
+            "bytes": 0
+          },
+          "start_response": {
+            "count": 17,
+            "seconds": 0.651454584,
+            "bytes": 0
+          },
+          "health_probe": {
+            "count": 37,
+            "seconds": 1.5757664579999997,
+            "bytes": 0
+          }
+        },
+        {
+          "archive_parse": {
+            "count": 1,
+            "seconds": 0.192200042,
+            "bytes": 0
+          },
+          "blob_unique": {
+            "count": 38,
+            "seconds": 1.199855837,
+            "bytes": 321349097
+          },
+          "hash_file": {
+            "count": 36,
+            "seconds": 0.24643829599999997,
+            "bytes": 410795663
+          },
+          "layer_decompression_diffid": {
+            "count": 33,
+            "seconds": 4.245470874,
+            "bytes": 366056433
+          },
+          "layer_archive_parse": {
+            "count": 33,
+            "seconds": 0.05431345599999999,
+            "bytes": 1153579008
+          },
+          "layer_receipt_publication": {
+            "count": 4,
+            "seconds": 5.163351918,
+            "bytes": 0
+          },
+          "blob_reused": {
+            "count": 3,
+            "seconds": 6.584e-06,
+            "bytes": 44739230
+          },
+          "layer_transfer": {
+            "count": 38,
+            "seconds": 2.4424283350000002,
+            "bytes": 321349097
+          },
+          "validation_ns": {
+            "count": 4,
+            "seconds": 8.064247628,
+            "bytes": 0
+          },
+          "extraction_ns": {
+            "count": 4,
+            "seconds": 7.797105462999999,
+            "bytes": 0
+          },
+          "sync_ns": {
+            "count": 4,
+            "seconds": 0.7834748330000001,
+            "bytes": 0
+          },
+          "publication_ns": {
+            "count": 4,
+            "seconds": 0.005986293,
+            "bytes": 0
+          },
+          "guest_layer_preparation": {
+            "count": 4,
+            "seconds": 16.923004499,
+            "bytes": 0
+          },
+          "create_ledger_wait": {
+            "count": 17,
+            "seconds": 5.2584e-05,
+            "bytes": 0
+          },
+          "mount_preparation": {
+            "count": 17,
+            "seconds": 0.011024583000000001,
+            "bytes": 0
+          },
+          "image_preparation": {
+            "count": 17,
+            "seconds": 0.010632709999999998,
+            "bytes": 0
+          },
+          "create_total": {
+            "count": 17,
+            "seconds": 19.687746999000005,
+            "bytes": 0
+          },
+          "container_control_wait": {
+            "count": 17,
+            "seconds": 0.00011124800000000003,
+            "bytes": 0
+          },
+          "bind_lease_preparation": {
+            "count": 17,
+            "seconds": 0.0038739570000000004,
+            "bytes": 0
+          },
+          "guest_channel_wait": {
+            "count": 17,
+            "seconds": 4.8001e-05,
+            "bytes": 0
+          },
+          "guest_launch_request": {
+            "count": 17,
+            "seconds": 0.026286042000000006,
+            "bytes": 0
+          },
+          "root_mount_ns": {
+            "count": 17,
+            "seconds": 0.0017700450000000003,
+            "bytes": 0
+          },
+          "execution_confirmation_wait": {
+            "count": 17,
+            "seconds": 0.248455583,
+            "bytes": 0
+          },
+          "network_readiness": {
+            "count": 17,
+            "seconds": 0.28316183400000006,
+            "bytes": 0
+          },
+          "start_response": {
+            "count": 17,
+            "seconds": 0.5548662930000001,
+            "bytes": 0
+          },
+          "health_probe": {
+            "count": 37,
+            "seconds": 1.4770521259999998,
+            "bytes": 0
+          }
+        }
+      ]
+    },
+    "acceptance": {
+      "cold_10_percent_faster": false,
+      "combined_10_percent_faster": false,
+      "warm_max_no_worse": false,
+      "zero_measured_failures": true
+    }
+  },
+  "unique": {
+    "kiri": {
+      "import_seconds": {
+        "samples": [
+          2.9465311669628136,
+          2.863100500020664,
+          2.906962624983862
+        ],
+        "median": 2.906962624983862,
+        "maximum": 2.9465311669628136
+      },
+      "cold_seconds": {
+        "samples": [
+          8.860609125,
+          9.037312125,
+          8.948697625
+        ],
+        "median": 8.948697625,
+        "maximum": 9.037312125
+      },
+      "combined_seconds": {
+        "samples": [
+          11.807140291962813,
+          11.900412625020664,
+          11.855660249983861
+        ],
+        "median": 11.855660249983861,
+        "maximum": 11.900412625020664
+      },
+      "warm_seconds": {
+        "samples": [
+          3.696608167,
+          3.687196875,
+          3.682380125,
+          3.6851155,
+          3.686420875,
+          3.691208083,
+          3.668207917,
+          3.682753584,
+          3.685015083,
+          3.676750833
+        ],
+        "median": 3.6850652915,
+        "maximum": 3.696608167
+      },
+      "failures": 0,
+      "oom_observed": false,
+      "cleanup_passed": true,
+      "cpu_seconds_sum": 46.0,
+      "sampled_peak_aggregate_rss_bytes": 3607658496,
+      "timing_totals_by_fixture": [
+        {},
+        {},
+        {}
+      ]
+    },
+    "native": {
+      "import_seconds": {
+        "samples": [
+          7.76269870903343,
+          7.610601084015798,
+          7.60202762496192
+        ],
+        "median": 7.610601084015798,
+        "maximum": 7.76269870903343
+      },
+      "cold_seconds": {
+        "samples": [
+          23.443259709,
+          26.010630833,
+          25.542380584
+        ],
+        "median": 25.542380584,
+        "maximum": 26.010630833
+      },
+      "combined_seconds": {
+        "samples": [
+          31.20595841803343,
+          33.6212319170158,
+          33.14440820896192
+        ],
+        "median": 33.14440820896192,
+        "maximum": 33.6212319170158
+      },
+      "warm_seconds": {
+        "samples": [
+          3.905145292,
+          3.851018041,
+          3.911938458,
+          3.897232958,
+          3.896595959,
+          3.851764,
+          3.854483208,
+          3.871312667,
+          3.853455792,
+          3.865558708
+        ],
+        "median": 3.8684356875,
+        "maximum": 3.911938458
+      },
+      "failures": 0,
+      "oom_observed": false,
+      "cleanup_passed": true,
+      "cpu_seconds_sum": 122.86999999999999,
+      "sampled_peak_aggregate_rss_bytes": 5428772864,
+      "timing_totals_by_fixture": [
+        {
+          "archive_parse": {
+            "count": 1,
+            "seconds": 0.680719208,
+            "bytes": 0
+          },
+          "blob_unique": {
+            "count": 12,
+            "seconds": 1.8720041680000004,
+            "bytes": 1143627849
+          },
+          "hash_file": {
+            "count": 4,
+            "seconds": 0.674310333,
+            "bytes": 1143623680
+          },
+          "layer_decompression_diffid": {
+            "count": 4,
+            "seconds": 1.729020125,
+            "bytes": 1143623680
+          },
+          "layer_archive_parse": {
+            "count": 4,
+            "seconds": 0.055990457,
+            "bytes": 1143623680
+          },
+          "layer_receipt_publication": {
+            "count": 4,
+            "seconds": 3.5474775000000003,
+            "bytes": 0
+          },
+          "layer_transfer": {
+            "count": 12,
+            "seconds": 9.61736696,
+            "bytes": 1143627849
+          },
+          "validation_ns": {
+            "count": 4,
+            "seconds": 8.097188213999999,
+            "bytes": 0
+          },
+          "extraction_ns": {
+            "count": 4,
+            "seconds": 4.655507587,
+            "bytes": 0
+          },
+          "sync_ns": {
+            "count": 4,
+            "seconds": 0.636054667,
+            "bytes": 0
+          },
+          "publication_ns": {
+            "count": 4,
+            "seconds": 0.001668917,
+            "bytes": 0
+          },
+          "guest_layer_preparation": {
+            "count": 4,
+            "seconds": 13.596558998999999,
+            "bytes": 0
+          },
+          "create_ledger_wait": {
+            "count": 21,
+            "seconds": 7.2165e-05,
+            "bytes": 0
+          },
+          "mount_preparation": {
+            "count": 21,
+            "seconds": 0.014456125000000004,
+            "bytes": 0
+          },
+          "image_preparation": {
+            "count": 21,
+            "seconds": 0.011183707000000001,
+            "bytes": 0
+          },
+          "create_total": {
+            "count": 21,
+            "seconds": 23.597546461000004,
+            "bytes": 0
+          },
+          "container_control_wait": {
+            "count": 21,
+            "seconds": 0.000228001,
+            "bytes": 0
+          },
+          "bind_lease_preparation": {
+            "count": 21,
+            "seconds": 0.006444501000000001,
+            "bytes": 0
+          },
+          "guest_channel_wait": {
+            "count": 21,
+            "seconds": 9.825200000000001e-05,
+            "bytes": 0
+          },
+          "guest_launch_request": {
+            "count": 21,
+            "seconds": 0.031523375,
+            "bytes": 0
+          },
+          "root_mount_ns": {
+            "count": 21,
+            "seconds": 0.002630251,
+            "bytes": 0
+          },
+          "execution_confirmation_wait": {
+            "count": 21,
+            "seconds": 0.387961624,
+            "bytes": 0
+          },
+          "network_readiness": {
+            "count": 21,
+            "seconds": 0.438604708,
+            "bytes": 0
+          },
+          "start_response": {
+            "count": 21,
+            "seconds": 0.902514375,
+            "bytes": 0
+          },
+          "health_probe": {
+            "count": 47,
+            "seconds": 2.036900418,
+            "bytes": 0
+          }
+        },
+        {
+          "archive_parse": {
+            "count": 1,
+            "seconds": 0.67966475,
+            "bytes": 0
+          },
+          "blob_unique": {
+            "count": 12,
+            "seconds": 1.8299437070000002,
+            "bytes": 1143627849
+          },
+          "hash_file": {
+            "count": 4,
+            "seconds": 0.675406708,
+            "bytes": 1143623680
+          },
+          "layer_decompression_diffid": {
+            "count": 4,
+            "seconds": 1.674102459,
+            "bytes": 1143623680
+          },
+          "layer_archive_parse": {
+            "count": 4,
+            "seconds": 0.056180416999999996,
+            "bytes": 1143623680
+          },
+          "layer_receipt_publication": {
+            "count": 4,
+            "seconds": 3.490964999,
+            "bytes": 0
+          },
+          "layer_transfer": {
+            "count": 12,
+            "seconds": 11.057390958000001,
+            "bytes": 1143627849
+          },
+          "validation_ns": {
+            "count": 4,
+            "seconds": 8.401260214,
+            "bytes": 0
+          },
+          "extraction_ns": {
+            "count": 4,
+            "seconds": 6.019546169,
+            "bytes": 0
+          },
+          "sync_ns": {
+            "count": 4,
+            "seconds": 1.256855959,
+            "bytes": 0
+          },
+          "publication_ns": {
+            "count": 4,
+            "seconds": 0.0024384159999999997,
+            "bytes": 0
+          },
+          "guest_layer_preparation": {
+            "count": 4,
+            "seconds": 15.895012917999999,
+            "bytes": 0
+          },
+          "create_ledger_wait": {
+            "count": 17,
+            "seconds": 5.604299999999999e-05,
+            "bytes": 0
+          },
+          "mount_preparation": {
+            "count": 17,
+            "seconds": 0.010835212000000002,
+            "bytes": 0
+          },
+          "image_preparation": {
+            "count": 17,
+            "seconds": 0.008491248,
+            "bytes": 0
+          },
+          "create_total": {
+            "count": 17,
+            "seconds": 27.322275622,
+            "bytes": 0
+          },
+          "container_control_wait": {
+            "count": 17,
+            "seconds": 8.8706e-05,
+            "bytes": 0
+          },
+          "bind_lease_preparation": {
+            "count": 17,
+            "seconds": 0.006800374999999999,
+            "bytes": 0
+          },
+          "guest_channel_wait": {
+            "count": 17,
+            "seconds": 5.3083e-05,
+            "bytes": 0
+          },
+          "guest_launch_request": {
+            "count": 17,
+            "seconds": 0.029033082,
+            "bytes": 0
+          },
+          "root_mount_ns": {
+            "count": 17,
+            "seconds": 0.001753585,
+            "bytes": 0
+          },
+          "execution_confirmation_wait": {
+            "count": 17,
+            "seconds": 0.301445084,
+            "bytes": 0
+          },
+          "network_readiness": {
+            "count": 17,
+            "seconds": 0.335812586,
+            "bytes": 0
+          },
+          "start_response": {
+            "count": 17,
+            "seconds": 0.7720786260000001,
+            "bytes": 0
+          },
+          "health_probe": {
+            "count": 38,
+            "seconds": 1.7995705860000002,
+            "bytes": 0
+          }
+        },
+        {
+          "archive_parse": {
+            "count": 1,
+            "seconds": 0.678568666,
+            "bytes": 0
+          },
+          "blob_unique": {
+            "count": 12,
+            "seconds": 1.8212957920000004,
+            "bytes": 1143627849
+          },
+          "hash_file": {
+            "count": 4,
+            "seconds": 0.678076459,
+            "bytes": 1143623680
+          },
+          "layer_decompression_diffid": {
+            "count": 4,
+            "seconds": 1.689990208,
+            "bytes": 1143623680
+          },
+          "layer_archive_parse": {
+            "count": 4,
+            "seconds": 0.054953667,
+            "bytes": 1143623680
+          },
+          "layer_receipt_publication": {
+            "count": 4,
+            "seconds": 3.476342584,
+            "bytes": 0
+          },
+          "layer_transfer": {
+            "count": 12,
+            "seconds": 10.764797165000001,
+            "bytes": 1143627849
+          },
+          "validation_ns": {
+            "count": 4,
+            "seconds": 8.358455128000001,
+            "bytes": 0
+          },
+          "extraction_ns": {
+            "count": 4,
+            "seconds": 5.259334669,
+            "bytes": 0
+          },
+          "sync_ns": {
+            "count": 4,
+            "seconds": 2.071272752,
+            "bytes": 0
+          },
+          "publication_ns": {
+            "count": 4,
+            "seconds": 0.005095126,
+            "bytes": 0
+          },
+          "guest_layer_preparation": {
+            "count": 4,
+            "seconds": 15.896002291,
+            "bytes": 0
+          },
+          "create_ledger_wait": {
+            "count": 17,
+            "seconds": 5.7542e-05,
+            "bytes": 0
+          },
+          "mount_preparation": {
+            "count": 17,
+            "seconds": 0.014640082000000002,
+            "bytes": 0
+          },
+          "image_preparation": {
+            "count": 17,
+            "seconds": 0.010662791000000001,
+            "bytes": 0
+          },
+          "create_total": {
+            "count": 17,
+            "seconds": 27.000438040000006,
+            "bytes": 0
+          },
+          "container_control_wait": {
+            "count": 17,
+            "seconds": 0.00011033399999999998,
+            "bytes": 0
+          },
+          "bind_lease_preparation": {
+            "count": 17,
+            "seconds": 0.0037359179999999995,
+            "bytes": 0
+          },
+          "guest_channel_wait": {
+            "count": 17,
+            "seconds": 4.7457e-05,
+            "bytes": 0
+          },
+          "guest_launch_request": {
+            "count": 17,
+            "seconds": 0.028480167,
+            "bytes": 0
+          },
+          "root_mount_ns": {
+            "count": 17,
+            "seconds": 0.002088374,
+            "bytes": 0
+          },
+          "execution_confirmation_wait": {
+            "count": 17,
+            "seconds": 0.32104891700000004,
+            "bytes": 0
+          },
+          "network_readiness": {
+            "count": 17,
+            "seconds": 0.355739374,
+            "bytes": 0
+          },
+          "start_response": {
+            "count": 17,
+            "seconds": 0.6016532069999998,
+            "bytes": 0
+          },
+          "health_probe": {
+            "count": 38,
+            "seconds": 1.7113670409999997,
+            "bytes": 0
+          }
+        }
+      ]
+    },
+    "acceptance": {
+      "cold_10_percent_faster": false,
+      "combined_10_percent_faster": false,
+      "warm_max_no_worse": false,
+      "zero_measured_failures": true
+    }
+  }
+}

@@ -1,0 +1,9 @@
+
+running 2 tests
+test native::client::image_upload_tests::binary_upload_preserves_bytes_and_requires_both_correlated_acknowledgements ... ok
+test native::client::image_upload_tests::streamed_layer_requires_correlated_staging_and_verified_completion ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 153 filtered out; finished in 0.01s
+
+
+{"elapsed_seconds": 0.4567050419864245, "exit": 0, "cleanup": true, "timeout": false}

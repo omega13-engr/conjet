@@ -52,7 +52,11 @@ jobs:
       - name: Build native Linux guest supervisor
         run: |
           set -euo pipefail
+          # sha2-asm needs an ELF-capable assembler as well as rust-lld.
+          brew list llvm >/dev/null 2>&1 || brew install llvm
           rustup target add aarch64-unknown-linux-musl
+          CC_aarch64_unknown_linux_musl="$(brew --prefix llvm)/bin/clang" \
+          AR_aarch64_unknown_linux_musl="$(brew --prefix llvm)/bin/llvm-ar" \
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
             cargo build --locked --release --target aarch64-unknown-linux-musl \
             -p conjet-launch-service --bin conjet-launchd

@@ -1,0 +1,31 @@
+{
+  "qa_root": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability",
+  "qa_root_removed": true,
+  "owned_fixture_roots_absent": [
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-25ueu_xv",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-5z6m59ms",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-9rc4kw85",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-f0awvdw9",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-flvmv1a6",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-jubh2pwa",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-lcr0kfjg",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-mj2khxjs",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-n8ay53qg",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-nfn241lu",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-o3w47p23",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-p73tevvp",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-u53jmd8z",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-uefa92tn",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-uyu_bwba",
+    "unix:/Volumes/ExternalSSD/dev_workspace/tmp/bx-z5c9vep4"
+  ],
+  "owned_executable_processes": [],
+  "all_runtime_cleanup_verified": true,
+  "production_unchanged_all_receipts": true,
+  "persistent_jobs_created": false,
+  "cleanup_seconds": 2.0075268329819664,
+  "retained_evidence": "docs/qa/pr55-reliability",
+  "report_verification_root": "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-report-final",
+  "report_verification_root_removed": true,
+  "report_cleanup_seconds": 0.013617874996270984
+}

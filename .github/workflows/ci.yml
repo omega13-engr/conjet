@@ -107,7 +107,11 @@ jobs:
       - name: Build native Linux guest supervisor
         run: |
           set -euo pipefail
+          # sha2-asm needs an ELF-capable assembler as well as the Rust linker.
+          brew list llvm >/dev/null 2>&1 || brew install llvm
           rustup target add aarch64-unknown-linux-musl
+          CC_aarch64_unknown_linux_musl="$(brew --prefix llvm)/bin/clang" \
+          AR_aarch64_unknown_linux_musl="$(brew --prefix llvm)/bin/llvm-ar" \
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
             cargo build --locked --release --target aarch64-unknown-linux-musl \
             -p conjet-launch-service --bin conjet-launchd
@@ -130,6 +134,9 @@ jobs:
             --signing-identity - \
             --entitlements build-support/conjet-release.entitlements
 
+      - name: Test DMG retry handling
+        run: CONJET_TEST_SCRATCH="$RUNNER_TEMP" PYTHONDONTWRITEBYTECODE=1 python3 build-support/test-create-dmg-image.py
+
       - name: Create release DMG
         run: |
           set -euo pipefail
@@ -137,6 +144,14 @@ jobs:
             --version "$(cat VERSION)" \
             --dist-dir dist \
             --arch "$(uname -m)"
+
+      - name: Retain DMG creation diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dmg-creation-diagnostics
+          path: dist/dmg-diagnostics/
+          if-no-files-found: ignore
 
       - name: Validate release DMG contents
         run: |

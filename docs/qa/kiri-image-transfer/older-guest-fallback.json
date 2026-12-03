@@ -1,0 +1,200 @@
+{
+  "passed": true,
+  "configured_memory_mib": 4096,
+  "sha256": {
+    "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+    "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+    "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+    "conjet": "40a7e1640122de30fd7153ad004a7744232c9bcb1f407c3dc264cd127d784d40",
+    "conjetd": "5fd9323d32a356f18ddf975f2e3aa3b2f9b4622c8b4aa523c2b48036ad1dd650",
+    "Conjet Core": "7ace6b342692a4ee57cec185f4146f3af32c62eebe0cca807235fda43fcdde69",
+    "conjet-launchd-linux-arm64": "2015541ef37d81016a39795f22639587ed7532ffa3f21386c638032a182987df"
+  },
+  "persisted_share_after_daemon_restart": true,
+  "service_checks": {
+    "ready": true,
+    "web": true,
+    "postgres_port_and_extension": true,
+    "mcp_initialized": true,
+    "session_ingested": true,
+    "worker_completed_job": true,
+    "postgres_shm_bytes": 1073741824,
+    "mcp_memory_retrieval": true,
+    "repository_sync_graph_and_context": true,
+    "dashboard_database_and_api": true,
+    "session_survived_recreation": true
+  },
+  "startup_observations": {
+    "clock": "host_monotonic",
+    "readiness": {
+      "api": 27455332250,
+      "web": 29134393166
+    },
+    "health": [
+      {
+        "container_id": "41666ea46f52b1454a3a385aab53f45a4103742a824beea8b535894dbf612566",
+        "elapsed_ns": 25809904458,
+        "status": "running",
+        "health": "starting",
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:54:40.319605000Z",
+        "probes": []
+      },
+      {
+        "container_id": "51ceecc762134d3e34cf8ebf17c18742ed6f57006e89591da692c050bb2de14b",
+        "elapsed_ns": 25810543541,
+        "status": "created",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "0001-01-01T00:00:00Z",
+        "probes": []
+      },
+      {
+        "container_id": "6a873ea60365325b2b60d09a92c3726df6763754df1427c4508165a818d5f7f7",
+        "elapsed_ns": 25810944875,
+        "status": "created",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "0001-01-01T00:00:00Z",
+        "probes": []
+      },
+      {
+        "container_id": "a29a6fa9a980ee939ac68ef7dcfe29dbc43b09ae8771d3d843acf32a4ba13ceb",
+        "elapsed_ns": 25811272083,
+        "status": "created",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "0001-01-01T00:00:00Z",
+        "probes": []
+      },
+      {
+        "container_id": "41666ea46f52b1454a3a385aab53f45a4103742a824beea8b535894dbf612566",
+        "elapsed_ns": 26924757500,
+        "status": "running",
+        "health": "healthy",
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:54:40.319605000Z",
+        "probes": []
+      },
+      {
+        "container_id": "51ceecc762134d3e34cf8ebf17c18742ed6f57006e89591da692c050bb2de14b",
+        "elapsed_ns": 27335914416,
+        "status": "running",
+        "health": "starting",
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:54:41.861868000Z",
+        "probes": []
+      },
+      {
+        "container_id": "51ceecc762134d3e34cf8ebf17c18742ed6f57006e89591da692c050bb2de14b",
+        "elapsed_ns": 28522027416,
+        "status": "running",
+        "health": "healthy",
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:54:41.861868000Z",
+        "probes": []
+      },
+      {
+        "container_id": "6a873ea60365325b2b60d09a92c3726df6763754df1427c4508165a818d5f7f7",
+        "elapsed_ns": 28893885041,
+        "status": "running",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:54:43.404478000Z",
+        "probes": []
+      },
+      {
+        "container_id": "a29a6fa9a980ee939ac68ef7dcfe29dbc43b09ae8771d3d843acf32a4ba13ceb",
+        "elapsed_ns": 28953980458,
+        "status": "running",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:54:43.464693000Z",
+        "probes": []
+      }
+    ],
+    "compose_ready_ns": 29476820791,
+    "events": [
+      {
+        "Type": "container",
+        "Action": "create",
+        "id": null,
+        "time": 1796111664,
+        "timeNano": 1796111664898537000
+      },
+      {
+        "Type": "container",
+        "Action": "create",
+        "id": null,
+        "time": 1796111669,
+        "timeNano": 1796111669285701000
+      },
+      {
+        "Type": "container",
+        "Action": "create",
+        "id": null,
+        "time": 1796111675,
+        "timeNano": 1796111675977859000
+      },
+      {
+        "Type": "container",
+        "Action": "create",
+        "id": null,
+        "time": 1796111680,
+        "timeNano": 1796111680315604000
+      },
+      {
+        "Type": "container",
+        "Action": "start",
+        "id": null,
+        "time": 1796111680,
+        "timeNano": 1796111680319629000
+      },
+      {
+        "Type": "container",
+        "Action": "start",
+        "id": null,
+        "time": 1796111681,
+        "timeNano": 1796111681884350000
+      },
+      {
+        "Type": "container",
+        "Action": "start",
+        "id": null,
+        "time": 1796111683,
+        "timeNano": 1796111683420138000
+      },
+      {
+        "Type": "container",
+        "Action": "start",
+        "id": null,
+        "time": 1796111683,
+        "timeNano": 1796111683480077000
+      }
+    ]
+  },
+  "guest_memory_observations": {
+    "memory-ready": {
+      "elapsed_clock": "host_monotonic",
+      "observed_ns": 347448157381916,
+      "oom_kill": 0,
+      "pressure": [
+        "some avg10=0.10 avg60=0.11 avg300=0.02 total=139111",
+        "full avg10=0.10 avg60=0.11 avg300=0.02 total=133225"
+      ],
+      "complete": true
+    },
+    "memory-recreated": {
+      "elapsed_clock": "host_monotonic",
+      "observed_ns": 347464369818291,
+      "oom_kill": 0,
+      "pressure": [
+        "some avg10=0.01 avg60=0.08 avg300=0.02 total=139159",
+        "full avg10=0.01 avg60=0.08 avg300=0.02 total=133227"
+      ],
+      "complete": true
+    }
+  },
+  "runtime_cleanup": true,
+  "production_unchanged": true
+}

@@ -1,0 +1,2179 @@
+{
+  "passed": true,
+  "configured_memory_mib": 4096,
+  "sha256": {
+    "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+    "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+    "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+    "conjet": "40a7e1640122de30fd7153ad004a7744232c9bcb1f407c3dc264cd127d784d40",
+    "conjetd": "5fd9323d32a356f18ddf975f2e3aa3b2f9b4622c8b4aa523c2b48036ad1dd650",
+    "Conjet Core": "7ace6b342692a4ee57cec185f4146f3af32c62eebe0cca807235fda43fcdde69",
+    "conjet-launchd-linux-arm64": "ad3e1108e45d7ca30bed9ac4e9c283d1e6e65a38478fed5bcdf54e2953a9ebb8"
+  },
+  "persisted_share_after_daemon_restart": true,
+  "service_checks": {
+    "ready": true,
+    "web": true,
+    "postgres_port_and_extension": true,
+    "mcp_initialized": true,
+    "session_ingested": true,
+    "worker_completed_job": true,
+    "postgres_shm_bytes": 1073741824,
+    "mcp_memory_retrieval": true,
+    "repository_sync_graph_and_context": true,
+    "dashboard_database_and_api": true,
+    "session_survived_recreation": true
+  },
+  "startup_observations": {
+    "clock": "host_monotonic",
+    "readiness": {
+      "api": 11978308208,
+      "web": 13665020458
+    },
+    "health": [
+      {
+        "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+        "elapsed_ns": 4384045541,
+        "status": "created",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "0001-01-01T00:00:00Z",
+        "probes": []
+      },
+      {
+        "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+        "elapsed_ns": 10182934375,
+        "status": "running",
+        "health": "starting",
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:36:46.746999000Z",
+        "probes": []
+      },
+      {
+        "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+        "elapsed_ns": 10183307833,
+        "status": "created",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "0001-01-01T00:00:00Z",
+        "probes": []
+      },
+      {
+        "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+        "elapsed_ns": 10183714333,
+        "status": "created",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "0001-01-01T00:00:00Z",
+        "probes": []
+      },
+      {
+        "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+        "elapsed_ns": 10184013625,
+        "status": "created",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "0001-01-01T00:00:00Z",
+        "probes": []
+      },
+      {
+        "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+        "elapsed_ns": 11368500750,
+        "status": "running",
+        "health": "healthy",
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:36:46.746999000Z",
+        "probes": []
+      },
+      {
+        "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+        "elapsed_ns": 11799156375,
+        "status": "running",
+        "health": "starting",
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:36:48.322807000Z",
+        "probes": []
+      },
+      {
+        "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+        "elapsed_ns": 12988640250,
+        "status": "running",
+        "health": "healthy",
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:36:48.322807000Z",
+        "probes": []
+      },
+      {
+        "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+        "elapsed_ns": 13361707958,
+        "status": "running",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:36:49.893844000Z",
+        "probes": []
+      },
+      {
+        "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+        "elapsed_ns": 13419116625,
+        "status": "running",
+        "health": null,
+        "oom_killed": false,
+        "docker_started_at": "2026-12-01T07:36:49.944488000Z",
+        "probes": []
+      }
+    ],
+    "compose_ready_ns": 13964049458,
+    "events": [
+      {
+        "Type": "container",
+        "Action": "create",
+        "id": null,
+        "time": 1796110600,
+        "timeNano": 1796110600947192000
+      },
+      {
+        "Type": "container",
+        "Action": "create",
+        "id": null,
+        "time": 1796110602,
+        "timeNano": 1796110602609383000
+      },
+      {
+        "Type": "container",
+        "Action": "create",
+        "id": null,
+        "time": 1796110603,
+        "timeNano": 1796110603965487000
+      },
+      {
+        "Type": "container",
+        "Action": "create",
+        "id": null,
+        "time": 1796110606,
+        "timeNano": 1796110606745222000
+      },
+      {
+        "Type": "container",
+        "Action": "start",
+        "id": null,
+        "time": 1796110606,
+        "timeNano": 1796110606747031000
+      },
+      {
+        "Type": "container",
+        "Action": "start",
+        "id": null,
+        "time": 1796110608,
+        "timeNano": 1796110608362047000
+      },
+      {
+        "Type": "container",
+        "Action": "start",
+        "id": null,
+        "time": 1796110609,
+        "timeNano": 1796110609918415000
+      },
+      {
+        "Type": "container",
+        "Action": "start",
+        "id": null,
+        "time": 1796110609,
+        "timeNano": 1796110609960036000
+      }
+    ]
+  },
+  "guest_memory_observations": {
+    "memory-ready": {
+      "elapsed_clock": "host_monotonic",
+      "observed_ns": 346374640265666,
+      "oom_kill": 0,
+      "pressure": [
+        "some avg10=0.00 avg60=0.00 avg300=0.00 total=8303",
+        "full avg10=0.00 avg60=0.00 avg300=0.00 total=8301"
+      ],
+      "complete": true
+    },
+    "memory-recreated": {
+      "elapsed_clock": "host_monotonic",
+      "observed_ns": 346390807591833,
+      "oom_kill": 0,
+      "pressure": [
+        "some avg10=0.00 avg60=0.00 avg300=0.00 total=8303",
+        "full avg10=0.00 avg60=0.00 avg300=0.00 total=8301"
+      ],
+      "complete": true
+    }
+  },
+  "final_memory_metrics": {
+    "ok": true,
+    "message": "ok",
+    "configured_mib": 4096,
+    "target_mib": 4096,
+    "target_pages": 0,
+    "docker_phase_events": {
+      "total": 0,
+      "request": 0,
+      "response": 0,
+      "workload_started": 0,
+      "completed_streams": 0,
+      "completed_workload_streams": 0,
+      "active_workload_streams": 0,
+      "request_bytes": 0,
+      "response_bytes": 0
+    },
+    "event_reclaim": {
+      "requests": 3,
+      "successes": 3,
+      "errors": 0,
+      "no_range_responses": 3,
+      "response_bytes": 543,
+      "parsed_ranges": 0,
+      "parsed_range_bytes": 0,
+      "applied_range_bytes": 0,
+      "last_reason": "native.workloadFinished",
+      "last_error": null
+    },
+    "core_memory": {
+      "policy_version": 1,
+      "service_shrink_step_mib": 256,
+      "service_headroom_mib": 512,
+      "service_stabilization_dwell_ms": 10000,
+      "enabled": true,
+      "idle_target_mib": 448,
+      "current_target_mib": 4096,
+      "quiet_dwell_ms": 8000,
+      "pending_idle_probe": true,
+      "idle_probe_inflight": false,
+      "workload_expansions": 5,
+      "idle_shrinks": 1,
+      "idle_deferrals": 0,
+      "idle_probes": 1,
+      "idle_sentinel_probes": 6,
+      "transport_activity_events": 0,
+      "transport_quiet_transitions": 0,
+      "transport_quiet_reclaims": 0,
+      "idle_backing_compactions": 0,
+      "idle_backing_hard_decommitted_bytes": 0,
+      "idle_backing_compaction_failures": 0,
+      "service_min_target_mib": 2048,
+      "service_desired_target_mib": 448,
+      "service_learning": false,
+      "service_cooldown": false,
+      "service_probes": 0,
+      "service_shrinks": 0,
+      "service_expansions": 0,
+      "service_feedback_passes": 0,
+      "service_feedback_deferrals": 0,
+      "service_convergence_waits": 1,
+      "service_convergence_timeouts": 0,
+      "service_stabilization_waits": 5,
+      "service_watchdog_probes": 0,
+      "service_watchdog_expansions": 0,
+      "service_generation_resets": 0,
+      "service_refault_bytes": 0,
+      "service_learned_headroom_mib": 0,
+      "restore_retries": 0,
+      "last_reason": "docker workload finished; waiting for guest idle",
+      "last_error": null
+    },
+    "balloon": {
+      "offered_features": 4294967329,
+      "driver_features": 4294967329,
+      "driver_ok": true,
+      "features_ok": true,
+      "must_tell_host_negotiated": true,
+      "page_reporting_negotiated": true,
+      "reporting_queue_index": 2,
+      "reporting_queue_ready": true,
+      "queue_ready": [
+        true,
+        true,
+        true,
+        false,
+        false
+      ],
+      "queue_size": [
+        256,
+        256,
+        256,
+        256,
+        256
+      ],
+      "queue_descriptor_address": [
+        4306501632,
+        4306518016,
+        4306534400,
+        0,
+        0
+      ],
+      "queue_driver_address": [
+        4306505728,
+        4306522112,
+        4306538496,
+        0,
+        0
+      ],
+      "queue_device_address": [
+        4306509824,
+        4306526208,
+        4306542592,
+        0,
+        0
+      ],
+      "reporting_guard_blocked_notifications": 0,
+      "reporting_notifications": 1218,
+      "reporting_queue_notifications": 1218,
+      "reporting_queue_acknowledgements": 1218,
+      "reporting_queue_pending_descriptors": 0,
+      "free_page_hint_negotiated": false,
+      "free_page_hint_queue_index": null,
+      "free_page_hint_queue_ready": false,
+      "free_page_hint_notifications": 0,
+      "free_page_hint_reported_bytes": 0,
+      "free_page_hint_reclaimed_bytes": 0,
+      "free_page_hint_cmd_id": 0,
+      "actual_pages": 0,
+      "inflate_pages": 933888,
+      "deflate_pages": 933888,
+      "reported_free_pages": 2813372,
+      "reported_free_bytes": 11523571712,
+      "host_granule_eligible_bytes": 15348695040,
+      "discard_advised_bytes": 15348695040,
+      "discard_failed_bytes": 0,
+      "discard_skipped_bytes": 0,
+      "partial_host_granule_bytes": 0,
+      "soft_reclaimed_bytes": 0,
+      "reusable_reclaimed_bytes": 0,
+      "reusable_restored_bytes": 0,
+      "idle_hard_decommitted_bytes": 0,
+      "idle_hard_decommit_failures": 0,
+      "zero_swept_bytes": 0,
+      "zero_sweep_failed_bytes": 0,
+      "hard_decommitted_bytes": 15348695040,
+      "balloon_owned_reclaimed_bytes": 3825123328,
+      "report_inflight_reclaimed_bytes": 11523571712,
+      "reclaimed_bytes": 15348695040,
+      "reported_free_reclaimed_bytes": 11523571712,
+      "current_balloon_owned_bytes": 0,
+      "current_fully_owned_host_granules": 0,
+      "current_partially_owned_host_granules": 0,
+      "current_balloon_decommitted_bytes": 0,
+      "current_balloon_reusable_bytes": 0,
+      "reclaim_failures": 0,
+      "reuse_failures": 0,
+      "malformed_reports": 0
+    },
+    "memory_ledger": {
+      "guest_visible_bytes": 4294967296,
+      "host_granule_bytes": 16384,
+      "host_granules": 262144,
+      "resident_bytes": 4294967296,
+      "guest_owned_bytes": 4294967296,
+      "pinned_bytes": 0,
+      "balloon_owned_bytes": 0,
+      "report_inflight_bytes": 0,
+      "discarded_soft_bytes": 0,
+      "discarded_hard_zero_bytes": 0,
+      "cumulative_soft_discarded_bytes": 0,
+      "cumulative_hard_decommitted_bytes": 15348695040,
+      "cumulative_balloon_authorized_bytes": 3825123328,
+      "cumulative_report_authorized_bytes": 11523571712,
+      "guest_owned_reclaimed_bytes": 0,
+      "pinned_reclaimed_bytes": 0,
+      "reclaim_without_authority_bytes": 0,
+      "report_acked_before_reclaim_bytes": 0,
+      "state_sum_mismatch_bytes": 0,
+      "ok": true
+    },
+    "host_memory": {
+      "resident_bytes": 2290778112,
+      "physical_footprint_bytes": 2634291200,
+      "compressed_bytes": 345948160,
+      "reusable_bytes": 0,
+      "system_compressor_bytes": 5221203968,
+      "system_compressed_logical_bytes": 10850353152
+    }
+  },
+  "runtime_cleanup": true,
+  "production_unchanged": true,
+  "startup_timings": [
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 7167,
+      "generation": 0,
+      "host_load": [
+        4.17724609375,
+        4.67578125,
+        5.171875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_ledger_wait",
+      "start_ns": 41
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 669834,
+      "generation": 0,
+      "host_load": [
+        4.17724609375,
+        4.67578125,
+        5.171875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "mount_preparation",
+      "start_ns": 280416
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 4155103167,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "image_preparation",
+      "start_ns": 1229416
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 4156734208,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_total",
+      "start_ns": 0
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 4708,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_ledger_wait",
+      "start_ns": 4159096958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 734083,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "mount_preparation",
+      "start_ns": 4159496583
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 1630610459,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "image_preparation",
+      "start_ns": 4160493666
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 1659830750,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_total",
+      "start_ns": 4159096791
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 5125,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_ledger_wait",
+      "start_ns": 5820736833
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 13216041,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "mount_preparation",
+      "start_ns": 5820977750
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 1320256250,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "image_preparation",
+      "start_ns": 5834445166
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 1354290167,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_total",
+      "start_ns": 5820736708
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 1354264667,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_ledger_wait",
+      "start_ns": 5820777791
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 6666,
+      "generation": 0,
+      "host_load": [
+        4.48291015625,
+        4.73095703125,
+        5.18798828125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "mount_preparation",
+      "start_ns": 7175698750
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 2757572333,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "image_preparation",
+      "start_ns": 7176066458
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 4133986416,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_total",
+      "start_ns": 5820777750
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 7000,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "container_control_wait",
+      "start_ns": 9956324958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 9576125,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "bind_lease_preparation",
+      "start_ns": 9956567500
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 2000,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_channel_wait",
+      "start_ns": 9966381375
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 51978417,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_launch_request",
+      "start_ns": 9966553791
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 10598125,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "execution_confirmation_wait",
+      "start_ns": 10018695916
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 72739666,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "network_readiness",
+      "start_ns": 9956556125
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 73663500,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "start_response",
+      "start_ns": 9956324958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 50977709,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 10029486541
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 39730917,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 11089146166
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 6792,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "container_control_wait",
+      "start_ns": 11532110291
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 7167,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "bind_lease_preparation",
+      "start_ns": 11571596791
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 4167,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_channel_wait",
+      "start_ns": 11571984958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 9688750,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_launch_request",
+      "start_ns": 11572233125
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 17031708,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "execution_confirmation_wait",
+      "start_ns": 11582112958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 27584209,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "network_readiness",
+      "start_ns": 11571583666
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 67818417,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "start_response",
+      "start_ns": 11532110291
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 25482041,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 11599597250
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 58503000,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 12169928708
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 48329208,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 12674443708
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 7959,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "container_control_wait",
+      "start_ns": 13102699541
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 11167,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "bind_lease_preparation",
+      "start_ns": 13127942708
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 4500,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_channel_wait",
+      "start_ns": 13128521500
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 8222541,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_launch_request",
+      "start_ns": 13129913250
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 13156083,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "execution_confirmation_wait",
+      "start_ns": 13138938083
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 24027000,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "network_readiness",
+      "start_ns": 13128088875
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "c918f053dde4203c069a0b1bf78cfe5f11041f700f22c2a968d6b7736fbf168d",
+      "elapsed_ns": 49870250,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "start_response",
+      "start_ns": 13102699500
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 3500,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "container_control_wait",
+      "start_ns": 13153578666
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 6416,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "bind_lease_preparation",
+      "start_ns": 13169586250
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 1916,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_channel_wait",
+      "start_ns": 13169821250
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 1805250,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_launch_request",
+      "start_ns": 13170066750
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 41590500,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "execution_confirmation_wait",
+      "start_ns": 13172090625
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 44135125,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "network_readiness",
+      "start_ns": 13169569375
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "1936ef8d4712f9ab052718d57869453090cbe3e9b07e0518b9a5423652061e75",
+      "elapsed_ns": 60520375,
+      "generation": 0,
+      "host_load": [
+        4.68408203125,
+        4.7685546875,
+        5.1982421875
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "start_response",
+      "start_ns": 13153578625
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 52458084,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 13265329416
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 29511125,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 13758549541
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 37855334,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 14350008916
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 31757834,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 14821949416
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 39340125,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 15421214833
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 35344042,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 15894587208
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 44201708,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 16502110125
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 33821833,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 16969589000
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 49555625,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 17582099750
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 21766417,
+      "generation": 0,
+      "host_load": [
+        4.708984375,
+        4.77197265625,
+        5.19677734375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 18047145541
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 52918334,
+      "generation": 0,
+      "host_load": [
+        4.89208984375,
+        4.80859375,
+        5.20703125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 18665211416
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 59324459,
+      "generation": 0,
+      "host_load": [
+        4.89208984375,
+        4.80859375,
+        5.20703125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 19097923416
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 57652583,
+      "generation": 0,
+      "host_load": [
+        4.89208984375,
+        4.80859375,
+        5.20703125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 19757205333
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 29432333,
+      "generation": 0,
+      "host_load": [
+        4.89208984375,
+        4.80859375,
+        5.20703125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 20189177333
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 68836583,
+      "generation": 0,
+      "host_load": [
+        4.89208984375,
+        4.80859375,
+        5.20703125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 20853128250
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 358456958,
+      "generation": 0,
+      "host_load": [
+        4.89208984375,
+        4.80859375,
+        5.20703125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 21323939750
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 72339458,
+      "generation": 0,
+      "host_load": [
+        4.89208984375,
+        4.80859375,
+        5.20703125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 21964997583
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 35743750,
+      "generation": 0,
+      "host_load": [
+        4.89208984375,
+        4.80859375,
+        5.20703125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 22728879125
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 51820125,
+      "generation": 0,
+      "host_load": [
+        4.89208984375,
+        4.80859375,
+        5.20703125
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 23075472833
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 32291666,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 23806366250
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 56491250,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 24166564583
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 32790083,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 24870402458
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 54922083,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 25262041083
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "3933c29498023182cda410141fd5bd9539d983a7c49bf836d82965b0fb4e7b47",
+      "elapsed_ns": 34674333,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 25938433250
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "562bfdde8dcfe9e3f5afb6325420c020d4743b3669f439984d2ab174012ebdb2",
+      "elapsed_ns": 61092208,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 26354157833
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 6042,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_ledger_wait",
+      "start_ns": 27368248208
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 1071625,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "mount_preparation",
+      "start_ns": 27368484125
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 211167,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "image_preparation",
+      "start_ns": 27369824916
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 2040000,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_total",
+      "start_ns": 27368248041
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 2625,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_ledger_wait",
+      "start_ns": 27371092208
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 1069083,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "mount_preparation",
+      "start_ns": 27371344875
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 852125,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "image_preparation",
+      "start_ns": 27372594375
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 17860542,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_total",
+      "start_ns": 27371092208
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 4000,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_ledger_wait",
+      "start_ns": 27389905500
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 4500,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "mount_preparation",
+      "start_ns": 27390069083
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 211625,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "image_preparation",
+      "start_ns": 27390234083
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 19033708,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_total",
+      "start_ns": 27389905375
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 19044583,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_ledger_wait",
+      "start_ns": 27389921333
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 1060250,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "mount_preparation",
+      "start_ns": 27409741833
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 1145375,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "image_preparation",
+      "start_ns": 27411004750
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 40046125,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "create_total",
+      "start_ns": 27389921333
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 5917,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "container_control_wait",
+      "start_ns": 27431109958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 1034625,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "bind_lease_preparation",
+      "start_ns": 27431386208
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 1625,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_channel_wait",
+      "start_ns": 27432578458
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 2111750,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_launch_request",
+      "start_ns": 27432750875
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 7728583,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "execution_confirmation_wait",
+      "start_ns": 27435063625
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 11476584,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "network_readiness",
+      "start_ns": 27431369166
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 12137167,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "start_response",
+      "start_ns": 27431109916
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 38217125,
+      "generation": 0,
+      "host_load": [
+        4.900390625,
+        4.8115234375,
+        5.20556640625
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 27443018666
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 68152541,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 28544444625
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 13666,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "container_control_wait",
+      "start_ns": 28945939125
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 10750,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "bind_lease_preparation",
+      "start_ns": 28967247750
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 4666,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_channel_wait",
+      "start_ns": 28967969750
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 1114375,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_launch_request",
+      "start_ns": 28968482916
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 15363083,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "execution_confirmation_wait",
+      "start_ns": 28970308958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 22843959,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "network_readiness",
+      "start_ns": 28967316291
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 47744417,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "start_response",
+      "start_ns": 28945939083
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 32280916,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 28990655875
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 11416,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "container_control_wait",
+      "start_ns": 29501333000
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 5709,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "bind_lease_preparation",
+      "start_ns": 29524917166
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 1958,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_channel_wait",
+      "start_ns": 29525229458
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 393625,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_launch_request",
+      "start_ns": 29525549041
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 5593083,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "execution_confirmation_wait",
+      "start_ns": 29526152083
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 6847500,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "network_readiness",
+      "start_ns": 29524907041
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "fa33309261eead305cf775fbb58d08a2f9da638e9daba3c7740722036ce24a96",
+      "elapsed_ns": 30825417,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "start_response",
+      "start_ns": 29501332958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 3875,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "container_control_wait",
+      "start_ns": 29532595166
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 6834,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "bind_lease_preparation",
+      "start_ns": 29547937166
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 2083,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_channel_wait",
+      "start_ns": 29548163958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 425000,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "guest_launch_request",
+      "start_ns": 29548387083
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 33998250,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "execution_confirmation_wait",
+      "start_ns": 29549011833
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 35091208,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "network_readiness",
+      "start_ns": 29547921875
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "9c498f06fd8bb0ae27240192ce5578bce7d836d643de66443627007ec9516dc2",
+      "elapsed_ns": 50841084,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "start_response",
+      "start_ns": 29532595166
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 50709000,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 29641220625
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 29855208,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 30054247958
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 61654916,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 30728558000
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 37604375,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 31130070583
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "a78daa44547410997f5cced3a83a85b2b25eafc2a90c86c7b15f7ee0c6d8e804",
+      "elapsed_ns": 30965375,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 31825860416
+    },
+    {
+      "clock": "host_monotonic",
+      "container_id": "bf26a3b4f84e65909c7aefd7922c79e21eb2d4513241c8ce0310f7adb4d8a0da",
+      "elapsed_ns": 36269916,
+      "generation": 0,
+      "host_load": [
+        4.66796875,
+        4.7646484375,
+        5.1865234375
+      ],
+      "kind": "conjet_startup_timing",
+      "stage": "health_probe",
+      "start_ns": 32205841875
+    }
+  ]
+}

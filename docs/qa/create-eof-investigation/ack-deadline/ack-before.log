@@ -1,0 +1,17 @@
+
+running 1 test
+
+thread 'image_upload::tests::storage_outlasting_payload_budget_delivers_completion' (11907084) panicked at guest/launch-service/src/image_upload.rs:74:13:
+completion failed: Err(Io(Custom { kind: TimedOut, error: RequestIo { phase: "image upload completion write", kind: ImageUpload, request: "09090909090909090909090909090909", source: Kind(TimedOut) } }))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test image_upload::tests::storage_outlasting_payload_budget_delivers_completion ... FAILED
+
+failures:
+
+failures:
+    image_upload::tests::storage_outlasting_payload_budget_delivers_completion
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 126 filtered out; finished in 0.08s
+
+
+{"elapsed_seconds": 0.4957922080066055, "exit": 101, "cleanup": true, "timeout": false}

@@ -1,0 +1,20 @@
+
+running 1 test
+test server::tests::authenticated_partial_frame_is_not_a_clean_disconnect ... FAILED
+
+failures:
+
+---- server::tests::authenticated_partial_frame_is_not_a_clean_disconnect stdout ----
+
+thread 'server::tests::authenticated_partial_frame_is_not_a_clean_disconnect' (11868280) panicked at guest/launch-service/src/server.rs:841:18:
+partial frame silently discarded as a clean close: ()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    server::tests::authenticated_partial_frame_is_not_a_clean_disconnect
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.483109415974468, "exit": 101, "cleanup": true, "timeout": false}

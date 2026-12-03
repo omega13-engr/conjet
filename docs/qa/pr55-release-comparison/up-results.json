@@ -1,0 +1,280 @@
+{
+  "protocol": {
+    "runtime_source_revision": "e2c9f8f0e37b3b878bc52e9df77d49e35ad8c0dd",
+    "harness_base_revision": "424c915",
+    "harness_files": {
+      "benchmarks/pr55-chum-mem-case.py": "2102cbf38d0981e1a0c356d1f205517ba9549a397ad57810c5dde7459b42da1b",
+      "benchmarks/pr55-comparison-case.py": "5ad77ff3447ef973bb57bdad1fd1bb8b29d78dcfa7c7c6491201311565836b53",
+      "benchmarks/native-fresh-buildx.py": "c3afb08deb70038e256ef9f5bcaaa1544953c3e7ca084d22c0e3a4c7e307ec55",
+      "benchmarks/kiri-first-use.py": "9f51d8e7f6614315b5f2b348299f0aabe9d8c1e18c34707f6ebd41f9f13caaa4",
+      "benchmarks/compatibility/startup_resources.py": "7ce94a79df8ffa7b4c2dfc461aeb250be1c29743135539cdc308aaf7d1dca00f",
+      "benchmarks/compatibility/chum_mem.py": "42ea2af85353d06e944fc7c7d120924b25018ebce331355885ef3d9133caa7f5",
+      "benchmarks/compatibility/startup_comparison.py": "bee67c64a411a899da4e7b743649c0ef8d87a25f6712f43322e82138add17efb",
+      "benchmarks/docker-comparison.py": "6f25975d850c85b3c7ea2008531055e8ba6c04b180e6a5c919748ffa42d54d4b"
+    },
+    "archive_sha256": "569cf040ff26764d095a484cb1f1e913097ebfcdc9a8eb38d7703a333fcdce35",
+    "pair_order": [
+      [
+        "native",
+        "kiri"
+      ],
+      [
+        "kiri",
+        "native"
+      ],
+      [
+        "native",
+        "kiri"
+      ]
+    ],
+    "case_samples": [
+      "first-up: fresh engine and empty volumes, after import",
+      "warm-up: retained engine/cache and initialized volumes"
+    ],
+    "case_total_seconds": 180,
+    "cpu_count": 2,
+    "memory_mib": 4096,
+    "command": "docker compose up -d --no-build --pull never",
+    "readiness": "sequential verification upper bounds, no --wait in timed up",
+    "no_build_or_pull": true,
+    "recorded_at_unix": 1796255561.762156
+  },
+  "cases": [
+    {
+      "pair": 1,
+      "engine": "native",
+      "passed": true,
+      "samples": 2,
+      "import_ms": 7079.619584,
+      "compose_cleanup_ms": 2513.038334,
+      "case_ms": 37574.39887500368,
+      "cpu_seconds": 22.479999999999997,
+      "sampled_peak_rss_mib": 2458.5625,
+      "sampled_peak_footprint_mib": 2817.0199279785156,
+      "sampling_errors": 0,
+      "footprint_errors": 0,
+      "dropped_memory_samples": 0
+    },
+    {
+      "pair": 1,
+      "engine": "kiri",
+      "passed": true,
+      "samples": 2,
+      "import_ms": 1537.34625,
+      "compose_cleanup_ms": 2151.225125,
+      "case_ms": 20403.81804195931,
+      "cpu_seconds": 9.75,
+      "sampled_peak_rss_mib": 3006.921875,
+      "sampled_peak_footprint_mib": 1773.0517044067383,
+      "sampling_errors": 0,
+      "footprint_errors": 0,
+      "dropped_memory_samples": 0
+    },
+    {
+      "pair": 2,
+      "engine": "kiri",
+      "passed": true,
+      "samples": 2,
+      "import_ms": 1809.074333,
+      "compose_cleanup_ms": 2155.941584,
+      "case_ms": 20285.218582954258,
+      "cpu_seconds": 9.579999999999998,
+      "sampled_peak_rss_mib": 3018.140625,
+      "sampled_peak_footprint_mib": 1770.583023071289,
+      "sampling_errors": 0,
+      "footprint_errors": 0,
+      "dropped_memory_samples": 0
+    },
+    {
+      "pair": 2,
+      "engine": "native",
+      "passed": true,
+      "samples": 2,
+      "import_ms": 7080.013708,
+      "compose_cleanup_ms": 2628.022375,
+      "case_ms": 35558.48866596352,
+      "cpu_seconds": 21.76,
+      "sampled_peak_rss_mib": 3426.8125,
+      "sampled_peak_footprint_mib": 3409.022834777832,
+      "sampling_errors": 0,
+      "footprint_errors": 0,
+      "dropped_memory_samples": 0
+    },
+    {
+      "pair": 3,
+      "engine": "native",
+      "passed": true,
+      "samples": 2,
+      "import_ms": 6984.132959,
+      "compose_cleanup_ms": 2628.69425,
+      "case_ms": 36603.60833397135,
+      "cpu_seconds": 21.900000000000002,
+      "sampled_peak_rss_mib": 2825.71875,
+      "sampled_peak_footprint_mib": 2806.113700866699,
+      "sampling_errors": 0,
+      "footprint_errors": 0,
+      "dropped_memory_samples": 0
+    },
+    {
+      "pair": 3,
+      "engine": "kiri",
+      "passed": true,
+      "samples": 2,
+      "import_ms": 1590.147125,
+      "compose_cleanup_ms": 2169.122875,
+      "case_ms": 20147.66212500399,
+      "cpu_seconds": 9.45,
+      "sampled_peak_rss_mib": 2910.75,
+      "sampled_peak_footprint_mib": 1683.1613540649414,
+      "sampling_errors": 0,
+      "footprint_errors": 0,
+      "dropped_memory_samples": 0
+    }
+  ],
+  "samples": [
+    {
+      "pair": 1,
+      "engine": "native",
+      "state": "first",
+      "passed": true,
+      "compose_up_ms": 12641.194417,
+      "health_verified_ms": 12980.848334,
+      "database_verified_ms": 13115.948834,
+      "api_verified_ms": 13222.115542,
+      "web_verified_ms": 13231.283875,
+      "all_verified_ms": 13231.283875
+    },
+    {
+      "pair": 1,
+      "engine": "native",
+      "state": "warm",
+      "passed": true,
+      "compose_up_ms": 3327.826042,
+      "health_verified_ms": 3665.63525,
+      "database_verified_ms": 3789.791875,
+      "api_verified_ms": 3892.491375,
+      "web_verified_ms": 3901.140542,
+      "all_verified_ms": 3901.140542
+    },
+    {
+      "pair": 1,
+      "engine": "kiri",
+      "state": "first",
+      "passed": true,
+      "compose_up_ms": 8593.726208,
+      "health_verified_ms": 8928.085958,
+      "database_verified_ms": 9020.794708,
+      "api_verified_ms": 9118.236583,
+      "web_verified_ms": 9127.1385,
+      "all_verified_ms": 9127.1385
+    },
+    {
+      "pair": 1,
+      "engine": "kiri",
+      "state": "warm",
+      "passed": true,
+      "compose_up_ms": 3163.272208,
+      "health_verified_ms": 3458.868583,
+      "database_verified_ms": 3570.020708,
+      "api_verified_ms": 3653.017666,
+      "web_verified_ms": 3673.945875,
+      "all_verified_ms": 3673.945875
+    },
+    {
+      "pair": 2,
+      "engine": "kiri",
+      "state": "first",
+      "passed": true,
+      "compose_up_ms": 8429.796,
+      "health_verified_ms": 8753.5045,
+      "database_verified_ms": 8845.373083,
+      "api_verified_ms": 8933.440666,
+      "web_verified_ms": 8942.725333,
+      "all_verified_ms": 8942.725333
+    },
+    {
+      "pair": 2,
+      "engine": "kiri",
+      "state": "warm",
+      "passed": true,
+      "compose_up_ms": 3148.279041,
+      "health_verified_ms": 3475.675583,
+      "database_verified_ms": 3571.686958,
+      "api_verified_ms": 3651.226958,
+      "web_verified_ms": 3660.654458,
+      "all_verified_ms": 3660.654458
+    },
+    {
+      "pair": 2,
+      "engine": "native",
+      "state": "first",
+      "passed": true,
+      "compose_up_ms": 12337.127375,
+      "health_verified_ms": 12656.314208,
+      "database_verified_ms": 12765.815291,
+      "api_verified_ms": 12868.963291,
+      "web_verified_ms": 12880.05725,
+      "all_verified_ms": 12880.05725
+    },
+    {
+      "pair": 2,
+      "engine": "native",
+      "state": "warm",
+      "passed": true,
+      "compose_up_ms": 3337.164416,
+      "health_verified_ms": 3610.128958,
+      "database_verified_ms": 3731.80125,
+      "api_verified_ms": 3839.217958,
+      "web_verified_ms": 3846.426708,
+      "all_verified_ms": 3846.426708
+    },
+    {
+      "pair": 3,
+      "engine": "native",
+      "state": "first",
+      "passed": true,
+      "compose_up_ms": 12633.5995,
+      "health_verified_ms": 12953.925334,
+      "database_verified_ms": 13062.008375,
+      "api_verified_ms": 13182.772625,
+      "web_verified_ms": 13191.83525,
+      "all_verified_ms": 13191.83525
+    },
+    {
+      "pair": 3,
+      "engine": "native",
+      "state": "warm",
+      "passed": true,
+      "compose_up_ms": 3351.178792,
+      "health_verified_ms": 3630.317333,
+      "database_verified_ms": 3752.774333,
+      "api_verified_ms": 3867.451542,
+      "web_verified_ms": 3874.717125,
+      "all_verified_ms": 3874.717125
+    },
+    {
+      "pair": 3,
+      "engine": "kiri",
+      "state": "first",
+      "passed": true,
+      "compose_up_ms": 8535.902541,
+      "health_verified_ms": 8802.3045,
+      "database_verified_ms": 8897.365333,
+      "api_verified_ms": 8979.276958,
+      "web_verified_ms": 8987.27425,
+      "all_verified_ms": 8987.27425
+    },
+    {
+      "pair": 3,
+      "engine": "kiri",
+      "state": "warm",
+      "passed": true,
+      "compose_up_ms": 3150.343875,
+      "health_verified_ms": 3420.9425,
+      "database_verified_ms": 3521.927542,
+      "api_verified_ms": 3599.329834,
+      "web_verified_ms": 3608.904042,
+      "all_verified_ms": 3608.904042
+    }
+  ]
+}

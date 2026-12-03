@@ -20,7 +20,7 @@ const DIRECTORY: &str = "/run/conjet/oci-images";
 const DISK_DIRECTORY: &str = "/run/conjet/volume-disk/.conjet-oci-images";
 const MEMORY_IMAGE_LIMIT: usize = 3;
 const DISK_IMAGE_LIMIT: usize = 16;
-const CHUNK: usize = 8192;
+const CHUNK: usize = crate::wire::IMAGE_CHUNK_BYTES;
 const DISK_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(10);
 
@@ -73,6 +73,8 @@ struct Pending {
     written: u64,
     hash: Sha256,
     seen: Instant,
+    write_ns: u128,
+    hash_ns: u128,
 }
 
 struct Image {
@@ -116,10 +118,48 @@ fn directory() -> &'static Path {
 
 pub(crate) fn imported_root(config_digest: &str) -> Option<PathBuf> {
     let (suffix, _) = digest(config_digest).ok()?;
+    let binding = Path::new(crate::layer_service::DIRECTORY)
+        .join("images")
+        .join(suffix);
+    if binding.try_exists().ok()? {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(binding)
+            .ok()?;
+        if file.metadata().ok()?.len() > 65536 {
+            return None;
+        }
+        let binding: crate::layer_store::Binding = serde_json::from_reader(file).ok()?;
+        let (chain, _) = digest(&binding.chain).ok()?;
+        let snapshot = Path::new(crate::layer_service::DIRECTORY)
+            .join("snapshots")
+            .join(chain);
+        return if snapshot.join("layer-local-v2").try_exists().ok()?
+            || snapshot.join("layer-local-v3").try_exists().ok()?
+        {
+            crate::layer_views::directory(&binding.chain).ok()
+        } else {
+            Some(snapshot)
+        };
+    }
     Some(directory().join(suffix))
 }
 
 impl Store {
+    pub(crate) fn register_layer(&mut self, config: &str, chain: &str) {
+        self.images.insert(
+            config.to_owned(),
+            Image {
+                bytes: 0,
+                package_digest: format!("layer:{chain}"),
+            },
+        );
+    }
+    pub(crate) fn forget_layer(&mut self, config: &str) {
+        self.images.remove(config);
+    }
+
     pub(crate) fn contains(&self, config_digest: &str) -> bool {
         self.images.contains_key(config_digest)
     }
@@ -145,6 +185,53 @@ impl Store {
             .as_mut()
             .filter(|state| state.owner == owner && state.transfer == id)
             .ok_or(("not_found", "unknown OCI transfer"))
+    }
+
+    pub(crate) fn check_write(
+        &mut self,
+        transfer: &str,
+        owner: ConnectionId,
+        offset: u64,
+        length: usize,
+    ) -> Result<(), Failure> {
+        let state = self.transfer(transfer, owner)?;
+        if state.seen.elapsed() >= IDLE
+            || length == 0
+            || length > crate::wire::IMAGE_UPLOAD_LIMIT
+            || offset != state.written
+            || offset
+                .checked_add(length as u64)
+                .is_none_or(|end| end > state.size)
+        {
+            return Err(("malformed", "invalid OCI transfer offset or chunk size"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_bytes(
+        &mut self,
+        transfer: &str,
+        owner: ConnectionId,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<Value, Failure> {
+        self.check_write(transfer, owner, offset, data.len())?;
+        let state = self.transfer(transfer, owner)?;
+        let started = Instant::now();
+        if let Err(error) = state.file.write_all(data) {
+            self.pending = None;
+            return Err(storage_failure(
+                error,
+                ("capacity", "cannot write guest OCI transfer spool"),
+            ));
+        }
+        state.write_ns += started.elapsed().as_nanos();
+        let started = Instant::now();
+        state.hash.update(data);
+        state.hash_ns += started.elapsed().as_nanos();
+        state.written += data.len() as u64;
+        state.seen = Instant::now();
+        Ok(json!({"offset":state.written}))
     }
 
     pub(crate) fn handle(
@@ -218,6 +305,8 @@ impl Store {
                     written: 0,
                     hash: Sha256::new(),
                     seen: Instant::now(),
+                    write_ns: 0,
+                    hash_ns: 0,
                 });
                 Ok(json!({"offset":0}))
             }
@@ -226,28 +315,13 @@ impl Store {
                 offset,
                 data,
             } => {
-                let state = self.transfer(&transfer, owner)?;
                 let data = base64::engine::general_purpose::STANDARD
                     .decode(data)
                     .map_err(|_| ("malformed", "invalid OCI transfer encoding"))?;
-                if offset != state.written
-                    || data.is_empty()
-                    || data.len() > CHUNK
-                    || offset + data.len() as u64 > state.size
-                {
-                    return Err(("malformed", "invalid OCI transfer offset or chunk size"));
+                if data.len() > CHUNK {
+                    return Err(("malformed", "invalid OCI transfer chunk size"));
                 }
-                if let Err(error) = state.file.write_all(&data) {
-                    self.pending = None;
-                    return Err(storage_failure(
-                        error,
-                        ("capacity", "cannot write guest OCI transfer spool"),
-                    ));
-                }
-                state.hash.update(&data);
-                state.written += data.len() as u64;
-                state.seen = Instant::now();
-                Ok(json!({"offset":state.written}))
+                self.write_bytes(&transfer, owner, offset, &data)
             }
             Action::Commit { transfer } => {
                 self.transfer(&transfer, owner)?;
@@ -268,25 +342,40 @@ impl Store {
                     }
                 };
                 let malformed = ("integrity", "invalid staged OCI root");
+                let validation = Instant::now();
+                let mut timings = json!({"spool_write_ns":state.write_ns,"hash_ns":state.hash_ns,
+                    "bytes":state.size, "sync_performed":false, "sync_ns":0});
                 let result = match state.encoding {
                     PackageEncoding::Json => {
                         let root = Root::read_file(state.file).map_err(|_| malformed)?;
                         validate_image(&root)?;
-                        install(&root, &state.transfer, deadline, |record, target| {
-                            let data = base64::engine::general_purpose::STANDARD
-                                .decode(&record.data)
-                                .map_err(io::Error::other)?;
-                            target.write_all(&data)
-                        })
+                        timings["validation_ns"] = json!(validation.elapsed().as_nanos());
+                        install(
+                            &root,
+                            &state.transfer,
+                            deadline,
+                            &mut timings,
+                            |record, target| {
+                                let data = base64::engine::general_purpose::STANDARD
+                                    .decode(&record.data)
+                                    .map_err(io::Error::other)?;
+                                target.write_all(&data)
+                            },
+                        )
                     }
                     PackageEncoding::DiskV2 => {
                         let mut file = io::BufReader::new(state.file);
                         let index =
                             packed::Index::read(&mut file, state.size).map_err(|_| malformed)?;
                         validate_image(&index.root)?;
-                        install(&index.root, &state.transfer, deadline, |record, target| {
-                            index.copy_file(&mut file, &record.path, target)
-                        })
+                        timings["validation_ns"] = json!(validation.elapsed().as_nanos());
+                        install(
+                            &index.root,
+                            &state.transfer,
+                            deadline,
+                            &mut timings,
+                            |record, target| index.copy_file(&mut file, &record.path, target),
+                        )
                     }
                 };
                 result.map_err(|error| {
@@ -302,7 +391,9 @@ impl Store {
                         package_digest: format!("sha256:{}", hex(&state.package_digest)),
                     },
                 );
-                Ok(json!({"config_digest":state.config_digest,"state":"installed"}))
+                Ok(
+                    json!({"config_digest":state.config_digest,"state":"installed","timings":timings}),
+                )
             }
             Action::Abort { transfer } => {
                 self.transfer(&transfer, owner)?;
@@ -383,8 +474,10 @@ fn install(
     root: &Root,
     transfer: &str,
     deadline: Instant,
+    timings: &mut Value,
     mut write_file: impl FnMut(&Record, &mut File) -> io::Result<()>,
 ) -> io::Result<()> {
+    let extraction = Instant::now();
     let directory = store_directory()?;
     let staging = directory.join(format!(".{transfer}"));
     fs::DirBuilder::new().mode(0o700).create(&staging)?;
@@ -440,7 +533,11 @@ fn install(
                 "guest OCI image already exists",
             ));
         }
-        fs::rename(&staging, &path)
+        timings["extraction_ns"] = json!(extraction.elapsed().as_nanos());
+        let publication = Instant::now();
+        fs::rename(&staging, &path)?;
+        timings["publication_ns"] = json!(publication.elapsed().as_nanos());
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(staging);

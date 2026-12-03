@@ -1,0 +1,82 @@
+   Compiling getrandom v0.3.4
+   Compiling zerocopy v0.8.66
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling syn v2.0.118
+   Compiling utf8parse v0.2.2
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling colorchoice v1.0.5
+   Compiling anstyle-parse v1.0.0
+   Compiling anstyle v1.0.14
+   Compiling cc v1.11.2
+   Compiling httparse v1.10.1
+   Compiling aho-corasick v1.1.5
+   Compiling anstream v1.0.0
+   Compiling bytes v1.12.2
+   Compiling strsim v0.11.1
+   Compiling regex-syntax v0.8.11
+   Compiling rand_core v0.9.5
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.0
+   Compiling http v1.5.0
+   Compiling clap_builder v4.6.0
+   Compiling sha1 v0.10.7
+   Compiling sha2-asm v0.6.4
+   Compiling utf-8 v0.7.6
+   Compiling log v0.4.35
+   Compiling data-encoding v2.11.1
+   Compiling jetstream v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/jetstream)
+   Compiling memmap2 v0.9.10
+   Compiling sha2 v0.10.9
+   Compiling thiserror-impl v2.0.18
+   Compiling serde_derive v1.0.228
+   Compiling regex-automata v0.4.18
+   Compiling clap_derive v4.6.1
+   Compiling thiserror v2.0.18
+   Compiling ppv-lite86 v0.2.21
+   Compiling clap v4.6.1
+   Compiling rand_chacha v0.9.0
+   Compiling rand v0.9.5
+   Compiling serde v1.0.228
+   Compiling regex v1.13.1
+   Compiling tungstenite v0.28.0
+   Compiling conjet-launch-service v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/guest/launch-service)
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> guest/launch-service/src/server.rs:733:14
+    |
+733 |             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+733 -             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+733 +             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |
+
+warning: function `runtime_features` is never used
+   --> guest/launch-service/src/startup_profile.rs:262:15
+    |
+262 | pub(crate) fn runtime_features() -> serde_json::Value {
+    |               ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+  --> jetstream/src/devices/vsock.rs:99:10
+   |
+99 |         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |          ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+99 -         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+99 +         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |
+
+warning: `jetstream` (lib) generated 1 warning (run `cargo fix --lib -p jetstream` to apply 1 suggestion)
+warning: `conjet-launch-service` (lib) generated 2 warnings (run `cargo fix --lib -p conjet-launch-service` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 52.47s
+  Executable unittests src/main.rs (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-eof-qa/host/release/build/jetstream/1130bd1b55f60060/out/jetstream-1130bd1b55f60060)

@@ -1,0 +1,6 @@
+# Candidate-only target changes, rejected for adoption in this increment.
+# General: flate2 = { version = "1", default-features = false }
+[target.'cfg(target_os = "linux")'.dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend", "runtime_detection"] }

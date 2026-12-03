@@ -1,0 +1,10 @@
+
+running 3 tests
+test wire::image_upload_bounds_tests::binary_image_headers_bound_allocations_offsets_and_deadlines ... ok
+test wire::image_upload_bounds_tests::binary_image_kind_preserves_released_ids_and_versions_its_capability ... ok
+test wire::image_upload_bounds_tests::layer_stream_headers_keep_frame_bound_and_validate_identity_index_deadline ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 114 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.4635482919984497, "exit": 0, "cleanup": true, "timeout": false}

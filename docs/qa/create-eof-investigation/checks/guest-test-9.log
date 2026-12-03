@@ -1,0 +1,8 @@
+
+running 1 test
+test server::tests::pending_wait_times_out_and_can_be_cancelled_when_connection_is_saturated ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.02s
+
+
+{"elapsed_seconds": 0.02599170897156, "exit": 0, "cleanup": true, "timeout": false}

@@ -1,0 +1,17 @@
+
+running 1 test
+test devices::block::flush_tests::kernel_sync_failure_returns_io_error ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 138 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.4519933330011554, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test block_queue_executes_write_flush_and_readback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.02s
+
+
+{"elapsed_seconds": 0.3321622500079684, "exit": 0, "cleanup": true, "timeout": false}

@@ -1,0 +1,9 @@
+state,image,owner_ns,client_ns,correlated_guest_requests
+reuse,pgvector/pgvector:pg18,1121834,1376458,0
+reuse,chum-mem-api:latest,17250208,17542708,0
+reuse,chum-mem-worker:latest,17713250,17957417,0
+reuse,chum-mem-web:latest,93434542,93838667,0
+restart,pgvector/pgvector:pg18,1405417,1682000,0
+restart,chum-mem-api:latest,18466834,18836125,0
+restart,chum-mem-worker:latest,16775709,17145916,0
+restart,chum-mem-web:latest,89649667,90373875,0

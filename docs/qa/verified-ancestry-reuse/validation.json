@@ -1,0 +1,143 @@
+{
+  "focused_distinct_passing_cases": 13,
+  "focused_successful_invocations": 20,
+  "expected_old_ack_failure": true,
+  "archive_generation_wrong_outer_deadline_retained": true,
+  "initial_clippy_driver_mismatch_retained": true,
+  "linux_release_build": "passed",
+  "linux_clippy": "passed with two warnings (unused test wrappers and existing exec argument count)",
+  "rustfmt": "passed",
+  "diff_check": "passed",
+  "fixtures": [
+    {
+      "label": "ar002-shared-detail",
+      "elapsed_seconds": 25.439920875011012,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar002-shared-off",
+      "elapsed_seconds": 26.5370467909961,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar002-unique-detail",
+      "elapsed_seconds": 25.178982458019163,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar002-unique-off",
+      "elapsed_seconds": 26.877686833031476,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar003-shared-detail",
+      "elapsed_seconds": 22.986052624997683,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar003-shared-off",
+      "elapsed_seconds": 24.80797820800217,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar003-unique-detail",
+      "elapsed_seconds": 27.016345167008694,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar003-unique-off",
+      "elapsed_seconds": 27.070498542045243,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar004-unique-detail-candidate",
+      "elapsed_seconds": 28.566022582992446,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar004-unique-detail-parent",
+      "elapsed_seconds": 26.93784249998862,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar005-unique-detail",
+      "elapsed_seconds": 26.38673679198837,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar005-unique-off",
+      "elapsed_seconds": 26.23160487500718,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar005-shared-detail",
+      "elapsed_seconds": 25.01724474999355,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar005-shared-off",
+      "elapsed_seconds": 24.158462000021245,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar006-shared-detail",
+      "elapsed_seconds": 23.81276404199889,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar006-shared-off",
+      "elapsed_seconds": 24.35813412501011,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar006-unique-detail",
+      "elapsed_seconds": 27.20752779202303,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    },
+    {
+      "label": "ar006-unique-off",
+      "elapsed_seconds": 26.450296459021047,
+      "passed": true,
+      "cleanup": true,
+      "production_unchanged": true
+    }
+  ],
+  "byte_identical_report_files": 54,
+  "unique_archive_matches_previous": true,
+  "historical_eof": "unresolved",
+  "idle_rss_durability_gates": "open"
+}

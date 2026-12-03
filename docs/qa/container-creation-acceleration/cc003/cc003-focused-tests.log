@@ -1,0 +1,44 @@
+
+running 1 test
+test layer_store::tests::streamed_gzip_trailer_truncation_and_member_semantics ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.49s
+
+
+{"elapsed_seconds": 0.9678412079811096, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::gzip_diffid_and_rejected_unsafe_history_preserve_atomicity ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.99s
+
+
+{"elapsed_seconds": 0.9994447909994051, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::streaming_parser_matches_seek_validator_and_rejects_bad_archives ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.004657166951801628, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::streaming_length_digest_and_cancellation_fail_before_publication ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.00776204199064523, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_stream::tests::decoded_limit_stops_expansion_and_read_failure_propagates ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.004487625032197684, "exit": 0, "cleanup": true, "timeout": false}

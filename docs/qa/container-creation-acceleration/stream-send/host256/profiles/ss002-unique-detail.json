@@ -1,0 +1,6365 @@
+{
+  "containers": [
+    {
+      "container_id": "4b50b013bfa8a43f33e3af26606ba26a97766ba97dca69e552ec24d11fd3aa65",
+      "image_config_digest": "sha256:c2a07124299fa513df63062fb9b36912ca2129ce06bdcd61b2e2a668790a15f4",
+      "image_label": "pgvector/pgvector:pg18",
+      "manifest_digest": "sha256:662d80b9dfa43f4af42a524f6140957b0c3cc0eed79db9caa5961524190bf213",
+      "image_identity_source": "transferred config and finalize manifest",
+      "guest_snapshot_binding": null,
+      "host_create_span_id": 36,
+      "owner_entry_relative_ns": 0,
+      "owner_return_relative_ns": 3549838167,
+      "owner_elapsed_ns": 3549838167,
+      "owner_thread_cpu_ns": 434660000,
+      "owner_elapsed_minus_cpu_ns": 3115178167,
+      "host_exclusive_coverage_ns": {
+        "unattributed": 2905167,
+        "profile_drain": 5257583,
+        "layer_transfer": 3157541,
+        "layer_source_read": 11792,
+        "upload_staging_ack": 466250,
+        "upload_payload_write": 12542,
+        "upload_completion_ack": 600375,
+        "streamed_transfer_preparation": 347209,
+        "stream_payload_send": 2862289666,
+        "stream_verified_ack": 556219875,
+        "guest_layer_finalize": 117764917,
+        "create_ledger_wait": 5125,
+        "mount_preparation": 554125,
+        "image_preparation": 246000
+      },
+      "host_nested_totals": {
+        "profile_drain": {
+          "elapsed_ns": 5257583,
+          "cpu_ns": 1687376,
+          "count": 9
+        },
+        "layer_source_read": {
+          "elapsed_ns": 11792,
+          "cpu_ns": 10292,
+          "count": 2
+        },
+        "upload_staging_ack": {
+          "elapsed_ns": 466250,
+          "cpu_ns": 32375,
+          "count": 2
+        },
+        "upload_payload_write": {
+          "elapsed_ns": 12542,
+          "cpu_ns": 11292,
+          "count": 2
+        },
+        "upload_completion_ack": {
+          "elapsed_ns": 600375,
+          "cpu_ns": 25875,
+          "count": 2
+        },
+        "layer_transfer": {
+          "elapsed_ns": 5506875,
+          "cpu_ns": 954375,
+          "count": 2
+        },
+        "stream_payload_send": {
+          "elapsed_ns": 2862289666,
+          "cpu_ns": 430769958,
+          "count": 1
+        },
+        "stream_verified_ack": {
+          "elapsed_ns": 556219875,
+          "cpu_ns": 34416,
+          "count": 1
+        },
+        "streamed_transfer_preparation": {
+          "elapsed_ns": 3418856750,
+          "cpu_ns": 430891333,
+          "count": 1
+        },
+        "guest_layer_finalize": {
+          "elapsed_ns": 118080542,
+          "cpu_ns": 228000,
+          "count": 1
+        },
+        "create_ledger_wait": {
+          "elapsed_ns": 5125,
+          "cpu_ns": 3791,
+          "count": 1
+        },
+        "mount_preparation": {
+          "elapsed_ns": 554125,
+          "cpu_ns": 147625,
+          "count": 1
+        },
+        "image_preparation": {
+          "elapsed_ns": 246000,
+          "cpu_ns": 245291,
+          "count": 1
+        }
+      },
+      "host_segments_relative_to_first_owner_ns": [
+        {
+          "start_ns": 0,
+          "end_ns": 1552750,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 1552750,
+          "end_ns": 1836125,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 1836125,
+          "end_ns": 2431500,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 2431500,
+          "end_ns": 2851958,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 2851958,
+          "end_ns": 2860250,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 2860250,
+          "end_ns": 2924917,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 2924917,
+          "end_ns": 2932042,
+          "category": "layer_source_read"
+        },
+        {
+          "start_ns": 2932042,
+          "end_ns": 2941958,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 2941958,
+          "end_ns": 3177042,
+          "category": "upload_staging_ack"
+        },
+        {
+          "start_ns": 3177042,
+          "end_ns": 3190000,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3190000,
+          "end_ns": 3194625,
+          "category": "upload_payload_write"
+        },
+        {
+          "start_ns": 3194625,
+          "end_ns": 3200625,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3200625,
+          "end_ns": 3516250,
+          "category": "upload_completion_ack"
+        },
+        {
+          "start_ns": 3516250,
+          "end_ns": 3533875,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3533875,
+          "end_ns": 3747458,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3747458,
+          "end_ns": 5109625,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 5109625,
+          "end_ns": 5418792,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 5418792,
+          "end_ns": 5431375,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 5431375,
+          "end_ns": 5814583,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 5814583,
+          "end_ns": 6079333,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 6079333,
+          "end_ns": 6085458,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 6085458,
+          "end_ns": 6415833,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 6415833,
+          "end_ns": 6420500,
+          "category": "layer_source_read"
+        },
+        {
+          "start_ns": 6420500,
+          "end_ns": 6432167,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 6432167,
+          "end_ns": 6663333,
+          "category": "upload_staging_ack"
+        },
+        {
+          "start_ns": 6663333,
+          "end_ns": 6678083,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 6678083,
+          "end_ns": 6686000,
+          "category": "upload_payload_write"
+        },
+        {
+          "start_ns": 6686000,
+          "end_ns": 6692583,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 6692583,
+          "end_ns": 6977333,
+          "category": "upload_completion_ack"
+        },
+        {
+          "start_ns": 6977333,
+          "end_ns": 7006583,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 7006583,
+          "end_ns": 7393708,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 7393708,
+          "end_ns": 8662083,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 8662083,
+          "end_ns": 9010583,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 9010583,
+          "end_ns": 9021208,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 9021208,
+          "end_ns": 9099292,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 9099292,
+          "end_ns": 9395042,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 9395042,
+          "end_ns": 2871684708,
+          "category": "stream_payload_send"
+        },
+        {
+          "start_ns": 2871684708,
+          "end_ns": 2871694750,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 2871694750,
+          "end_ns": 3427914625,
+          "category": "stream_verified_ack"
+        },
+        {
+          "start_ns": 3427914625,
+          "end_ns": 3427956042,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 3427956042,
+          "end_ns": 3427990458,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3427990458,
+          "end_ns": 3430705458,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3430705458,
+          "end_ns": 3430720625,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3430720625,
+          "end_ns": 3548455208,
+          "category": "guest_layer_finalize"
+        },
+        {
+          "start_ns": 3548455208,
+          "end_ns": 3548770833,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3548770833,
+          "end_ns": 3548801167,
+          "category": "guest_layer_finalize"
+        },
+        {
+          "start_ns": 3548801167,
+          "end_ns": 3548850333,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3548850333,
+          "end_ns": 3548855458,
+          "category": "create_ledger_wait"
+        },
+        {
+          "start_ns": 3548855458,
+          "end_ns": 3548869333,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3548869333,
+          "end_ns": 3549423458,
+          "category": "mount_preparation"
+        },
+        {
+          "start_ns": 3549423458,
+          "end_ns": 3549475625,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3549475625,
+          "end_ns": 3549721625,
+          "category": "image_preparation"
+        },
+        {
+          "start_ns": 3549721625,
+          "end_ns": 3549838167,
+          "category": "unattributed"
+        }
+      ],
+      "guest_requests": [
+        {
+          "request": "955b90812820fe818d000a23a5902153:5bb493032566535292f5c28212cd5d7b",
+          "action": "layer_query",
+          "host_parent": 36,
+          "subject": "maintenance",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 103,
+          "guest_start_ns": 8162875586,
+          "guest_end_ns": 8163000628,
+          "guest_cpu_ns": 124375,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 1625,
+              "cpu_ns": 1209,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 125042,
+              "cpu_ns": 124375,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "955b90812820fe818d000a23a5902153:17d402809b4c23c3637766b52feeba4a",
+          "action": "layer_begin",
+          "host_parent": 36,
+          "subject": "sha256:662d80b9dfa43f4af42a524f6140957b0c3cc0eed79db9caa5961524190bf213",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 103,
+          "guest_start_ns": 8163660544,
+          "guest_end_ns": 8163864419,
+          "guest_cpu_ns": 124333,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 542,
+              "cpu_ns": 500,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 20875,
+              "cpu_ns": 20875,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 203875,
+              "cpu_ns": 124333,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "31f14152969f87a1009df609500629e7:0",
+          "action": "layer_upload",
+          "host_parent": 39,
+          "subject": "sha256:662d80b9dfa43f4af42a524f6140957b0c3cc0eed79db9caa5961524190bf213",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 103,
+          "guest_start_ns": 8165031961,
+          "guest_end_ns": 8165045169,
+          "guest_cpu_ns": 12958,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "upload_spool_write",
+              "elapsed_ns": 10750,
+              "cpu_ns": 10666,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "sha256_update",
+              "elapsed_ns": 583,
+              "cpu_ns": 542,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "upload_write",
+              "elapsed_ns": 13208,
+              "cpu_ns": 12958,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "955b90812820fe818d000a23a5902153:83324cb34c744ad44affa42c720700c7",
+          "action": "layer_commit",
+          "host_parent": 39,
+          "subject": "31f14152969f87a1009df609500629e7",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 103,
+          "guest_start_ns": 8165537544,
+          "guest_end_ns": 8166580461,
+          "guest_cpu_ns": 227126,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 458,
+              "cpu_ns": 458,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "span",
+              "stage": "blob_sync_publish",
+              "elapsed_ns": 986583,
+              "cpu_ns": 171042,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "blob_commit",
+              "elapsed_ns": 1011209,
+              "cpu_ns": 195626,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 1042917,
+              "cpu_ns": 227126,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "955b90812820fe818d000a23a5902153:244c950e2d6cb5e0b2d9426c58f6e28f",
+          "action": "layer_begin",
+          "host_parent": 36,
+          "subject": "sha256:c2a07124299fa513df63062fb9b36912ca2129ce06bdcd61b2e2a668790a15f4",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 103,
+          "guest_start_ns": 8167269169,
+          "guest_end_ns": 8167302086,
+          "guest_cpu_ns": 32792,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 458,
+              "cpu_ns": 416,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 9875,
+              "cpu_ns": 9875,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 32917,
+              "cpu_ns": 32792,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "1e2e794d28656cffec9eb23399318325:0",
+          "action": "layer_upload",
+          "host_parent": 47,
+          "subject": "sha256:c2a07124299fa513df63062fb9b36912ca2129ce06bdcd61b2e2a668790a15f4",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 103,
+          "guest_start_ns": 8168529461,
+          "guest_end_ns": 8168537919,
+          "guest_cpu_ns": 8250,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "upload_spool_write",
+              "elapsed_ns": 6125,
+              "cpu_ns": 6084,
+              "count": 1,
+              "bytes": 645,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "sha256_update",
+              "elapsed_ns": 625,
+              "cpu_ns": 667,
+              "count": 1,
+              "bytes": 645,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "upload_write",
+              "elapsed_ns": 8458,
+              "cpu_ns": 8250,
+              "count": 1,
+              "bytes": 645,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "955b90812820fe818d000a23a5902153:508e9963c4350b52b4f733eafa7bc119",
+          "action": "layer_commit",
+          "host_parent": 47,
+          "subject": "1e2e794d28656cffec9eb23399318325",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 103,
+          "guest_start_ns": 8169363836,
+          "guest_end_ns": 8170095919,
+          "guest_cpu_ns": 98583,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 416,
+              "cpu_ns": 458,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "span",
+              "stage": "blob_sync_publish",
+              "elapsed_ns": 678333,
+              "cpu_ns": 44916,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "blob_commit",
+              "elapsed_ns": 701959,
+              "cpu_ns": 68541,
+              "count": 1,
+              "bytes": 645,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 732083,
+              "cpu_ns": 98583,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "955b90812820fe818d000a23a5902153:6436cd64c0127ae3d886a61ccb4ad4ec",
+          "action": "layer_stream_prepare",
+          "host_parent": 36,
+          "subject": "sha256:662d80b9dfa43f4af42a524f6140957b0c3cc0eed79db9caa5961524190bf213",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 103,
+          "guest_start_ns": 8170944086,
+          "guest_end_ns": 11588710004,
+          "guest_cpu_ns": 1737067049,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 459,
+              "cpu_ns": 500,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "stream_metadata_validation",
+              "elapsed_ns": 24834,
+              "cpu_ns": 24833,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 12875,
+              "cpu_ns": 12917,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 5,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "stream_reserved_bytes",
+              "elapsed_ns": 417,
+              "cpu_ns": 333,
+              "count": 1,
+              "bytes": 524288,
+              "items": 0
+            },
+            {
+              "id": 7,
+              "parent": 6,
+              "kind": "span",
+              "stage": "snapshot_lookup",
+              "elapsed_ns": 1416,
+              "cpu_ns": 1416,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 8,
+              "parent": 6,
+              "kind": "span",
+              "stage": "parent_receipt_and_tree",
+              "elapsed_ns": 209,
+              "cpu_ns": 209,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 9,
+              "parent": 6,
+              "kind": "span",
+              "stage": "inherited_index",
+              "elapsed_ns": 208,
+              "cpu_ns": 208,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 11,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_blob_write",
+              "elapsed_ns": 182661106,
+              "cpu_ns": 151906932,
+              "count": 37636,
+              "bytes": 487137280,
+              "items": 0
+            },
+            {
+              "id": 12,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_compressed_read",
+              "elapsed_ns": 1990984071,
+              "cpu_ns": 559633643,
+              "count": 37636,
+              "bytes": 487137280,
+              "items": 0
+            },
+            {
+              "id": 13,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "compressed_sha256",
+              "elapsed_ns": 251825175,
+              "cpu_ns": 246637632,
+              "count": 37636,
+              "bytes": 487137280,
+              "items": 0
+            },
+            {
+              "id": 14,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_decoded_read",
+              "elapsed_ns": 2283681089,
+              "cpu_ns": 839462840,
+              "count": 37636,
+              "bytes": 487137280,
+              "items": 0
+            },
+            {
+              "id": 15,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "diffid_sha256",
+              "elapsed_ns": 252818388,
+              "cpu_ns": 247430991,
+              "count": 37636,
+              "bytes": 487137280,
+              "items": 0
+            },
+            {
+              "id": 16,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_payload_file",
+              "elapsed_ns": 2659248592,
+              "cpu_ns": 1179992939,
+              "count": 8741,
+              "bytes": 479075921,
+              "items": 0
+            },
+            {
+              "id": 17,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_payload_write",
+              "elapsed_ns": 142975761,
+              "cpu_ns": 126654765,
+              "count": 15099,
+              "bytes": 479075921,
+              "items": 0
+            },
+            {
+              "id": 10,
+              "parent": 6,
+              "kind": "span",
+              "stage": "stream_decode_extract",
+              "elapsed_ns": 2862410210,
+              "cpu_ns": 1353457718,
+              "count": 1,
+              "bytes": 487137280,
+              "items": 0
+            },
+            {
+              "id": 19,
+              "parent": 18,
+              "kind": "aggregate",
+              "stage": "checkpoint_base",
+              "elapsed_ns": 166,
+              "cpu_ns": 167,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 18,
+              "parent": 6,
+              "kind": "span",
+              "stage": "history_apply",
+              "elapsed_ns": 18517500,
+              "cpu_ns": 18507125,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 20,
+              "parent": 6,
+              "kind": "span",
+              "stage": "root_metadata_validation",
+              "elapsed_ns": 9276792,
+              "cpu_ns": 8539584,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 22,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "ownership_permissions",
+              "elapsed_ns": 21568431,
+              "cpu_ns": 21502158,
+              "count": 11156,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 23,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "symlink",
+              "elapsed_ns": 5900047,
+              "cpu_ns": 5890980,
+              "count": 1153,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 24,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "mkdir",
+              "elapsed_ns": 9589535,
+              "cpu_ns": 9597288,
+              "count": 1262,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 25,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "new_file_link",
+              "elapsed_ns": 54147258,
+              "cpu_ns": 53587641,
+              "count": 8741,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 26,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "explicit_hardlink",
+              "elapsed_ns": 13208,
+              "cpu_ns": 13124,
+              "count": 3,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 27,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "receipt_serialize_sync",
+              "elapsed_ns": 172152875,
+              "cpu_ns": 154912582,
+              "count": 2,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 21,
+              "parent": 6,
+              "kind": "span",
+              "stage": "filesystem_construction",
+              "elapsed_ns": 276955042,
+              "cpu_ns": 258991793,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 28,
+              "parent": 6,
+              "kind": "span",
+              "stage": "stream_blob_sync_publish",
+              "elapsed_ns": 104319083,
+              "cpu_ns": 77055293,
+              "count": 1,
+              "bytes": 487137280,
+              "items": 0
+            },
+            {
+              "id": 29,
+              "parent": 6,
+              "kind": "span",
+              "stage": "snapshot_sync",
+              "elapsed_ns": 144742666,
+              "cpu_ns": 19134663,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 30,
+              "parent": 6,
+              "kind": "span",
+              "stage": "atomic_publication",
+              "elapsed_ns": 206458,
+              "cpu_ns": 47750,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 6,
+              "parent": 1,
+              "kind": "span",
+              "stage": "prepare_layer",
+              "elapsed_ns": 3416709668,
+              "cpu_ns": 1736010591,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "streamed_layer_request",
+              "elapsed_ns": 3417765918,
+              "cpu_ns": 1737067049,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "955b90812820fe818d000a23a5902153:deebd13d7f06bca5d864ea4c4c37ed58",
+          "action": "layer_install",
+          "host_parent": 59,
+          "subject": "sha256:662d80b9dfa43f4af42a524f6140957b0c3cc0eed79db9caa5961524190bf213",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 103,
+          "guest_start_ns": 11592507129,
+          "guest_end_ns": 11709816879,
+          "guest_cpu_ns": 115256998,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 583,
+              "cpu_ns": 583,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "aggregate",
+              "stage": "receipt_read_parse",
+              "elapsed_ns": 43098084,
+              "cpu_ns": 41697579,
+              "count": 4,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 6,
+              "parent": 5,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 7150833,
+              "cpu_ns": 7147042,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 5,
+              "parent": 3,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 13876208,
+              "cpu_ns": 13869250,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "history_reuse_validation",
+              "elapsed_ns": 59475500,
+              "cpu_ns": 58065247,
+              "count": 1,
+              "bytes": 0,
+              "items": 1
+            },
+            {
+              "id": 7,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 500,
+              "cpu_ns": 459,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 8,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "receipt_read_parse",
+              "elapsed_ns": 41387792,
+              "cpu_ns": 41287668,
+              "count": 4,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 10,
+              "parent": 9,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 7089166,
+              "cpu_ns": 7086833,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 9,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 13330709,
+              "cpu_ns": 13317500,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 117309750,
+              "cpu_ns": 115256998,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        }
+      ],
+      "host_stream_io": [
+        {
+          "guest_request": "955b90812820fe818d000a23a5902153:6436cd64c0127ae3d886a61ccb4ad4ec",
+          "wire_request_id": "6436cd64c0127ae3d886a61ccb4ad4ec",
+          "host_parent": 55,
+          "operations": [
+            {
+              "bytes": 487137280,
+              "count": 1859,
+              "cpu_ns": 44916755,
+              "device_after": null,
+              "device_before": null,
+              "elapsed_ns": 45454000,
+              "end_ns": 424663425716000,
+              "failed": 0,
+              "id": 2,
+              "items": 0,
+              "kind": "aggregate",
+              "parent": 1,
+              "stage": "stream_source_read",
+              "start_ns": 424660564775000,
+              "subject": ""
+            },
+            {
+              "bytes": 487137280,
+              "count": 1859,
+              "cpu_ns": 384326300,
+              "device_after": null,
+              "device_before": null,
+              "elapsed_ns": 2815032000,
+              "end_ns": 424663426934000,
+              "failed": 0,
+              "id": 3,
+              "items": 0,
+              "kind": "aggregate",
+              "parent": 1,
+              "stage": "stream_socket_write",
+              "start_ns": 424660564802000,
+              "subject": ""
+            }
+          ]
+        }
+      ],
+      "guest_action_counts": {
+        "layer_query": 1,
+        "layer_begin": 2,
+        "layer_upload": 2,
+        "layer_commit": 2,
+        "layer_stream_prepare": 1,
+        "layer_install": 1
+      },
+      "guest_request_union_ns": 3537234168,
+      "guest_exclusive_coverage_ns": {
+        "coordination_wait": 5041,
+        "request_control_unattributed": 45909957,
+        "reservation_wait": 43625,
+        "upload_write": 21666,
+        "blob_commit": 48252,
+        "blob_sync_publish": 1664916,
+        "stream_metadata_validation": 24834,
+        "prepare_layer": 280084,
+        "snapshot_lookup": 1416,
+        "parent_receipt_and_tree": 209,
+        "inherited_index": 208,
+        "stream_decode_extract": 2862410210,
+        "history_apply": 18517500,
+        "root_metadata_validation": 9276792,
+        "filesystem_construction": 276955042,
+        "stream_blob_sync_publish": 104319083,
+        "snapshot_sync": 144742666,
+        "atomic_publication": 206458,
+        "history_reuse_validation": 45599292,
+        "parent_tree_reconstruction": 12966918,
+        "parent_metadata_validation": 14239999
+      },
+      "guest_nested_work_totals": {
+        "span/coordination_wait": {
+          "elapsed_ns": 5041,
+          "cpu_ns": 4583,
+          "count": 8,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/layer_request": {
+          "elapsed_ns": 119446584,
+          "cpu_ns": 115864207,
+          "count": 6,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/reservation_wait": {
+          "elapsed_ns": 43625,
+          "cpu_ns": 43667,
+          "count": 3,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/upload_write/upload_spool_write": {
+          "elapsed_ns": 16875,
+          "cpu_ns": 16750,
+          "count": 2,
+          "bytes": 1047,
+          "items": 0
+        },
+        "aggregate/upload_write/sha256_update": {
+          "elapsed_ns": 1208,
+          "cpu_ns": 1209,
+          "count": 2,
+          "bytes": 1047,
+          "items": 0
+        },
+        "span/upload_write": {
+          "elapsed_ns": 21666,
+          "cpu_ns": 21208,
+          "count": 2,
+          "bytes": 1047,
+          "items": 0
+        },
+        "span/blob_sync_publish": {
+          "elapsed_ns": 1664916,
+          "cpu_ns": 215958,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/blob_commit": {
+          "elapsed_ns": 1713168,
+          "cpu_ns": 264167,
+          "count": 2,
+          "bytes": 1047,
+          "items": 0
+        },
+        "span/stream_metadata_validation": {
+          "elapsed_ns": 24834,
+          "cpu_ns": 24833,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/streamed_layer_request/stream_reserved_bytes": {
+          "elapsed_ns": 417,
+          "cpu_ns": 333,
+          "count": 1,
+          "bytes": 524288,
+          "items": 0
+        },
+        "span/snapshot_lookup": {
+          "elapsed_ns": 1416,
+          "cpu_ns": 1416,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/parent_receipt_and_tree": {
+          "elapsed_ns": 209,
+          "cpu_ns": 209,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/inherited_index": {
+          "elapsed_ns": 208,
+          "cpu_ns": 208,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_blob_write": {
+          "elapsed_ns": 182661106,
+          "cpu_ns": 151906932,
+          "count": 37636,
+          "bytes": 487137280,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_compressed_read": {
+          "elapsed_ns": 1990984071,
+          "cpu_ns": 559633643,
+          "count": 37636,
+          "bytes": 487137280,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/compressed_sha256": {
+          "elapsed_ns": 251825175,
+          "cpu_ns": 246637632,
+          "count": 37636,
+          "bytes": 487137280,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_decoded_read": {
+          "elapsed_ns": 2283681089,
+          "cpu_ns": 839462840,
+          "count": 37636,
+          "bytes": 487137280,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/diffid_sha256": {
+          "elapsed_ns": 252818388,
+          "cpu_ns": 247430991,
+          "count": 37636,
+          "bytes": 487137280,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_payload_file": {
+          "elapsed_ns": 2659248592,
+          "cpu_ns": 1179992939,
+          "count": 8741,
+          "bytes": 479075921,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_payload_write": {
+          "elapsed_ns": 142975761,
+          "cpu_ns": 126654765,
+          "count": 15099,
+          "bytes": 479075921,
+          "items": 0
+        },
+        "span/stream_decode_extract": {
+          "elapsed_ns": 2862410210,
+          "cpu_ns": 1353457718,
+          "count": 1,
+          "bytes": 487137280,
+          "items": 0
+        },
+        "aggregate/history_apply/checkpoint_base": {
+          "elapsed_ns": 166,
+          "cpu_ns": 167,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/history_apply": {
+          "elapsed_ns": 18517500,
+          "cpu_ns": 18507125,
+          "count": 1,
+          "bytes": 0,
+          "items": 11159
+        },
+        "span/root_metadata_validation": {
+          "elapsed_ns": 9276792,
+          "cpu_ns": 8539584,
+          "count": 1,
+          "bytes": 0,
+          "items": 11159
+        },
+        "aggregate/filesystem_construction/ownership_permissions": {
+          "elapsed_ns": 21568431,
+          "cpu_ns": 21502158,
+          "count": 11156,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/symlink": {
+          "elapsed_ns": 5900047,
+          "cpu_ns": 5890980,
+          "count": 1153,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/mkdir": {
+          "elapsed_ns": 9589535,
+          "cpu_ns": 9597288,
+          "count": 1262,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/new_file_link": {
+          "elapsed_ns": 54147258,
+          "cpu_ns": 53587641,
+          "count": 8741,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/explicit_hardlink": {
+          "elapsed_ns": 13208,
+          "cpu_ns": 13124,
+          "count": 3,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/receipt_serialize_sync": {
+          "elapsed_ns": 172152875,
+          "cpu_ns": 154912582,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/filesystem_construction": {
+          "elapsed_ns": 276955042,
+          "cpu_ns": 258991793,
+          "count": 1,
+          "bytes": 0,
+          "items": 11159
+        },
+        "span/stream_blob_sync_publish": {
+          "elapsed_ns": 104319083,
+          "cpu_ns": 77055293,
+          "count": 1,
+          "bytes": 487137280,
+          "items": 0
+        },
+        "span/snapshot_sync": {
+          "elapsed_ns": 144742666,
+          "cpu_ns": 19134663,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/atomic_publication": {
+          "elapsed_ns": 206458,
+          "cpu_ns": 47750,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/prepare_layer": {
+          "elapsed_ns": 3416709668,
+          "cpu_ns": 1736010591,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/streamed_layer_request": {
+          "elapsed_ns": 3417765918,
+          "cpu_ns": 1737067049,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/history_reuse_validation/receipt_read_parse": {
+          "elapsed_ns": 43098084,
+          "cpu_ns": 41697579,
+          "count": 4,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/parent_metadata_validation": {
+          "elapsed_ns": 14239999,
+          "cpu_ns": 14233875,
+          "count": 2,
+          "bytes": 0,
+          "items": 22318
+        },
+        "span/parent_tree_reconstruction": {
+          "elapsed_ns": 27206917,
+          "cpu_ns": 27186750,
+          "count": 2,
+          "bytes": 0,
+          "items": 22318
+        },
+        "span/history_reuse_validation": {
+          "elapsed_ns": 59475500,
+          "cpu_ns": 58065247,
+          "count": 1,
+          "bytes": 0,
+          "items": 1
+        },
+        "aggregate/layer_request/receipt_read_parse": {
+          "elapsed_ns": 41387792,
+          "cpu_ns": 41287668,
+          "count": 4,
+          "bytes": 0,
+          "items": 0
+        }
+      },
+      "start_phase_root_mount_durations_ns": [],
+      "missing_create_boundaries": [
+        "HTTP body read/JSON parsing and route admission before owner span",
+        "early image lookup/initial ledger acquisition not split",
+        "metadata publication not split from owner residual",
+        "HTTP response serialization/write/client receipt after owner span"
+      ],
+      "writable_root_note": "Root mount duration belongs to start, not create; upper/work directory setup is not separately timed.",
+      "client_create_elapsed_ns": 3550266375,
+      "client_elapsed_minus_owner_ns": 428208
+    },
+    {
+      "container_id": "43ebdebc977d1cdc5d778a0a751c833e423067ba12ad69bb4c83028222b6e31d",
+      "image_config_digest": "sha256:70847683a124358cdf3b9b074f56b85ed9f2bd6b9e38afbc644f40eb32f83fba",
+      "image_label": "chum-mem-api:latest",
+      "manifest_digest": "sha256:a50c6adff5ee8b66ccc67fd5099184b957c30f90c1f30a6fc43f8af0cd178169",
+      "image_identity_source": "transferred config and finalize manifest",
+      "guest_snapshot_binding": null,
+      "host_create_span_id": 64,
+      "owner_entry_relative_ns": 3552000458,
+      "owner_return_relative_ns": 4722082000,
+      "owner_elapsed_ns": 1170081542,
+      "owner_thread_cpu_ns": 168173417,
+      "owner_elapsed_minus_cpu_ns": 1001908125,
+      "host_exclusive_coverage_ns": {
+        "unattributed": 29913336,
+        "profile_drain": 3425959,
+        "layer_transfer": 1983291,
+        "layer_source_read": 11624,
+        "upload_staging_ack": 328042,
+        "upload_payload_write": 11792,
+        "upload_completion_ack": 425000,
+        "streamed_transfer_preparation": 346500,
+        "stream_payload_send": 697509916,
+        "stream_verified_ack": 342009334,
+        "guest_layer_finalize": 92671541,
+        "create_ledger_wait": 4791,
+        "mount_preparation": 688666,
+        "image_preparation": 751750
+      },
+      "host_nested_totals": {
+        "profile_drain": {
+          "elapsed_ns": 3425959,
+          "cpu_ns": 1243955,
+          "count": 9
+        },
+        "layer_source_read": {
+          "elapsed_ns": 11624,
+          "cpu_ns": 10208,
+          "count": 2
+        },
+        "upload_staging_ack": {
+          "elapsed_ns": 328042,
+          "cpu_ns": 34584,
+          "count": 2
+        },
+        "upload_payload_write": {
+          "elapsed_ns": 11792,
+          "cpu_ns": 10584,
+          "count": 2
+        },
+        "upload_completion_ack": {
+          "elapsed_ns": 425000,
+          "cpu_ns": 39417,
+          "count": 2
+        },
+        "layer_transfer": {
+          "elapsed_ns": 3747583,
+          "cpu_ns": 839416,
+          "count": 2
+        },
+        "stream_payload_send": {
+          "elapsed_ns": 697509916,
+          "cpu_ns": 164413666,
+          "count": 1
+        },
+        "stream_verified_ack": {
+          "elapsed_ns": 342009334,
+          "cpu_ns": 37334,
+          "count": 1
+        },
+        "streamed_transfer_preparation": {
+          "elapsed_ns": 1039865750,
+          "cpu_ns": 164543583,
+          "count": 1
+        },
+        "guest_layer_finalize": {
+          "elapsed_ns": 93062000,
+          "cpu_ns": 267542,
+          "count": 1
+        },
+        "create_ledger_wait": {
+          "elapsed_ns": 4791,
+          "cpu_ns": 3417,
+          "count": 1
+        },
+        "mount_preparation": {
+          "elapsed_ns": 688666,
+          "cpu_ns": 133083,
+          "count": 1
+        },
+        "image_preparation": {
+          "elapsed_ns": 751750,
+          "cpu_ns": 280000,
+          "count": 1
+        }
+      },
+      "host_segments_relative_to_first_owner_ns": [
+        {
+          "start_ns": 3552000458,
+          "end_ns": 3553049750,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3553049750,
+          "end_ns": 3553258042,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3553258042,
+          "end_ns": 3553611625,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3553611625,
+          "end_ns": 3553809250,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3553809250,
+          "end_ns": 3553815750,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3553815750,
+          "end_ns": 3553924667,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3553924667,
+          "end_ns": 3553931708,
+          "category": "layer_source_read"
+        },
+        {
+          "start_ns": 3553931708,
+          "end_ns": 3553940583,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3553940583,
+          "end_ns": 3554141250,
+          "category": "upload_staging_ack"
+        },
+        {
+          "start_ns": 3554141250,
+          "end_ns": 3554154500,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3554154500,
+          "end_ns": 3554160750,
+          "category": "upload_payload_write"
+        },
+        {
+          "start_ns": 3554160750,
+          "end_ns": 3554166833,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3554166833,
+          "end_ns": 3554408583,
+          "category": "upload_completion_ack"
+        },
+        {
+          "start_ns": 3554408583,
+          "end_ns": 3554452083,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3554452083,
+          "end_ns": 3554644417,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3554644417,
+          "end_ns": 3555454375,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3555454375,
+          "end_ns": 3555728583,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3555728583,
+          "end_ns": 3555738708,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3555738708,
+          "end_ns": 3556064625,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3556064625,
+          "end_ns": 3556246583,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3556246583,
+          "end_ns": 3556251917,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3556251917,
+          "end_ns": 3556343250,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3556343250,
+          "end_ns": 3556347833,
+          "category": "layer_source_read"
+        },
+        {
+          "start_ns": 3556347833,
+          "end_ns": 3556355458,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3556355458,
+          "end_ns": 3556482833,
+          "category": "upload_staging_ack"
+        },
+        {
+          "start_ns": 3556482833,
+          "end_ns": 3556490958,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3556490958,
+          "end_ns": 3556496500,
+          "category": "upload_payload_write"
+        },
+        {
+          "start_ns": 3556496500,
+          "end_ns": 3556501958,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3556501958,
+          "end_ns": 3556685208,
+          "category": "upload_completion_ack"
+        },
+        {
+          "start_ns": 3556685208,
+          "end_ns": 3556698333,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3556698333,
+          "end_ns": 3556937000,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3556937000,
+          "end_ns": 3557781167,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3557781167,
+          "end_ns": 3558063792,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 3558063792,
+          "end_ns": 3558076542,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 3558076542,
+          "end_ns": 3558150333,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3558150333,
+          "end_ns": 3558458542,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 3558458542,
+          "end_ns": 4255968458,
+          "category": "stream_payload_send"
+        },
+        {
+          "start_ns": 4255968458,
+          "end_ns": 4255978208,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 4255978208,
+          "end_ns": 4597987542,
+          "category": "stream_verified_ack"
+        },
+        {
+          "start_ns": 4597987542,
+          "end_ns": 4598016083,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 4598016083,
+          "end_ns": 4598051667,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4598051667,
+          "end_ns": 4599511458,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4599511458,
+          "end_ns": 4599525667,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4599525667,
+          "end_ns": 4692168958,
+          "category": "guest_layer_finalize"
+        },
+        {
+          "start_ns": 4692168958,
+          "end_ns": 4692559417,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4692559417,
+          "end_ns": 4692587667,
+          "category": "guest_layer_finalize"
+        },
+        {
+          "start_ns": 4692587667,
+          "end_ns": 4692650042,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4692650042,
+          "end_ns": 4692654833,
+          "category": "create_ledger_wait"
+        },
+        {
+          "start_ns": 4692654833,
+          "end_ns": 4692667792,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4692667792,
+          "end_ns": 4693356458,
+          "category": "mount_preparation"
+        },
+        {
+          "start_ns": 4693356458,
+          "end_ns": 4693390792,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4693390792,
+          "end_ns": 4694142542,
+          "category": "image_preparation"
+        },
+        {
+          "start_ns": 4694142542,
+          "end_ns": 4722082000,
+          "category": "unattributed"
+        }
+      ],
+      "guest_requests": [
+        {
+          "request": "f3f50f596fd6dfcf11626279d5a076f2:071e2d6a0c832e4aad74a185cb65c89c",
+          "action": "layer_query",
+          "host_parent": 64,
+          "subject": "maintenance",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 115,
+          "guest_start_ns": 11714423129,
+          "guest_end_ns": 11714444296,
+          "guest_cpu_ns": 20917,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 708,
+              "cpu_ns": 667,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 21167,
+              "cpu_ns": 20917,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "f3f50f596fd6dfcf11626279d5a076f2:4194a9203fa7dd79f4b21c3145613e9c",
+          "action": "layer_begin",
+          "host_parent": 64,
+          "subject": "sha256:70847683a124358cdf3b9b074f56b85ed9f2bd6b9e38afbc644f40eb32f83fba",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 115,
+          "guest_start_ns": 11715056546,
+          "guest_end_ns": 11715091004,
+          "guest_cpu_ns": 34291,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 542,
+              "cpu_ns": 583,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 8667,
+              "cpu_ns": 8667,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 34458,
+              "cpu_ns": 34291,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "d2d056a3513ff7eb102d95fec5e77001:0",
+          "action": "layer_upload",
+          "host_parent": 67,
+          "subject": "sha256:70847683a124358cdf3b9b074f56b85ed9f2bd6b9e38afbc644f40eb32f83fba",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 115,
+          "guest_start_ns": 11715921379,
+          "guest_end_ns": 11715931296,
+          "guest_cpu_ns": 9583,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "upload_spool_write",
+              "elapsed_ns": 6833,
+              "cpu_ns": 6833,
+              "count": 1,
+              "bytes": 637,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "sha256_update",
+              "elapsed_ns": 500,
+              "cpu_ns": 500,
+              "count": 1,
+              "bytes": 637,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "upload_write",
+              "elapsed_ns": 9917,
+              "cpu_ns": 9583,
+              "count": 1,
+              "bytes": 637,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "f3f50f596fd6dfcf11626279d5a076f2:56072476b5f61dafc549780c8b7fca01",
+          "action": "layer_commit",
+          "host_parent": 67,
+          "subject": "d2d056a3513ff7eb102d95fec5e77001",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 115,
+          "guest_start_ns": 11716438838,
+          "guest_end_ns": 11716908713,
+          "guest_cpu_ns": 156249,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 542,
+              "cpu_ns": 542,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "span",
+              "stage": "blob_sync_publish",
+              "elapsed_ns": 391125,
+              "cpu_ns": 89708,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "blob_commit",
+              "elapsed_ns": 436292,
+              "cpu_ns": 122833,
+              "count": 1,
+              "bytes": 637,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 469875,
+              "cpu_ns": 156249,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "f3f50f596fd6dfcf11626279d5a076f2:413abfa3d556331403358ef1a8f3865a",
+          "action": "layer_begin",
+          "host_parent": 64,
+          "subject": "sha256:a50c6adff5ee8b66ccc67fd5099184b957c30f90c1f30a6fc43f8af0cd178169",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 115,
+          "guest_start_ns": 11717512088,
+          "guest_end_ns": 11717533504,
+          "guest_cpu_ns": 21375,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 458,
+              "cpu_ns": 458,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 6458,
+              "cpu_ns": 6458,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 21416,
+              "cpu_ns": 21375,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "6e45a016ecff650db751024e743eda24:0",
+          "action": "layer_upload",
+          "host_parent": 75,
+          "subject": "sha256:a50c6adff5ee8b66ccc67fd5099184b957c30f90c1f30a6fc43f8af0cd178169",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 115,
+          "guest_start_ns": 11718211171,
+          "guest_end_ns": 11718224421,
+          "guest_cpu_ns": 13250,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "upload_spool_write",
+              "elapsed_ns": 8375,
+              "cpu_ns": 8292,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "sha256_update",
+              "elapsed_ns": 417,
+              "cpu_ns": 417,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "upload_write",
+              "elapsed_ns": 13250,
+              "cpu_ns": 13250,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "f3f50f596fd6dfcf11626279d5a076f2:a9b0c9d6bc570262de332ae8448b2269",
+          "action": "layer_commit",
+          "host_parent": 75,
+          "subject": "6e45a016ecff650db751024e743eda24",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 115,
+          "guest_start_ns": 11718727421,
+          "guest_end_ns": 11719253504,
+          "guest_cpu_ns": 153709,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 541,
+              "cpu_ns": 541,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "span",
+              "stage": "blob_sync_publish",
+              "elapsed_ns": 466500,
+              "cpu_ns": 94167,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "blob_commit",
+              "elapsed_ns": 500083,
+              "cpu_ns": 127750,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 526083,
+              "cpu_ns": 153709,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "f3f50f596fd6dfcf11626279d5a076f2:7031b2784cc958b833be366ab7998516",
+          "action": "layer_stream_prepare",
+          "host_parent": 64,
+          "subject": "sha256:a50c6adff5ee8b66ccc67fd5099184b957c30f90c1f30a6fc43f8af0cd178169",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 115,
+          "guest_start_ns": 11719957504,
+          "guest_end_ns": 12759160088,
+          "guest_cpu_ns": 714250314,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 542,
+              "cpu_ns": 542,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "stream_metadata_validation",
+              "elapsed_ns": 19709,
+              "cpu_ns": 19709,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 47167,
+              "cpu_ns": 32792,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 5,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "stream_reserved_bytes",
+              "elapsed_ns": 333,
+              "cpu_ns": 208,
+              "count": 1,
+              "bytes": 524288,
+              "items": 0
+            },
+            {
+              "id": 7,
+              "parent": 6,
+              "kind": "span",
+              "stage": "snapshot_lookup",
+              "elapsed_ns": 3584,
+              "cpu_ns": 3583,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 8,
+              "parent": 6,
+              "kind": "span",
+              "stage": "parent_receipt_and_tree",
+              "elapsed_ns": 208,
+              "cpu_ns": 208,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 9,
+              "parent": 6,
+              "kind": "span",
+              "stage": "inherited_index",
+              "elapsed_ns": 208,
+              "cpu_ns": 208,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 11,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_blob_write",
+              "elapsed_ns": 87723547,
+              "cpu_ns": 72096172,
+              "count": 15808,
+              "bytes": 189655040,
+              "items": 0
+            },
+            {
+              "id": 12,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_compressed_read",
+              "elapsed_ns": 349790699,
+              "cpu_ns": 184776840,
+              "count": 15808,
+              "bytes": 189655040,
+              "items": 0
+            },
+            {
+              "id": 13,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "compressed_sha256",
+              "elapsed_ns": 113118544,
+              "cpu_ns": 102755374,
+              "count": 15808,
+              "bytes": 189655040,
+              "items": 0
+            },
+            {
+              "id": 14,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_decoded_read",
+              "elapsed_ns": 477813143,
+              "cpu_ns": 301308915,
+              "count": 15808,
+              "bytes": 189655040,
+              "items": 0
+            },
+            {
+              "id": 15,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "diffid_sha256",
+              "elapsed_ns": 100740974,
+              "cpu_ns": 98305660,
+              "count": 15808,
+              "bytes": 189655040,
+              "items": 0
+            },
+            {
+              "id": 16,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_payload_file",
+              "elapsed_ns": 622852507,
+              "cpu_ns": 441798938,
+              "count": 3584,
+              "bytes": 186178669,
+              "items": 0
+            },
+            {
+              "id": 17,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_payload_write",
+              "elapsed_ns": 55508925,
+              "cpu_ns": 55382545,
+              "count": 6243,
+              "bytes": 186178669,
+              "items": 0
+            },
+            {
+              "id": 10,
+              "parent": 6,
+              "kind": "span",
+              "stage": "stream_decode_extract",
+              "elapsed_ns": 697695084,
+              "cpu_ns": 511877277,
+              "count": 1,
+              "bytes": 189655040,
+              "items": 0
+            },
+            {
+              "id": 19,
+              "parent": 18,
+              "kind": "aggregate",
+              "stage": "checkpoint_base",
+              "elapsed_ns": 167,
+              "cpu_ns": 167,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 18,
+              "parent": 6,
+              "kind": "span",
+              "stage": "history_apply",
+              "elapsed_ns": 7021959,
+              "cpu_ns": 6334417,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 20,
+              "parent": 6,
+              "kind": "span",
+              "stage": "root_metadata_validation",
+              "elapsed_ns": 3533833,
+              "cpu_ns": 3534083,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 22,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "mkdir",
+              "elapsed_ns": 3853206,
+              "cpu_ns": 3853583,
+              "count": 503,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 23,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "ownership_permissions",
+              "elapsed_ns": 9288007,
+              "cpu_ns": 9260522,
+              "count": 4919,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 24,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "symlink",
+              "elapsed_ns": 4868443,
+              "cpu_ns": 4868816,
+              "count": 832,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 25,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "new_file_link",
+              "elapsed_ns": 22211364,
+              "cpu_ns": 22166957,
+              "count": 3584,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 26,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "explicit_hardlink",
+              "elapsed_ns": 7834,
+              "cpu_ns": 7792,
+              "count": 2,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 27,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "receipt_serialize_sync",
+              "elapsed_ns": 75154708,
+              "cpu_ns": 66324875,
+              "count": 2,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 21,
+              "parent": 6,
+              "kind": "span",
+              "stage": "filesystem_construction",
+              "elapsed_ns": 119571333,
+              "cpu_ns": 110685082,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 28,
+              "parent": 6,
+              "kind": "span",
+              "stage": "stream_blob_sync_publish",
+              "elapsed_ns": 94959459,
+              "cpu_ns": 74880331,
+              "count": 1,
+              "bytes": 189655040,
+              "items": 0
+            },
+            {
+              "id": 29,
+              "parent": 6,
+              "kind": "span",
+              "stage": "snapshot_sync",
+              "elapsed_ns": 114649250,
+              "cpu_ns": 5812249,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 30,
+              "parent": 6,
+              "kind": "span",
+              "stage": "atomic_publication",
+              "elapsed_ns": 231042,
+              "cpu_ns": 34875,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 6,
+              "parent": 1,
+              "kind": "span",
+              "stage": "prepare_layer",
+              "elapsed_ns": 1038527543,
+              "cpu_ns": 713592940,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "streamed_layer_request",
+              "elapsed_ns": 1039202584,
+              "cpu_ns": 714250314,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "f3f50f596fd6dfcf11626279d5a076f2:c39d51b18c14b2b71bc172fab20bf8d0",
+          "action": "layer_install",
+          "host_parent": 87,
+          "subject": "sha256:a50c6adff5ee8b66ccc67fd5099184b957c30f90c1f30a6fc43f8af0cd178169",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 115,
+          "guest_start_ns": 12761351963,
+          "guest_end_ns": 12853500505,
+          "guest_cpu_ns": 91244291,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 667,
+              "cpu_ns": 625,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "aggregate",
+              "stage": "receipt_read_parse",
+              "elapsed_ns": 16497208,
+              "cpu_ns": 16421624,
+              "count": 4,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 6,
+              "parent": 5,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 2650333,
+              "cpu_ns": 2648542,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 5,
+              "parent": 3,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 5095708,
+              "cpu_ns": 5094417,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "history_reuse_validation",
+              "elapsed_ns": 22759958,
+              "cpu_ns": 22665208,
+              "count": 1,
+              "bytes": 0,
+              "items": 1
+            },
+            {
+              "id": 7,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 500,
+              "cpu_ns": 500,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 8,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "receipt_read_parse",
+              "elapsed_ns": 47136709,
+              "cpu_ns": 46740835,
+              "count": 7,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 10,
+              "parent": 9,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 2670084,
+              "cpu_ns": 2657791,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 9,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 5130416,
+              "cpu_ns": 5118374,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 12,
+              "parent": 11,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 6969875,
+              "cpu_ns": 6962291,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 11,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 13615583,
+              "cpu_ns": 13603666,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 92148542,
+              "cpu_ns": 91244291,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        }
+      ],
+      "host_stream_io": [
+        {
+          "guest_request": "f3f50f596fd6dfcf11626279d5a076f2:7031b2784cc958b833be366ab7998516",
+          "wire_request_id": "7031b2784cc958b833be366ab7998516",
+          "host_parent": 83,
+          "operations": [
+            {
+              "bytes": 189655040,
+              "count": 724,
+              "cpu_ns": 17261722,
+              "device_after": null,
+              "device_before": null,
+              "elapsed_ns": 17444000,
+              "end_ns": 424664810477000,
+              "failed": 0,
+              "id": 2,
+              "items": 0,
+              "kind": "aggregate",
+              "parent": 1,
+              "stage": "stream_source_read",
+              "start_ns": 424664113846000,
+              "subject": ""
+            },
+            {
+              "bytes": 189655040,
+              "count": 724,
+              "cpu_ns": 146518843,
+              "device_after": null,
+              "device_before": null,
+              "elapsed_ns": 679302000,
+              "end_ns": 424664811242000,
+              "failed": 0,
+              "id": 3,
+              "items": 0,
+              "kind": "aggregate",
+              "parent": 1,
+              "stage": "stream_socket_write",
+              "start_ns": 424664113877000,
+              "subject": ""
+            }
+          ]
+        }
+      ],
+      "guest_action_counts": {
+        "layer_query": 1,
+        "layer_begin": 2,
+        "layer_upload": 2,
+        "layer_commit": 2,
+        "layer_stream_prepare": 1,
+        "layer_install": 1
+      },
+      "guest_request_union_ns": 1132447292,
+      "guest_exclusive_coverage_ns": {
+        "coordination_wait": 4500,
+        "request_control_unattributed": 51367749,
+        "reservation_wait": 62292,
+        "upload_write": 23167,
+        "blob_commit": 78750,
+        "blob_sync_publish": 857625,
+        "stream_metadata_validation": 19709,
+        "prepare_layer": 861583,
+        "snapshot_lookup": 3584,
+        "parent_receipt_and_tree": 208,
+        "inherited_index": 208,
+        "stream_decode_extract": 697695084,
+        "history_apply": 7021959,
+        "root_metadata_validation": 3533833,
+        "filesystem_construction": 119571333,
+        "stream_blob_sync_publish": 94959459,
+        "snapshot_sync": 114649250,
+        "atomic_publication": 231042,
+        "history_reuse_validation": 17664250,
+        "parent_tree_reconstruction": 11551415,
+        "parent_metadata_validation": 12290292
+      },
+      "guest_nested_work_totals": {
+        "span/coordination_wait": {
+          "elapsed_ns": 4500,
+          "cpu_ns": 4458,
+          "count": 8,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/layer_request": {
+          "elapsed_ns": 93221541,
+          "cpu_ns": 91630832,
+          "count": 6,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/reservation_wait": {
+          "elapsed_ns": 62292,
+          "cpu_ns": 47917,
+          "count": 3,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/upload_write/upload_spool_write": {
+          "elapsed_ns": 15208,
+          "cpu_ns": 15125,
+          "count": 2,
+          "bytes": 1039,
+          "items": 0
+        },
+        "aggregate/upload_write/sha256_update": {
+          "elapsed_ns": 917,
+          "cpu_ns": 917,
+          "count": 2,
+          "bytes": 1039,
+          "items": 0
+        },
+        "span/upload_write": {
+          "elapsed_ns": 23167,
+          "cpu_ns": 22833,
+          "count": 2,
+          "bytes": 1039,
+          "items": 0
+        },
+        "span/blob_sync_publish": {
+          "elapsed_ns": 857625,
+          "cpu_ns": 183875,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/blob_commit": {
+          "elapsed_ns": 936375,
+          "cpu_ns": 250583,
+          "count": 2,
+          "bytes": 1039,
+          "items": 0
+        },
+        "span/stream_metadata_validation": {
+          "elapsed_ns": 19709,
+          "cpu_ns": 19709,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/streamed_layer_request/stream_reserved_bytes": {
+          "elapsed_ns": 333,
+          "cpu_ns": 208,
+          "count": 1,
+          "bytes": 524288,
+          "items": 0
+        },
+        "span/snapshot_lookup": {
+          "elapsed_ns": 3584,
+          "cpu_ns": 3583,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/parent_receipt_and_tree": {
+          "elapsed_ns": 208,
+          "cpu_ns": 208,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/inherited_index": {
+          "elapsed_ns": 208,
+          "cpu_ns": 208,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_blob_write": {
+          "elapsed_ns": 87723547,
+          "cpu_ns": 72096172,
+          "count": 15808,
+          "bytes": 189655040,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_compressed_read": {
+          "elapsed_ns": 349790699,
+          "cpu_ns": 184776840,
+          "count": 15808,
+          "bytes": 189655040,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/compressed_sha256": {
+          "elapsed_ns": 113118544,
+          "cpu_ns": 102755374,
+          "count": 15808,
+          "bytes": 189655040,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_decoded_read": {
+          "elapsed_ns": 477813143,
+          "cpu_ns": 301308915,
+          "count": 15808,
+          "bytes": 189655040,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/diffid_sha256": {
+          "elapsed_ns": 100740974,
+          "cpu_ns": 98305660,
+          "count": 15808,
+          "bytes": 189655040,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_payload_file": {
+          "elapsed_ns": 622852507,
+          "cpu_ns": 441798938,
+          "count": 3584,
+          "bytes": 186178669,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_payload_write": {
+          "elapsed_ns": 55508925,
+          "cpu_ns": 55382545,
+          "count": 6243,
+          "bytes": 186178669,
+          "items": 0
+        },
+        "span/stream_decode_extract": {
+          "elapsed_ns": 697695084,
+          "cpu_ns": 511877277,
+          "count": 1,
+          "bytes": 189655040,
+          "items": 0
+        },
+        "aggregate/history_apply/checkpoint_base": {
+          "elapsed_ns": 167,
+          "cpu_ns": 167,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/history_apply": {
+          "elapsed_ns": 7021959,
+          "cpu_ns": 6334417,
+          "count": 1,
+          "bytes": 0,
+          "items": 4921
+        },
+        "span/root_metadata_validation": {
+          "elapsed_ns": 3533833,
+          "cpu_ns": 3534083,
+          "count": 1,
+          "bytes": 0,
+          "items": 4921
+        },
+        "aggregate/filesystem_construction/mkdir": {
+          "elapsed_ns": 3853206,
+          "cpu_ns": 3853583,
+          "count": 503,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/ownership_permissions": {
+          "elapsed_ns": 9288007,
+          "cpu_ns": 9260522,
+          "count": 4919,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/symlink": {
+          "elapsed_ns": 4868443,
+          "cpu_ns": 4868816,
+          "count": 832,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/new_file_link": {
+          "elapsed_ns": 22211364,
+          "cpu_ns": 22166957,
+          "count": 3584,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/explicit_hardlink": {
+          "elapsed_ns": 7834,
+          "cpu_ns": 7792,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/receipt_serialize_sync": {
+          "elapsed_ns": 75154708,
+          "cpu_ns": 66324875,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/filesystem_construction": {
+          "elapsed_ns": 119571333,
+          "cpu_ns": 110685082,
+          "count": 1,
+          "bytes": 0,
+          "items": 4921
+        },
+        "span/stream_blob_sync_publish": {
+          "elapsed_ns": 94959459,
+          "cpu_ns": 74880331,
+          "count": 1,
+          "bytes": 189655040,
+          "items": 0
+        },
+        "span/snapshot_sync": {
+          "elapsed_ns": 114649250,
+          "cpu_ns": 5812249,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/atomic_publication": {
+          "elapsed_ns": 231042,
+          "cpu_ns": 34875,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/prepare_layer": {
+          "elapsed_ns": 1038527543,
+          "cpu_ns": 713592940,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/streamed_layer_request": {
+          "elapsed_ns": 1039202584,
+          "cpu_ns": 714250314,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/history_reuse_validation/receipt_read_parse": {
+          "elapsed_ns": 16497208,
+          "cpu_ns": 16421624,
+          "count": 4,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/parent_metadata_validation": {
+          "elapsed_ns": 12290292,
+          "cpu_ns": 12268624,
+          "count": 3,
+          "bytes": 0,
+          "items": 21001
+        },
+        "span/parent_tree_reconstruction": {
+          "elapsed_ns": 23841707,
+          "cpu_ns": 23816457,
+          "count": 3,
+          "bytes": 0,
+          "items": 21001
+        },
+        "span/history_reuse_validation": {
+          "elapsed_ns": 22759958,
+          "cpu_ns": 22665208,
+          "count": 1,
+          "bytes": 0,
+          "items": 1
+        },
+        "aggregate/layer_request/receipt_read_parse": {
+          "elapsed_ns": 47136709,
+          "cpu_ns": 46740835,
+          "count": 7,
+          "bytes": 0,
+          "items": 0
+        }
+      },
+      "start_phase_root_mount_durations_ns": [],
+      "missing_create_boundaries": [
+        "HTTP body read/JSON parsing and route admission before owner span",
+        "early image lookup/initial ledger acquisition not split",
+        "metadata publication not split from owner residual",
+        "HTTP response serialization/write/client receipt after owner span"
+      ],
+      "writable_root_note": "Root mount duration belongs to start, not create; upper/work directory setup is not separately timed.",
+      "client_create_elapsed_ns": 1170510792,
+      "client_elapsed_minus_owner_ns": 429250
+    },
+    {
+      "container_id": "751c155e432ab4b8ddcdbe50ac0b20d9b36303f8a9fac4cf09c99c1da18f3dfe",
+      "image_config_digest": "sha256:9d698a712a6128cd3e2ef9917fa64d4707244205a21d8c01d342b3522b495d69",
+      "image_label": "chum-mem-worker:latest",
+      "manifest_digest": "sha256:09c338f67b33c6f22b8bc73ccb09b2b6cdfba21f1eb87501cc6169e853d802f0",
+      "image_identity_source": "transferred config and finalize manifest",
+      "guest_snapshot_binding": null,
+      "host_create_span_id": 92,
+      "owner_entry_relative_ns": 4724143375,
+      "owner_return_relative_ns": 6918229500,
+      "owner_elapsed_ns": 2194086125,
+      "owner_thread_cpu_ns": 166135833,
+      "owner_elapsed_minus_cpu_ns": 2027950292,
+      "host_exclusive_coverage_ns": {
+        "unattributed": 30491751,
+        "profile_drain": 5152790,
+        "layer_transfer": 3007626,
+        "layer_source_read": 11458,
+        "upload_staging_ack": 355750,
+        "upload_payload_write": 10333,
+        "upload_completion_ack": 551917,
+        "streamed_transfer_preparation": 303625,
+        "stream_payload_send": 1224370208,
+        "stream_verified_ack": 799620208,
+        "guest_layer_finalize": 128314792,
+        "create_ledger_wait": 7667,
+        "mount_preparation": 621042,
+        "image_preparation": 1266958
+      },
+      "host_nested_totals": {
+        "profile_drain": {
+          "elapsed_ns": 5152790,
+          "cpu_ns": 1383624,
+          "count": 9
+        },
+        "layer_source_read": {
+          "elapsed_ns": 11458,
+          "cpu_ns": 9958,
+          "count": 2
+        },
+        "upload_staging_ack": {
+          "elapsed_ns": 355750,
+          "cpu_ns": 32209,
+          "count": 2
+        },
+        "upload_payload_write": {
+          "elapsed_ns": 10333,
+          "cpu_ns": 9292,
+          "count": 2
+        },
+        "upload_completion_ack": {
+          "elapsed_ns": 551917,
+          "cpu_ns": 29166,
+          "count": 2
+        },
+        "layer_transfer": {
+          "elapsed_ns": 5378750,
+          "cpu_ns": 787375,
+          "count": 2
+        },
+        "stream_payload_send": {
+          "elapsed_ns": 1224370208,
+          "cpu_ns": 162079583,
+          "count": 1
+        },
+        "stream_verified_ack": {
+          "elapsed_ns": 799620208,
+          "cpu_ns": 28917,
+          "count": 1
+        },
+        "streamed_transfer_preparation": {
+          "elapsed_ns": 2024294041,
+          "cpu_ns": 162192750,
+          "count": 1
+        },
+        "guest_layer_finalize": {
+          "elapsed_ns": 128750125,
+          "cpu_ns": 317292,
+          "count": 1
+        },
+        "create_ledger_wait": {
+          "elapsed_ns": 7667,
+          "cpu_ns": 5709,
+          "count": 1
+        },
+        "mount_preparation": {
+          "elapsed_ns": 621042,
+          "cpu_ns": 119792,
+          "count": 1
+        },
+        "image_preparation": {
+          "elapsed_ns": 1266958,
+          "cpu_ns": 309958,
+          "count": 1
+        }
+      },
+      "host_segments_relative_to_first_owner_ns": [
+        {
+          "start_ns": 4724143375,
+          "end_ns": 4725530750,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4725530750,
+          "end_ns": 4725921833,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4725921833,
+          "end_ns": 4726686375,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4726686375,
+          "end_ns": 4727138917,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4727138917,
+          "end_ns": 4727146292,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4727146292,
+          "end_ns": 4727248250,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4727248250,
+          "end_ns": 4727252958,
+          "category": "layer_source_read"
+        },
+        {
+          "start_ns": 4727252958,
+          "end_ns": 4727261625,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4727261625,
+          "end_ns": 4727451500,
+          "category": "upload_staging_ack"
+        },
+        {
+          "start_ns": 4727451500,
+          "end_ns": 4727461292,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4727461292,
+          "end_ns": 4727467000,
+          "category": "upload_payload_write"
+        },
+        {
+          "start_ns": 4727467000,
+          "end_ns": 4727472333,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4727472333,
+          "end_ns": 4727721625,
+          "category": "upload_completion_ack"
+        },
+        {
+          "start_ns": 4727721625,
+          "end_ns": 4727741125,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4727741125,
+          "end_ns": 4728136708,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4728136708,
+          "end_ns": 4729599958,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4729599958,
+          "end_ns": 4729914833,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4729914833,
+          "end_ns": 4729927667,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4729927667,
+          "end_ns": 4730655583,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4730655583,
+          "end_ns": 4730985833,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4730985833,
+          "end_ns": 4730991875,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4730991875,
+          "end_ns": 4731092667,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731092667,
+          "end_ns": 4731099417,
+          "category": "layer_source_read"
+        },
+        {
+          "start_ns": 4731099417,
+          "end_ns": 4731107625,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731107625,
+          "end_ns": 4731273500,
+          "category": "upload_staging_ack"
+        },
+        {
+          "start_ns": 4731273500,
+          "end_ns": 4731280458,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731280458,
+          "end_ns": 4731285083,
+          "category": "upload_payload_write"
+        },
+        {
+          "start_ns": 4731285083,
+          "end_ns": 4731291000,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731291000,
+          "end_ns": 4731593625,
+          "category": "upload_completion_ack"
+        },
+        {
+          "start_ns": 4731593625,
+          "end_ns": 4731606708,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731606708,
+          "end_ns": 4731878625,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4731878625,
+          "end_ns": 4733116667,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4733116667,
+          "end_ns": 4733575958,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4733575958,
+          "end_ns": 4733589250,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4733589250,
+          "end_ns": 4733670542,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4733670542,
+          "end_ns": 4733939417,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 4733939417,
+          "end_ns": 5958309625,
+          "category": "stream_payload_send"
+        },
+        {
+          "start_ns": 5958309625,
+          "end_ns": 5958317792,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 5958317792,
+          "end_ns": 6757938000,
+          "category": "stream_verified_ack"
+        },
+        {
+          "start_ns": 6757938000,
+          "end_ns": 6757964583,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 6757964583,
+          "end_ns": 6758002542,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 6758002542,
+          "end_ns": 6760104458,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 6760104458,
+          "end_ns": 6760117167,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 6760117167,
+          "end_ns": 6888326625,
+          "category": "guest_layer_finalize"
+        },
+        {
+          "start_ns": 6888326625,
+          "end_ns": 6888761958,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 6888761958,
+          "end_ns": 6888867292,
+          "category": "guest_layer_finalize"
+        },
+        {
+          "start_ns": 6888867292,
+          "end_ns": 6888943083,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 6888943083,
+          "end_ns": 6888950750,
+          "category": "create_ledger_wait"
+        },
+        {
+          "start_ns": 6888950750,
+          "end_ns": 6889009583,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 6889009583,
+          "end_ns": 6889630625,
+          "category": "mount_preparation"
+        },
+        {
+          "start_ns": 6889630625,
+          "end_ns": 6889657125,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 6889657125,
+          "end_ns": 6890924083,
+          "category": "image_preparation"
+        },
+        {
+          "start_ns": 6890924083,
+          "end_ns": 6918229500,
+          "category": "unattributed"
+        }
+      ],
+      "guest_requests": [
+        {
+          "request": "2c289ecfd980d4f2523b6a4c48030542:f2d83087098b3f0fbf6a58b6dbc20d34",
+          "action": "layer_query",
+          "host_parent": 92,
+          "subject": "maintenance",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 125,
+          "guest_start_ns": 12886848422,
+          "guest_end_ns": 12886977130,
+          "guest_cpu_ns": 30750,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 625,
+              "cpu_ns": 625,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 128708,
+              "cpu_ns": 30750,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "2c289ecfd980d4f2523b6a4c48030542:d3f1d439fe654f74d492839ba58a5039",
+          "action": "layer_begin",
+          "host_parent": 92,
+          "subject": "sha256:09c338f67b33c6f22b8bc73ccb09b2b6cdfba21f1eb87501cc6169e853d802f0",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 125,
+          "guest_start_ns": 12887872088,
+          "guest_end_ns": 12887967255,
+          "guest_cpu_ns": 95125,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 458,
+              "cpu_ns": 416,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 14292,
+              "cpu_ns": 14292,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 95167,
+              "cpu_ns": 95125,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "965a18d49da0d6c58c25be71fe2ae24d:0",
+          "action": "layer_upload",
+          "host_parent": 97,
+          "subject": "sha256:09c338f67b33c6f22b8bc73ccb09b2b6cdfba21f1eb87501cc6169e853d802f0",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 125,
+          "guest_start_ns": 12889229838,
+          "guest_end_ns": 12889248797,
+          "guest_cpu_ns": 18250,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "upload_spool_write",
+              "elapsed_ns": 15458,
+              "cpu_ns": 15417,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "sha256_update",
+              "elapsed_ns": 708,
+              "cpu_ns": 708,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "upload_write",
+              "elapsed_ns": 18959,
+              "cpu_ns": 18250,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "2c289ecfd980d4f2523b6a4c48030542:4363ae9f304b38fb05266757f388a223",
+          "action": "layer_commit",
+          "host_parent": 97,
+          "subject": "965a18d49da0d6c58c25be71fe2ae24d",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 125,
+          "guest_start_ns": 12889939255,
+          "guest_end_ns": 12890843463,
+          "guest_cpu_ns": 169875,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 584,
+              "cpu_ns": 542,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "span",
+              "stage": "blob_sync_publish",
+              "elapsed_ns": 846958,
+              "cpu_ns": 112791,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "blob_commit",
+              "elapsed_ns": 877833,
+              "cpu_ns": 143583,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 904208,
+              "cpu_ns": 169875,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "2c289ecfd980d4f2523b6a4c48030542:331a39c466b7a828602301292659bc6a",
+          "action": "layer_begin",
+          "host_parent": 92,
+          "subject": "sha256:9d698a712a6128cd3e2ef9917fa64d4707244205a21d8c01d342b3522b495d69",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 125,
+          "guest_start_ns": 12891736713,
+          "guest_end_ns": 12892051297,
+          "guest_cpu_ns": 117042,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 417,
+              "cpu_ns": 459,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 7042,
+              "cpu_ns": 7042,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 314584,
+              "cpu_ns": 117042,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "165142c69ba7beb6a81251acfce1ebfe:0",
+          "action": "layer_upload",
+          "host_parent": 115,
+          "subject": "sha256:9d698a712a6128cd3e2ef9917fa64d4707244205a21d8c01d342b3522b495d69",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 125,
+          "guest_start_ns": 12893028422,
+          "guest_end_ns": 12893035838,
+          "guest_cpu_ns": 7375,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "upload_spool_write",
+              "elapsed_ns": 5583,
+              "cpu_ns": 5542,
+              "count": 1,
+              "bytes": 611,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "sha256_update",
+              "elapsed_ns": 583,
+              "cpu_ns": 583,
+              "count": 1,
+              "bytes": 611,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "upload_write",
+              "elapsed_ns": 7416,
+              "cpu_ns": 7375,
+              "count": 1,
+              "bytes": 611,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "2c289ecfd980d4f2523b6a4c48030542:7c2f5e80f71519f852d9746f3fd6b4f7",
+          "action": "layer_commit",
+          "host_parent": 115,
+          "subject": "165142c69ba7beb6a81251acfce1ebfe",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 125,
+          "guest_start_ns": 12893656547,
+          "guest_end_ns": 12894459672,
+          "guest_cpu_ns": 143251,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 500,
+              "cpu_ns": 458,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "span",
+              "stage": "blob_sync_publish",
+              "elapsed_ns": 748250,
+              "cpu_ns": 88625,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "blob_commit",
+              "elapsed_ns": 776459,
+              "cpu_ns": 116626,
+              "count": 1,
+              "bytes": 611,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 803125,
+              "cpu_ns": 143251,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "2c289ecfd980d4f2523b6a4c48030542:7bf0ef6d105bb77f9eb0626fa46d036a",
+          "action": "layer_stream_prepare",
+          "host_parent": 92,
+          "subject": "sha256:09c338f67b33c6f22b8bc73ccb09b2b6cdfba21f1eb87501cc6169e853d802f0",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 125,
+          "guest_start_ns": 12895471380,
+          "guest_end_ns": 14918953548,
+          "guest_cpu_ns": 887609585,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 541,
+              "cpu_ns": 500,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "stream_metadata_validation",
+              "elapsed_ns": 26333,
+              "cpu_ns": 22375,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 12542,
+              "cpu_ns": 12500,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 5,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "stream_reserved_bytes",
+              "elapsed_ns": 334,
+              "cpu_ns": 291,
+              "count": 1,
+              "bytes": 524288,
+              "items": 0
+            },
+            {
+              "id": 7,
+              "parent": 6,
+              "kind": "span",
+              "stage": "snapshot_lookup",
+              "elapsed_ns": 1167,
+              "cpu_ns": 1167,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 8,
+              "parent": 6,
+              "kind": "span",
+              "stage": "parent_receipt_and_tree",
+              "elapsed_ns": 375,
+              "cpu_ns": 333,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 9,
+              "parent": 6,
+              "kind": "span",
+              "stage": "inherited_index",
+              "elapsed_ns": 208,
+              "cpu_ns": 208,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 11,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_blob_write",
+              "elapsed_ns": 169082332,
+              "cpu_ns": 101091314,
+              "count": 14810,
+              "bytes": 156528640,
+              "items": 0
+            },
+            {
+              "id": 12,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_compressed_read",
+              "elapsed_ns": 578662166,
+              "cpu_ns": 228972805,
+              "count": 14810,
+              "bytes": 156528640,
+              "items": 0
+            },
+            {
+              "id": 13,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "compressed_sha256",
+              "elapsed_ns": 197692010,
+              "cpu_ns": 135692795,
+              "count": 14810,
+              "bytes": 156528640,
+              "items": 0
+            },
+            {
+              "id": 14,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_decoded_read",
+              "elapsed_ns": 819116086,
+              "cpu_ns": 385214342,
+              "count": 14810,
+              "bytes": 156528640,
+              "items": 0
+            },
+            {
+              "id": 15,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "diffid_sha256",
+              "elapsed_ns": 166229853,
+              "cpu_ns": 117751153,
+              "count": 14810,
+              "bytes": 156528640,
+              "items": 0
+            },
+            {
+              "id": 16,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_payload_file",
+              "elapsed_ns": 1072481635,
+              "cpu_ns": 558630707,
+              "count": 3584,
+              "bytes": 153057877,
+              "items": 0
+            },
+            {
+              "id": 17,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_payload_write",
+              "elapsed_ns": 109292202,
+              "cpu_ns": 77605382,
+              "count": 5737,
+              "bytes": 153057877,
+              "items": 0
+            },
+            {
+              "id": 10,
+              "parent": 6,
+              "kind": "span",
+              "stage": "stream_decode_extract",
+              "elapsed_ns": 1223692542,
+              "cpu_ns": 664644216,
+              "count": 1,
+              "bytes": 156528640,
+              "items": 0
+            },
+            {
+              "id": 19,
+              "parent": 18,
+              "kind": "aggregate",
+              "stage": "checkpoint_base",
+              "elapsed_ns": 167,
+              "cpu_ns": 208,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 18,
+              "parent": 6,
+              "kind": "span",
+              "stage": "history_apply",
+              "elapsed_ns": 6790625,
+              "cpu_ns": 6788791,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 20,
+              "parent": 6,
+              "kind": "span",
+              "stage": "root_metadata_validation",
+              "elapsed_ns": 3774458,
+              "cpu_ns": 3677750,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 22,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "mkdir",
+              "elapsed_ns": 4204329,
+              "cpu_ns": 4228189,
+              "count": 503,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 23,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "ownership_permissions",
+              "elapsed_ns": 9761981,
+              "cpu_ns": 9671106,
+              "count": 4919,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 24,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "symlink",
+              "elapsed_ns": 4764493,
+              "cpu_ns": 4767246,
+              "count": 832,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 25,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "new_file_link",
+              "elapsed_ns": 23439016,
+              "cpu_ns": 23304215,
+              "count": 3584,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 26,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "explicit_hardlink",
+              "elapsed_ns": 8292,
+              "cpu_ns": 8292,
+              "count": 2,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 27,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "receipt_serialize_sync",
+              "elapsed_ns": 262034084,
+              "cpu_ns": 123048582,
+              "count": 2,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 21,
+              "parent": 6,
+              "kind": "span",
+              "stage": "filesystem_construction",
+              "elapsed_ns": 311327708,
+              "cpu_ns": 170753748,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 28,
+              "parent": 6,
+              "kind": "span",
+              "stage": "stream_blob_sync_publish",
+              "elapsed_ns": 4132416,
+              "cpu_ns": 35875,
+              "count": 1,
+              "bytes": 156528640,
+              "items": 0
+            },
+            {
+              "id": 29,
+              "parent": 6,
+              "kind": "span",
+              "stage": "snapshot_sync",
+              "elapsed_ns": 470699167,
+              "cpu_ns": 40062040,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 30,
+              "parent": 6,
+              "kind": "span",
+              "stage": "atomic_publication",
+              "elapsed_ns": 801750,
+              "cpu_ns": 35707,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 6,
+              "parent": 1,
+              "kind": "span",
+              "stage": "prepare_layer",
+              "elapsed_ns": 2022825876,
+              "cpu_ns": 886962377,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "streamed_layer_request",
+              "elapsed_ns": 2023482168,
+              "cpu_ns": 887609585,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "2c289ecfd980d4f2523b6a4c48030542:9fdd940efc02abac11e7e7a6a1895b7d",
+          "action": "layer_install",
+          "host_parent": 136,
+          "subject": "sha256:09c338f67b33c6f22b8bc73ccb09b2b6cdfba21f1eb87501cc6169e853d802f0",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 125,
+          "guest_start_ns": 14921869089,
+          "guest_end_ns": 15049634339,
+          "guest_cpu_ns": 120561246,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 625,
+              "cpu_ns": 625,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "aggregate",
+              "stage": "receipt_read_parse",
+              "elapsed_ns": 18497626,
+              "cpu_ns": 18448707,
+              "count": 4,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 6,
+              "parent": 5,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 2970208,
+              "cpu_ns": 2970250,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 5,
+              "parent": 3,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 5978750,
+              "cpu_ns": 5970125,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "history_reuse_validation",
+              "elapsed_ns": 25731792,
+              "cpu_ns": 25621998,
+              "count": 1,
+              "bytes": 0,
+              "items": 1
+            },
+            {
+              "id": 7,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 541,
+              "cpu_ns": 542,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 8,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "receipt_read_parse",
+              "elapsed_ns": 64939542,
+              "cpu_ns": 64041872,
+              "count": 10,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 10,
+              "parent": 9,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 2958958,
+              "cpu_ns": 2955292,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 9,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 5487541,
+              "cpu_ns": 5476333,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 12,
+              "parent": 11,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 8147917,
+              "cpu_ns": 8015416,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 11,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 15181375,
+              "cpu_ns": 15044834,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 14,
+              "parent": 13,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 3013125,
+              "cpu_ns": 3013500,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 13,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 5661833,
+              "cpu_ns": 5658750,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 127765250,
+              "cpu_ns": 120561246,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        }
+      ],
+      "host_stream_io": [
+        {
+          "guest_request": "2c289ecfd980d4f2523b6a4c48030542:7bf0ef6d105bb77f9eb0626fa46d036a",
+          "wire_request_id": "7bf0ef6d105bb77f9eb0626fa46d036a",
+          "host_parent": 130,
+          "operations": [
+            {
+              "bytes": 156528640,
+              "count": 598,
+              "cpu_ns": 15739408,
+              "device_after": null,
+              "device_before": null,
+              "elapsed_ns": 15879000,
+              "end_ns": 424666511612000,
+              "failed": 0,
+              "id": 2,
+              "items": 0,
+              "kind": "aggregate",
+              "parent": 1,
+              "stage": "stream_source_read",
+              "start_ns": 424665289335000,
+              "subject": ""
+            },
+            {
+              "bytes": 156528640,
+              "count": 598,
+              "cpu_ns": 145730080,
+              "device_after": null,
+              "device_before": null,
+              "elapsed_ns": 1207780000,
+              "end_ns": 424666513611000,
+              "failed": 0,
+              "id": 3,
+              "items": 0,
+              "kind": "aggregate",
+              "parent": 1,
+              "stage": "stream_socket_write",
+              "start_ns": 424665289364000,
+              "subject": ""
+            }
+          ]
+        }
+      ],
+      "guest_action_counts": {
+        "layer_query": 1,
+        "layer_begin": 2,
+        "layer_upload": 2,
+        "layer_commit": 2,
+        "layer_stream_prepare": 1,
+        "layer_install": 1
+      },
+      "guest_request_union_ns": 2153519585,
+      "guest_exclusive_coverage_ns": {
+        "coordination_wait": 4291,
+        "request_control_unattributed": 76886001,
+        "reservation_wait": 33876,
+        "upload_write": 26375,
+        "blob_commit": 59084,
+        "blob_sync_publish": 1595208,
+        "stream_metadata_validation": 26333,
+        "prepare_layer": 1605460,
+        "snapshot_lookup": 1167,
+        "parent_receipt_and_tree": 375,
+        "inherited_index": 208,
+        "stream_decode_extract": 1223692542,
+        "history_apply": 6790625,
+        "root_metadata_validation": 3774458,
+        "filesystem_construction": 311327708,
+        "stream_blob_sync_publish": 4132416,
+        "snapshot_sync": 470699167,
+        "atomic_publication": 801750,
+        "history_reuse_validation": 19753042,
+        "parent_tree_reconstruction": 15219291,
+        "parent_metadata_validation": 17090208
+      },
+      "guest_nested_work_totals": {
+        "span/coordination_wait": {
+          "elapsed_ns": 4291,
+          "cpu_ns": 4167,
+          "count": 8,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/layer_request": {
+          "elapsed_ns": 130011042,
+          "cpu_ns": 121117289,
+          "count": 6,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/reservation_wait": {
+          "elapsed_ns": 33876,
+          "cpu_ns": 33834,
+          "count": 3,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/upload_write/upload_spool_write": {
+          "elapsed_ns": 21041,
+          "cpu_ns": 20959,
+          "count": 2,
+          "bytes": 1013,
+          "items": 0
+        },
+        "aggregate/upload_write/sha256_update": {
+          "elapsed_ns": 1291,
+          "cpu_ns": 1291,
+          "count": 2,
+          "bytes": 1013,
+          "items": 0
+        },
+        "span/upload_write": {
+          "elapsed_ns": 26375,
+          "cpu_ns": 25625,
+          "count": 2,
+          "bytes": 1013,
+          "items": 0
+        },
+        "span/blob_sync_publish": {
+          "elapsed_ns": 1595208,
+          "cpu_ns": 201416,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/blob_commit": {
+          "elapsed_ns": 1654292,
+          "cpu_ns": 260209,
+          "count": 2,
+          "bytes": 1013,
+          "items": 0
+        },
+        "span/stream_metadata_validation": {
+          "elapsed_ns": 26333,
+          "cpu_ns": 22375,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/streamed_layer_request/stream_reserved_bytes": {
+          "elapsed_ns": 334,
+          "cpu_ns": 291,
+          "count": 1,
+          "bytes": 524288,
+          "items": 0
+        },
+        "span/snapshot_lookup": {
+          "elapsed_ns": 1167,
+          "cpu_ns": 1167,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/parent_receipt_and_tree": {
+          "elapsed_ns": 375,
+          "cpu_ns": 333,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/inherited_index": {
+          "elapsed_ns": 208,
+          "cpu_ns": 208,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_blob_write": {
+          "elapsed_ns": 169082332,
+          "cpu_ns": 101091314,
+          "count": 14810,
+          "bytes": 156528640,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_compressed_read": {
+          "elapsed_ns": 578662166,
+          "cpu_ns": 228972805,
+          "count": 14810,
+          "bytes": 156528640,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/compressed_sha256": {
+          "elapsed_ns": 197692010,
+          "cpu_ns": 135692795,
+          "count": 14810,
+          "bytes": 156528640,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_decoded_read": {
+          "elapsed_ns": 819116086,
+          "cpu_ns": 385214342,
+          "count": 14810,
+          "bytes": 156528640,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/diffid_sha256": {
+          "elapsed_ns": 166229853,
+          "cpu_ns": 117751153,
+          "count": 14810,
+          "bytes": 156528640,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_payload_file": {
+          "elapsed_ns": 1072481635,
+          "cpu_ns": 558630707,
+          "count": 3584,
+          "bytes": 153057877,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_payload_write": {
+          "elapsed_ns": 109292202,
+          "cpu_ns": 77605382,
+          "count": 5737,
+          "bytes": 153057877,
+          "items": 0
+        },
+        "span/stream_decode_extract": {
+          "elapsed_ns": 1223692542,
+          "cpu_ns": 664644216,
+          "count": 1,
+          "bytes": 156528640,
+          "items": 0
+        },
+        "aggregate/history_apply/checkpoint_base": {
+          "elapsed_ns": 167,
+          "cpu_ns": 208,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/history_apply": {
+          "elapsed_ns": 6790625,
+          "cpu_ns": 6788791,
+          "count": 1,
+          "bytes": 0,
+          "items": 4921
+        },
+        "span/root_metadata_validation": {
+          "elapsed_ns": 3774458,
+          "cpu_ns": 3677750,
+          "count": 1,
+          "bytes": 0,
+          "items": 4921
+        },
+        "aggregate/filesystem_construction/mkdir": {
+          "elapsed_ns": 4204329,
+          "cpu_ns": 4228189,
+          "count": 503,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/ownership_permissions": {
+          "elapsed_ns": 9761981,
+          "cpu_ns": 9671106,
+          "count": 4919,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/symlink": {
+          "elapsed_ns": 4764493,
+          "cpu_ns": 4767246,
+          "count": 832,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/new_file_link": {
+          "elapsed_ns": 23439016,
+          "cpu_ns": 23304215,
+          "count": 3584,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/explicit_hardlink": {
+          "elapsed_ns": 8292,
+          "cpu_ns": 8292,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/receipt_serialize_sync": {
+          "elapsed_ns": 262034084,
+          "cpu_ns": 123048582,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/filesystem_construction": {
+          "elapsed_ns": 311327708,
+          "cpu_ns": 170753748,
+          "count": 1,
+          "bytes": 0,
+          "items": 4921
+        },
+        "span/stream_blob_sync_publish": {
+          "elapsed_ns": 4132416,
+          "cpu_ns": 35875,
+          "count": 1,
+          "bytes": 156528640,
+          "items": 0
+        },
+        "span/snapshot_sync": {
+          "elapsed_ns": 470699167,
+          "cpu_ns": 40062040,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/atomic_publication": {
+          "elapsed_ns": 801750,
+          "cpu_ns": 35707,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/prepare_layer": {
+          "elapsed_ns": 2022825876,
+          "cpu_ns": 886962377,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/streamed_layer_request": {
+          "elapsed_ns": 2023482168,
+          "cpu_ns": 887609585,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/history_reuse_validation/receipt_read_parse": {
+          "elapsed_ns": 18497626,
+          "cpu_ns": 18448707,
+          "count": 4,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/parent_metadata_validation": {
+          "elapsed_ns": 17090208,
+          "cpu_ns": 16954458,
+          "count": 4,
+          "bytes": 0,
+          "items": 25922
+        },
+        "span/parent_tree_reconstruction": {
+          "elapsed_ns": 32309499,
+          "cpu_ns": 32150042,
+          "count": 4,
+          "bytes": 0,
+          "items": 25922
+        },
+        "span/history_reuse_validation": {
+          "elapsed_ns": 25731792,
+          "cpu_ns": 25621998,
+          "count": 1,
+          "bytes": 0,
+          "items": 1
+        },
+        "aggregate/layer_request/receipt_read_parse": {
+          "elapsed_ns": 64939542,
+          "cpu_ns": 64041872,
+          "count": 10,
+          "bytes": 0,
+          "items": 0
+        }
+      },
+      "start_phase_root_mount_durations_ns": [],
+      "missing_create_boundaries": [
+        "HTTP body read/JSON parsing and route admission before owner span",
+        "early image lookup/initial ledger acquisition not split",
+        "metadata publication not split from owner residual",
+        "HTTP response serialization/write/client receipt after owner span"
+      ],
+      "writable_root_note": "Root mount duration belongs to start, not create; upper/work directory setup is not separately timed.",
+      "client_create_elapsed_ns": 2194558875,
+      "client_elapsed_minus_owner_ns": 472750
+    },
+    {
+      "container_id": "404b4e60f896297e273ed6fff9da4addc7848d5c5d8d5a95f63a2ad552329021",
+      "image_config_digest": "sha256:e8ffafb54cefdb768c530ea44659539062d50e3670fdb96113883bd538091ae1",
+      "image_label": "chum-mem-web:latest",
+      "manifest_digest": "sha256:f9065e0e622ed9f173862d99363c260f102a0f95f2dd2736671a2db8b2727755",
+      "image_identity_source": "transferred config and finalize manifest",
+      "guest_snapshot_binding": null,
+      "host_create_span_id": 93,
+      "owner_entry_relative_ns": 4724296458,
+      "owner_return_relative_ns": 8332543250,
+      "owner_elapsed_ns": 3608246792,
+      "owner_thread_cpu_ns": 309127458,
+      "owner_elapsed_minus_cpu_ns": 3299119334,
+      "host_exclusive_coverage_ns": {
+        "unattributed": 38809916,
+        "profile_drain": 5918293,
+        "layer_transfer": 2990956,
+        "layer_source_read": 12042,
+        "upload_staging_ack": 397792,
+        "upload_payload_write": 10209,
+        "upload_completion_ack": 811792,
+        "streamed_transfer_preparation": 807583,
+        "stream_payload_send": 2314608167,
+        "stream_verified_ack": 993606750,
+        "guest_layer_finalize": 250036083,
+        "create_ledger_wait": 9917,
+        "mount_preparation": 5917,
+        "image_preparation": 221375
+      },
+      "host_nested_totals": {
+        "profile_drain": {
+          "elapsed_ns": 5918293,
+          "cpu_ns": 1960374,
+          "count": 9
+        },
+        "layer_source_read": {
+          "elapsed_ns": 12042,
+          "cpu_ns": 10417,
+          "count": 2
+        },
+        "upload_staging_ack": {
+          "elapsed_ns": 397792,
+          "cpu_ns": 36417,
+          "count": 2
+        },
+        "upload_payload_write": {
+          "elapsed_ns": 10209,
+          "cpu_ns": 9041,
+          "count": 2
+        },
+        "upload_completion_ack": {
+          "elapsed_ns": 811792,
+          "cpu_ns": 33375,
+          "count": 2
+        },
+        "layer_transfer": {
+          "elapsed_ns": 5386583,
+          "cpu_ns": 1099792,
+          "count": 2
+        },
+        "stream_payload_send": {
+          "elapsed_ns": 2314608167,
+          "cpu_ns": 304333875,
+          "count": 1
+        },
+        "stream_verified_ack": {
+          "elapsed_ns": 993606750,
+          "cpu_ns": 38125,
+          "count": 1
+        },
+        "streamed_transfer_preparation": {
+          "elapsed_ns": 3309022500,
+          "cpu_ns": 304461542,
+          "count": 1
+        },
+        "guest_layer_finalize": {
+          "elapsed_ns": 250682875,
+          "cpu_ns": 376875,
+          "count": 1
+        },
+        "create_ledger_wait": {
+          "elapsed_ns": 9917,
+          "cpu_ns": 7792,
+          "count": 1
+        },
+        "mount_preparation": {
+          "elapsed_ns": 5917,
+          "cpu_ns": 5083,
+          "count": 1
+        },
+        "image_preparation": {
+          "elapsed_ns": 221375,
+          "cpu_ns": 220458,
+          "count": 1
+        }
+      },
+      "host_segments_relative_to_first_owner_ns": [
+        {
+          "start_ns": 4724296458,
+          "end_ns": 4726024208,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4726024208,
+          "end_ns": 4726415542,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4726415542,
+          "end_ns": 4727178667,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4727178667,
+          "end_ns": 4727570833,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4727570833,
+          "end_ns": 4727579708,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4727579708,
+          "end_ns": 4727676792,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4727676792,
+          "end_ns": 4727685042,
+          "category": "layer_source_read"
+        },
+        {
+          "start_ns": 4727685042,
+          "end_ns": 4727696708,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4727696708,
+          "end_ns": 4727908833,
+          "category": "upload_staging_ack"
+        },
+        {
+          "start_ns": 4727908833,
+          "end_ns": 4727917125,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4727917125,
+          "end_ns": 4727922542,
+          "category": "upload_payload_write"
+        },
+        {
+          "start_ns": 4727922542,
+          "end_ns": 4727928875,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4727928875,
+          "end_ns": 4728443708,
+          "category": "upload_completion_ack"
+        },
+        {
+          "start_ns": 4728443708,
+          "end_ns": 4728467750,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4728467750,
+          "end_ns": 4728754750,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4728754750,
+          "end_ns": 4729851042,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4729851042,
+          "end_ns": 4730125792,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4730125792,
+          "end_ns": 4730136333,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4730136333,
+          "end_ns": 4730676333,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4730676333,
+          "end_ns": 4730962500,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4730962500,
+          "end_ns": 4730968625,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4730968625,
+          "end_ns": 4731364833,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731364833,
+          "end_ns": 4731368625,
+          "category": "layer_source_read"
+        },
+        {
+          "start_ns": 4731368625,
+          "end_ns": 4731377375,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731377375,
+          "end_ns": 4731563042,
+          "category": "upload_staging_ack"
+        },
+        {
+          "start_ns": 4731563042,
+          "end_ns": 4731572833,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731572833,
+          "end_ns": 4731577625,
+          "category": "upload_payload_write"
+        },
+        {
+          "start_ns": 4731577625,
+          "end_ns": 4731584333,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731584333,
+          "end_ns": 4731881292,
+          "category": "upload_completion_ack"
+        },
+        {
+          "start_ns": 4731881292,
+          "end_ns": 4731901125,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4731901125,
+          "end_ns": 4732223292,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4732223292,
+          "end_ns": 4733505958,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4733505958,
+          "end_ns": 4733785833,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 4733785833,
+          "end_ns": 4733798583,
+          "category": "layer_transfer"
+        },
+        {
+          "start_ns": 4733798583,
+          "end_ns": 4733898875,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 4733898875,
+          "end_ns": 4734671458,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 4734671458,
+          "end_ns": 7049279625,
+          "category": "stream_payload_send"
+        },
+        {
+          "start_ns": 7049279625,
+          "end_ns": 7049288542,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 7049288542,
+          "end_ns": 8042895292,
+          "category": "stream_verified_ack"
+        },
+        {
+          "start_ns": 8042895292,
+          "end_ns": 8042921375,
+          "category": "streamed_transfer_preparation"
+        },
+        {
+          "start_ns": 8042921375,
+          "end_ns": 8042959208,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 8042959208,
+          "end_ns": 8045997250,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 8045997250,
+          "end_ns": 8046008583,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 8046008583,
+          "end_ns": 8295983833,
+          "category": "guest_layer_finalize"
+        },
+        {
+          "start_ns": 8295983833,
+          "end_ns": 8296630625,
+          "category": "profile_drain"
+        },
+        {
+          "start_ns": 8296630625,
+          "end_ns": 8296691458,
+          "category": "guest_layer_finalize"
+        },
+        {
+          "start_ns": 8296691458,
+          "end_ns": 8296764833,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 8296764833,
+          "end_ns": 8296774750,
+          "category": "create_ledger_wait"
+        },
+        {
+          "start_ns": 8296774750,
+          "end_ns": 8296794333,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 8296794333,
+          "end_ns": 8296800250,
+          "category": "mount_preparation"
+        },
+        {
+          "start_ns": 8296800250,
+          "end_ns": 8296839875,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 8296839875,
+          "end_ns": 8297061250,
+          "category": "image_preparation"
+        },
+        {
+          "start_ns": 8297061250,
+          "end_ns": 8332543250,
+          "category": "unattributed"
+        }
+      ],
+      "guest_requests": [
+        {
+          "request": "b70185e7b9135992f94a0926c1b04031:98e90e5ee69cbbd387ad5ca00aac96ff",
+          "action": "layer_query",
+          "host_parent": 93,
+          "subject": "maintenance",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 126,
+          "guest_start_ns": 12887376297,
+          "guest_end_ns": 12887388172,
+          "guest_cpu_ns": 11791,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 459,
+              "cpu_ns": 459,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 11875,
+              "cpu_ns": 11791,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "b70185e7b9135992f94a0926c1b04031:38d991ce25e25ac8aa07f2c5e53cb9d9",
+          "action": "layer_begin",
+          "host_parent": 93,
+          "subject": "sha256:e8ffafb54cefdb768c530ea44659539062d50e3670fdb96113883bd538091ae1",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 126,
+          "guest_start_ns": 12888433672,
+          "guest_end_ns": 12888534047,
+          "guest_cpu_ns": 38875,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 417,
+              "cpu_ns": 417,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 9625,
+              "cpu_ns": 9583,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 100375,
+              "cpu_ns": 38875,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "50ab644e05b5a4c94f81298fca5d332c:0",
+          "action": "layer_upload",
+          "host_parent": 103,
+          "subject": "sha256:e8ffafb54cefdb768c530ea44659539062d50e3670fdb96113883bd538091ae1",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 126,
+          "guest_start_ns": 12889781172,
+          "guest_end_ns": 12889787297,
+          "guest_cpu_ns": 5958,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "upload_spool_write",
+              "elapsed_ns": 4167,
+              "cpu_ns": 4167,
+              "count": 1,
+              "bytes": 668,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "sha256_update",
+              "elapsed_ns": 583,
+              "cpu_ns": 542,
+              "count": 1,
+              "bytes": 668,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "upload_write",
+              "elapsed_ns": 6125,
+              "cpu_ns": 5958,
+              "count": 1,
+              "bytes": 668,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "b70185e7b9135992f94a0926c1b04031:c1e0e79d99e399844e5b9cf39a5a3954",
+          "action": "layer_commit",
+          "host_parent": 103,
+          "subject": "50ab644e05b5a4c94f81298fca5d332c",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 126,
+          "guest_start_ns": 12890528672,
+          "guest_end_ns": 12891185963,
+          "guest_cpu_ns": 126708,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 417,
+              "cpu_ns": 417,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "span",
+              "stage": "blob_sync_publish",
+              "elapsed_ns": 586458,
+              "cpu_ns": 56083,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "blob_commit",
+              "elapsed_ns": 611000,
+              "cpu_ns": 80458,
+              "count": 1,
+              "bytes": 668,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 657291,
+              "cpu_ns": 126708,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "b70185e7b9135992f94a0926c1b04031:6b10ca9ca543e185e334370eaa516161",
+          "action": "layer_begin",
+          "host_parent": 93,
+          "subject": "sha256:f9065e0e622ed9f173862d99363c260f102a0f95f2dd2736671a2db8b2727755",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 126,
+          "guest_start_ns": 12891969422,
+          "guest_end_ns": 12892017005,
+          "guest_cpu_ns": 47541,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 584,
+              "cpu_ns": 583,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 10625,
+              "cpu_ns": 10666,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 47583,
+              "cpu_ns": 47541,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "3b1506063a043b3061bf09f327eecfc7:0",
+          "action": "layer_upload",
+          "host_parent": 114,
+          "subject": "sha256:f9065e0e622ed9f173862d99363c260f102a0f95f2dd2736671a2db8b2727755",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 126,
+          "guest_start_ns": 12893343297,
+          "guest_end_ns": 12893346713,
+          "guest_cpu_ns": 3416,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "upload_spool_write",
+              "elapsed_ns": 2083,
+              "cpu_ns": 2084,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "sha256_update",
+              "elapsed_ns": 375,
+              "cpu_ns": 375,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "upload_write",
+              "elapsed_ns": 3416,
+              "cpu_ns": 3416,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "b70185e7b9135992f94a0926c1b04031:4b0ea36418c4d5943cdbc1d44ae2e9a8",
+          "action": "layer_commit",
+          "host_parent": 114,
+          "subject": "3b1506063a043b3061bf09f327eecfc7",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 126,
+          "guest_start_ns": 12894148380,
+          "guest_end_ns": 12894843713,
+          "guest_cpu_ns": 170125,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 500,
+              "cpu_ns": 541,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "span",
+              "stage": "blob_sync_publish",
+              "elapsed_ns": 598250,
+              "cpu_ns": 77583,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "blob_commit",
+              "elapsed_ns": 666042,
+              "cpu_ns": 140875,
+              "count": 1,
+              "bytes": 402,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 695333,
+              "cpu_ns": 170125,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "b70185e7b9135992f94a0926c1b04031:e03db44cc4b1cff325bbb99080e82f91",
+          "action": "layer_stream_prepare",
+          "host_parent": 93,
+          "subject": "sha256:f9065e0e622ed9f173862d99363c260f102a0f95f2dd2736671a2db8b2727755",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 126,
+          "guest_start_ns": 12896131755,
+          "guest_end_ns": 16203458382,
+          "guest_cpu_ns": 1945458876,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 584,
+              "cpu_ns": 542,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "stream_metadata_validation",
+              "elapsed_ns": 34458,
+              "cpu_ns": 34500,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 1,
+              "kind": "span",
+              "stage": "reservation_wait",
+              "elapsed_ns": 11375,
+              "cpu_ns": 11458,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 5,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "stream_reserved_bytes",
+              "elapsed_ns": 458,
+              "cpu_ns": 333,
+              "count": 1,
+              "bytes": 524288,
+              "items": 0
+            },
+            {
+              "id": 7,
+              "parent": 6,
+              "kind": "span",
+              "stage": "snapshot_lookup",
+              "elapsed_ns": 1542,
+              "cpu_ns": 1541,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 8,
+              "parent": 6,
+              "kind": "span",
+              "stage": "parent_receipt_and_tree",
+              "elapsed_ns": 209,
+              "cpu_ns": 209,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 9,
+              "parent": 6,
+              "kind": "span",
+              "stage": "inherited_index",
+              "elapsed_ns": 250,
+              "cpu_ns": 208,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 11,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_blob_write",
+              "elapsed_ns": 234634508,
+              "cpu_ns": 168288018,
+              "count": 40838,
+              "bytes": 310302720,
+              "items": 0
+            },
+            {
+              "id": 12,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_compressed_read",
+              "elapsed_ns": 1374617379,
+              "cpu_ns": 576954870,
+              "count": 40838,
+              "bytes": 310302720,
+              "items": 0
+            },
+            {
+              "id": 13,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "compressed_sha256",
+              "elapsed_ns": 261523624,
+              "cpu_ns": 216093154,
+              "count": 40838,
+              "bytes": 310302720,
+              "items": 0
+            },
+            {
+              "id": 14,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_decoded_read",
+              "elapsed_ns": 1695515763,
+              "cpu_ns": 835592257,
+              "count": 40838,
+              "bytes": 310302720,
+              "items": 0
+            },
+            {
+              "id": 15,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "diffid_sha256",
+              "elapsed_ns": 234454356,
+              "cpu_ns": 199592538,
+              "count": 40838,
+              "bytes": 310302720,
+              "items": 0
+            },
+            {
+              "id": 16,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_payload_write",
+              "elapsed_ns": 133620724,
+              "cpu_ns": 116951113,
+              "count": 12030,
+              "bytes": 300658644,
+              "items": 0
+            },
+            {
+              "id": 17,
+              "parent": 10,
+              "kind": "aggregate",
+              "stage": "stream_payload_file",
+              "elapsed_ns": 2000184821,
+              "cpu_ns": 1081572713,
+              "count": 8161,
+              "bytes": 300658644,
+              "items": 0
+            },
+            {
+              "id": 10,
+              "parent": 6,
+              "kind": "span",
+              "stage": "stream_decode_extract",
+              "elapsed_ns": 2315415501,
+              "cpu_ns": 1317810629,
+              "count": 1,
+              "bytes": 310302720,
+              "items": 0
+            },
+            {
+              "id": 19,
+              "parent": 18,
+              "kind": "aggregate",
+              "stage": "checkpoint_base",
+              "elapsed_ns": 166,
+              "cpu_ns": 166,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 18,
+              "parent": 6,
+              "kind": "span",
+              "stage": "history_apply",
+              "elapsed_ns": 36564959,
+              "cpu_ns": 36131043,
+              "count": 1,
+              "bytes": 0,
+              "items": 11474
+            },
+            {
+              "id": 20,
+              "parent": 6,
+              "kind": "span",
+              "stage": "root_metadata_validation",
+              "elapsed_ns": 14314709,
+              "cpu_ns": 14312708,
+              "count": 1,
+              "bytes": 0,
+              "items": 11474
+            },
+            {
+              "id": 22,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "mkdir",
+              "elapsed_ns": 16221468,
+              "cpu_ns": 16149881,
+              "count": 2034,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 23,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "ownership_permissions",
+              "elapsed_ns": 25807726,
+              "cpu_ns": 25511338,
+              "count": 11151,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 24,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "new_file_link",
+              "elapsed_ns": 59676320,
+              "cpu_ns": 59300444,
+              "count": 8161,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 25,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "symlink",
+              "elapsed_ns": 5193673,
+              "cpu_ns": 5163844,
+              "count": 956,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 26,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "explicit_hardlink",
+              "elapsed_ns": 1180541,
+              "cpu_ns": 1179740,
+              "count": 323,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 27,
+              "parent": 21,
+              "kind": "aggregate",
+              "stage": "receipt_serialize_sync",
+              "elapsed_ns": 267491792,
+              "cpu_ns": 165828250,
+              "count": 2,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 21,
+              "parent": 6,
+              "kind": "span",
+              "stage": "filesystem_construction",
+              "elapsed_ns": 394346208,
+              "cpu_ns": 292039331,
+              "count": 1,
+              "bytes": 0,
+              "items": 11474
+            },
+            {
+              "id": 28,
+              "parent": 6,
+              "kind": "span",
+              "stage": "stream_blob_sync_publish",
+              "elapsed_ns": 220305792,
+              "cpu_ns": 200649290,
+              "count": 1,
+              "bytes": 310302720,
+              "items": 0
+            },
+            {
+              "id": 29,
+              "parent": 6,
+              "kind": "span",
+              "stage": "snapshot_sync",
+              "elapsed_ns": 322148917,
+              "cpu_ns": 80836499,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 30,
+              "parent": 6,
+              "kind": "span",
+              "stage": "atomic_publication",
+              "elapsed_ns": 601542,
+              "cpu_ns": 54208,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 6,
+              "parent": 1,
+              "kind": "span",
+              "stage": "prepare_layer",
+              "elapsed_ns": 3304051210,
+              "cpu_ns": 1942182584,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "streamed_layer_request",
+              "elapsed_ns": 3307326627,
+              "cpu_ns": 1945458876,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        },
+        {
+          "request": "b70185e7b9135992f94a0926c1b04031:277d14a9ebddd54fb201858d57368ffe",
+          "action": "layer_install",
+          "host_parent": 143,
+          "subject": "sha256:f9065e0e622ed9f173862d99363c260f102a0f95f2dd2736671a2db8b2727755",
+          "guest_clock": "os_monotonic",
+          "guest_process": 85,
+          "guest_thread": 126,
+          "guest_start_ns": 16207798840,
+          "guest_end_ns": 16457225923,
+          "guest_cpu_ns": 243920741,
+          "nested_work": [
+            {
+              "id": 2,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 708,
+              "cpu_ns": 709,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 4,
+              "parent": 3,
+              "kind": "aggregate",
+              "stage": "receipt_read_parse",
+              "elapsed_ns": 56333041,
+              "cpu_ns": 56091246,
+              "count": 4,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 6,
+              "parent": 5,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 12264875,
+              "cpu_ns": 12168708,
+              "count": 1,
+              "bytes": 0,
+              "items": 11474
+            },
+            {
+              "id": 5,
+              "parent": 3,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 22145583,
+              "cpu_ns": 22049458,
+              "count": 1,
+              "bytes": 0,
+              "items": 11474
+            },
+            {
+              "id": 3,
+              "parent": 1,
+              "kind": "span",
+              "stage": "history_reuse_validation",
+              "elapsed_ns": 80942542,
+              "cpu_ns": 80601789,
+              "count": 1,
+              "bytes": 0,
+              "items": 1
+            },
+            {
+              "id": 7,
+              "parent": 1,
+              "kind": "span",
+              "stage": "coordination_wait",
+              "elapsed_ns": 584,
+              "cpu_ns": 458,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 8,
+              "parent": 1,
+              "kind": "aggregate",
+              "stage": "receipt_read_parse",
+              "elapsed_ns": 112046834,
+              "cpu_ns": 111577245,
+              "count": 13,
+              "bytes": 0,
+              "items": 0
+            },
+            {
+              "id": 10,
+              "parent": 9,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 11928625,
+              "cpu_ns": 11813083,
+              "count": 1,
+              "bytes": 0,
+              "items": 11474
+            },
+            {
+              "id": 9,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 21812584,
+              "cpu_ns": 21697584,
+              "count": 1,
+              "bytes": 0,
+              "items": 11474
+            },
+            {
+              "id": 12,
+              "parent": 11,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 2770125,
+              "cpu_ns": 2770167,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 11,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 5238417,
+              "cpu_ns": 5238667,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 14,
+              "parent": 13,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 6984833,
+              "cpu_ns": 6977541,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 13,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 13290125,
+              "cpu_ns": 13282583,
+              "count": 1,
+              "bytes": 0,
+              "items": 11159
+            },
+            {
+              "id": 16,
+              "parent": 15,
+              "kind": "span",
+              "stage": "parent_metadata_validation",
+              "elapsed_ns": 2828417,
+              "cpu_ns": 2824959,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 15,
+              "parent": 1,
+              "kind": "span",
+              "stage": "parent_tree_reconstruction",
+              "elapsed_ns": 5091709,
+              "cpu_ns": 5088000,
+              "count": 1,
+              "bytes": 0,
+              "items": 4921
+            },
+            {
+              "id": 1,
+              "parent": 0,
+              "kind": "span",
+              "stage": "layer_request",
+              "elapsed_ns": 249427083,
+              "cpu_ns": 243920741,
+              "count": 1,
+              "bytes": 0,
+              "items": 0
+            }
+          ]
+        }
+      ],
+      "host_stream_io": [
+        {
+          "guest_request": "b70185e7b9135992f94a0926c1b04031:e03db44cc4b1cff325bbb99080e82f91",
+          "wire_request_id": "e03db44cc4b1cff325bbb99080e82f91",
+          "host_parent": 132,
+          "operations": [
+            {
+              "bytes": 310302720,
+              "count": 1184,
+              "cpu_ns": 31075534,
+              "device_after": null,
+              "device_before": null,
+              "elapsed_ns": 31811000,
+              "end_ns": 424667602884000,
+              "failed": 0,
+              "id": 2,
+              "items": 0,
+              "kind": "aggregate",
+              "parent": 1,
+              "stage": "stream_source_read",
+              "start_ns": 424665290057000,
+              "subject": ""
+            },
+            {
+              "bytes": 310302720,
+              "count": 1184,
+              "cpu_ns": 272206714,
+              "device_after": null,
+              "device_before": null,
+              "elapsed_ns": 2281503000,
+              "end_ns": 424667604544000,
+              "failed": 0,
+              "id": 3,
+              "items": 0,
+              "kind": "aggregate",
+              "parent": 1,
+              "stage": "stream_socket_write",
+              "start_ns": 424665290090000,
+              "subject": ""
+            }
+          ]
+        }
+      ],
+      "guest_action_counts": {
+        "layer_query": 1,
+        "layer_begin": 2,
+        "layer_upload": 2,
+        "layer_commit": 2,
+        "layer_stream_prepare": 1,
+        "layer_install": 1
+      },
+      "guest_request_union_ns": 3558275708,
+      "guest_exclusive_coverage_ns": {
+        "coordination_wait": 4253,
+        "request_control_unattributed": 126492202,
+        "reservation_wait": 31625,
+        "upload_write": 9541,
+        "blob_commit": 92334,
+        "blob_sync_publish": 1184708,
+        "stream_metadata_validation": 34458,
+        "prepare_layer": 351581,
+        "snapshot_lookup": 1542,
+        "parent_receipt_and_tree": 209,
+        "inherited_index": 250,
+        "stream_decode_extract": 2315415501,
+        "history_apply": 36564959,
+        "root_metadata_validation": 14314709,
+        "filesystem_construction": 394346208,
+        "stream_blob_sync_publish": 220305792,
+        "snapshot_sync": 322148917,
+        "atomic_publication": 601542,
+        "history_reuse_validation": 58796959,
+        "parent_tree_reconstruction": 30801543,
+        "parent_metadata_validation": 36776875
+      },
+      "guest_nested_work_totals": {
+        "span/coordination_wait": {
+          "elapsed_ns": 4253,
+          "cpu_ns": 4126,
+          "count": 8,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/layer_request": {
+          "elapsed_ns": 250939540,
+          "cpu_ns": 244315781,
+          "count": 6,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/reservation_wait": {
+          "elapsed_ns": 31625,
+          "cpu_ns": 31707,
+          "count": 3,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/upload_write/upload_spool_write": {
+          "elapsed_ns": 6250,
+          "cpu_ns": 6251,
+          "count": 2,
+          "bytes": 1070,
+          "items": 0
+        },
+        "aggregate/upload_write/sha256_update": {
+          "elapsed_ns": 958,
+          "cpu_ns": 917,
+          "count": 2,
+          "bytes": 1070,
+          "items": 0
+        },
+        "span/upload_write": {
+          "elapsed_ns": 9541,
+          "cpu_ns": 9374,
+          "count": 2,
+          "bytes": 1070,
+          "items": 0
+        },
+        "span/blob_sync_publish": {
+          "elapsed_ns": 1184708,
+          "cpu_ns": 133666,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/blob_commit": {
+          "elapsed_ns": 1277042,
+          "cpu_ns": 221333,
+          "count": 2,
+          "bytes": 1070,
+          "items": 0
+        },
+        "span/stream_metadata_validation": {
+          "elapsed_ns": 34458,
+          "cpu_ns": 34500,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/streamed_layer_request/stream_reserved_bytes": {
+          "elapsed_ns": 458,
+          "cpu_ns": 333,
+          "count": 1,
+          "bytes": 524288,
+          "items": 0
+        },
+        "span/snapshot_lookup": {
+          "elapsed_ns": 1542,
+          "cpu_ns": 1541,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/parent_receipt_and_tree": {
+          "elapsed_ns": 209,
+          "cpu_ns": 209,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/inherited_index": {
+          "elapsed_ns": 250,
+          "cpu_ns": 208,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_blob_write": {
+          "elapsed_ns": 234634508,
+          "cpu_ns": 168288018,
+          "count": 40838,
+          "bytes": 310302720,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_compressed_read": {
+          "elapsed_ns": 1374617379,
+          "cpu_ns": 576954870,
+          "count": 40838,
+          "bytes": 310302720,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/compressed_sha256": {
+          "elapsed_ns": 261523624,
+          "cpu_ns": 216093154,
+          "count": 40838,
+          "bytes": 310302720,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_decoded_read": {
+          "elapsed_ns": 1695515763,
+          "cpu_ns": 835592257,
+          "count": 40838,
+          "bytes": 310302720,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/diffid_sha256": {
+          "elapsed_ns": 234454356,
+          "cpu_ns": 199592538,
+          "count": 40838,
+          "bytes": 310302720,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_payload_write": {
+          "elapsed_ns": 133620724,
+          "cpu_ns": 116951113,
+          "count": 12030,
+          "bytes": 300658644,
+          "items": 0
+        },
+        "aggregate/stream_decode_extract/stream_payload_file": {
+          "elapsed_ns": 2000184821,
+          "cpu_ns": 1081572713,
+          "count": 8161,
+          "bytes": 300658644,
+          "items": 0
+        },
+        "span/stream_decode_extract": {
+          "elapsed_ns": 2315415501,
+          "cpu_ns": 1317810629,
+          "count": 1,
+          "bytes": 310302720,
+          "items": 0
+        },
+        "aggregate/history_apply/checkpoint_base": {
+          "elapsed_ns": 166,
+          "cpu_ns": 166,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/history_apply": {
+          "elapsed_ns": 36564959,
+          "cpu_ns": 36131043,
+          "count": 1,
+          "bytes": 0,
+          "items": 11474
+        },
+        "span/root_metadata_validation": {
+          "elapsed_ns": 14314709,
+          "cpu_ns": 14312708,
+          "count": 1,
+          "bytes": 0,
+          "items": 11474
+        },
+        "aggregate/filesystem_construction/mkdir": {
+          "elapsed_ns": 16221468,
+          "cpu_ns": 16149881,
+          "count": 2034,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/ownership_permissions": {
+          "elapsed_ns": 25807726,
+          "cpu_ns": 25511338,
+          "count": 11151,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/new_file_link": {
+          "elapsed_ns": 59676320,
+          "cpu_ns": 59300444,
+          "count": 8161,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/symlink": {
+          "elapsed_ns": 5193673,
+          "cpu_ns": 5163844,
+          "count": 956,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/explicit_hardlink": {
+          "elapsed_ns": 1180541,
+          "cpu_ns": 1179740,
+          "count": 323,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/filesystem_construction/receipt_serialize_sync": {
+          "elapsed_ns": 267491792,
+          "cpu_ns": 165828250,
+          "count": 2,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/filesystem_construction": {
+          "elapsed_ns": 394346208,
+          "cpu_ns": 292039331,
+          "count": 1,
+          "bytes": 0,
+          "items": 11474
+        },
+        "span/stream_blob_sync_publish": {
+          "elapsed_ns": 220305792,
+          "cpu_ns": 200649290,
+          "count": 1,
+          "bytes": 310302720,
+          "items": 0
+        },
+        "span/snapshot_sync": {
+          "elapsed_ns": 322148917,
+          "cpu_ns": 80836499,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/atomic_publication": {
+          "elapsed_ns": 601542,
+          "cpu_ns": 54208,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/prepare_layer": {
+          "elapsed_ns": 3304051210,
+          "cpu_ns": 1942182584,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/streamed_layer_request": {
+          "elapsed_ns": 3307326627,
+          "cpu_ns": 1945458876,
+          "count": 1,
+          "bytes": 0,
+          "items": 0
+        },
+        "aggregate/history_reuse_validation/receipt_read_parse": {
+          "elapsed_ns": 56333041,
+          "cpu_ns": 56091246,
+          "count": 4,
+          "bytes": 0,
+          "items": 0
+        },
+        "span/parent_metadata_validation": {
+          "elapsed_ns": 36776875,
+          "cpu_ns": 36554458,
+          "count": 5,
+          "bytes": 0,
+          "items": 43949
+        },
+        "span/parent_tree_reconstruction": {
+          "elapsed_ns": 67578418,
+          "cpu_ns": 67356292,
+          "count": 5,
+          "bytes": 0,
+          "items": 43949
+        },
+        "span/history_reuse_validation": {
+          "elapsed_ns": 80942542,
+          "cpu_ns": 80601789,
+          "count": 1,
+          "bytes": 0,
+          "items": 1
+        },
+        "aggregate/layer_request/receipt_read_parse": {
+          "elapsed_ns": 112046834,
+          "cpu_ns": 111577245,
+          "count": 13,
+          "bytes": 0,
+          "items": 0
+        }
+      },
+      "start_phase_root_mount_durations_ns": [],
+      "missing_create_boundaries": [
+        "HTTP body read/JSON parsing and route admission before owner span",
+        "early image lookup/initial ledger acquisition not split",
+        "metadata publication not split from owner residual",
+        "HTTP response serialization/write/client receipt after owner span"
+      ],
+      "writable_root_note": "Root mount duration belongs to start, not create; upper/work directory setup is not separately timed.",
+      "client_create_elapsed_ns": 3608634583,
+      "client_elapsed_minus_owner_ns": 387791
+    }
+  ],
+  "schedule": {
+    "coverage_by_active_creates_ns": {
+      "0": 4223666,
+      "1": 6134386542,
+      "2": 2193933042
+    },
+    "idle_gaps": [
+      {
+        "start_ns": 3549838167,
+        "end_ns": 3552000458
+      },
+      {
+        "start_ns": 4722082000,
+        "end_ns": 4724143375
+      }
+    ],
+    "max_active": 2,
+    "host_owner_envelope_ns": 8332543250,
+    "host_owner_union_ns": 8328319584,
+    "host_owner_sum_ns": 10522252626,
+    "cli_create_ns": 8445116583,
+    "cli_duration_minus_owner_envelope_ns": 112573333,
+    "owner_entry_deltas_ns": [
+      3552000458,
+      1172142917,
+      153083
+    ],
+    "streaming_overlap_caveat": "streamed_transfer_preparation includes overlapping transfer and guest work; stream_payload_send includes backpressure; stream_verified_ack can include final preparation. Guest durations are independent nested evidence, never additive to host coverage. guest_layer_finalize is only the final install/bind RPC; old guest_layer_preparation retains its old meaning.",
+    "caveat": "Owner entries proxy server-side arrivals after parsing; Compose send times are absent. CLI-minus-envelope is a duration difference, not clock alignment or exclusive HTTP cost.",
+    "client_create_envelope_ns": 8332994875,
+    "client_latency_scope": "upstream Docker HTTP client connect/request through complete response read; Compose buffering remains in CLI duration"
+  },
+  "clock_policy": "Host relative clock and guest OS monotonic clock remain separate. Aggregate envelopes are never wall coverage.",
+  "missing_api_entry_response_timeline": true,
+  "critical_path_inferred": false,
+  "timing_only_reuse": false,
+  "guest_work_scope": "correlated profiled requests only; absent requests are not a guest CPU measurement"
+}

@@ -1,0 +1,46 @@
+[
+  {
+    "label": "idle-parent-unique",
+    "sample_seconds": 16.234176416997798,
+    "native_sample_span_seconds": 0.0033422920387238264,
+    "aggregate_footprint_bytes": 4877245232,
+    "core_footprint_bytes": 4659484360,
+    "core_resident_bytes": 3433529344,
+    "core_compressed_bytes": 1228816384,
+    "other_process_footprint_bytes": 217760872,
+    "core_footprint_minus_resident_and_compressed_bytes": -2861368
+  },
+  {
+    "label": "idle-candidate-unique",
+    "sample_seconds": 17.6169205000042,
+    "native_sample_span_seconds": 0.021978125034365803,
+    "aggregate_footprint_bytes": 4598438608,
+    "core_footprint_bytes": 4383757904,
+    "core_resident_bytes": 2645295104,
+    "core_compressed_bytes": 1741406208,
+    "other_process_footprint_bytes": 214680704,
+    "core_footprint_minus_resident_and_compressed_bytes": -2943408
+  },
+  {
+    "label": "converged-parent-unique",
+    "sample_seconds": 16.266345707990695,
+    "native_sample_span_seconds": 0.019217332999687642,
+    "aggregate_footprint_bytes": 4698234008,
+    "core_footprint_bytes": 4479506432,
+    "core_resident_bytes": 4160438272,
+    "core_compressed_bytes": 321716224,
+    "other_process_footprint_bytes": 218727576,
+    "core_footprint_minus_resident_and_compressed_bytes": -2648064
+  },
+  {
+    "label": "converged-candidate-unique",
+    "sample_seconds": 17.82290108304005,
+    "native_sample_span_seconds": 0.004606166970916092,
+    "aggregate_footprint_bytes": 5054470936,
+    "core_footprint_bytes": 4836284032,
+    "core_resident_bytes": 4064247808,
+    "core_compressed_bytes": 774864896,
+    "other_process_footprint_bytes": 218186904,
+    "core_footprint_minus_resident_and_compressed_bytes": -2828672
+  }
+]

@@ -59,6 +59,39 @@ impl Server {
     fn capabilities(&self) -> &'static [&'static str] {
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         if let Some(fresh) = &self.fresh {
+            if fresh.has_layers() && fresh.has_core_admission() {
+                return &[
+                    "ping",
+                    "shutdown",
+                    "native_oci_arm64_v1",
+                    crate::spec::MAPPED_IDS_CAPABILITY,
+                    "memory",
+                    crate::core_admission::PENDING_WATCH_CAPABILITY,
+                    crate::wire::COPY_DOWNLOAD_CAPABILITY,
+                    crate::wire::COPY_UPLOAD_CAPABILITY,
+                    crate::wire::IMAGE_CHUNK_CAPABILITY,
+                    crate::wire::IMAGE_UPLOAD_CAPABILITY,
+                    crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+                    crate::layer_store::CAPABILITY,
+                    crate::wire::LAYER_PREPARE_CAPABILITY,
+                ];
+            }
+            if fresh.has_layers() && fresh.is_oci() {
+                return &[
+                    "ping",
+                    "shutdown",
+                    "native_oci_arm64_v1",
+                    crate::spec::MAPPED_IDS_CAPABILITY,
+                    "memory",
+                    crate::wire::COPY_DOWNLOAD_CAPABILITY,
+                    crate::wire::COPY_UPLOAD_CAPABILITY,
+                    crate::wire::IMAGE_CHUNK_CAPABILITY,
+                    crate::wire::IMAGE_UPLOAD_CAPABILITY,
+                    crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+                    crate::layer_store::CAPABILITY,
+                    crate::wire::LAYER_PREPARE_CAPABILITY,
+                ];
+            }
             if fresh.has_core_admission() {
                 return &[
                     "ping",
@@ -69,6 +102,8 @@ impl Server {
                     crate::core_admission::PENDING_WATCH_CAPABILITY,
                     crate::wire::COPY_DOWNLOAD_CAPABILITY,
                     crate::wire::COPY_UPLOAD_CAPABILITY,
+                    crate::wire::IMAGE_CHUNK_CAPABILITY,
+                    crate::wire::IMAGE_UPLOAD_CAPABILITY,
                     crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
                 ];
             }
@@ -81,6 +116,8 @@ impl Server {
                     "memory",
                     crate::wire::COPY_DOWNLOAD_CAPABILITY,
                     crate::wire::COPY_UPLOAD_CAPABILITY,
+                    crate::wire::IMAGE_CHUNK_CAPABILITY,
+                    crate::wire::IMAGE_UPLOAD_CAPABILITY,
                     crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
                 ];
             }
@@ -198,7 +235,7 @@ impl Server {
             stream.deadline(Some(Instant::now() + FRAME_TIMEOUT));
             let frame = match Frame::read(&mut stream) {
                 Ok(frame) => frame,
-                Err(WireError::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                Err(error) if error.clean_frame_eof() => {
                     return Ok(());
                 }
                 Err(error) => return Err(error),
@@ -231,6 +268,30 @@ impl Server {
                     "deadline_exceeded",
                     "fixture wait expired",
                 )?;
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if frame.kind == Kind::LayerPrepare
+                && self.fresh.as_ref().is_some_and(|fresh| fresh.has_layers())
+            {
+                self.fresh.as_ref().unwrap().prepare_layer_stream(
+                    frame,
+                    &mut stream,
+                    &boot_id,
+                    lease.as_ref().expect("fixture lease").id,
+                )?;
+                continue;
+            }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            if frame.kind == Kind::ImageUpload
+                && self.fresh.as_ref().is_some_and(|fresh| fresh.is_oci())
+            {
+                self.fresh.as_ref().expect("OCI fixture").image_upload(
+                    frame,
+                    &mut stream,
+                    &boot_id,
+                    lease.as_ref().expect("fixture lease").id,
+                )?;
+                continue;
             }
             #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
             if frame.kind == Kind::Bind && self.fresh.as_ref().is_some_and(|fresh| fresh.is_oci()) {
@@ -761,6 +822,29 @@ mod tests {
     fn wait_request(boot: &str, budget_ms: u32) -> serde_json::Value {
         json!({"handle": {"boot_id": boot, "workload_id": FIXTURE_WORKLOAD},
                "after_revision": 0, "budget_ms": budget_ms})
+    }
+
+    #[test]
+    fn authenticated_partial_frame_is_not_a_clean_disconnect() {
+        use std::io::Write;
+        let owner = Server::new([19; 32]).unwrap();
+        let mut frame = Vec::new();
+        Frame::write(&mut frame, Kind::Ping, [3; 16], &json!({"budget_ms":500})).unwrap();
+        for length in [1, 29] {
+            let (mut host, worker) = endpoint(&owner);
+            handshake::host(&mut host, &[19; 32]).unwrap();
+            host.write_all(&frame[..length]).unwrap();
+            host.shutdown(std::net::Shutdown::Write).unwrap();
+            let error = worker
+                .join()
+                .unwrap()
+                .expect_err("partial frame silently discarded as a clean close");
+            assert!(matches!(&error, WireError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+        }
+        let (mut host, worker) = endpoint(&owner);
+        handshake::host(&mut host, &[19; 32]).unwrap();
+        host.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(worker.join().unwrap().is_ok());
     }
 
     #[test]

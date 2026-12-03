@@ -27,9 +27,20 @@ pub mod guest;
 pub mod handshake;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod image_store;
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+mod image_upload;
 pub mod initial_files;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod kernel_fixture;
+mod layer_delta;
+pub mod layer_format;
+pub mod layer_jobs;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod layer_service;
+pub mod layer_store;
+mod layer_stream;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod layer_views;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod namespace_mount;
 pub mod namespaces;
@@ -52,6 +63,7 @@ mod security;
 pub mod server;
 pub mod socket;
 pub mod spec;
+pub mod startup_profile;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod volume_copy;
 pub mod volume_disk;

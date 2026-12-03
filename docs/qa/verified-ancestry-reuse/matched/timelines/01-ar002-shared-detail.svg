@@ -1,0 +1,518 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="550" viewBox="0 0 1280 550">
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="sans-serif" fill="#172033">
+<text x="16" y="25" font-size="17">Container creation — host clock only — ar002-shared-detail</text>
+<text x="16" y="48" font-size="12">HTTP entry/parsing: not timed → owner create spans below → HTTP response serialization/write: not timed</text>
+<text x="16" y="68" font-size="12">Zero = first measured owner entry. Guest work is correlated by IDs, never placed on this axis.</text>
+<line x1="280.00" x2="280.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="280.00" y="86" font-size="11">0s</text>
+<line x1="376.00" x2="376.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="376.00" y="86" font-size="11">2s</text>
+<line x1="472.00" x2="472.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="472.00" y="86" font-size="11">4s</text>
+<line x1="568.00" x2="568.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="568.00" y="86" font-size="11">6s</text>
+<line x1="664.00" x2="664.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="664.00" y="86" font-size="11">8s</text>
+<line x1="760.00" x2="760.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="760.00" y="86" font-size="11">10s</text>
+<line x1="856.00" x2="856.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="856.00" y="86" font-size="11">12s</text>
+<line x1="952.00" x2="952.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="952.00" y="86" font-size="11">14s</text>
+<line x1="1048.00" x2="1048.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="1048.00" y="86" font-size="11">16s</text>
+<line x1="1144.00" x2="1144.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="1144.00" y="86" font-size="11">18s</text>
+<line x1="1240.00" x2="1240.00" y1="90" y2="340" stroke="#e2e8f0"/>
+<text x="1240.00" y="86" font-size="11">20s</text>
+<text x="16" y="118" font-size="13">pgvector/pgvector:pg18</text>
+<text x="16" y="136" font-size="11">8856fadb9c8e · 4.842s</text>
+<rect x="280.000" y="108" width="0.100" height="24" fill="#666666"><title>unattributed: 0.000000–0.002088s; 2.088ms</title></rect>
+<rect x="280.100" y="108" width="0.011" height="24" fill="#AA4499"><title>profile_drain: 0.002088–0.002322s; 0.234ms</title></rect>
+<rect x="280.111" y="108" width="0.019" height="24" fill="#666666"><title>unattributed: 0.002322–0.002714s; 0.392ms</title></rect>
+<rect x="280.130" y="108" width="0.009" height="24" fill="#AA4499"><title>profile_drain: 0.002714–0.002907s; 0.193ms</title></rect>
+<rect x="280.140" y="108" width="0.000" height="24" fill="#666666"><title>unattributed: 0.002907–0.002916s; 0.009ms</title></rect>
+<rect x="280.140" y="108" width="0.005" height="24" fill="#004488"><title>layer_transfer: 0.002916–0.003020s; 0.103ms</title></rect>
+<rect x="280.145" y="108" width="0.000" height="24" fill="#663300"><title>layer_source_read: 0.003020–0.003029s; 0.009ms</title></rect>
+<rect x="280.145" y="108" width="0.001" height="24" fill="#004488"><title>layer_transfer: 0.003029–0.003039s; 0.011ms</title></rect>
+<rect x="280.146" y="108" width="0.005" height="24" fill="#447799"><title>upload_staging_ack: 0.003039–0.003151s; 0.111ms</title></rect>
+<rect x="280.151" y="108" width="0.001" height="24" fill="#004488"><title>layer_transfer: 0.003151–0.003161s; 0.011ms</title></rect>
+<rect x="280.152" y="108" width="0.000" height="24" fill="#117777"><title>upload_payload_write: 0.003161–0.003168s; 0.006ms</title></rect>
+<rect x="280.152" y="108" width="0.000" height="24" fill="#004488"><title>layer_transfer: 0.003168–0.003177s; 0.009ms</title></rect>
+<rect x="280.152" y="108" width="0.009" height="24" fill="#AA3377"><title>upload_completion_ack: 0.003177–0.003357s; 0.180ms</title></rect>
+<rect x="280.161" y="108" width="0.001" height="24" fill="#004488"><title>layer_transfer: 0.003357–0.003373s; 0.016ms</title></rect>
+<rect x="280.162" y="108" width="0.007" height="24" fill="#AA4499"><title>profile_drain: 0.003373–0.003517s; 0.144ms</title></rect>
+<rect x="280.169" y="108" width="0.035" height="24" fill="#004488"><title>layer_transfer: 0.003517–0.004241s; 0.725ms</title></rect>
+<rect x="280.204" y="108" width="0.011" height="24" fill="#AA4499"><title>profile_drain: 0.004241–0.004474s; 0.233ms</title></rect>
+<rect x="280.215" y="108" width="0.001" height="24" fill="#004488"><title>layer_transfer: 0.004474–0.004487s; 0.013ms</title></rect>
+<rect x="280.215" y="108" width="0.020" height="24" fill="#666666"><title>unattributed: 0.004487–0.004900s; 0.413ms</title></rect>
+<rect x="280.235" y="108" width="0.012" height="24" fill="#AA4499"><title>profile_drain: 0.004900–0.005157s; 0.258ms</title></rect>
+<rect x="280.248" y="108" width="0.000" height="24" fill="#666666"><title>unattributed: 0.005157–0.005164s; 0.006ms</title></rect>
+<rect x="280.248" y="108" width="0.028" height="24" fill="#004488"><title>layer_transfer: 0.005164–0.005749s; 0.585ms</title></rect>
+<rect x="280.276" y="108" width="0.000" height="24" fill="#663300"><title>layer_source_read: 0.005749–0.005756s; 0.008ms</title></rect>
+<rect x="280.276" y="108" width="0.001" height="24" fill="#004488"><title>layer_transfer: 0.005756–0.005768s; 0.012ms</title></rect>
+<rect x="280.277" y="108" width="0.005" height="24" fill="#447799"><title>upload_staging_ack: 0.005768–0.005882s; 0.113ms</title></rect>
+<rect x="280.282" y="108" width="0.001" height="24" fill="#004488"><title>layer_transfer: 0.005882–0.005894s; 0.012ms</title></rect>
+<rect x="280.283" y="108" width="0.002" height="24" fill="#117777"><title>upload_payload_write: 0.005894–0.005944s; 0.050ms</title></rect>
+<rect x="280.285" y="108" width="0.000" height="24" fill="#004488"><title>layer_transfer: 0.005944–0.005953s; 0.010ms</title></rect>
+<rect x="280.286" y="108" width="0.008" height="24" fill="#AA3377"><title>upload_completion_ack: 0.005953–0.006119s; 0.165ms</title></rect>
+<rect x="280.294" y="108" width="0.001" height="24" fill="#004488"><title>layer_transfer: 0.006119–0.006133s; 0.014ms</title></rect>
+<rect x="280.294" y="108" width="0.010" height="24" fill="#AA4499"><title>profile_drain: 0.006133–0.006348s; 0.215ms</title></rect>
+<rect x="280.305" y="108" width="0.033" height="24" fill="#004488"><title>layer_transfer: 0.006348–0.007026s; 0.678ms</title></rect>
+<rect x="280.337" y="108" width="0.008" height="24" fill="#AA4499"><title>profile_drain: 0.007026–0.007200s; 0.174ms</title></rect>
+<rect x="280.346" y="108" width="0.001" height="24" fill="#004488"><title>layer_transfer: 0.007200–0.007213s; 0.013ms</title></rect>
+<rect x="280.346" y="108" width="0.003" height="24" fill="#666666"><title>unattributed: 0.007213–0.007278s; 0.065ms</title></rect>
+<rect x="280.349" y="108" width="0.013" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.007278–0.007558s; 0.280ms</title></rect>
+<rect x="280.363" y="108" width="17.454" height="24" fill="#0072B2"><title>stream_payload_send: 0.007558–0.371179s; 363.621ms</title></rect>
+<rect x="297.817" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.371179–0.371187s; 0.009ms</title></rect>
+<rect x="297.817" y="108" width="11.043" height="24" fill="#D55E00"><title>stream_verified_ack: 0.371187–0.601250s; 230.062ms</title></rect>
+<rect x="308.860" y="108" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.601250–0.601282s; 0.033ms</title></rect>
+<rect x="308.862" y="108" width="0.003" height="24" fill="#666666"><title>unattributed: 0.601282–0.601336s; 0.053ms</title></rect>
+<rect x="308.864" y="108" width="0.053" height="24" fill="#AA4499"><title>profile_drain: 0.601336–0.602449s; 1.113ms</title></rect>
+<rect x="308.918" y="108" width="0.007" height="24" fill="#666666"><title>unattributed: 0.602449–0.602586s; 0.138ms</title></rect>
+<rect x="308.924" y="108" width="0.021" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.602586–0.603024s; 0.438ms</title></rect>
+<rect x="308.945" y="108" width="0.003" height="24" fill="#0072B2"><title>stream_payload_send: 0.603024–0.603077s; 0.054ms</title></rect>
+<rect x="308.948" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.603077–0.603083s; 0.006ms</title></rect>
+<rect x="308.948" y="108" width="2.086" height="24" fill="#D55E00"><title>stream_verified_ack: 0.603083–0.646546s; 43.462ms</title></rect>
+<rect x="311.034" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.646546–0.646577s; 0.031ms</title></rect>
+<rect x="311.036" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 0.646577–0.646611s; 0.034ms</title></rect>
+<rect x="311.037" y="108" width="0.042" height="24" fill="#AA4499"><title>profile_drain: 0.646611–0.647478s; 0.868ms</title></rect>
+<rect x="311.079" y="108" width="0.007" height="24" fill="#666666"><title>unattributed: 0.647478–0.647622s; 0.144ms</title></rect>
+<rect x="311.086" y="108" width="0.025" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.647622–0.648140s; 0.517ms</title></rect>
+<rect x="311.111" y="108" width="3.931" height="24" fill="#0072B2"><title>stream_payload_send: 0.648140–0.730030s; 81.891ms</title></rect>
+<rect x="315.041" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.730030–0.730039s; 0.008ms</title></rect>
+<rect x="315.042" y="108" width="1.654" height="24" fill="#D55E00"><title>stream_verified_ack: 0.730039–0.764488s; 34.450ms</title></rect>
+<rect x="316.695" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.764488–0.764517s; 0.028ms</title></rect>
+<rect x="316.697" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 0.764517–0.764553s; 0.036ms</title></rect>
+<rect x="316.699" y="108" width="0.060" height="24" fill="#AA4499"><title>profile_drain: 0.764553–0.765806s; 1.253ms</title></rect>
+<rect x="316.759" y="108" width="0.006" height="24" fill="#666666"><title>unattributed: 0.765806–0.765937s; 0.131ms</title></rect>
+<rect x="316.765" y="108" width="0.026" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.765937–0.766489s; 0.552ms</title></rect>
+<rect x="316.791" y="108" width="4.513" height="24" fill="#0072B2"><title>stream_payload_send: 0.766489–0.860513s; 94.024ms</title></rect>
+<rect x="321.305" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.860513–0.860522s; 0.009ms</title></rect>
+<rect x="321.305" y="108" width="0.790" height="24" fill="#D55E00"><title>stream_verified_ack: 0.860522–0.876977s; 16.456ms</title></rect>
+<rect x="322.095" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.876977–0.877006s; 0.028ms</title></rect>
+<rect x="322.096" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 0.877006–0.877041s; 0.036ms</title></rect>
+<rect x="322.098" y="108" width="0.029" height="24" fill="#AA4499"><title>profile_drain: 0.877041–0.877647s; 0.605ms</title></rect>
+<rect x="322.127" y="108" width="0.007" height="24" fill="#666666"><title>unattributed: 0.877647–0.877783s; 0.136ms</title></rect>
+<rect x="322.134" y="108" width="0.018" height="24" fill="#882255"><title>streamed_transfer_preparation: 0.877783–0.878163s; 0.380ms</title></rect>
+<rect x="322.152" y="108" width="6.801" height="24" fill="#0072B2"><title>stream_payload_send: 0.878163–1.019851s; 141.687ms</title></rect>
+<rect x="328.953" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.019851–1.019860s; 0.009ms</title></rect>
+<rect x="328.953" y="108" width="3.123" height="24" fill="#D55E00"><title>stream_verified_ack: 1.019860–1.084925s; 65.066ms</title></rect>
+<rect x="332.076" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.084925–1.084956s; 0.030ms</title></rect>
+<rect x="332.078" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 1.084956–1.084994s; 0.038ms</title></rect>
+<rect x="332.080" y="108" width="0.035" height="24" fill="#AA4499"><title>profile_drain: 1.084994–1.085729s; 0.735ms</title></rect>
+<rect x="332.115" y="108" width="0.007" height="24" fill="#666666"><title>unattributed: 1.085729–1.085866s; 0.137ms</title></rect>
+<rect x="332.122" y="108" width="0.018" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.085866–1.086232s; 0.366ms</title></rect>
+<rect x="332.139" y="108" width="2.691" height="24" fill="#0072B2"><title>stream_payload_send: 1.086232–1.142297s; 56.065ms</title></rect>
+<rect x="334.830" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.142297–1.142306s; 0.009ms</title></rect>
+<rect x="334.831" y="108" width="1.221" height="24" fill="#D55E00"><title>stream_verified_ack: 1.142306–1.167745s; 25.439ms</title></rect>
+<rect x="336.052" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.167745–1.167771s; 0.026ms</title></rect>
+<rect x="336.053" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 1.167771–1.167805s; 0.034ms</title></rect>
+<rect x="336.055" y="108" width="0.043" height="24" fill="#AA4499"><title>profile_drain: 1.167805–1.168697s; 0.892ms</title></rect>
+<rect x="336.097" y="108" width="0.006" height="24" fill="#666666"><title>unattributed: 1.168697–1.168828s; 0.131ms</title></rect>
+<rect x="336.104" y="108" width="0.014" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.168828–1.169126s; 0.298ms</title></rect>
+<rect x="336.118" y="108" width="0.003" height="24" fill="#0072B2"><title>stream_payload_send: 1.169126–1.169179s; 0.052ms</title></rect>
+<rect x="336.121" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.169179–1.169185s; 0.006ms</title></rect>
+<rect x="336.121" y="108" width="3.051" height="24" fill="#D55E00"><title>stream_verified_ack: 1.169185–1.232751s; 63.566ms</title></rect>
+<rect x="339.172" y="108" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.232751–1.232785s; 0.034ms</title></rect>
+<rect x="339.174" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 1.232785–1.232831s; 0.046ms</title></rect>
+<rect x="339.176" y="108" width="0.028" height="24" fill="#AA4499"><title>profile_drain: 1.232831–1.233423s; 0.593ms</title></rect>
+<rect x="339.204" y="108" width="0.006" height="24" fill="#666666"><title>unattributed: 1.233423–1.233555s; 0.132ms</title></rect>
+<rect x="339.211" y="108" width="0.016" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.233555–1.233881s; 0.326ms</title></rect>
+<rect x="339.226" y="108" width="0.003" height="24" fill="#0072B2"><title>stream_payload_send: 1.233881–1.233939s; 0.058ms</title></rect>
+<rect x="339.229" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.233939–1.233948s; 0.010ms</title></rect>
+<rect x="339.230" y="108" width="3.212" height="24" fill="#D55E00"><title>stream_verified_ack: 1.233948–1.300871s; 66.922ms</title></rect>
+<rect x="342.442" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.300871–1.300898s; 0.027ms</title></rect>
+<rect x="342.443" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 1.300898–1.300934s; 0.036ms</title></rect>
+<rect x="342.445" y="108" width="0.029" height="24" fill="#AA4499"><title>profile_drain: 1.300934–1.301529s; 0.594ms</title></rect>
+<rect x="342.473" y="108" width="0.006" height="24" fill="#666666"><title>unattributed: 1.301529–1.301655s; 0.127ms</title></rect>
+<rect x="342.479" y="108" width="0.014" height="24" fill="#882255"><title>streamed_transfer_preparation: 1.301655–1.301943s; 0.288ms</title></rect>
+<rect x="342.493" y="108" width="71.447" height="24" fill="#0072B2"><title>stream_payload_send: 1.301943–2.790421s; 1488.478ms</title></rect>
+<text x="378.217" y="124" text-anchor="middle" fill="white" font-weight="bold" font-size="11">01</text>
+<rect x="413.940" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 2.790421–2.790430s; 0.009ms</title></rect>
+<rect x="413.941" y="108" width="12.447" height="24" fill="#D55E00"><title>stream_verified_ack: 2.790430–3.049750s; 259.320ms</title></rect>
+<rect x="426.388" y="108" width="0.003" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.049750–3.049805s; 0.054ms</title></rect>
+<rect x="426.391" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 3.049805–3.049856s; 0.051ms</title></rect>
+<rect x="426.393" y="108" width="0.089" height="24" fill="#AA4499"><title>profile_drain: 3.049856–3.051715s; 1.859ms</title></rect>
+<rect x="426.482" y="108" width="0.007" height="24" fill="#666666"><title>unattributed: 3.051715–3.051855s; 0.141ms</title></rect>
+<rect x="426.489" y="108" width="0.020" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.051855–3.052267s; 0.412ms</title></rect>
+<rect x="426.509" y="108" width="0.005" height="24" fill="#0072B2"><title>stream_payload_send: 3.052267–3.052366s; 0.098ms</title></rect>
+<rect x="426.514" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.052366–3.052372s; 0.006ms</title></rect>
+<rect x="426.514" y="108" width="9.926" height="24" fill="#D55E00"><title>stream_verified_ack: 3.052372–3.259174s; 206.801ms</title></rect>
+<rect x="436.440" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.259174–3.259202s; 0.028ms</title></rect>
+<rect x="436.442" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 3.259202–3.259234s; 0.032ms</title></rect>
+<rect x="436.443" y="108" width="0.033" height="24" fill="#AA4499"><title>profile_drain: 3.259234–3.259930s; 0.696ms</title></rect>
+<rect x="436.477" y="108" width="0.006" height="24" fill="#666666"><title>unattributed: 3.259930–3.260059s; 0.129ms</title></rect>
+<rect x="436.483" y="108" width="0.017" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.260059–3.260404s; 0.346ms</title></rect>
+<rect x="436.499" y="108" width="0.002" height="24" fill="#0072B2"><title>stream_payload_send: 3.260404–3.260456s; 0.052ms</title></rect>
+<rect x="436.502" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.260456–3.260463s; 0.007ms</title></rect>
+<rect x="436.502" y="108" width="9.133" height="24" fill="#D55E00"><title>stream_verified_ack: 3.260463–3.450729s; 190.267ms</title></rect>
+<rect x="445.635" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.450729–3.450756s; 0.027ms</title></rect>
+<rect x="445.636" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 3.450756–3.450795s; 0.039ms</title></rect>
+<rect x="445.638" y="108" width="0.034" height="24" fill="#AA4499"><title>profile_drain: 3.450795–3.451503s; 0.708ms</title></rect>
+<rect x="445.672" y="108" width="0.007" height="24" fill="#666666"><title>unattributed: 3.451503–3.451645s; 0.142ms</title></rect>
+<rect x="445.679" y="108" width="0.017" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.451645–3.452007s; 0.361ms</title></rect>
+<rect x="445.696" y="108" width="0.003" height="24" fill="#0072B2"><title>stream_payload_send: 3.452007–3.452067s; 0.061ms</title></rect>
+<rect x="445.699" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.452067–3.452074s; 0.007ms</title></rect>
+<rect x="445.700" y="108" width="9.809" height="24" fill="#D55E00"><title>stream_verified_ack: 3.452074–3.656421s; 204.346ms</title></rect>
+<rect x="455.508" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.656421–3.656445s; 0.025ms</title></rect>
+<rect x="455.509" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 3.656445–3.656477s; 0.032ms</title></rect>
+<rect x="455.511" y="108" width="0.034" height="24" fill="#AA4499"><title>profile_drain: 3.656477–3.657195s; 0.717ms</title></rect>
+<rect x="455.545" y="108" width="0.007" height="24" fill="#666666"><title>unattributed: 3.657195–3.657331s; 0.137ms</title></rect>
+<rect x="455.552" y="108" width="0.021" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.657331–3.657770s; 0.439ms</title></rect>
+<rect x="455.573" y="108" width="0.004" height="24" fill="#0072B2"><title>stream_payload_send: 3.657770–3.657847s; 0.077ms</title></rect>
+<rect x="455.577" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.657847–3.657855s; 0.008ms</title></rect>
+<rect x="455.577" y="108" width="10.396" height="24" fill="#D55E00"><title>stream_verified_ack: 3.657855–3.874447s; 216.593ms</title></rect>
+<rect x="465.973" y="108" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.874447–3.874485s; 0.037ms</title></rect>
+<rect x="465.975" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 3.874485–3.874517s; 0.033ms</title></rect>
+<rect x="465.977" y="108" width="0.037" height="24" fill="#AA4499"><title>profile_drain: 3.874517–3.875288s; 0.771ms</title></rect>
+<rect x="466.014" y="108" width="0.006" height="24" fill="#666666"><title>unattributed: 3.875288–3.875422s; 0.133ms</title></rect>
+<rect x="466.020" y="108" width="0.014" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.875422–3.875718s; 0.296ms</title></rect>
+<rect x="466.034" y="108" width="0.019" height="24" fill="#0072B2"><title>stream_payload_send: 3.875718–3.876115s; 0.397ms</title></rect>
+<rect x="466.054" y="108" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 3.876115–3.876124s; 0.009ms</title></rect>
+<rect x="466.054" y="108" width="11.498" height="24" fill="#D55E00"><title>stream_verified_ack: 3.876124–4.115669s; 239.545ms</title></rect>
+<rect x="477.552" y="108" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 4.115669–4.115712s; 0.044ms</title></rect>
+<rect x="477.554" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 4.115712–4.115750s; 0.037ms</title></rect>
+<rect x="477.556" y="108" width="0.030" height="24" fill="#AA4499"><title>profile_drain: 4.115750–4.116382s; 0.633ms</title></rect>
+<rect x="477.586" y="108" width="0.006" height="24" fill="#666666"><title>unattributed: 4.116382–4.116518s; 0.135ms</title></rect>
+<rect x="477.593" y="108" width="0.015" height="24" fill="#882255"><title>streamed_transfer_preparation: 4.116518–4.116821s; 0.303ms</title></rect>
+<rect x="477.607" y="108" width="11.033" height="24" fill="#0072B2"><title>stream_payload_send: 4.116821–4.346671s; 229.851ms</title></rect>
+<rect x="488.640" y="108" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 4.346671–4.346702s; 0.030ms</title></rect>
+<rect x="488.642" y="108" width="1.942" height="24" fill="#D55E00"><title>stream_verified_ack: 4.346702–4.387157s; 40.455ms</title></rect>
+<rect x="490.584" y="108" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 4.387157–4.387198s; 0.041ms</title></rect>
+<rect x="490.585" y="108" width="0.002" height="24" fill="#666666"><title>unattributed: 4.387198–4.387249s; 0.051ms</title></rect>
+<rect x="490.588" y="108" width="0.046" height="24" fill="#AA4499"><title>profile_drain: 4.387249–4.388208s; 0.959ms</title></rect>
+<rect x="490.634" y="108" width="0.001" height="24" fill="#666666"><title>unattributed: 4.388208–4.388222s; 0.014ms</title></rect>
+<rect x="490.635" y="108" width="21.712" height="24" fill="#228833"><title>guest_layer_finalize: 4.388222–4.840557s; 452.334ms</title></rect>
+<rect x="512.347" y="108" width="0.031" height="24" fill="#AA4499"><title>profile_drain: 4.840557–4.841202s; 0.645ms</title></rect>
+<rect x="512.378" y="108" width="0.003" height="24" fill="#228833"><title>guest_layer_finalize: 4.841202–4.841261s; 0.059ms</title></rect>
+<rect x="512.381" y="108" width="0.003" height="24" fill="#666666"><title>unattributed: 4.841261–4.841317s; 0.055ms</title></rect>
+<rect x="512.383" y="108" width="0.001" height="24" fill="#CC3311"><title>create_ledger_wait: 4.841317–4.841329s; 0.012ms</title></rect>
+<rect x="512.384" y="108" width="0.001" height="24" fill="#666666"><title>unattributed: 4.841329–4.841341s; 0.012ms</title></rect>
+<rect x="512.384" y="108" width="0.033" height="24" fill="#997700"><title>mount_preparation: 4.841341–4.842019s; 0.678ms</title></rect>
+<rect x="512.417" y="108" width="0.003" height="24" fill="#666666"><title>unattributed: 4.842019–4.842089s; 0.070ms</title></rect>
+<rect x="512.420" y="108" width="0.014" height="24" fill="#332288"><title>image_preparation: 4.842089–4.842372s; 0.284ms</title></rect>
+<rect x="512.434" y="108" width="0.005" height="24" fill="#666666"><title>unattributed: 4.842372–4.842478s; 0.106ms</title></rect>
+<text x="16" y="176" font-size="13">chum-mem-api:latest</text>
+<text x="16" y="194" font-size="11">58ec4c75627a · 1.358s</text>
+<rect x="512.538" y="166" width="0.062" height="24" fill="#666666"><title>unattributed: 4.844548–4.845834s; 1.286ms</title></rect>
+<rect x="512.600" y="166" width="0.009" height="24" fill="#AA4499"><title>profile_drain: 4.845834–4.846015s; 0.180ms</title></rect>
+<rect x="512.609" y="166" width="0.014" height="24" fill="#666666"><title>unattributed: 4.846015–4.846297s; 0.282ms</title></rect>
+<rect x="512.622" y="166" width="0.009" height="24" fill="#AA4499"><title>profile_drain: 4.846297–4.846476s; 0.179ms</title></rect>
+<rect x="512.631" y="166" width="0.000" height="24" fill="#666666"><title>unattributed: 4.846476–4.846483s; 0.007ms</title></rect>
+<rect x="512.631" y="166" width="0.009" height="24" fill="#004488"><title>layer_transfer: 4.846483–4.846669s; 0.185ms</title></rect>
+<rect x="512.640" y="166" width="0.000" height="24" fill="#663300"><title>layer_source_read: 4.846669–4.846673s; 0.004ms</title></rect>
+<rect x="512.640" y="166" width="0.000" height="24" fill="#004488"><title>layer_transfer: 4.846673–4.846682s; 0.009ms</title></rect>
+<rect x="512.641" y="166" width="0.005" height="24" fill="#447799"><title>upload_staging_ack: 4.846682–4.846795s; 0.113ms</title></rect>
+<rect x="512.646" y="166" width="0.001" height="24" fill="#004488"><title>layer_transfer: 4.846795–4.846807s; 0.011ms</title></rect>
+<rect x="512.647" y="166" width="0.000" height="24" fill="#117777"><title>upload_payload_write: 4.846807–4.846812s; 0.005ms</title></rect>
+<rect x="512.647" y="166" width="0.000" height="24" fill="#004488"><title>layer_transfer: 4.846812–4.846819s; 0.007ms</title></rect>
+<rect x="512.647" y="166" width="0.008" height="24" fill="#AA3377"><title>upload_completion_ack: 4.846819–4.846981s; 0.162ms</title></rect>
+<rect x="512.655" y="166" width="0.001" height="24" fill="#004488"><title>layer_transfer: 4.846981–4.846999s; 0.018ms</title></rect>
+<rect x="512.656" y="166" width="0.007" height="24" fill="#AA4499"><title>profile_drain: 4.846999–4.847139s; 0.140ms</title></rect>
+<rect x="512.663" y="166" width="0.041" height="24" fill="#004488"><title>layer_transfer: 4.847139–4.848003s; 0.864ms</title></rect>
+<rect x="512.704" y="166" width="0.011" height="24" fill="#AA4499"><title>profile_drain: 4.848003–4.848231s; 0.227ms</title></rect>
+<rect x="512.715" y="166" width="0.001" height="24" fill="#004488"><title>layer_transfer: 4.848231–4.848243s; 0.013ms</title></rect>
+<rect x="512.716" y="166" width="0.014" height="24" fill="#666666"><title>unattributed: 4.848243–4.848525s; 0.281ms</title></rect>
+<rect x="512.729" y="166" width="0.011" height="24" fill="#AA4499"><title>profile_drain: 4.848525–4.848763s; 0.239ms</title></rect>
+<rect x="512.741" y="166" width="0.000" height="24" fill="#666666"><title>unattributed: 4.848763–4.848769s; 0.006ms</title></rect>
+<rect x="512.741" y="166" width="0.005" height="24" fill="#004488"><title>layer_transfer: 4.848769–4.848880s; 0.110ms</title></rect>
+<rect x="512.746" y="166" width="0.000" height="24" fill="#663300"><title>layer_source_read: 4.848880–4.848884s; 0.004ms</title></rect>
+<rect x="512.746" y="166" width="0.000" height="24" fill="#004488"><title>layer_transfer: 4.848884–4.848892s; 0.008ms</title></rect>
+<rect x="512.747" y="166" width="0.005" height="24" fill="#447799"><title>upload_staging_ack: 4.848892–4.849001s; 0.109ms</title></rect>
+<rect x="512.752" y="166" width="0.000" height="24" fill="#004488"><title>layer_transfer: 4.849001–4.849011s; 0.010ms</title></rect>
+<rect x="512.753" y="166" width="0.000" height="24" fill="#117777"><title>upload_payload_write: 4.849011–4.849016s; 0.005ms</title></rect>
+<rect x="512.753" y="166" width="0.000" height="24" fill="#004488"><title>layer_transfer: 4.849016–4.849022s; 0.006ms</title></rect>
+<rect x="512.753" y="166" width="0.007" height="24" fill="#AA3377"><title>upload_completion_ack: 4.849022–4.849166s; 0.144ms</title></rect>
+<rect x="512.760" y="166" width="0.001" height="24" fill="#004488"><title>layer_transfer: 4.849166–4.849180s; 0.014ms</title></rect>
+<rect x="512.761" y="166" width="0.006" height="24" fill="#AA4499"><title>profile_drain: 4.849180–4.849303s; 0.123ms</title></rect>
+<rect x="512.767" y="166" width="0.032" height="24" fill="#004488"><title>layer_transfer: 4.849303–4.849970s; 0.667ms</title></rect>
+<rect x="512.799" y="166" width="0.009" height="24" fill="#AA4499"><title>profile_drain: 4.849970–4.850163s; 0.194ms</title></rect>
+<rect x="512.808" y="166" width="0.001" height="24" fill="#004488"><title>layer_transfer: 4.850163–4.850174s; 0.011ms</title></rect>
+<rect x="512.808" y="166" width="0.003" height="24" fill="#666666"><title>unattributed: 4.850174–4.850239s; 0.066ms</title></rect>
+<rect x="512.811" y="166" width="0.009" height="24" fill="#882255"><title>streamed_transfer_preparation: 4.850239–4.850417s; 0.178ms</title></rect>
+<rect x="512.820" y="166" width="19.202" height="24" fill="#0072B2"><title>stream_payload_send: 4.850417–5.250459s; 400.042ms</title></rect>
+<rect x="532.022" y="166" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.250459–5.250468s; 0.009ms</title></rect>
+<rect x="532.022" y="166" width="7.086" height="24" fill="#D55E00"><title>stream_verified_ack: 5.250468–5.398083s; 147.615ms</title></rect>
+<rect x="539.108" y="166" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.398083–5.398119s; 0.036ms</title></rect>
+<rect x="539.110" y="166" width="0.002" height="24" fill="#666666"><title>unattributed: 5.398119–5.398154s; 0.035ms</title></rect>
+<rect x="539.111" y="166" width="0.051" height="24" fill="#AA4499"><title>profile_drain: 5.398154–5.399213s; 1.059ms</title></rect>
+<rect x="539.162" y="166" width="0.007" height="24" fill="#666666"><title>unattributed: 5.399213–5.399352s; 0.139ms</title></rect>
+<rect x="539.169" y="166" width="0.018" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.399352–5.399731s; 0.379ms</title></rect>
+<rect x="539.187" y="166" width="10.069" height="24" fill="#0072B2"><title>stream_payload_send: 5.399731–5.609499s; 209.768ms</title></rect>
+<rect x="549.256" y="166" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.609499–5.609507s; 0.009ms</title></rect>
+<rect x="549.256" y="166" width="2.465" height="24" fill="#D55E00"><title>stream_verified_ack: 5.609507–5.660856s; 51.348ms</title></rect>
+<rect x="551.721" y="166" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.660856–5.660883s; 0.027ms</title></rect>
+<rect x="551.722" y="166" width="0.002" height="24" fill="#666666"><title>unattributed: 5.660883–5.660920s; 0.038ms</title></rect>
+<rect x="551.724" y="166" width="0.033" height="24" fill="#AA4499"><title>profile_drain: 5.660920–5.661607s; 0.687ms</title></rect>
+<rect x="551.757" y="166" width="0.006" height="24" fill="#666666"><title>unattributed: 5.661607–5.661740s; 0.133ms</title></rect>
+<rect x="551.763" y="166" width="0.017" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.661740–5.662086s; 0.346ms</title></rect>
+<rect x="551.780" y="166" width="0.003" height="24" fill="#0072B2"><title>stream_payload_send: 5.662086–5.662149s; 0.064ms</title></rect>
+<rect x="551.783" y="166" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.662149–5.662156s; 0.007ms</title></rect>
+<rect x="551.783" y="166" width="1.935" height="24" fill="#D55E00"><title>stream_verified_ack: 5.662156–5.702462s; 40.305ms</title></rect>
+<rect x="553.718" y="166" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.702462–5.702484s; 0.023ms</title></rect>
+<rect x="553.719" y="166" width="0.001" height="24" fill="#666666"><title>unattributed: 5.702484–5.702515s; 0.031ms</title></rect>
+<rect x="553.721" y="166" width="0.030" height="24" fill="#AA4499"><title>profile_drain: 5.702515–5.703146s; 0.631ms</title></rect>
+<rect x="553.751" y="166" width="0.007" height="24" fill="#666666"><title>unattributed: 5.703146–5.703289s; 0.143ms</title></rect>
+<rect x="553.758" y="166" width="0.013" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.703289–5.703563s; 0.275ms</title></rect>
+<rect x="553.771" y="166" width="7.904" height="24" fill="#0072B2"><title>stream_payload_send: 5.703563–5.868224s; 164.660ms</title></rect>
+<rect x="561.675" y="166" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.868224–5.868236s; 0.013ms</title></rect>
+<rect x="561.675" y="166" width="0.871" height="24" fill="#D55E00"><title>stream_verified_ack: 5.868236–5.886388s; 18.151ms</title></rect>
+<rect x="562.547" y="166" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 5.886388–5.886412s; 0.024ms</title></rect>
+<rect x="562.548" y="166" width="0.001" height="24" fill="#666666"><title>unattributed: 5.886412–5.886441s; 0.029ms</title></rect>
+<rect x="562.549" y="166" width="0.034" height="24" fill="#AA4499"><title>profile_drain: 5.886441–5.887150s; 0.709ms</title></rect>
+<rect x="562.583" y="166" width="0.001" height="24" fill="#666666"><title>unattributed: 5.887150–5.887174s; 0.025ms</title></rect>
+<rect x="562.584" y="166" width="13.344" height="24" fill="#228833"><title>guest_layer_finalize: 5.887174–6.165174s; 278.000ms</title></rect>
+<rect x="575.928" y="166" width="0.031" height="24" fill="#AA4499"><title>profile_drain: 6.165174–6.165821s; 0.647ms</title></rect>
+<rect x="575.959" y="166" width="0.001" height="24" fill="#228833"><title>guest_layer_finalize: 6.165821–6.165852s; 0.031ms</title></rect>
+<rect x="575.961" y="166" width="0.002" height="24" fill="#666666"><title>unattributed: 6.165852–6.165887s; 0.035ms</title></rect>
+<rect x="575.963" y="166" width="0.000" height="24" fill="#CC3311"><title>create_ledger_wait: 6.165887–6.165890s; 0.003ms</title></rect>
+<rect x="575.963" y="166" width="0.001" height="24" fill="#666666"><title>unattributed: 6.165890–6.165903s; 0.013ms</title></rect>
+<rect x="575.963" y="166" width="0.043" height="24" fill="#997700"><title>mount_preparation: 6.165903–6.166809s; 0.905ms</title></rect>
+<rect x="576.007" y="166" width="0.003" height="24" fill="#666666"><title>unattributed: 6.166809–6.166865s; 0.057ms</title></rect>
+<rect x="576.010" y="166" width="0.042" height="24" fill="#332288"><title>image_preparation: 6.166865–6.167746s; 0.881ms</title></rect>
+<rect x="576.052" y="166" width="1.672" height="24" fill="#666666"><title>unattributed: 6.167746–6.202589s; 34.843ms</title></rect>
+<text x="16" y="234" font-size="13">chum-mem-worker:latest</text>
+<text x="16" y="252" font-size="11">7b3e07f70389 · 1.693s</text>
+<rect x="577.824" y="224" width="0.082" height="24" fill="#666666"><title>unattributed: 6.204668–6.206378s; 1.711ms</title></rect>
+<rect x="577.906" y="224" width="0.010" height="24" fill="#AA4499"><title>profile_drain: 6.206378–6.206579s; 0.200ms</title></rect>
+<rect x="577.916" y="224" width="0.022" height="24" fill="#666666"><title>unattributed: 6.206579–6.207043s; 0.464ms</title></rect>
+<rect x="577.938" y="224" width="0.016" height="24" fill="#AA4499"><title>profile_drain: 6.207043–6.207367s; 0.323ms</title></rect>
+<rect x="577.954" y="224" width="0.000" height="24" fill="#666666"><title>unattributed: 6.207367–6.207374s; 0.007ms</title></rect>
+<rect x="577.954" y="224" width="0.006" height="24" fill="#004488"><title>layer_transfer: 6.207374–6.207503s; 0.129ms</title></rect>
+<rect x="577.960" y="224" width="0.000" height="24" fill="#663300"><title>layer_source_read: 6.207503–6.207510s; 0.007ms</title></rect>
+<rect x="577.960" y="224" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.207510–6.207529s; 0.019ms</title></rect>
+<rect x="577.961" y="224" width="0.011" height="24" fill="#447799"><title>upload_staging_ack: 6.207529–6.207752s; 0.223ms</title></rect>
+<rect x="577.972" y="224" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.207752–6.207768s; 0.016ms</title></rect>
+<rect x="577.973" y="224" width="0.000" height="24" fill="#117777"><title>upload_payload_write: 6.207768–6.207775s; 0.007ms</title></rect>
+<rect x="577.973" y="224" width="0.000" height="24" fill="#004488"><title>layer_transfer: 6.207775–6.207782s; 0.007ms</title></rect>
+<rect x="577.974" y="224" width="0.010" height="24" fill="#AA3377"><title>upload_completion_ack: 6.207782–6.207988s; 0.207ms</title></rect>
+<rect x="577.983" y="224" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.207988–6.208011s; 0.023ms</title></rect>
+<rect x="577.985" y="224" width="0.008" height="24" fill="#AA4499"><title>profile_drain: 6.208011–6.208180s; 0.169ms</title></rect>
+<rect x="577.993" y="224" width="0.039" height="24" fill="#004488"><title>layer_transfer: 6.208180–6.208985s; 0.805ms</title></rect>
+<rect x="578.031" y="224" width="0.020" height="24" fill="#AA4499"><title>profile_drain: 6.208985–6.209409s; 0.424ms</title></rect>
+<rect x="578.052" y="224" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.209409–6.209427s; 0.018ms</title></rect>
+<rect x="578.052" y="224" width="0.064" height="24" fill="#666666"><title>unattributed: 6.209427–6.210751s; 1.324ms</title></rect>
+<rect x="578.116" y="224" width="0.023" height="24" fill="#AA4499"><title>profile_drain: 6.210751–6.211228s; 0.477ms</title></rect>
+<rect x="578.139" y="224" width="0.000" height="24" fill="#666666"><title>unattributed: 6.211228–6.211235s; 0.007ms</title></rect>
+<rect x="578.139" y="224" width="0.022" height="24" fill="#004488"><title>layer_transfer: 6.211235–6.211703s; 0.468ms</title></rect>
+<rect x="578.162" y="224" width="0.001" height="24" fill="#663300"><title>layer_source_read: 6.211703–6.211724s; 0.020ms</title></rect>
+<rect x="578.163" y="224" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.211724–6.211738s; 0.015ms</title></rect>
+<rect x="578.163" y="224" width="0.006" height="24" fill="#447799"><title>upload_staging_ack: 6.211738–6.211873s; 0.135ms</title></rect>
+<rect x="578.170" y="224" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.211873–6.211901s; 0.028ms</title></rect>
+<rect x="578.171" y="224" width="0.000" height="24" fill="#117777"><title>upload_payload_write: 6.211901–6.211908s; 0.007ms</title></rect>
+<rect x="578.172" y="224" width="0.000" height="24" fill="#004488"><title>layer_transfer: 6.211908–6.211914s; 0.006ms</title></rect>
+<rect x="578.172" y="224" width="0.011" height="24" fill="#AA3377"><title>upload_completion_ack: 6.211914–6.212144s; 0.230ms</title></rect>
+<rect x="578.183" y="224" width="0.003" height="24" fill="#004488"><title>layer_transfer: 6.212144–6.212202s; 0.057ms</title></rect>
+<rect x="578.186" y="224" width="0.008" height="24" fill="#AA4499"><title>profile_drain: 6.212202–6.212374s; 0.172ms</title></rect>
+<rect x="578.194" y="224" width="0.033" height="24" fill="#004488"><title>layer_transfer: 6.212374–6.213053s; 0.679ms</title></rect>
+<rect x="578.227" y="224" width="0.013" height="24" fill="#AA4499"><title>profile_drain: 6.213053–6.213319s; 0.266ms</title></rect>
+<rect x="578.239" y="224" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.213319–6.213331s; 0.012ms</title></rect>
+<rect x="578.240" y="224" width="0.005" height="24" fill="#666666"><title>unattributed: 6.213331–6.213445s; 0.114ms</title></rect>
+<rect x="578.245" y="224" width="1.033" height="24" fill="#882255"><title>streamed_transfer_preparation: 6.213445–6.234968s; 21.523ms</title></rect>
+<rect x="579.278" y="224" width="0.005" height="24" fill="#666666"><title>unattributed: 6.234968–6.235081s; 0.112ms</title></rect>
+<rect x="579.284" y="224" width="0.025" height="24" fill="#AA4499"><title>profile_drain: 6.235081–6.235607s; 0.527ms</title></rect>
+<rect x="579.309" y="224" width="0.008" height="24" fill="#666666"><title>unattributed: 6.235607–6.235776s; 0.169ms</title></rect>
+<rect x="579.317" y="224" width="4.521" height="24" fill="#882255"><title>streamed_transfer_preparation: 6.235776–6.329955s; 94.179ms</title></rect>
+<rect x="583.838" y="224" width="0.007" height="24" fill="#666666"><title>unattributed: 6.329955–6.330100s; 0.145ms</title></rect>
+<rect x="583.845" y="224" width="0.028" height="24" fill="#AA4499"><title>profile_drain: 6.330100–6.330684s; 0.585ms</title></rect>
+<rect x="583.873" y="224" width="0.006" height="24" fill="#666666"><title>unattributed: 6.330684–6.330815s; 0.130ms</title></rect>
+<rect x="583.879" y="224" width="43.856" height="24" fill="#882255"><title>streamed_transfer_preparation: 6.330815–7.244474s; 913.659ms</title></rect>
+<text x="605.807" y="240" text-anchor="middle" fill="white" font-weight="bold" font-size="11">04</text>
+<rect x="627.735" y="224" width="0.003" height="24" fill="#666666"><title>unattributed: 7.244474–7.244532s; 0.058ms</title></rect>
+<rect x="627.738" y="224" width="0.070" height="24" fill="#AA4499"><title>profile_drain: 7.244532–7.245994s; 1.462ms</title></rect>
+<rect x="627.808" y="224" width="0.006" height="24" fill="#666666"><title>unattributed: 7.245994–7.246126s; 0.132ms</title></rect>
+<rect x="627.814" y="224" width="4.832" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.246126–7.346783s; 100.657ms</title></rect>
+<rect x="632.646" y="224" width="4.350" height="24" fill="#0072B2"><title>stream_payload_send: 7.346783–7.437399s; 90.617ms</title></rect>
+<rect x="636.995" y="224" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.437399–7.437409s; 0.010ms</title></rect>
+<rect x="636.996" y="224" width="1.499" height="24" fill="#D55E00"><title>stream_verified_ack: 7.437409–7.468629s; 31.220ms</title></rect>
+<rect x="638.494" y="224" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.468629–7.468651s; 0.022ms</title></rect>
+<rect x="638.495" y="224" width="0.002" height="24" fill="#666666"><title>unattributed: 7.468651–7.468689s; 0.039ms</title></rect>
+<rect x="638.497" y="224" width="0.054" height="24" fill="#AA4499"><title>profile_drain: 7.468689–7.469822s; 1.132ms</title></rect>
+<rect x="638.551" y="224" width="0.001" height="24" fill="#666666"><title>unattributed: 7.469822–7.469838s; 0.016ms</title></rect>
+<rect x="638.552" y="224" width="19.167" height="24" fill="#228833"><title>guest_layer_finalize: 7.469838–7.869155s; 399.317ms</title></rect>
+<rect x="657.719" y="224" width="0.031" height="24" fill="#AA4499"><title>profile_drain: 7.869155–7.869804s; 0.649ms</title></rect>
+<rect x="657.751" y="224" width="0.002" height="24" fill="#228833"><title>guest_layer_finalize: 7.869804–7.869836s; 0.032ms</title></rect>
+<rect x="657.752" y="224" width="0.002" height="24" fill="#666666"><title>unattributed: 7.869836–7.869882s; 0.046ms</title></rect>
+<rect x="657.754" y="224" width="0.000" height="24" fill="#CC3311"><title>create_ledger_wait: 7.869882–7.869887s; 0.005ms</title></rect>
+<rect x="657.755" y="224" width="0.001" height="24" fill="#666666"><title>unattributed: 7.869887–7.869900s; 0.013ms</title></rect>
+<rect x="657.755" y="224" width="0.025" height="24" fill="#997700"><title>mount_preparation: 7.869900–7.870419s; 0.519ms</title></rect>
+<rect x="657.780" y="224" width="0.001" height="24" fill="#666666"><title>unattributed: 7.870419–7.870442s; 0.022ms</title></rect>
+<rect x="657.781" y="224" width="0.064" height="24" fill="#332288"><title>image_preparation: 7.870442–7.871776s; 1.334ms</title></rect>
+<rect x="657.845" y="224" width="1.253" height="24" fill="#666666"><title>unattributed: 7.871776–7.897881s; 26.105ms</title></rect>
+<text x="16" y="292" font-size="13">chum-mem-web:latest</text>
+<text x="16" y="310" font-size="11">9bb9d186eeed · 4.854s</text>
+<rect x="577.831" y="282" width="0.116" height="24" fill="#666666"><title>unattributed: 6.204814–6.207226s; 2.412ms</title></rect>
+<rect x="577.947" y="282" width="0.014" height="24" fill="#AA4499"><title>profile_drain: 6.207226–6.207514s; 0.287ms</title></rect>
+<rect x="577.961" y="282" width="0.074" height="24" fill="#666666"><title>unattributed: 6.207514–6.209048s; 1.534ms</title></rect>
+<rect x="578.034" y="282" width="0.008" height="24" fill="#AA4499"><title>profile_drain: 6.209048–6.209225s; 0.176ms</title></rect>
+<rect x="578.043" y="282" width="0.000" height="24" fill="#666666"><title>unattributed: 6.209225–6.209234s; 0.009ms</title></rect>
+<rect x="578.043" y="282" width="0.004" height="24" fill="#004488"><title>layer_transfer: 6.209234–6.209309s; 0.075ms</title></rect>
+<rect x="578.047" y="282" width="0.000" height="24" fill="#663300"><title>layer_source_read: 6.209309–6.209316s; 0.008ms</title></rect>
+<rect x="578.047" y="282" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.209316–6.209328s; 0.011ms</title></rect>
+<rect x="578.048" y="282" width="0.007" height="24" fill="#447799"><title>upload_staging_ack: 6.209328–6.209481s; 0.153ms</title></rect>
+<rect x="578.055" y="282" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.209481–6.209493s; 0.013ms</title></rect>
+<rect x="578.056" y="282" width="0.001" height="24" fill="#117777"><title>upload_payload_write: 6.209493–6.209509s; 0.016ms</title></rect>
+<rect x="578.056" y="282" width="0.000" height="24" fill="#004488"><title>layer_transfer: 6.209509–6.209519s; 0.010ms</title></rect>
+<rect x="578.057" y="282" width="0.013" height="24" fill="#AA3377"><title>upload_completion_ack: 6.209519–6.209791s; 0.272ms</title></rect>
+<rect x="578.070" y="282" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.209791–6.209806s; 0.015ms</title></rect>
+<rect x="578.071" y="282" width="0.009" height="24" fill="#AA4499"><title>profile_drain: 6.209806–6.210002s; 0.196ms</title></rect>
+<rect x="578.080" y="282" width="0.044" height="24" fill="#004488"><title>layer_transfer: 6.210002–6.210911s; 0.909ms</title></rect>
+<rect x="578.124" y="282" width="0.012" height="24" fill="#AA4499"><title>profile_drain: 6.210911–6.211171s; 0.260ms</title></rect>
+<rect x="578.136" y="282" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.211171–6.211188s; 0.017ms</title></rect>
+<rect x="578.137" y="282" width="0.094" height="24" fill="#666666"><title>unattributed: 6.211188–6.213137s; 1.949ms</title></rect>
+<rect x="578.231" y="282" width="0.014" height="24" fill="#AA4499"><title>profile_drain: 6.213137–6.213420s; 0.284ms</title></rect>
+<rect x="578.244" y="282" width="0.000" height="24" fill="#666666"><title>unattributed: 6.213420–6.213427s; 0.007ms</title></rect>
+<rect x="578.245" y="282" width="0.019" height="24" fill="#004488"><title>layer_transfer: 6.213427–6.213832s; 0.405ms</title></rect>
+<rect x="578.264" y="282" width="0.000" height="24" fill="#663300"><title>layer_source_read: 6.213832–6.213836s; 0.004ms</title></rect>
+<rect x="578.264" y="282" width="0.000" height="24" fill="#004488"><title>layer_transfer: 6.213836–6.213846s; 0.010ms</title></rect>
+<rect x="578.265" y="282" width="0.007" height="24" fill="#447799"><title>upload_staging_ack: 6.213846–6.213997s; 0.151ms</title></rect>
+<rect x="578.272" y="282" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.213997–6.214018s; 0.020ms</title></rect>
+<rect x="578.273" y="282" width="0.000" height="24" fill="#117777"><title>upload_payload_write: 6.214018–6.214024s; 0.006ms</title></rect>
+<rect x="578.273" y="282" width="0.000" height="24" fill="#004488"><title>layer_transfer: 6.214024–6.214030s; 0.006ms</title></rect>
+<rect x="578.273" y="282" width="0.007" height="24" fill="#AA3377"><title>upload_completion_ack: 6.214030–6.214177s; 0.148ms</title></rect>
+<rect x="578.281" y="282" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.214177–6.214191s; 0.013ms</title></rect>
+<rect x="578.281" y="282" width="0.008" height="24" fill="#AA4499"><title>profile_drain: 6.214191–6.214363s; 0.172ms</title></rect>
+<rect x="578.289" y="282" width="0.034" height="24" fill="#004488"><title>layer_transfer: 6.214363–6.215073s; 0.710ms</title></rect>
+<rect x="578.323" y="282" width="0.202" height="24" fill="#AA4499"><title>profile_drain: 6.215073–6.219278s; 4.206ms</title></rect>
+<rect x="578.525" y="282" width="0.001" height="24" fill="#004488"><title>layer_transfer: 6.219278–6.219297s; 0.019ms</title></rect>
+<rect x="578.526" y="282" width="0.006" height="24" fill="#666666"><title>unattributed: 6.219297–6.219424s; 0.127ms</title></rect>
+<rect x="578.532" y="282" width="0.650" height="24" fill="#882255"><title>streamed_transfer_preparation: 6.219424–6.232964s; 13.540ms</title></rect>
+<rect x="579.182" y="282" width="1.915" height="24" fill="#0072B2"><title>stream_payload_send: 6.232964–6.272853s; 39.889ms</title></rect>
+<rect x="581.097" y="282" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 6.272853–6.272863s; 0.010ms</title></rect>
+<rect x="581.097" y="282" width="1.804" height="24" fill="#D55E00"><title>stream_verified_ack: 6.272863–6.310441s; 37.578ms</title></rect>
+<rect x="582.901" y="282" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 6.310441–6.310465s; 0.024ms</title></rect>
+<rect x="582.902" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 6.310465–6.310500s; 0.035ms</title></rect>
+<rect x="582.904" y="282" width="0.028" height="24" fill="#AA4499"><title>profile_drain: 6.310500–6.311078s; 0.578ms</title></rect>
+<rect x="582.932" y="282" width="0.007" height="24" fill="#666666"><title>unattributed: 6.311078–6.311224s; 0.146ms</title></rect>
+<rect x="582.939" y="282" width="0.829" height="24" fill="#882255"><title>streamed_transfer_preparation: 6.311224–6.328495s; 17.272ms</title></rect>
+<rect x="583.768" y="282" width="36.307" height="24" fill="#0072B2"><title>stream_payload_send: 6.328495–7.084892s; 756.397ms</title></rect>
+<text x="601.921" y="298" text-anchor="middle" fill="white" font-weight="bold" font-size="11">01</text>
+<rect x="620.075" y="282" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.084892–7.084904s; 0.012ms</title></rect>
+<rect x="620.075" y="282" width="6.380" height="24" fill="#D55E00"><title>stream_verified_ack: 7.084904–7.217829s; 132.924ms</title></rect>
+<rect x="626.456" y="282" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.217829–7.217855s; 0.026ms</title></rect>
+<rect x="626.457" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 7.217855–7.217896s; 0.040ms</title></rect>
+<rect x="626.459" y="282" width="0.089" height="24" fill="#AA4499"><title>profile_drain: 7.217896–7.219756s; 1.860ms</title></rect>
+<rect x="626.548" y="282" width="0.007" height="24" fill="#666666"><title>unattributed: 7.219756–7.219896s; 0.141ms</title></rect>
+<rect x="626.555" y="282" width="0.991" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.219896–7.240548s; 20.651ms</title></rect>
+<rect x="627.546" y="282" width="4.074" height="24" fill="#0072B2"><title>stream_payload_send: 7.240548–7.325422s; 84.874ms</title></rect>
+<rect x="631.620" y="282" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.325422–7.325433s; 0.011ms</title></rect>
+<rect x="631.621" y="282" width="1.044" height="24" fill="#D55E00"><title>stream_verified_ack: 7.325433–7.347175s; 21.742ms</title></rect>
+<rect x="632.664" y="282" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.347175–7.347201s; 0.026ms</title></rect>
+<rect x="632.666" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 7.347201–7.347237s; 0.036ms</title></rect>
+<rect x="632.667" y="282" width="0.244" height="24" fill="#AA4499"><title>profile_drain: 7.347237–7.352325s; 5.088ms</title></rect>
+<rect x="632.912" y="282" width="0.007" height="24" fill="#666666"><title>unattributed: 7.352325–7.352461s; 0.136ms</title></rect>
+<rect x="632.918" y="282" width="5.364" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.352461–7.464218s; 111.756ms</title></rect>
+<rect x="638.282" y="282" width="0.004" height="24" fill="#0072B2"><title>stream_payload_send: 7.464218–7.464310s; 0.092ms</title></rect>
+<rect x="638.287" y="282" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.464310–7.464318s; 0.008ms</title></rect>
+<rect x="638.287" y="282" width="4.769" height="24" fill="#D55E00"><title>stream_verified_ack: 7.464318–7.563666s; 99.348ms</title></rect>
+<rect x="643.056" y="282" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.563666–7.563689s; 0.023ms</title></rect>
+<rect x="643.057" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 7.563689–7.563724s; 0.035ms</title></rect>
+<rect x="643.059" y="282" width="0.040" height="24" fill="#AA4499"><title>profile_drain: 7.563724–7.564566s; 0.842ms</title></rect>
+<rect x="643.099" y="282" width="0.006" height="24" fill="#666666"><title>unattributed: 7.564566–7.564686s; 0.119ms</title></rect>
+<rect x="643.105" y="282" width="0.028" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.564686–7.565264s; 0.579ms</title></rect>
+<rect x="643.133" y="282" width="0.005" height="24" fill="#0072B2"><title>stream_payload_send: 7.565264–7.565358s; 0.094ms</title></rect>
+<rect x="643.137" y="282" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.565358–7.565366s; 0.008ms</title></rect>
+<rect x="643.138" y="282" width="4.956" height="24" fill="#D55E00"><title>stream_verified_ack: 7.565366–7.668622s; 103.256ms</title></rect>
+<rect x="648.094" y="282" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.668622–7.668649s; 0.027ms</title></rect>
+<rect x="648.095" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 7.668649–7.668687s; 0.038ms</title></rect>
+<rect x="648.097" y="282" width="0.031" height="24" fill="#AA4499"><title>profile_drain: 7.668687–7.669337s; 0.650ms</title></rect>
+<rect x="648.128" y="282" width="0.007" height="24" fill="#666666"><title>unattributed: 7.669337–7.669475s; 0.138ms</title></rect>
+<rect x="648.135" y="282" width="0.014" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.669475–7.669762s; 0.287ms</title></rect>
+<rect x="648.149" y="282" width="0.007" height="24" fill="#0072B2"><title>stream_payload_send: 7.669762–7.669907s; 0.145ms</title></rect>
+<rect x="648.156" y="282" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.669907–7.669914s; 0.007ms</title></rect>
+<rect x="648.156" y="282" width="4.960" height="24" fill="#D55E00"><title>stream_verified_ack: 7.669914–7.773245s; 103.332ms</title></rect>
+<rect x="653.116" y="282" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.773245–7.773283s; 0.038ms</title></rect>
+<rect x="653.118" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 7.773283–7.773320s; 0.037ms</title></rect>
+<rect x="653.119" y="282" width="0.055" height="24" fill="#AA4499"><title>profile_drain: 7.773320–7.774474s; 1.154ms</title></rect>
+<rect x="653.175" y="282" width="0.006" height="24" fill="#666666"><title>unattributed: 7.774474–7.774604s; 0.130ms</title></rect>
+<rect x="653.181" y="282" width="0.013" height="24" fill="#882255"><title>streamed_transfer_preparation: 7.774604–7.774876s; 0.272ms</title></rect>
+<rect x="653.194" y="282" width="33.520" height="24" fill="#0072B2"><title>stream_payload_send: 7.774876–8.473216s; 698.340ms</title></rect>
+<rect x="686.714" y="282" width="0.001" height="24" fill="#882255"><title>streamed_transfer_preparation: 8.473216–8.473227s; 0.011ms</title></rect>
+<rect x="686.715" y="282" width="20.021" height="24" fill="#D55E00"><title>stream_verified_ack: 8.473227–8.890334s; 417.107ms</title></rect>
+<rect x="706.736" y="282" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 8.890334–8.890373s; 0.039ms</title></rect>
+<rect x="706.738" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 8.890373–8.890412s; 0.039ms</title></rect>
+<rect x="706.740" y="282" width="0.071" height="24" fill="#AA4499"><title>profile_drain: 8.890412–8.891897s; 1.485ms</title></rect>
+<rect x="706.811" y="282" width="0.007" height="24" fill="#666666"><title>unattributed: 8.891897–8.892041s; 0.144ms</title></rect>
+<rect x="706.818" y="282" width="0.019" height="24" fill="#882255"><title>streamed_transfer_preparation: 8.892041–8.892435s; 0.394ms</title></rect>
+<rect x="706.837" y="282" width="16.893" height="24" fill="#0072B2"><title>stream_payload_send: 8.892435–9.244368s; 351.934ms</title></rect>
+<rect x="723.730" y="282" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 9.244368–9.244377s; 0.009ms</title></rect>
+<rect x="723.730" y="282" width="3.764" height="24" fill="#D55E00"><title>stream_verified_ack: 9.244377–9.322802s; 78.425ms</title></rect>
+<rect x="727.495" y="282" width="0.003" height="24" fill="#882255"><title>streamed_transfer_preparation: 9.322802–9.322864s; 0.062ms</title></rect>
+<rect x="727.497" y="282" width="0.004" height="24" fill="#666666"><title>unattributed: 9.322864–9.322943s; 0.079ms</title></rect>
+<rect x="727.501" y="282" width="0.215" height="24" fill="#AA4499"><title>profile_drain: 9.322943–9.327431s; 4.489ms</title></rect>
+<rect x="727.717" y="282" width="0.006" height="24" fill="#666666"><title>unattributed: 9.327431–9.327566s; 0.135ms</title></rect>
+<rect x="727.723" y="282" width="0.048" height="24" fill="#882255"><title>streamed_transfer_preparation: 9.327566–9.328573s; 1.006ms</title></rect>
+<rect x="727.772" y="282" width="0.020" height="24" fill="#0072B2"><title>stream_payload_send: 9.328573–9.328980s; 0.407ms</title></rect>
+<rect x="727.791" y="282" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 9.328980–9.328987s; 0.007ms</title></rect>
+<rect x="727.791" y="282" width="17.913" height="24" fill="#D55E00"><title>stream_verified_ack: 9.328987–9.702178s; 373.191ms</title></rect>
+<rect x="745.705" y="282" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 9.702178–9.702222s; 0.043ms</title></rect>
+<rect x="745.707" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 9.702222–9.702259s; 0.037ms</title></rect>
+<rect x="745.708" y="282" width="0.054" height="24" fill="#AA4499"><title>profile_drain: 9.702259–9.703378s; 1.119ms</title></rect>
+<rect x="745.762" y="282" width="0.007" height="24" fill="#666666"><title>unattributed: 9.703378–9.703517s; 0.138ms</title></rect>
+<rect x="745.769" y="282" width="0.025" height="24" fill="#882255"><title>streamed_transfer_preparation: 9.703517–9.704036s; 0.519ms</title></rect>
+<rect x="745.794" y="282" width="0.005" height="24" fill="#0072B2"><title>stream_payload_send: 9.704036–9.704130s; 0.094ms</title></rect>
+<rect x="745.798" y="282" width="0.000" height="24" fill="#882255"><title>streamed_transfer_preparation: 9.704130–9.704138s; 0.008ms</title></rect>
+<rect x="745.799" y="282" width="18.310" height="24" fill="#D55E00"><title>stream_verified_ack: 9.704138–10.085603s; 381.465ms</title></rect>
+<rect x="764.109" y="282" width="0.002" height="24" fill="#882255"><title>streamed_transfer_preparation: 10.085603–10.085646s; 0.043ms</title></rect>
+<rect x="764.111" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 10.085646–10.085681s; 0.035ms</title></rect>
+<rect x="764.113" y="282" width="0.059" height="24" fill="#AA4499"><title>profile_drain: 10.085681–10.086912s; 1.230ms</title></rect>
+<rect x="764.172" y="282" width="0.001" height="24" fill="#666666"><title>unattributed: 10.086912–10.086925s; 0.014ms</title></rect>
+<rect x="764.172" y="282" width="45.411" height="24" fill="#228833"><title>guest_layer_finalize: 10.086925–11.032989s; 946.063ms</title></rect>
+<text x="786.878" y="298" text-anchor="middle" fill="white" font-weight="bold" font-size="11">03</text>
+<rect x="809.583" y="282" width="0.043" height="24" fill="#AA4499"><title>profile_drain: 11.032989–11.033888s; 0.899ms</title></rect>
+<rect x="809.627" y="282" width="0.001" height="24" fill="#228833"><title>guest_layer_finalize: 11.033888–11.033916s; 0.029ms</title></rect>
+<rect x="809.628" y="282" width="0.002" height="24" fill="#666666"><title>unattributed: 11.033916–11.033965s; 0.049ms</title></rect>
+<rect x="809.630" y="282" width="0.000" height="24" fill="#CC3311"><title>create_ledger_wait: 11.033965–11.033969s; 0.004ms</title></rect>
+<rect x="809.631" y="282" width="0.001" height="24" fill="#666666"><title>unattributed: 11.033969–11.033982s; 0.013ms</title></rect>
+<rect x="809.631" y="282" width="0.000" height="24" fill="#997700"><title>mount_preparation: 11.033982–11.033988s; 0.005ms</title></rect>
+<rect x="809.631" y="282" width="0.001" height="24" fill="#666666"><title>unattributed: 11.033988–11.034019s; 0.031ms</title></rect>
+<rect x="809.633" y="282" width="0.010" height="24" fill="#332288"><title>image_preparation: 11.034019–11.034219s; 0.200ms</title></rect>
+<rect x="809.642" y="282" width="1.159" height="24" fill="#666666"><title>unattributed: 11.034219–11.058367s; 24.148ms</title></rect>
+<rect x="16" y="359" width="27" height="18" fill="#0072B2"/>
+<text x="29" y="372" text-anchor="middle" fill="white" font-size="11">01</text>
+<text x="51" y="372" font-size="13">stream_payload_send</text>
+<rect x="434" y="359" width="27" height="18" fill="#D55E00"/>
+<text x="447" y="372" text-anchor="middle" fill="white" font-size="11">02</text>
+<text x="469" y="372" font-size="13">stream_verified_ack</text>
+<rect x="852" y="359" width="27" height="18" fill="#228833"/>
+<text x="865" y="372" text-anchor="middle" fill="white" font-size="11">03</text>
+<text x="887" y="372" font-size="13">guest_layer_finalize</text>
+<rect x="16" y="385" width="27" height="18" fill="#882255"/>
+<text x="29" y="398" text-anchor="middle" fill="white" font-size="11">04</text>
+<text x="51" y="398" font-size="13">streamed_transfer_preparation</text>
+<rect x="434" y="385" width="27" height="18" fill="#AA4499"/>
+<text x="447" y="398" text-anchor="middle" fill="white" font-size="11">05</text>
+<text x="469" y="398" font-size="13">profile_drain</text>
+<rect x="852" y="385" width="27" height="18" fill="#CC3311"/>
+<text x="865" y="398" text-anchor="middle" fill="white" font-size="11">06</text>
+<text x="887" y="398" font-size="13">create_ledger_wait</text>
+<rect x="16" y="411" width="27" height="18" fill="#997700"/>
+<text x="29" y="424" text-anchor="middle" fill="white" font-size="11">07</text>
+<text x="51" y="424" font-size="13">mount_preparation</text>
+<rect x="434" y="411" width="27" height="18" fill="#332288"/>
+<text x="447" y="424" text-anchor="middle" fill="white" font-size="11">08</text>
+<text x="469" y="424" font-size="13">image_preparation</text>
+<rect x="852" y="411" width="27" height="18" fill="#666666"/>
+<text x="865" y="424" text-anchor="middle" fill="white" font-size="11">09</text>
+<text x="887" y="424" font-size="13">unattributed</text>
+<rect x="16" y="437" width="27" height="18" fill="#004488"/>
+<text x="29" y="450" text-anchor="middle" fill="white" font-size="11">10</text>
+<text x="51" y="450" font-size="13">layer_transfer</text>
+<rect x="434" y="437" width="27" height="18" fill="#663300"/>
+<text x="447" y="450" text-anchor="middle" fill="white" font-size="11">11</text>
+<text x="469" y="450" font-size="13">layer_source_read</text>
+<rect x="852" y="437" width="27" height="18" fill="#447799"/>
+<text x="865" y="450" text-anchor="middle" fill="white" font-size="11">12</text>
+<text x="887" y="450" font-size="13">upload_staging_ack</text>
+<rect x="16" y="463" width="27" height="18" fill="#117777"/>
+<text x="29" y="476" text-anchor="middle" fill="white" font-size="11">13</text>
+<text x="51" y="476" font-size="13">upload_payload_write</text>
+<rect x="434" y="463" width="27" height="18" fill="#AA3377"/>
+<text x="447" y="476" text-anchor="middle" fill="white" font-size="11">14</text>
+<text x="469" y="476" font-size="13">upload_completion_ack</text>
+<rect x="852" y="463" width="27" height="18" fill="#556B2F"/>
+<text x="865" y="476" text-anchor="middle" fill="white" font-size="11">15</text>
+<text x="887" y="476" font-size="13">guest_layer_preparation</text>
+<text x="16" y="512" font-size="12">01 Blue: source reads + sending/backpressure. 02 Orange: wait for verified completion. 03 Green: final bind RPC.</text><text x="16" y="534" font-size="11">Numbered keys match bars and legend. Host intervals are not guest CPU. Overlap does not prove a critical path.</text></g></svg>

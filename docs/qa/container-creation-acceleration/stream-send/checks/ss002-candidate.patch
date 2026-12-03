@@ -1,0 +1,30 @@
+diff --git a/jetstream/src/native/client.rs b/jetstream/src/native/client.rs
+index 1f37081..c96ae6d 100644
+--- a/jetstream/src/native/client.rs
++++ b/jetstream/src/native/client.rs
+@@ -202,13 +202,15 @@ fn transfer_layer_stream(
+     Ok(reply)
+ }
+ 
++const LAYER_SEND_BUFFER: usize = 256 * 1024;
++
+ fn send_layer_payload(
+     stream: &mut impl Write,
+     file: &mut impl Read,
+     size: u64,
+ ) -> anyhow::Result<()> {
+     use conjet_launch_service::startup_profile::Operation;
+-    let mut buffer = [0; conjet_launch_service::wire::LAYER_STREAM_BUFFER];
++    let mut buffer = [0; LAYER_SEND_BUFFER];
+     let mut sent = 0;
+     while sent < size {
+         let length = (size - sent).min(buffer.len() as u64) as usize;
+@@ -251,7 +253,7 @@ mod image_upload_tests {
+     #[test]
+     fn stream_io_aggregates_are_bounded_and_failures_remain_visible() {
+         use conjet_launch_service::startup_profile::{Scope, Span};
+-        let bytes = vec![37; 3 * conjet_launch_service::wire::LAYER_STREAM_BUFFER + 17];
++        let bytes = vec![37; 3 * LAYER_SEND_BUFFER + 17];
+         let scope = Scope::start(true, "stream-io-test".into());
+         let phase = Span::new("stream_payload_io", "test", false);
+         let mut source = Cursor::new(&bytes);

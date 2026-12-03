@@ -1,0 +1,25 @@
+import hashlib,json,os,subprocess,time
+from pathlib import Path
+q=Path(__file__).parent;repo=Path.cwd();protocol=json.loads((q/'up-protocol.json').read_text());results=[]
+for pair,order in enumerate(protocol['pair_order'],1):
+ for engine in order:
+  assert all(hashlib.sha256((repo/name).read_bytes()).hexdigest()==digest for name,digest in protocol['harness_files'].items()),'harness changed'
+  output=q/f'up-pair-{pair}-{engine}';receipt=output/'launcher.json'
+  elapsed=None
+  if pair==1 and engine=='native':
+   assert receipt.is_file()
+  else:
+   assert not output.exists()
+   app=q/'dist/Conjet.app' if engine=='native' else Path('/Users/sly/Workspace/Personal/conjet/.speedup/tools/kiri-0.2.2/Kiri.app')
+   argv=['python3','benchmarks/pr55-chum-mem-case.py','--engine',engine,'--mode','startup-prebuilt','--app',str(app),'--project','/Users/sly/Workspace/Org/chum-mem','--pins',str(q/'chum-pins.json'),'--archive',str(q/'services.tar'),'--archive-provenance',str(q/'prebuilt-provenance.json'),'--warm-samples','1','--output',str(output)]
+   env={k:v for k,v in os.environ.items() if k not in ['DOCKER_HOST','DOCKER_CONTEXT','BUILDX_BUILDER']};env.update(CONJET_BENCHMARK_CLIENTS=str(q/'clients'),PYTHONDONTWRITEBYTECODE='1',TMPDIR=str(q))
+   print('START',pair,engine,flush=True);started=time.monotonic()
+   with (q/f'up-pair-{pair}-{engine}.log').open('w') as log:proc=subprocess.run(argv,env=env,stdout=log,stderr=subprocess.STDOUT)
+   elapsed=time.monotonic()-started
+  r=json.loads(receipt.read_text())
+  measurement=r.get('comparison',r.get('startup_comparison',{}))
+  clean=(r.get('runtime_cleanup') is True if engine=='native' else all(r.get(key) is True for key in ['children_reaped','vm_service_reaped','socket_removed'])) and r.get('production_unchanged') is True and measurement.get('compose_cleanup') is True
+  row={'pair':pair,'engine':engine,'passed':r.get('passed') is True,'cleanup':clean,'parent_elapsed_seconds':elapsed,'launcher_elapsed_seconds':r.get('elapsed_seconds'),'receipt':str(receipt),'deadline_violation':(elapsed or r.get('elapsed_seconds',181))>180};results.append(row)
+  (q/'up-progress.json').write_text(json.dumps(results,indent=2)+'\n');print('END',json.dumps(row),flush=True)
+  if not clean or row['deadline_violation']:raise SystemExit('HALT: cleanup or total deadline requires investigation')
+(q/'up-completed.json').write_text(json.dumps({'cases':len(results),'passed':sum(r['passed'] for r in results)},indent=2)+'\n')

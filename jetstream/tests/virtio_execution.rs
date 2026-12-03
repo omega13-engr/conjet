@@ -52,6 +52,30 @@ fn block_queue_executes_write_flush_and_readback() {
             .as_slice(),
         &[0]
     );
+    // Submit the actual VIRTIO_BLK_T_FLUSH request, not merely a write whose
+    // bytes happen to be visible through the host page cache.
+    memory
+        .write_at(aarch64::RAM_BASE, header_addr, &blk_header(4, 0))
+        .unwrap();
+    memory
+        .write_at(aarch64::RAM_BASE, status_addr, &[255])
+        .unwrap();
+    write_desc_table(
+        &memory,
+        &[desc(header_addr, 16, 1, 1), desc(status_addr, 1, 2, 0)],
+    );
+    write_avail_with_index(&memory, &[0, 0], 2);
+    let flushed = handler
+        .handle_available(queue, &mut transport, &memory, aarch64::RAM_BASE)
+        .unwrap();
+    assert_eq!(flushed, vec![UsedElement { id: 0, length: 1 }]);
+    assert_eq!(
+        memory
+            .read_at(aarch64::RAM_BASE, status_addr, 1)
+            .unwrap()
+            .as_slice(),
+        &[0]
+    );
     let mut persisted = vec![0u8; payload.len()];
     image.as_file_mut().seek(SeekFrom::Start(512)).unwrap();
     image.as_file_mut().read_exact(&mut persisted).unwrap();

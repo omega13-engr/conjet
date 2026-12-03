@@ -1,20 +1,22 @@
-use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write};
-use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use anyhow::{ensure, Context};
+use super::docker::timing::Span;
+use anyhow::{Context, ensure};
 use base64::Engine;
 use clap::Args;
 use conjet_launch_service::handshake::{hex, unhex};
-use conjet_launch_service::oci::{self, packed, Kind, Record, Root};
+use conjet_launch_service::layer_format::{Tree, apply, archive, records};
+use conjet_launch_service::oci::{self, Root, packed};
+use conjet_launch_service::startup_profile::{
+    Operation as ProfileOperation, Reader as ProfileReader, Span as ProfileSpan,
+};
 use flate2::read::MultiGzDecoder;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub(super) const METADATA_LIMIT: usize = 64 * 1024;
@@ -52,18 +54,6 @@ pub(super) struct Manifest {
     pub(super) config: Descriptor,
     pub(super) layers: Vec<Descriptor>,
 }
-
-struct Entry {
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    kind: Kind,
-    layer: usize,
-    data: Range<u64>,
-    target: String,
-}
-
-type Tree = BTreeMap<String, Arc<Entry>>;
 
 pub(super) fn open_bounded(root: &Path, path: &Path, bound: u64) -> anyhow::Result<File> {
     ensure!(
@@ -114,364 +104,6 @@ fn read_descriptor(root: &Path, descriptor: &Descriptor, bound: usize) -> anyhow
         "OCI descriptor size mismatch"
     );
     Ok(bytes)
-}
-
-fn text_path(bytes: &[u8], directory: bool) -> anyhow::Result<String> {
-    let raw = std::str::from_utf8(bytes).context("invalid rootfs path encoding")?;
-    let raw = if directory {
-        raw.trim_end_matches('/')
-    } else {
-        raw
-    };
-    let path = raw.strip_prefix("./").unwrap_or(raw);
-    ensure!(oci::root_path(path), "invalid rootfs entry path");
-    Ok(path.to_owned())
-}
-
-#[derive(Default)]
-struct PaxPaths {
-    path: Option<Vec<u8>>,
-    link: Option<Vec<u8>>,
-}
-
-fn pax_paths(mut bytes: &[u8]) -> anyhow::Result<PaxPaths> {
-    let mut paths = PaxPaths::default();
-    ensure!(!bytes.is_empty(), "empty OCI PAX header");
-    while !bytes.is_empty() {
-        let separator = bytes
-            .iter()
-            .position(|byte| *byte == b' ')
-            .context("invalid OCI PAX length")?;
-        let length = std::str::from_utf8(&bytes[..separator])?;
-        ensure!(
-            !length.is_empty() && length.bytes().all(|byte| byte.is_ascii_digit()),
-            "invalid OCI PAX length"
-        );
-        let length: usize = length.parse()?;
-        ensure!(
-            length > separator + 1 && length <= bytes.len(),
-            "invalid OCI PAX record size"
-        );
-        let record = bytes[separator + 1..length]
-            .strip_suffix(b"\n")
-            .context("missing OCI PAX record terminator")?;
-        let equals = record
-            .iter()
-            .position(|byte| *byte == b'=')
-            .context("missing OCI PAX field value")?;
-        let (key, value) = (&record[..equals], &record[equals + 1..]);
-        ensure!(
-            !value.is_empty() && value.len() <= 1024 && !value.contains(&0),
-            "invalid OCI PAX path"
-        );
-        let slot = match key {
-            b"path" => &mut paths.path,
-            b"linkpath" => &mut paths.link,
-            _ => anyhow::bail!("unsupported OCI PAX field"),
-        };
-        ensure!(
-            slot.replace(value.to_vec()).is_none(),
-            "duplicate OCI PAX field"
-        );
-        bytes = &bytes[length..];
-    }
-    Ok(paths)
-}
-
-fn archive(
-    source: &mut (impl Read + Seek),
-    length: u64,
-    layer: usize,
-    limit: usize,
-    disk_image: &str,
-) -> anyhow::Result<BTreeMap<String, Entry>> {
-    let mut entries = BTreeMap::new();
-    let mut tar = tar::Archive::new(source);
-    let mut end = 0;
-    let mut root_seen = false;
-    let mut extended = None;
-    for entry in tar.entries_with_seek()?.raw(true) {
-        let mut entry = entry?;
-        let header = entry.header();
-        let file_type = header.entry_type();
-        ensure!(
-            entry.raw_file_position() <= length && entry.size() <= length,
-            "OCI tar member exceeds layer size"
-        );
-        end = entry.raw_file_position() + entry.size().div_ceil(512) * 512;
-        ensure!(end <= length, "truncated OCI tar padding");
-        if file_type == tar::EntryType::XHeader {
-            ensure!(
-                extended.is_none() && entry.size() <= 4096,
-                "invalid OCI PAX header sequence or size"
-            );
-            let mut payload = Vec::new();
-            entry.read_to_end(&mut payload)?;
-            ensure!(
-                payload.len() == entry.size() as usize,
-                "truncated OCI PAX header"
-            );
-            extended = Some(pax_paths(&payload)?);
-            continue;
-        }
-        let kind = match file_type {
-            tar::EntryType::Regular => Kind::File,
-            tar::EntryType::Directory => Kind::Directory,
-            tar::EntryType::Symlink => Kind::Symlink,
-            tar::EntryType::Link => Kind::Hardlink,
-            _ => anyhow::bail!("unsupported OCI tar entry type"),
-        };
-        let extended = extended.take().unwrap_or_default();
-        let raw = extended
-            .path
-            .map(std::borrow::Cow::Owned)
-            .unwrap_or_else(|| entry.path_bytes());
-        let mode = header.mode()?;
-        let uid = u32::try_from(header.uid()?)?;
-        let gid = u32::try_from(header.gid()?)?;
-        if kind == Kind::Directory && matches!(raw.as_ref(), b"." | b"./") {
-            ensure!(
-                !root_seen
-                    && extended.link.is_none()
-                    && entry.size() == 0
-                    && mode == 0o755
-                    && uid == 0
-                    && gid == 0,
-                "unsupported OCI root directory metadata"
-            );
-            root_seen = true;
-            continue;
-        }
-        let path = text_path(&raw, kind == Kind::Directory)?;
-        // Unprivileged images may contain distribution helpers installed set-ID.
-        // Keep the executable and its normal permissions, without granting that
-        // privilege in the staged root. Preserve the verified worker exception.
-        let mode = if matches!(kind, Kind::File | Kind::Hardlink)
-            && !oci::allowed_mode(kind, &path, mode, uid, gid, disk_image)
-        {
-            mode & !0o6000
-        } else {
-            mode
-        };
-        ensure!(
-            oci::allowed_mode(kind, &path, mode, uid, gid, disk_image)
-                && uid <= 65535
-                && gid <= 65535,
-            "unsafe OCI mode or ownership for {path:?} (mode {mode:o}, uid {uid}, gid {gid})"
-        );
-        let link = extended
-            .link
-            .map(std::borrow::Cow::Owned)
-            .or_else(|| entry.link_name_bytes());
-        let target = match kind {
-            Kind::Symlink => {
-                let target =
-                    std::str::from_utf8(link.as_deref().context("missing OCI symlink target")?)?;
-                ensure!(
-                    oci::rooted_symlink(&path, target),
-                    "OCI symlink target escapes the guest root"
-                );
-                target.to_owned()
-            }
-            Kind::Hardlink => text_path(
-                link.as_deref().context("missing OCI hard link target")?,
-                false,
-            )?,
-            _ => {
-                ensure!(link.is_none(), "unexpected OCI link target");
-                String::new()
-            }
-        };
-        let data = if kind == Kind::File {
-            let start = entry.raw_file_position();
-            start..start + entry.size()
-        } else {
-            ensure!(entry.size() == 0, "unexpected OCI tar payload");
-            0..0
-        };
-        ensure!(
-            entries.len() < limit
-                && entries
-                    .insert(
-                        path,
-                        Entry {
-                            mode,
-                            uid,
-                            gid,
-                            kind,
-                            layer,
-                            data,
-                            target
-                        }
-                    )
-                    .is_none(),
-            "duplicate or too many OCI tar entries"
-        );
-    }
-    ensure!(extended.is_none(), "unattached OCI PAX header");
-    ensure!(
-        length % 512 == 0 && length - end >= 1024,
-        "malformed OCI tar trailer"
-    );
-    let source = tar.into_inner();
-    source.seek(SeekFrom::Start(end))?;
-    let mut buffer = [0; 8192];
-    while end < length {
-        let chunk = (length - end).min(buffer.len() as u64) as usize;
-        source.read_exact(&mut buffer[..chunk])?;
-        ensure!(
-            buffer[..chunk].iter().all(|byte| *byte == 0),
-            "malformed OCI tar trailer"
-        );
-        end += chunk as u64;
-    }
-    Ok(entries)
-}
-
-fn parent(path: &str) -> (&str, &str) {
-    path.rsplit_once('/').unwrap_or(("", path))
-}
-
-fn is_under(path: &str, directory: &str) -> bool {
-    directory.is_empty()
-        || path
-            .strip_prefix(directory)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-}
-
-fn parents(tree: &mut Tree, path: &str) -> anyhow::Result<()> {
-    for (index, _) in path.match_indices('/') {
-        let prefix = &path[..index];
-        let entry = tree.entry(prefix.to_owned()).or_insert_with(|| {
-            Arc::new(Entry {
-                mode: 0o755,
-                uid: 0,
-                gid: 0,
-                kind: Kind::Directory,
-                layer: 0,
-                data: 0..0,
-                target: String::new(),
-            })
-        });
-        ensure!(
-            entry.kind == Kind::Directory,
-            "OCI entry traverses a non-directory"
-        );
-    }
-    Ok(())
-}
-
-fn apply(tree: &mut Tree, mut layer: BTreeMap<String, Entry>, limit: usize) -> anyhow::Result<()> {
-    for (path, entry) in &layer {
-        let (directory, name) = parent(path);
-        let Some(whiteout) = name.strip_prefix(".wh.") else {
-            continue;
-        };
-        ensure!(
-            entry.kind == Kind::File && entry.data.is_empty(),
-            "malformed OCI whiteout"
-        );
-        for (index, _) in path.match_indices('/') {
-            let prefix = &path[..index];
-            if let Some(ancestor) = layer
-                .get(prefix)
-                .map(|node| node.kind)
-                .or_else(|| tree.get(prefix).map(|node| node.kind))
-            {
-                ensure!(
-                    ancestor == Kind::Directory,
-                    "OCI whiteout traverses a non-directory"
-                );
-            }
-        }
-        if whiteout == ".wh..opq" {
-            tree.retain(|existing, _| !is_under(existing, directory));
-        } else {
-            ensure!(
-                oci::root_path(whiteout) && !whiteout.starts_with(".wh."),
-                "invalid OCI whiteout target"
-            );
-            let target = if directory.is_empty() {
-                whiteout.to_owned()
-            } else {
-                format!("{directory}/{whiteout}")
-            };
-            tree.retain(|existing, _| existing != &target && !is_under(existing, &target));
-        }
-    }
-    layer.retain(|path, _| !parent(path).1.starts_with(".wh."));
-    let mut links = Vec::new();
-    for (path, entry) in layer {
-        parents(tree, &path)?;
-        if entry.kind != Kind::Directory {
-            tree.retain(|existing, _| !is_under(existing, &path));
-        }
-        if entry.kind == Kind::Hardlink {
-            tree.remove(&path);
-            links.push((path, entry.target));
-        } else {
-            tree.insert(path, Arc::new(entry));
-        }
-        ensure!(
-            tree.len() + links.len() <= limit,
-            "OCI rootfs exceeds its entry bound"
-        );
-    }
-    // This subset accepts direct hard links to a regular entry and aliases
-    // to already-resolved links. It rejects dangling links and cycles.
-    while !links.is_empty() {
-        let before = links.len();
-        links.retain(|(path, target)| {
-            if let Some(entry) = tree
-                .get(target)
-                .filter(|entry| entry.kind == Kind::File)
-                .cloned()
-            {
-                tree.insert(path.clone(), entry);
-                false
-            } else {
-                true
-            }
-        });
-        ensure!(
-            links.len() < before,
-            "OCI hard link does not resolve to a regular file"
-        );
-    }
-    Ok(())
-}
-
-fn records(tree: &Tree) -> impl Iterator<Item = (Record, Option<&Entry>)> {
-    let mut targets = BTreeMap::new();
-    tree.iter().map(move |(path, node)| {
-        let mut kind = node.kind;
-        let mut target = node.target.clone();
-        let mut data = None;
-        if kind == Kind::File {
-            match targets.entry(Arc::as_ptr(node)) {
-                std::collections::btree_map::Entry::Occupied(entry) => {
-                    kind = Kind::Hardlink;
-                    target = String::clone(entry.get());
-                }
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(path.clone());
-                    data = Some(node.as_ref());
-                }
-            }
-        }
-        (
-            Record {
-                path: path.clone(),
-                mode: node.mode,
-                uid: node.uid,
-                gid: node.gid,
-                kind,
-                target,
-                data: String::new(),
-            },
-            data,
-        )
-    })
 }
 
 fn process_metadata(config: &Value) -> anyhow::Result<Value> {
@@ -598,6 +230,7 @@ fn verify(layout: &Path, manifest_digest: &str) -> anyhow::Result<(Root, Value)>
 }
 
 pub(super) fn digest_file(file: &mut File, size: u64) -> anyhow::Result<String> {
+    let _hash = Span::new("", 0, "hash_file").bytes(size);
     file.rewind()?;
     let mut hash = Sha256::new();
     ensure!(
@@ -628,8 +261,12 @@ impl<W: Write> DigestWriter<W> {
 
 impl<W: Write> Write for DigestWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let write = ProfileOperation::new("spool_write");
         let written = self.output.write(bytes)?;
+        write.success(written as u64);
+        let hash = ProfileOperation::new("diffid_hash");
         self.hash.update(&bytes[..written]);
+        hash.success(written as u64);
         Ok(written)
     }
 
@@ -654,10 +291,16 @@ fn disk_layer(
         &layout.join("blobs/sha256").join(digest),
         descriptor.size as u64,
     )?;
+    let blob_hash = ProfileSpan::new("blob_hash", &descriptor.digest, false);
     ensure!(
         digest_file(&mut source, descriptor.size as u64)? == digest,
         "OCI blob digest mismatch"
     );
+    blob_hash.success(descriptor.size as u64);
+    let source = ProfileReader(source, "source_read");
+    let decode = ProfileSpan::new("decode_spool_diffid", &descriptor.digest, false);
+    let _decode = Span::new(&descriptor.digest, 0, "layer_decompression_diffid")
+        .bytes(descriptor.size as u64);
     let mut output = tempfile::tempfile_in(workspace)?;
     let mut verified = DigestWriter::new(&mut output);
     let size = match descriptor.media_type.as_str() {
@@ -677,6 +320,7 @@ fn disk_layer(
     );
     let diff_id = verified.finish();
     output.rewind()?;
+    decode.success(size);
     Ok((output, size, diff_id))
 }
 
@@ -700,6 +344,7 @@ fn write_disk_package(
             "uncompressed OCI diff ID mismatch"
         );
         budget -= size;
+        let parse = Span::new(&descriptor.digest, 0, "layer_archive_parse").bytes(size);
         let entries = archive(
             &mut BufReader::new(&mut layer),
             size,
@@ -707,9 +352,12 @@ fn write_disk_package(
             packed::RECORD_LIMIT,
             &manifest.config.digest,
         )?;
+        drop(parse);
+        let _apply = Span::new(&descriptor.digest, 0, "layer_apply");
         apply(&mut tree, entries, packed::RECORD_LIMIT)?;
         layers.push(layer);
     }
+    let flatten = Span::new(&manifest.config.digest, 0, "flatten_package");
     let mut package = OpenOptions::new()
         .read(true)
         .write(true)
@@ -736,7 +384,10 @@ fn write_disk_package(
     let size = package.metadata()?.len();
     package.rewind()?;
     packed::Index::read(&mut BufReader::new(&mut package), size)?;
+    drop(flatten);
+    let sync = Span::new(&manifest.config.digest, 0, "package_sync").bytes(size);
     package.sync_all()?;
+    drop(sync);
     receipt["rootfs_entries"] = json!(tree.len());
     receipt["package_encoding"] = json!(oci::PackageEncoding::DiskV2);
     Ok((sha256, receipt))
@@ -776,12 +427,88 @@ pub(super) fn stage(options: Options, root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Preserve original blobs; validate the complete filesystem history without
+/// serializing another whole-image payload. Only one decoded layer is spooled
+/// at a time, and the bounded tree contains metadata/file extents only.
+pub(super) fn publish_layer_receipt(
+    layout: &Path,
+    manifest_digest: &str,
+    output: &Path,
+) -> anyhow::Result<()> {
+    let _publish = Span::new(manifest_digest, 0, "layer_receipt_publication");
+    let profile = super::docker::timing::Detail::new(manifest_digest);
+    let metadata = ProfileSpan::new("manifest_config_validation", manifest_digest, false);
+    let parent = output.parent().context("missing image output parent")?;
+    let staged = tempfile::tempdir_in(parent)?;
+    let (manifest, mut receipt) = verify_metadata(layout, manifest_digest)?;
+    metadata.success(0);
+    let mut compressed = DISK_COMPRESSED_BUDGET;
+    let mut budget = packed::BYTE_LIMIT;
+    let mut tree = Tree::new();
+    for (index, descriptor) in manifest.layers.iter().enumerate() {
+        compressed = compressed
+            .checked_sub(descriptor.size as u64)
+            .context("OCI descriptor exceeds its disk byte budget")?;
+        let (mut layer, size, diff_id) = disk_layer(layout, staged.path(), descriptor, budget)?;
+        ensure!(
+            receipt["diff_ids"][index] == format!("sha256:{diff_id}"),
+            "uncompressed OCI diff ID mismatch"
+        );
+        budget -= size;
+        let profile_parse = ProfileSpan::new("archive_parse", &descriptor.digest, false);
+        let parse = Span::new(&descriptor.digest, 0, "layer_archive_parse").bytes(size);
+        let entries = archive(
+            &mut BufReader::new(&mut layer),
+            size,
+            index,
+            packed::RECORD_LIMIT,
+            &manifest.config.digest,
+        )?;
+        drop(parse);
+        profile_parse.items_success(entries.len() as u64);
+        let apply_profile = ProfileSpan::new("history_apply", &descriptor.digest, false);
+        apply(&mut tree, entries, packed::RECORD_LIMIT)?;
+        apply_profile.items_success(tree.len() as u64);
+    }
+    let metadata = ProfileSpan::new("root_metadata_validation", manifest_digest, false);
+    let unpacked: u64 = records(&tree)
+        .filter_map(|(_, entry)| entry)
+        .map(|entry| entry.data.end - entry.data.start)
+        .sum();
+    Root {
+        config_digest: manifest.config.digest,
+        records: records(&tree).map(|(record, _)| record).collect(),
+    }
+    .validate_disk_metadata()?;
+    metadata.items_success(tree.len() as u64);
+    let publication = ProfileSpan::new("receipt_serialize_sync_publish", manifest_digest, false);
+    receipt["layer_store_version"] = json!(1);
+    receipt["package_encoding"] = json!(oci::PackageEncoding::DiskV2);
+    receipt["rootfs_entries"] = json!(tree.len());
+    receipt["rootfs_bytes"] = json!(unpacked);
+    let mut file = File::create(staged.path().join("receipt.json"))?;
+    file.write_all(&serde_json::to_vec(&receipt)?)?;
+    file.sync_all()?;
+    File::open(layout.join("blobs/sha256"))?.sync_all()?;
+    File::open(staged.path())?.sync_all()?;
+    let source = std::ffi::CString::new(staged.path().as_os_str().as_bytes())?;
+    let destination = std::ffi::CString::new(output.as_os_str().as_bytes())?;
+    if unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(io::Error::last_os_error()).context("cannot publish layer receipt");
+    }
+    let _ = staged.keep();
+    publication.success(0);
+    profile.success();
+    Ok(())
+}
+
 pub(super) fn publish_with_encoding(
     layout: &Path,
     manifest: &str,
     output: &Path,
     encoding: oci::PackageEncoding,
 ) -> anyhow::Result<String> {
+    let _publish = Span::new(manifest, 0, "image_publication");
     let parent = output.parent().context("missing OCI output parent")?;
     let staged = tempfile::tempdir_in(parent)?;
     let write = |name: &str, data: &[u8]| -> std::io::Result<()> {
@@ -815,6 +542,8 @@ pub(super) fn publish_with_encoding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use conjet_launch_service::layer_format::Entry;
+    use std::collections::BTreeMap;
 
     #[test]
     fn digest_writer_hashes_only_bytes_accepted_by_a_short_writer() {

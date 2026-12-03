@@ -1,0 +1,10 @@
+
+running 4 tests
+test wire::tests::exec_output_submits_a_complete_bounded_frame ... ok
+test wire::tests::malformed_flags_and_truncated_bodies_are_rejected ... ok
+test wire::tests::size_is_validated_before_payload_read ... ok
+test wire::tests::frame_round_trips_and_correlates ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 0.00s
+
+elapsed=0.344s timeout=False process_group_cleanup=sent exit=0

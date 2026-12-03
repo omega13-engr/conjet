@@ -917,6 +917,41 @@ struct ConjetCLI {
                     print("  \(profile)")
                 }
             }
+        case "share":
+            let paths = ConjetPaths.default()
+            var config = try ConjetConfig.loadOrCreate(paths: paths)
+            let usage = "Use profile share add PATH --read-only|--read-write, list, or remove PATH"
+            guard args.count >= 2 else { throw ConjetError.invalidArgument(usage) }
+            switch args[1] {
+            case "list":
+                guard args.count == 2 else { throw ConjetError.invalidArgument(usage) }
+            case "add":
+                guard args.count == 4, ["--read-only", "--read-write"].contains(args[3]) else {
+                    throw ConjetError.invalidArgument(usage)
+                }
+                config.sharedDirectories.append(try ConjetSharedDirectory(
+                    path: args[2], readOnly: args[3] == "--read-only"
+                ).validated())
+                try config.save(paths: paths)
+            case "remove":
+                guard args.count == 3, args[2].hasPrefix("/") else { throw ConjetError.invalidArgument(usage) }
+                let canonical = URL(fileURLWithPath: args[2]).standardizedFileURL.resolvingSymlinksInPath().path
+                guard let index = config.sharedDirectories.firstIndex(where: { $0.path == canonical || $0.path == args[2] }) else {
+                    throw ConjetError.invalidArgument("Shared folder is not configured: \(args[2])")
+                }
+                config.sharedDirectories.remove(at: index)
+                try config.save(paths: paths)
+            default:
+                throw ConjetError.invalidArgument(usage)
+            }
+            if json {
+                print(try ConjetJSON.string(config.sharedDirectories))
+            } else {
+                for entry in config.sharedDirectories {
+                    print("\(entry.readOnly ? "ro" : "rw")  \(entry.path)")
+                }
+                if args[1] != "list" { print("Saved. Restart the profile to apply shared folders.") }
+            }
         case "create":
             let profileName = try profileNameArgument(args: args, subcommand: subcommand)
             let output = try runtimeManagement().createProfile(named: profileName)
@@ -6172,6 +6207,8 @@ struct ConjetCLI {
                 print("Usage:\n  conjet profile status [--json]")
             case "list":
                 print("Usage:\n  conjet profile list [--json]")
+            case "share":
+                print("Usage:\n  conjet [--profile NAME] profile share add PATH --read-only|--read-write\n  conjet [--profile NAME] profile share list [--json]\n  conjet [--profile NAME] profile share remove PATH")
             case "create":
                 print("Usage:\n  conjet profile create NAME [--json]")
             case "use", "switch":
@@ -6192,6 +6229,7 @@ struct ConjetCLI {
             Commands:
               status       Show the active profile configuration
               list         List local profiles
+              share        Add, list, or remove approved host folders
               create NAME  Create or initialize a local profile
               use NAME     Make a profile current for future app and CLI commands
             """
@@ -6394,6 +6432,7 @@ struct ConjetCLI {
 
             Profiles and Power:
               profile status   Show the active profile configuration
+              profile share    Manage approved host folders
               profile list     List local profiles
               profile create   Create or initialize a local profile
               profile use      Make a profile current for future commands

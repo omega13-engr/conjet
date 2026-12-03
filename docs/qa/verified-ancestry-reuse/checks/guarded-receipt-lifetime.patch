@@ -1,0 +1,12 @@
+--- a/guest/launch-service/src/layer_store.rs
++++ b/guest/launch-service/src/layer_store.rs
+@@ -1386,9 +1386,6 @@
+             proof.push(Proof::new(&chain, &receipt)?);
+         }
+         write_json(&transaction.path().join("receipt.json"), &receipt)?;
+-        // Preserve the original temporary receipt's lifetime: metadata need not
+-        // remain resident through payload cleanup, synchronization or publication.
+-        drop(receipt);
+         snapshot_charge.reserve(
+             transaction.path().join("receipt.json").metadata()?.len()
+                 + transaction.path().join("hardlinks.json").metadata()?.len(),

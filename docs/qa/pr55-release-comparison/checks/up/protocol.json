@@ -1,0 +1,40 @@
+{
+  "runtime_source_revision": "e2c9f8f0e37b3b878bc52e9df77d49e35ad8c0dd",
+  "harness_base_revision": "424c915",
+  "harness_files": {
+    "benchmarks/pr55-chum-mem-case.py": "2102cbf38d0981e1a0c356d1f205517ba9549a397ad57810c5dde7459b42da1b",
+    "benchmarks/pr55-comparison-case.py": "5ad77ff3447ef973bb57bdad1fd1bb8b29d78dcfa7c7c6491201311565836b53",
+    "benchmarks/native-fresh-buildx.py": "c3afb08deb70038e256ef9f5bcaaa1544953c3e7ca084d22c0e3a4c7e307ec55",
+    "benchmarks/kiri-first-use.py": "9f51d8e7f6614315b5f2b348299f0aabe9d8c1e18c34707f6ebd41f9f13caaa4",
+    "benchmarks/compatibility/startup_resources.py": "7ce94a79df8ffa7b4c2dfc461aeb250be1c29743135539cdc308aaf7d1dca00f",
+    "benchmarks/compatibility/chum_mem.py": "42ea2af85353d06e944fc7c7d120924b25018ebce331355885ef3d9133caa7f5",
+    "benchmarks/compatibility/startup_comparison.py": "bee67c64a411a899da4e7b743649c0ef8d87a25f6712f43322e82138add17efb",
+    "benchmarks/docker-comparison.py": "6f25975d850c85b3c7ea2008531055e8ba6c04b180e6a5c919748ffa42d54d4b"
+  },
+  "archive_sha256": "569cf040ff26764d095a484cb1f1e913097ebfcdc9a8eb38d7703a333fcdce35",
+  "pair_order": [
+    [
+      "native",
+      "kiri"
+    ],
+    [
+      "kiri",
+      "native"
+    ],
+    [
+      "native",
+      "kiri"
+    ]
+  ],
+  "case_samples": [
+    "first-up: fresh engine and empty volumes, after import",
+    "warm-up: retained engine/cache and initialized volumes"
+  ],
+  "case_total_seconds": 180,
+  "cpu_count": 2,
+  "memory_mib": 4096,
+  "command": "docker compose up -d --no-build --pull never",
+  "readiness": "sequential verification upper bounds, no --wait in timed up",
+  "no_build_or_pull": true,
+  "recorded_at_unix": 1796255561.762156
+}

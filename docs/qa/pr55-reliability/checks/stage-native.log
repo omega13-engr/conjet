@@ -1,0 +1,263 @@
+Image: OK
+Building for production...
+[0/13] Copying ConjetAppIcon.png
+[0/13] Copying Shaders.metal
+[0/13] Copying MenuBarIcon.png
+[0/13] Write sources
+[4/13] Copying ConjetMenuBarIcon.png
+[4/13] Write sources
+[6/13] Copying AppIcon.icns
+[8/13] Write sources
+[10/13] Write swift-version--58304C5D6DBC2206.txt
+[12/15] Compiling ConjetCore ConjetBinaryFrame.swift
+[13/16] Compiling ConjetManagement CommandExecutor.swift
+[14/17] Compiling ConjetAppCore CommandArguments.swift
+[15/17] Compiling SwiftTerm AppleTerminalView.swift
+[16/18] Compiling ConjetApp ConjetApp.swift
+macro expansion @State:1:13: warning: cannot use type alias 'ID' in a property declaration member of a type not marked '@_implementationOnly'; 'ConjetManagement' was not imported by this file
+`- /Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/Sources/ConjetApp/Views/MonitorViews.swift:442:62: note: expanded code originates here
+440 | struct CommandLogView: View {
+441 |     @EnvironmentObject private var app: ConjetAppState
+442 |     @State private var selectedCommandID: CommandLogEntry.ID?
+    |     `- note: in expansion of macro 'State' on property 'selectedCommandID' here
+    +--- macro expansion @State ----------------------------------------
+    | 1 | private var __selectedCommandID = SwiftUICore.State._makeStorage(({
+    |   |             `- warning: cannot use type alias 'ID' in a property declaration member of a type not marked '@_implementationOnly'; 'ConjetManagement' was not imported by this file
+    | 2 |             let value: CommandLogEntry.ID? = nil
+    | 3 |             return value
+    +-------------------------------------------------------------------
+443 |
+444 |     private var selectedEntry: CommandLogEntry? {
+
+ConjetManagement.CommandLogEntry.ID:2:51: note: type alias declared here
+1 | struct CommandLogEntry {
+2 | public typealias ConjetManagement.CommandLogEntry.ID = UUID}
+  |                                                   `- note: type alias declared here
+3 |
+[16/18] Write Objects.LinkFileList
+[17/18] Linking ConjetApp
+Build of product 'ConjetApp' complete! (57.67s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+[0/1] Planning build
+Building for production...
+[0/27] Write sources
+[3/28] Copying PrivacyInfo.xcprivacy
+[3/28] Write sources
+[12/28] Compiling CNIOWASI CNIOWASI.c
+[12/28] Compiling CNIOWindows WSAStartup.c
+[12/28] Compiling CNIOWindows shim.c
+[15/28] Compiling CNIOOpenBSD shim.c
+[16/28] Compiling CNIOLinux shim.c
+[17/28] Compiling CNIOFreeBSD shim.c
+[18/28] Write sources
+[19/28] Compiling CNIOLinux liburing_shims.c
+[20/28] Write swift-version--58304C5D6DBC2206.txt
+[21/28] Compiling _AtomicsShims.c
+[22/28] Compiling CNIOPosix event_loop_id.c
+[23/33] Compiling CNIODarwin shim.c
+[25/33] Compiling ConjetPower EnergyGovernor.swift
+[26/33] Compiling _NIOBase64 Base64.swift
+[26/33] Compiling c-nioatomics.c
+[28/33] Compiling InternalCollectionsUtilities Debugging.swift
+[28/33] Compiling c-atomics.c
+[30/35] Compiling ContainersPreview OutputSpan+Extras.swift
+[31/35] Compiling _NIODataStructures Heap.swift
+[32/36] Compiling NIOConcurrencyHelpers NIOAtomic.swift
+[33/36] Compiling Atomics OptionalRawRepresentable.swift
+[34/36] Compiling DequeModule Deque+Codable.swift
+[35/37] Compiling NIOCore AddressedEnvelope.swift
+[36/38] Compiling NIOPosix BSDSocketAPICommon.swift
+[37/39] Compiling ConjetVZ CloudInitSeedBuilder.swift
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/Sources/ConjetVZ/DockerSocketBridge.swift:979:34: warning: 'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope [#ImplicitStrongCapture]
+ 973 |         }
+ 974 |         group.enter()
+ 975 |         DispatchQueue.global(qos: .userInitiated).async {
+     |                                                         |- note: 'self' implicitly strongly captured here
+     |                                                         `- note: add 'self' as a capture list item to silence
+ 976 |             copyBytes(
+ 977 |                 from: guest.fileDescriptor,
+ 978 |                 to: clientFD,
+ 979 |                 onChunk: { [weak self] bytes in
+     |                                  |- warning: 'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope [#ImplicitStrongCapture]
+     |                                  `- note: explicitly assign the capture list item to silence
+ 980 |                     guard let self,
+ 981 |                           let phaseDetector,
+
+[#ImplicitStrongCapture]: <https://docs.swift.org/compiler/documentation/diagnostics/implicit-strong-capture>
+[38/40] Compiling ConjetCLI ConjetCLIQACommands.swift
+[38/40] Write Objects.LinkFileList
+[39/40] Linking conjet
+Build of product 'conjet' complete! (75.52s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+Building for production...
+[0/3] Write sources
+[1/4] Write swift-version--58304C5D6DBC2206.txt
+[3/5] Compiling ConjetDaemon main.swift
+[3/5] Write Objects.LinkFileList
+[4/5] Linking conjetd
+Build of product 'conjetd' complete! (4.97s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+Building for production...
+[0/4] Write sources
+[1/4] Write swift-version--58304C5D6DBC2206.txt
+[3/5] Compiling ConjetPortHelper main.swift
+[3/5] Write Objects.LinkFileList
+[4/5] Linking conjet-port-helper
+Build of product 'conjet-port-helper' complete! (1.95s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+   Compiling libc v0.2.186
+   Compiling cfg-if v1.0.4
+   Compiling proc-macro2 v1.0.106
+   Compiling quote v1.0.46
+   Compiling unicode-ident v1.0.24
+   Compiling version_check v0.9.5
+   Compiling typenum v1.20.1
+   Compiling getrandom v0.3.4
+   Compiling zerocopy v0.8.66
+   Compiling shlex v2.0.1
+   Compiling generic-array v0.14.7
+   Compiling find-msvc-tools v0.1.15
+   Compiling subtle v2.6.1
+   Compiling cc v1.11.2
+   Compiling memchr v2.8.2
+   Compiling serde_core v1.0.228
+   Compiling thiserror v2.0.18
+   Compiling crc32fast v1.5.5
+   Compiling utf8parse v0.2.2
+   Compiling rustix v1.1.4
+   Compiling getrandom v0.4.3
+   Compiling filetime v0.2.30
+   Compiling crypto-common v0.1.7
+   Compiling syn v2.0.118
+   Compiling block-buffer v0.10.4
+   Compiling cpufeatures v0.2.17
+   Compiling zmij v1.0.21
+   Compiling digest v0.10.7
+   Compiling itoa v1.0.18
+   Compiling rand_core v0.9.5
+   Compiling errno v0.3.14
+   Compiling anstyle-parse v1.0.0
+   Compiling sha2-asm v0.6.4
+   Compiling colorchoice v1.0.5
+   Compiling anstyle v1.0.14
+   Compiling serde_json v1.0.150
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling serde v1.0.228
+   Compiling bitflags v2.13.0
+   Compiling httparse v1.10.1
+   Compiling anyhow v1.0.102
+   Compiling adler2 v2.0.1
+   Compiling simd-adler32 v0.3.10
+   Compiling miniz_oxide v0.9.1
+   Compiling anstream v1.0.0
+   Compiling aho-corasick v1.1.5
+   Compiling regex-syntax v0.8.11
+   Compiling once_cell v1.21.4
+   Compiling thiserror-impl v2.0.18
+   Compiling serde_derive v1.0.228
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.0
+   Compiling bytes v1.12.2
+   Compiling fastrand v2.4.1
+   Compiling strsim v0.11.1
+   Compiling tempfile v3.27.0
+   Compiling clap_builder v4.6.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling http v1.5.0
+   Compiling clap_derive v4.6.1
+   Compiling rand_chacha v0.9.0
+   Compiling rand v0.9.5
+   Compiling regex-automata v0.4.18
+   Compiling flate2 v1.1.11
+   Compiling tar v0.4.46
+   Compiling sha2 v0.10.9
+   Compiling sha1 v0.10.7
+   Compiling hmac v0.12.1
+   Compiling log v0.4.35
+   Compiling base64 v0.22.1
+   Compiling data-encoding v2.11.1
+   Compiling jetstream v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/jetstream)
+   Compiling utf-8 v0.7.6
+   Compiling tungstenite v0.28.0
+   Compiling clap v4.6.1
+   Compiling conjet-launch-service v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/guest/launch-service)
+   Compiling memmap2 v0.9.10
+   Compiling regex v1.13.1
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> guest/launch-service/src/server.rs:733:14
+    |
+733 |             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+733 -             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+733 +             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |
+
+warning: method `prepare_transaction` is never used
+    --> guest/launch-service/src/layer_store.rs:1040:19
+     |
+ 370 | impl Store {
+     | ---------- method in this implementation
+...
+1040 |     pub(crate) fn prepare_transaction(
+     |                   ^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated items `new` and `set_enabled` are never used
+   --> guest/launch-service/src/layer_ancestry.rs:150:19
+    |
+149 | impl Ancestry {
+    | ------------- associated items in this implementation
+150 |     pub(crate) fn new(budget: Arc<Budget>) -> Self {
+    |                   ^^^
+...
+157 |     pub(crate) fn set_enabled(&mut self, enabled: bool) {
+    |                   ^^^^^^^^^^^
+
+warning: function `runtime_features` is never used
+   --> guest/launch-service/src/startup_profile.rs:262:15
+    |
+262 | pub(crate) fn runtime_features() -> serde_json::Value {
+    |               ^^^^^^^^^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+  --> jetstream/src/devices/vsock.rs:99:10
+   |
+99 |         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |          ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+99 -         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+99 +         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |
+
+warning: `jetstream` (lib) generated 1 warning (run `cargo fix --lib -p jetstream` to apply 1 suggestion)
+warning: `conjet-launch-service` (lib) generated 4 warnings (run `cargo fix --lib -p conjet-launch-service` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 1m 14s
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/conjet: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/conjetd: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/conjet-port-helper: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-network: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-buildkit-bridge: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-swarm-companion: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/MacOS/Conjet Menu Bar: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Resources/ConjetTools/conjet: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Resources/ConjetTools/conjetd: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Resources/ConjetTools/conjet-port-helper: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-network: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-buildkit-bridge: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-swarm-companion: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app/Contents/MacOS/Conjet: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-pr55-reliability/dist/Conjet.app

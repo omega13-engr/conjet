@@ -5,6 +5,56 @@ use thiserror::Error;
 
 pub const VERSION: u8 = 1;
 pub const MAX_PAYLOAD: usize = 16_384;
+// Leave space for base64 expansion and the authenticated Image JSON envelope.
+// Peers without this capability continue using the original 8 KiB writes.
+pub const IMAGE_CHUNK_CAPABILITY: &str = "native_image_chunk_11k_v1";
+pub const IMAGE_CHUNK_BYTES: usize = 11 * 1024;
+// v2 assigns ImageUpload to 44; v1 used 41, now the released ProcessList ID.
+// Negotiate the new capability so either older peer uses bounded JSON writes.
+pub const IMAGE_UPLOAD_CAPABILITY: &str = "native_image_binary_4m_v2";
+pub const IMAGE_UPLOAD_LIMIT: usize = 4 * 1024 * 1024;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageUpload {
+    pub boot_id: String,
+    pub transfer: String,
+    pub offset: u64,
+    pub length: usize,
+    pub budget_ms: u64,
+}
+
+impl ImageUpload {
+    pub fn valid(&self) -> bool {
+        (1..=IMAGE_UPLOAD_LIMIT).contains(&self.length)
+            && (1..=1000).contains(&self.budget_ms)
+            && self.offset.checked_add(self.length as u64).is_some()
+    }
+}
+pub const LAYER_PREPARE_CAPABILITY: &str = "native_verified_layer_stream_v1";
+pub const LAYER_STREAM_BUFFER: usize = 64 * 1024;
+// Includes decoder history, bounded gzip optional headers, and payload scratch.
+pub const LAYER_STREAM_RESERVATION: usize = 512 * 1024;
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerPrepare {
+    pub boot_id: String,
+    pub manifest: String,
+    pub index: usize,
+    pub budget_ms: u64,
+    pub profile: bool,
+}
+impl LayerPrepare {
+    pub fn valid(&self) -> bool {
+        self.index < 64
+            && (1..=30_000).contains(&self.budget_ms)
+            && self
+                .manifest
+                .strip_prefix("sha256:")
+                .is_some_and(|value| crate::handshake::unhex::<32>(value).is_ok())
+    }
+}
+
 pub const EXEC_OUTPUT_LIMIT: usize = 256 * 1024;
 pub const EXEC_STDIN_LIMIT: usize = 4096;
 pub const EXEC_STREAM_CHUNK: usize = 8192;
@@ -120,6 +170,8 @@ pub enum Kind {
     ProcessList = 41,
     ContainerExport = 42,
     ImageCopy = 43,
+    ImageUpload = 44,
+    LayerPrepare = 45,
 }
 
 impl TryFrom<u8> for Kind {
@@ -171,6 +223,8 @@ impl TryFrom<u8> for Kind {
             41 => Ok(ProcessList),
             42 => Ok(ContainerExport),
             43 => Ok(ImageCopy),
+            44 => Ok(ImageUpload),
+            45 => Ok(LayerPrepare),
             _ => Err(WireError::BadHeader),
         }
     }
@@ -271,6 +325,79 @@ pub enum WireError {
     PeerError(String),
 }
 
+#[derive(Debug, Error)]
+#[error("{phase} read stopped after {received}/{expected} bytes: {source}")]
+struct ReadProgress {
+    phase: &'static str,
+    received: usize,
+    expected: usize,
+    #[source]
+    source: io::Error,
+}
+
+#[derive(Debug, Error)]
+#[error("{phase} kind={kind:?} request={request}: {source}")]
+struct RequestIo {
+    phase: &'static str,
+    kind: Kind,
+    request: String,
+    #[source]
+    source: io::Error,
+}
+
+impl WireError {
+    /// Keep transport classification intact; never include request payloads.
+    pub fn at_request(self, phase: &'static str, kind: Kind, id: RequestId) -> Self {
+        match self {
+            Self::Io(source) => Self::Io(io::Error::new(
+                source.kind(),
+                RequestIo {
+                    phase,
+                    kind,
+                    request: crate::handshake::hex(&id),
+                    source,
+                },
+            )),
+            other => other,
+        }
+    }
+
+    pub(crate) fn clean_frame_eof(&self) -> bool {
+        matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::UnexpectedEof
+            && error.get_ref().and_then(|e| e.downcast_ref::<ReadProgress>())
+                .is_some_and(|p| p.phase == "frame header" && p.received == 0))
+    }
+}
+
+pub(crate) fn read_counted(
+    reader: &mut impl Read,
+    output: &mut [u8],
+    phase: &'static str,
+) -> Result<(), WireError> {
+    let mut received = 0;
+    while received < output.len() {
+        let source = match reader.read(&mut output[received..]) {
+            Ok(0) => io::Error::from(io::ErrorKind::UnexpectedEof),
+            Ok(count) => {
+                received += count;
+                continue;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => error,
+        };
+        return Err(WireError::Io(io::Error::new(
+            source.kind(),
+            ReadProgress {
+                phase,
+                received,
+                expected: output.len(),
+                source,
+            },
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct Frame {
     pub kind: Kind,
@@ -281,7 +408,7 @@ pub struct Frame {
 impl Frame {
     pub fn read(mut reader: impl Read) -> Result<Self, WireError> {
         let mut header = [0; HEADER_SIZE];
-        reader.read_exact(&mut header)?;
+        read_counted(&mut reader, &mut header, "frame header")?;
         if header[..4] != MAGIC
             || header[4] != VERSION
             || header[6..8] != [0, 0]
@@ -295,12 +422,26 @@ impl Frame {
             return Err(WireError::TooLarge);
         }
         let mut payload = vec![0; size];
-        reader.read_exact(&mut payload)?;
+        read_counted(&mut reader, &mut payload, "frame payload").map_err(|error| {
+            error.at_request("frame payload", kind, header[12..].try_into().unwrap())
+        })?;
         Ok(Self {
             kind,
             id: header[12..].try_into().unwrap(),
             payload,
         })
+    }
+
+    /// Correlate transport failures without altering peer rejection codes.
+    pub fn read_reply<T: DeserializeOwned>(
+        reader: impl Read,
+        kind: Kind,
+        id: RequestId,
+        phase: &'static str,
+    ) -> Result<T, WireError> {
+        Self::read(reader)
+            .map_err(|error| error.at_request(phase, kind, id))?
+            .expect(kind, id)
     }
 
     pub fn write(
@@ -446,6 +587,119 @@ mod tests {
     }
 
     #[test]
+    fn truncated_frames_report_exact_progress_without_payloads() {
+        let id = [9; 16];
+        let mut bytes = Vec::new();
+        Frame::write(
+            &mut bytes,
+            Kind::Image,
+            id,
+            &serde_json::json!({"secret":"DO_NOT_LOG"}),
+        )
+        .unwrap();
+        for length in 0..bytes.len() {
+            let error = Frame::read(&bytes[..length]).unwrap_err();
+            assert!(matches!(&error, WireError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+            assert_eq!(error.clean_frame_eof(), length == 0);
+            let message = error.to_string();
+            let (received, expected) = if length < HEADER_SIZE {
+                (length, HEADER_SIZE)
+            } else {
+                (length - HEADER_SIZE, bytes.len() - HEADER_SIZE)
+            };
+            assert!(
+                message.contains(&format!("{received}/{expected} bytes")),
+                "{message}"
+            );
+            assert!(!message.contains("DO_NOT_LOG"));
+            assert!(message.len() < 300);
+        }
+        let error = Frame::read_reply::<serde_json::Value>(
+            &[][..],
+            Kind::ImageUpload,
+            id,
+            "image upload completion",
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("image upload completion"));
+        assert!(message.contains("request=09090909090909090909090909090909"));
+        assert!(message.contains("0/28 bytes"));
+        // Rejected application requests keep the existing caller classification.
+        let mut bytes = Vec::new();
+        write_error(&mut bytes, id, "capacity", "bounded test").unwrap();
+        assert!(
+            matches!(Frame::read_reply::<serde_json::Value>(&bytes[..], Kind::Image, id, "reply"), Err(WireError::PeerError(code)) if code == "capacity")
+        );
+    }
+
+    #[test]
+    fn counted_reads_retry_interruptions_and_preserve_the_next_frame() {
+        struct Fragmented<'a> {
+            bytes: &'a [u8],
+            interrupted: bool,
+        }
+        impl Read for Fragmented<'_> {
+            fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let length = output.len().min(3);
+                self.bytes.read(&mut output[..length])
+            }
+        }
+        let mut bytes = Vec::new();
+        Frame::write(&mut bytes, Kind::Ping, [7; 16], &Ping { budget_ms: 15 }).unwrap();
+        let frame_size = bytes.len();
+        Frame::write(&mut bytes, Kind::Ping, [8; 16], &Ping { budget_ms: 16 }).unwrap();
+        let mut source = Fragmented {
+            bytes: &bytes,
+            interrupted: false,
+        };
+        assert_eq!(Frame::read(&mut source).unwrap().id, [7; 16]);
+        assert_eq!(source.bytes.len(), bytes.len() - frame_size);
+        assert_eq!(Frame::read(&mut source).unwrap().id, [8; 16]);
+    }
+
+    #[test]
+    fn expired_reply_deadline_remains_a_timeout_and_missing_reply_is_correlated() {
+        use crate::socket::Stream;
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+        let (host, guest) = UnixStream::pair().unwrap();
+        let mut host = Stream::unix(host, None).unwrap();
+        let mut guest = Stream::unix(guest, None).unwrap();
+        host.deadline(Some(Instant::now() + Duration::from_secs(1)));
+        guest.deadline(Some(Instant::now() - Duration::from_millis(1)));
+        let error = Frame::write(
+            &mut guest,
+            Kind::ImageUpload,
+            [6; 16],
+            &serde_json::json!({"offset":4}),
+        )
+        .unwrap_err()
+        .at_request("image upload completion write", Kind::ImageUpload, [6; 16]);
+        assert!(matches!(&error, WireError::Io(e) if e.kind() == io::ErrorKind::TimedOut));
+        assert!(error.to_string().contains("image upload completion write"));
+        drop(guest);
+        let error = Frame::read_reply::<serde_json::Value>(
+            &mut host,
+            Kind::ImageUpload,
+            [6; 16],
+            "image upload completion",
+        )
+        .unwrap_err();
+        assert!(matches!(&error, WireError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+        assert!(error.to_string().contains("0/28 bytes"));
+        assert!(
+            error
+                .to_string()
+                .contains("request=06060606060606060606060606060606")
+        );
+    }
+
+    #[test]
     fn frame_round_trips_and_correlates() {
         let mut bytes = Vec::new();
         Frame::write(&mut bytes, Kind::Ping, [8; 16], &Ping { budget_ms: 255 }).unwrap();
@@ -484,5 +738,68 @@ mod tests {
             Frame::read(bytes.as_slice()),
             Err(WireError::BadHeader)
         ));
+    }
+}
+
+#[cfg(test)]
+mod image_upload_bounds_tests {
+    use super::*;
+    #[test]
+    fn layer_stream_headers_keep_frame_bound_and_validate_identity_index_deadline() {
+        assert_eq!(Kind::try_from(45).unwrap(), Kind::LayerPrepare);
+        assert_eq!(MAX_PAYLOAD, 16_384);
+        let mut request = LayerPrepare {
+            boot_id: "b".repeat(32),
+            manifest: format!("sha256:{}", "a".repeat(64)),
+            index: 63,
+            budget_ms: 30_000,
+            profile: false,
+        };
+        assert!(request.valid());
+        request.index = 64;
+        assert!(!request.valid());
+        request.index = 0;
+        request.budget_ms = 30_001;
+        assert!(!request.valid());
+        request.budget_ms = 0;
+        assert!(!request.valid());
+        request.budget_ms = 1;
+        request.manifest = "sha256:bad".into();
+        assert!(!request.valid());
+    }
+
+    #[test]
+    fn binary_image_kind_preserves_released_ids_and_versions_its_capability() {
+        assert_eq!(Kind::try_from(41).unwrap(), Kind::ProcessList);
+        assert_eq!(Kind::try_from(42).unwrap(), Kind::ContainerExport);
+        assert_eq!(Kind::try_from(43).unwrap(), Kind::ImageCopy);
+        assert_eq!(Kind::try_from(44).unwrap(), Kind::ImageUpload);
+        assert_eq!(IMAGE_UPLOAD_CAPABILITY, "native_image_binary_4m_v2");
+    }
+
+    #[test]
+    fn binary_image_headers_bound_allocations_offsets_and_deadlines() {
+        let mut request = ImageUpload {
+            boot_id: String::new(),
+            transfer: String::new(),
+            offset: 0,
+            length: IMAGE_UPLOAD_LIMIT,
+            budget_ms: 1000,
+        };
+        assert!(request.valid());
+        request.length += 1;
+        assert!(!request.valid());
+        request.length = 0;
+        assert!(!request.valid());
+        request.length = 1;
+        request.offset = u64::MAX;
+        assert!(!request.valid());
+        request.offset = 0;
+        request.budget_ms = 1001;
+        assert!(!request.valid());
+        request.budget_ms = 0;
+        assert!(!request.valid());
+        request.budget_ms = 1;
+        assert!(request.valid());
     }
 }

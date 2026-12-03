@@ -1,0 +1,397 @@
+{
+  "containers": [
+    {
+      "container_id": "04908f67cd218fd2372fc00391e1e4e341c6677a6a7d79096795dfa06223e1c0",
+      "image_config_digest": "sha256:c2a07124299fa513df63062fb9b36912ca2129ce06bdcd61b2e2a668790a15f4",
+      "image_label": "pgvector/pgvector:pg18",
+      "manifest_digest": null,
+      "image_identity_source": "inspected config and persisted guest binding",
+      "guest_snapshot_binding": "layer:sha256:ea8fef61b3c440eb7c7fa799c6f33b546e2a0a7698bbfcd90ef834dde3c07350",
+      "host_create_span_id": 1,
+      "owner_entry_relative_ns": 0,
+      "owner_return_relative_ns": 1173375,
+      "owner_elapsed_ns": 1173375,
+      "owner_thread_cpu_ns": 615125,
+      "owner_elapsed_minus_cpu_ns": 558250,
+      "host_exclusive_coverage_ns": {
+        "unattributed": 445499,
+        "create_ledger_wait": 6417,
+        "mount_preparation": 571334,
+        "image_preparation": 150125
+      },
+      "host_nested_totals": {
+        "create_ledger_wait": {
+          "elapsed_ns": 6417,
+          "cpu_ns": 4958,
+          "count": 1
+        },
+        "mount_preparation": {
+          "elapsed_ns": 571334,
+          "cpu_ns": 87625,
+          "count": 1
+        },
+        "image_preparation": {
+          "elapsed_ns": 150125,
+          "cpu_ns": 149209,
+          "count": 1
+        }
+      },
+      "host_segments_relative_to_first_owner_ns": [
+        {
+          "start_ns": 0,
+          "end_ns": 215542,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 215542,
+          "end_ns": 221959,
+          "category": "create_ledger_wait"
+        },
+        {
+          "start_ns": 221959,
+          "end_ns": 294750,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 294750,
+          "end_ns": 866084,
+          "category": "mount_preparation"
+        },
+        {
+          "start_ns": 866084,
+          "end_ns": 910834,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 910834,
+          "end_ns": 1060959,
+          "category": "image_preparation"
+        },
+        {
+          "start_ns": 1060959,
+          "end_ns": 1173375,
+          "category": "unattributed"
+        }
+      ],
+      "guest_requests": [],
+      "guest_action_counts": {},
+      "guest_request_union_ns": 0,
+      "guest_exclusive_coverage_ns": {},
+      "guest_nested_work_totals": {},
+      "start_phase_root_mount_durations_ns": [],
+      "missing_create_boundaries": [
+        "HTTP body read/JSON parsing and route admission before owner span",
+        "early image lookup/initial ledger acquisition not split",
+        "metadata publication not split from owner residual",
+        "HTTP response serialization/write/client receipt after owner span"
+      ],
+      "writable_root_note": "Root mount duration belongs to start, not create; upper/work directory setup is not separately timed.",
+      "client_create_elapsed_ns": 1418875,
+      "client_elapsed_minus_owner_ns": 245500
+    },
+    {
+      "container_id": "498dd6bc918ee00a88d31ab4169a89e4d42fdbe2d60bf69be31c1b1ca857f7bc",
+      "image_config_digest": "sha256:70847683a124358cdf3b9b074f56b85ed9f2bd6b9e38afbc644f40eb32f83fba",
+      "image_label": "chum-mem-api:latest",
+      "manifest_digest": null,
+      "image_identity_source": "inspected config and persisted guest binding",
+      "guest_snapshot_binding": "layer:sha256:8b854a5372f6858af41dea2df7bb25fc71a87f4698b45b802f6c918a5c7f2cc4",
+      "host_create_span_id": 5,
+      "owner_entry_relative_ns": 2639334,
+      "owner_return_relative_ns": 20624625,
+      "owner_elapsed_ns": 17985291,
+      "owner_thread_cpu_ns": 1018875,
+      "owner_elapsed_minus_cpu_ns": 16966416,
+      "host_exclusive_coverage_ns": {
+        "unattributed": 16611209,
+        "create_ledger_wait": 6416,
+        "mount_preparation": 619375,
+        "image_preparation": 748291
+      },
+      "host_nested_totals": {
+        "create_ledger_wait": {
+          "elapsed_ns": 6416,
+          "cpu_ns": 2208,
+          "count": 1
+        },
+        "mount_preparation": {
+          "elapsed_ns": 619375,
+          "cpu_ns": 96500,
+          "count": 1
+        },
+        "image_preparation": {
+          "elapsed_ns": 748291,
+          "cpu_ns": 200583,
+          "count": 1
+        }
+      },
+      "host_segments_relative_to_first_owner_ns": [
+        {
+          "start_ns": 2639334,
+          "end_ns": 2742834,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 2742834,
+          "end_ns": 2749250,
+          "category": "create_ledger_wait"
+        },
+        {
+          "start_ns": 2749250,
+          "end_ns": 2765125,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 2765125,
+          "end_ns": 3384500,
+          "category": "mount_preparation"
+        },
+        {
+          "start_ns": 3384500,
+          "end_ns": 3419709,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 3419709,
+          "end_ns": 4168000,
+          "category": "image_preparation"
+        },
+        {
+          "start_ns": 4168000,
+          "end_ns": 20624625,
+          "category": "unattributed"
+        }
+      ],
+      "guest_requests": [],
+      "guest_action_counts": {},
+      "guest_request_union_ns": 0,
+      "guest_exclusive_coverage_ns": {},
+      "guest_nested_work_totals": {},
+      "start_phase_root_mount_durations_ns": [],
+      "missing_create_boundaries": [
+        "HTTP body read/JSON parsing and route admission before owner span",
+        "early image lookup/initial ledger acquisition not split",
+        "metadata publication not split from owner residual",
+        "HTTP response serialization/write/client receipt after owner span"
+      ],
+      "writable_root_note": "Root mount duration belongs to start, not create; upper/work directory setup is not separately timed.",
+      "client_create_elapsed_ns": 18280833,
+      "client_elapsed_minus_owner_ns": 295542
+    },
+    {
+      "container_id": "047bea46037da6dc52df355ac19392aca325547f358f450da5bd7ec035ab2c52",
+      "image_config_digest": "sha256:9d698a712a6128cd3e2ef9917fa64d4707244205a21d8c01d342b3522b495d69",
+      "image_label": "chum-mem-worker:latest",
+      "manifest_digest": null,
+      "image_identity_source": "inspected config and persisted guest binding",
+      "guest_snapshot_binding": "layer:sha256:2ee542c3872de73c4e9b7ae71da10380093a83c2b4383fa951edd4bfb53ab784",
+      "host_create_span_id": 9,
+      "owner_entry_relative_ns": 22162667,
+      "owner_return_relative_ns": 40849000,
+      "owner_elapsed_ns": 18686333,
+      "owner_thread_cpu_ns": 1152917,
+      "owner_elapsed_minus_cpu_ns": 17533416,
+      "host_exclusive_coverage_ns": {
+        "unattributed": 17219042,
+        "create_ledger_wait": 3666,
+        "mount_preparation": 697958,
+        "image_preparation": 765667
+      },
+      "host_nested_totals": {
+        "create_ledger_wait": {
+          "elapsed_ns": 3666,
+          "cpu_ns": 2583,
+          "count": 1
+        },
+        "mount_preparation": {
+          "elapsed_ns": 697958,
+          "cpu_ns": 97333,
+          "count": 1
+        },
+        "image_preparation": {
+          "elapsed_ns": 765667,
+          "cpu_ns": 221000,
+          "count": 1
+        }
+      },
+      "host_segments_relative_to_first_owner_ns": [
+        {
+          "start_ns": 22162667,
+          "end_ns": 22271084,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 22271084,
+          "end_ns": 22274750,
+          "category": "create_ledger_wait"
+        },
+        {
+          "start_ns": 22274750,
+          "end_ns": 22293084,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 22293084,
+          "end_ns": 22991042,
+          "category": "mount_preparation"
+        },
+        {
+          "start_ns": 22991042,
+          "end_ns": 23018417,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 23018417,
+          "end_ns": 23784084,
+          "category": "image_preparation"
+        },
+        {
+          "start_ns": 23784084,
+          "end_ns": 40849000,
+          "category": "unattributed"
+        }
+      ],
+      "guest_requests": [],
+      "guest_action_counts": {},
+      "guest_request_union_ns": 0,
+      "guest_exclusive_coverage_ns": {},
+      "guest_nested_work_totals": {},
+      "start_phase_root_mount_durations_ns": [],
+      "missing_create_boundaries": [
+        "HTTP body read/JSON parsing and route admission before owner span",
+        "early image lookup/initial ledger acquisition not split",
+        "metadata publication not split from owner residual",
+        "HTTP response serialization/write/client receipt after owner span"
+      ],
+      "writable_root_note": "Root mount duration belongs to start, not create; upper/work directory setup is not separately timed.",
+      "client_create_elapsed_ns": 19082875,
+      "client_elapsed_minus_owner_ns": 396542
+    },
+    {
+      "container_id": "558e2d649986b5f6bf83a0507014543ffcec372d7fd7f16761bf53e21066b0d4",
+      "image_config_digest": "sha256:e8ffafb54cefdb768c530ea44659539062d50e3670fdb96113883bd538091ae1",
+      "image_label": "chum-mem-web:latest",
+      "manifest_digest": null,
+      "image_identity_source": "inspected config and persisted guest binding",
+      "guest_snapshot_binding": "layer:sha256:fc2a4f25140540ed4e70b9af3e3513ff7bed0d258b82b06f29ac8cec665793a3",
+      "host_create_span_id": 10,
+      "owner_entry_relative_ns": 22207959,
+      "owner_return_relative_ns": 92093625,
+      "owner_elapsed_ns": 69885666,
+      "owner_thread_cpu_ns": 1228916,
+      "owner_elapsed_minus_cpu_ns": 68656750,
+      "host_exclusive_coverage_ns": {
+        "unattributed": 69764709,
+        "create_ledger_wait": 3708,
+        "mount_preparation": 3791,
+        "image_preparation": 113458
+      },
+      "host_nested_totals": {
+        "create_ledger_wait": {
+          "elapsed_ns": 3708,
+          "cpu_ns": 2250,
+          "count": 1
+        },
+        "mount_preparation": {
+          "elapsed_ns": 3791,
+          "cpu_ns": 3125,
+          "count": 1
+        },
+        "image_preparation": {
+          "elapsed_ns": 113458,
+          "cpu_ns": 112375,
+          "count": 1
+        }
+      },
+      "host_segments_relative_to_first_owner_ns": [
+        {
+          "start_ns": 22207959,
+          "end_ns": 41008667,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 41008667,
+          "end_ns": 41012375,
+          "category": "create_ledger_wait"
+        },
+        {
+          "start_ns": 41012375,
+          "end_ns": 41027834,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 41027834,
+          "end_ns": 41031625,
+          "category": "mount_preparation"
+        },
+        {
+          "start_ns": 41031625,
+          "end_ns": 41062209,
+          "category": "unattributed"
+        },
+        {
+          "start_ns": 41062209,
+          "end_ns": 41175667,
+          "category": "image_preparation"
+        },
+        {
+          "start_ns": 41175667,
+          "end_ns": 92093625,
+          "category": "unattributed"
+        }
+      ],
+      "guest_requests": [],
+      "guest_action_counts": {},
+      "guest_request_union_ns": 0,
+      "guest_exclusive_coverage_ns": {},
+      "guest_nested_work_totals": {},
+      "start_phase_root_mount_durations_ns": [],
+      "missing_create_boundaries": [
+        "HTTP body read/JSON parsing and route admission before owner span",
+        "early image lookup/initial ledger acquisition not split",
+        "metadata publication not split from owner residual",
+        "HTTP response serialization/write/client receipt after owner span"
+      ],
+      "writable_root_note": "Root mount duration belongs to start, not create; upper/work directory setup is not separately timed.",
+      "client_create_elapsed_ns": 70164291,
+      "client_elapsed_minus_owner_ns": 278625
+    }
+  ],
+  "schedule": {
+    "coverage_by_active_creates_ns": {
+      "0": 3004001,
+      "1": 70448583,
+      "2": 18641041
+    },
+    "idle_gaps": [
+      {
+        "start_ns": 1173375,
+        "end_ns": 2639334
+      },
+      {
+        "start_ns": 20624625,
+        "end_ns": 22162667
+      }
+    ],
+    "max_active": 2,
+    "host_owner_envelope_ns": 92093625,
+    "host_owner_union_ns": 89089624,
+    "host_owner_sum_ns": 107730665,
+    "cli_create_ns": 207338000,
+    "cli_duration_minus_owner_envelope_ns": 115244375,
+    "owner_entry_deltas_ns": [
+      2639334,
+      19523333,
+      45292
+    ],
+    "streaming_overlap_caveat": "streamed_transfer_preparation includes overlapping transfer and guest work; stream_payload_send includes backpressure; stream_verified_ack can include final preparation. Guest durations are independent nested evidence, never additive to host coverage. guest_layer_finalize is only the final install/bind RPC; old guest_layer_preparation retains its old meaning.",
+    "caveat": "Owner entries proxy server-side arrivals after parsing; Compose send times are absent. CLI-minus-envelope is a duration difference, not clock alignment or exclusive HTTP cost.",
+    "client_create_envelope_ns": 92374958,
+    "client_latency_scope": "upstream Docker HTTP client connect/request through complete response read; Compose buffering remains in CLI duration"
+  },
+  "clock_policy": "Host relative clock and guest OS monotonic clock remain separate. Aggregate envelopes are never wall coverage.",
+  "missing_api_entry_response_timeline": true,
+  "critical_path_inferred": false,
+  "timing_only_reuse": true,
+  "guest_work_scope": "correlated profiled requests only; absent requests are not a guest CPU measurement"
+}

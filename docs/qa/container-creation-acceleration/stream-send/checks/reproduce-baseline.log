@@ -1,0 +1,3 @@
+4 serial fixtures, 8 container rows, 68 correlated I/O rows
+
+{"elapsed_seconds": 0.37177541700657457, "exit": 0, "cleanup": true, "timeout": false}

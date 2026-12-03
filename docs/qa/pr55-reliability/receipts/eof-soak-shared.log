@@ -1,0 +1,38 @@
+approve-migrations: exit 0 (1.13s)
+retained-migrations: exit 0 (0.01s)
+context: exit 0 (0.03s)
+docker-version: exit 0 (0.02s)
+configured-capacity: exit 0 (0.06s)
+buildx-version: exit 0 (0.06s)
+compose-version: exit 0 (0.05s)
+creation-baseline-state: exit 0 (0.01s)
+soak-prune-0: exit 0 (1.95s)
+soak-empty-0: exit 0 (0.01s)
+soak-prune-1: exit 0 (1.97s)
+soak-empty-1: exit 0 (0.01s)
+soak-prune-2: exit 0 (1.93s)
+soak-empty-2: exit 0 (0.02s)
+final-native-status: exit 0 (0.01s)
+Traceback (most recent call last):
+  File "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/benchmarks/native-fresh-buildx.py", line 1214, in <module>
+  File "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/benchmarks/native-fresh-buildx.py", line 1193, in main
+    with (deadline as enter_cleanup,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+          tempfile.TemporaryDirectory(prefix='bx-', dir=SCRATCH) as root,
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/benchmarks/native-fresh-buildx.py", line 1040, in qualify
+    identities = json.loads((HERE.parent / 'docs/qa/streamed-layer-preparation/identities.json').read_text())
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/benchmarks/profile-container-create.py", line 121, in analyze
+    detail.analyze(data, allow_timing_only=reuse)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/benchmarks/analyze-startup-profile.py", line 49, in analyze
+    require(
+    ~~~~~~~^
+        record.get("host_parent") in host_spans, "missing host span correlation"
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/benchmarks/analyze-startup-profile.py", line 16, in require
+    raise ValueError(message)
+ValueError: missing host span correlation

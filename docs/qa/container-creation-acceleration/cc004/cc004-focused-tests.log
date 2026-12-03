@@ -1,0 +1,62 @@
+
+running 1 test
+test layer_store::tests::ancestry_cache_is_bounded_equivalent_and_request_local ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.29s
+
+
+{"elapsed_seconds": 0.743448666005861, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::layer_local_receipts_reconstruct_without_inherited_namespace_and_survive_restart ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.28s
+
+
+{"elapsed_seconds": 0.28222829196602106, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::delta_parent_checkpoint_preserves_whiteouts_and_inherited_hardlinks ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.30s
+
+
+{"elapsed_seconds": 0.30921970901545137, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::malformed_delta_metadata_never_becomes_a_valid_snapshot ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.18s
+
+
+{"elapsed_seconds": 0.1816213330021128, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::long_delta_history_uses_bounded_full_checkpoint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 1.51s
+
+
+{"elapsed_seconds": 1.5117921250057407, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::durable_prefixes_preserve_links_and_apply_whiteouts_without_mutating_parents ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.21s
+
+
+{"elapsed_seconds": 0.21183104097144678, "exit": 0, "cleanup": true, "timeout": false}
+
+
+running 1 test
+test layer_store::tests::image_removal_retains_shared_prefixes_and_rejects_corrupt_receipts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.21s
+
+
+{"elapsed_seconds": 0.21293687500292435, "exit": 0, "cleanup": true, "timeout": false}

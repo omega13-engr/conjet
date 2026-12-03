@@ -1,5 +1,52 @@
 # Conjet speed engineering task board
 
+## Current release preparation — 2026-12-03
+
+Target: **3.2.0**, following the minor-version policy for the new persistent
+profile-share commands and settings UI. Latest published release is 3.1.3.
+The maintainer accepts the [measured memory peaks](../qa/pr55-reliability/peak-followup/README.md)
+for this release. This is a release-scoped acceptance decision, not broad
+peak-memory non-regression proof; retain all failed and mixed observations.
+[Acceptance and release gates](pr55-release-preparation.md).
+
+The narrowed real ChumMem **prebuilt-image Compose up** comparison completed:
+[three alternating pairs](../qa/pr55-release-comparison/up-results.md), six cases
+passed with scoped cleanup and production checks. Required before merge: results
+review, final-head green CI and independent submitted approval.
+The user stopped and deferred the full matrix and build comparison; neither passed.
+Retain partial receipts and cleanup evidence. No further build/pull campaign.
+Use three alternating Native/Kiri pairs, each with one first up on empty disposable
+volumes and one warm up retaining initialized volumes. Import is separate setup;
+time `compose up -d --no-build --pull never` and independently verify HTTP/DB
+readiness. Each case/engine remains bounded to 180 seconds including cleanup.
+
+Bounded actual idle convergence, post-pressure/reboot integrity, injected sync
+EIO and scoped process-fault recovery are retained qualification. The 16-create
+soak observed no EOF; historical EOF causation remains unproven. The 8.580-second
+creation-only observation does not demonstrate sub-five-second startup.
+
+Prepare a signed candidate only from the exact reviewed, merged main revision.
+No installation, production restart, tag or publication is authorized here.
+The [storage plan](post-pr55-storage-plan.md) remains a separate post-merge PR.
+Prior iteration status below is historical evidence, not a reversal of this
+maintainer acceptance or permission to bypass the new comparison prerequisite.
+
+Current work: [approved ACK/verified ancestry iteration](verified-ancestry-reuse-plan.md), AR-001–004 scoped iteration delivered. [Matched report](../qa/verified-ancestry-reuse/README.md): multi-layer transaction reuse, 13 focused cases and 18 serial create-only fixtures. Shared create improved 20–25% in this cohort; unique results are mixed and single-layer retention was rejected. Historical EOF and existing memory/durability gates remain open.
+
+Previous review: [historical create EOF investigation](../qa/create-eof-investigation/README.md) is UNDERREVIEW; optimization paused. Bounded request/frame diagnostics and the partial-frame EOF reporting fix are verified (17 focused cases; Linux build). The original incident remains unresolved: no failing request/connection/runtime logs were retained. Controlled EOF reproduction and passing recovery do not close it.
+
+Current review: [container creation acceleration — CC-001–008](container-creation-acceleration-plan.md). Selected SHA/bounded ancestry changes and [42-run creation-only report](../qa/container-creation-acceleration/final/README.md) delivered. Persistent no-replay indexing and EROFS deferred; memory, idle, historical EOF and durability gates remain open. PR #55 stays draft.
+Execute one implementation at a time, focused checks, then **container-creation-only** profiling and matching CSV/SVG/PNG evidence. Stream-send follow-up SS-001 is complete; SS-002 is complete (256 KiB rejected); SS-003 is complete (64 KiB gzip rejected) and SS-004 is deferred because its evidence gate is unmet. Full Compose startup and Kiri comparison are outside this iteration. Existing ST/CP qualification gaps remain open.
+
+Streamed layer preparation ST-001–003 implementation and ST-005 profiles are delivered: [plan/status](streamed-layer-preparation-plan.md), [matched report](../qa/streamed-layer-preparation/final/README.md). ST-004 memory/idle/historical EOF/in-sync interruption gates remain open; PR #55 stays draft.
+This follows the CP profiling/fixes; retain CP-005's unresolved memory/reliability gates.
+
+Current measured startup work: [layer transfer and guest preparation plan](layer-transfer-preparation-plan.md).
+Execute CP-001–005 there sequentially on PR #55: fix, focused verification, matched
+container-create profile, incremental commit/push. Preserve dynamic memory and
+publish before/after per-container tables and SVG timelines. Historical work below
+remains evidence, not a request to rerun completed suites.
+
 Architecture: [speed engineering plan](speed-engineering-plan.md).
 
 Current iteration: [native engine implementation plan](native-engine-v2-plan.md).

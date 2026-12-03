@@ -1,0 +1,12 @@
+
+running 5 tests
+test startup_profile::tests::disabled_and_failed_scopes_do_not_leak_to_next_request ... ok
+test startup_profile::tests::hierarchy_cpu_counts_and_outcomes_survive_aggregation ... ok
+test startup_profile::tests::memory_fields_require_known_units_complete_fields_and_bounded_values ... ok
+test startup_profile::tests::pages_preserve_counts_and_fit_the_existing_wire_bound ... ok
+test startup_profile::tests::saturation_is_explicit_and_storage_is_bounded ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 113 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.45028804102912545, "exit": 0, "cleanup": true, "timeout": false}

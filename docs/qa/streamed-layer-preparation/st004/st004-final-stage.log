@@ -1,0 +1,69 @@
+Image: OK
+[0/1] Planning build
+Building for production...
+[0/2] Write swift-version--58304C5D6DBC2206.txt
+Build of product 'ConjetApp' complete! (2.27s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+Building for production...
+[0/2] Write swift-version--58304C5D6DBC2206.txt
+Build of product 'conjet' complete! (0.29s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+Building for production...
+[0/2] Write swift-version--58304C5D6DBC2206.txt
+Build of product 'conjetd' complete! (0.28s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+Building for production...
+[0/2] Write swift-version--58304C5D6DBC2206.txt
+Build of product 'conjet-port-helper' complete! (0.28s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+   Compiling conjet-launch-service v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/guest/launch-service)
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> guest/launch-service/src/server.rs:733:14
+    |
+733 |             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+733 -             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+733 +             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    |
+
+   Compiling jetstream v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/jetstream)
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+  --> jetstream/src/devices/vsock.rs:99:10
+   |
+99 |         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |          ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+99 -         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+99 +         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+   |
+
+warning: `jetstream` (lib) generated 1 warning (run `cargo fix --lib -p jetstream` to apply 1 suggestion)
+warning: `conjet-launch-service` (lib) generated 1 warning (run `cargo fix --lib -p conjet-launch-service` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 50.00s
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/conjet: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/conjetd: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/conjet-port-helper: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-network: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-buildkit-bridge: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-swarm-companion: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/MacOS/Conjet Menu Bar: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Library/LoginItems/Conjet Menu Bar.app: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Resources/ConjetTools/conjet: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Resources/ConjetTools/conjetd: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Resources/ConjetTools/conjet-port-helper: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-network: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-buildkit-bridge: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-swarm-companion: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app/Contents/MacOS/Conjet: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app: replacing existing signature
+/Volumes/ExternalSSD/dev_workspace/tmp/conjet-stream-qa/final-dist/Conjet.app

@@ -1,0 +1,8 @@
+
+running 1 test
+test wire::tests::size_is_validated_before_payload_read ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.00s
+
+
+{"elapsed_seconds": 0.004692332993727177, "exit": 0, "cleanup": true, "timeout": false}

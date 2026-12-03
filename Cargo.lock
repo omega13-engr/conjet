@@ -166,7 +166,9 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 name = "conjet-launch-service"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64",
+ "flate2",
  "getrandom 0.3.4",
  "hmac",
  "libc",
@@ -174,6 +176,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "tempfile",
  "thiserror",
 ]
 

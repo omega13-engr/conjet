@@ -1,0 +1,48 @@
+{
+  "production_guest_source": "f8a32a1",
+  "reference_guest_source": "662f93e",
+  "binaries": {
+    "before": {
+      "conjet": "8f3bec9b4c88f4334964d47cc56e54320de28dca38c4aeeb8a1972ae8ec91d0c",
+      "conjetd": "2535cf9c469417bc449e712faf394b59e50b3fefe59c48850bb8909cd719f064",
+      "Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+      "conjet-launchd-linux-arm64": "c8e82950d5b6f28cf63f3b6387ffc6f60d4e41934e8760c4db42f73ce3acad02",
+      "conjet-network": "9f6b41e39b08fc7d5b9a0b21c5f6011ee53e2330e15dc48c8e61e0d1011dff3e",
+      "conjet-buildkit-bridge": "fe0c8d2c2c1b99276ee1e0cfef9f6f6afc261e74585d31b1dd1e97fe35440d58",
+      "conjet-swarm-companion": "493d810777574ba54fe9ddd700e1650c5aadc6f8da416e8bd7089bf8c32ce957"
+    },
+    "after": {
+      "conjet": "8f3bec9b4c88f4334964d47cc56e54320de28dca38c4aeeb8a1972ae8ec91d0c",
+      "conjetd": "2535cf9c469417bc449e712faf394b59e50b3fefe59c48850bb8909cd719f064",
+      "Conjet Core": "9182bf15a38ef376ac840545edd84c66c4ae02139bdebc8aabf2fec40762f9dc",
+      "conjet-launchd-linux-arm64": "16dfda99f82d9416cc685dd025db99dc3c365214cb70a6cca96d0f4f0ab4ab11",
+      "conjet-network": "9f6b41e39b08fc7d5b9a0b21c5f6011ee53e2330e15dc48c8e61e0d1011dff3e",
+      "conjet-buildkit-bridge": "fe0c8d2c2c1b99276ee1e0cfef9f6f6afc261e74585d31b1dd1e97fe35440d58",
+      "conjet-swarm-companion": "493d810777574ba54fe9ddd700e1650c5aadc6f8da416e8bd7089bf8c32ce957"
+    },
+    "changed": [
+      "conjet-launchd-linux-arm64"
+    ]
+  },
+  "archive_sha256": {
+    "services.tar": "569cf040ff26764d095a484cb1f1e913097ebfcdc9a8eb38d7703a333fcdce35",
+    "unique-services.tar": "49af78eda23e60ed03037385fcde91aa8e4b88c2bb43dfb056b2019f97c4cb9d",
+    "syscall-tests.tar": "6e37a64f1fc4d91d617ca4e4acae4891d737e9e3357c7ddd79cdf98fcfac28a3",
+    "syscall-final-tests.tar": "50845aefcb89db0234b4ac5d3f2d9cc5f63b78d0b5504daa107a85c30c48f2b5",
+    "running-sync-tests.tar": "fe0e0a74122c2215e7bb56c3265a229a4286dcf36cd0a81aabb3e23d927db48f",
+    "qualified-tests.tar": "95fb5ca61c5849d09408cae8a7b9c65159e491e845d993f2d7ab1653adbccd4d"
+  },
+  "toolchains": {
+    "guest_rust": "rustc 1.94.1 (e408947bf 2026-03-25)",
+    "host_rust": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+    "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.2.0",
+    "llvm": "Homebrew clang version 23.1.6\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /opt/homebrew/Cellar/llvm/23.1.6/bin\nConfiguration file: /opt/homebrew/Cellar/llvm/23.1.6/etc/clang/arm64-apple-darwin27.cfg"
+  },
+  "final_source_sha256": {
+    "guest/launch-service/src/image_upload.rs": "cdbc7f49b38a0618cd5f5a5365e80c23191a886ba31bcd842d5539f8ba478e1d",
+    "guest/launch-service/src/layer_recovery_tests.rs": "9660d69a2de82e1c55f944bc32d0fa55f1e18605bee1f5ac3e688da4462c8844",
+    "benchmarks/native-fresh-buildx.py": "f5517e4d4d6630ae9f44d813887cf9fab920a83c1eff36de42434916a301aa95",
+    "benchmarks/compatibility/layer_recovery.py": "ea355ab51697662415581ca0db2977a3302094d7e81440ff5df3a7c73c372322",
+    "benchmarks/compatibility/test_layer_recovery.py": "ddfb71997a266248ecad8ca466b1506bcccc68faed878ecdb15cc2de7d7f1128"
+  }
+}

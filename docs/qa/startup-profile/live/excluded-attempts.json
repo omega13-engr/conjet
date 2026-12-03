@@ -1,0 +1,138 @@
+[
+  {
+    "name": "pilot",
+    "reason": "launcher did not forward detailed profiling flag",
+    "raw_receipt_sha256": "458c89c9c18a7de054da8639eea51f0a6cc4ffd4b75caa0cc322e062896b46b5",
+    "passed": true,
+    "elapsed_seconds": 43.57051341701299,
+    "runtime_cleanup": true,
+    "production_unchanged": true,
+    "children_reaped": true,
+    "sha256": {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "8c752552aa71a200944bcb6f7b8719a3320547e6e0c0c71749051a6026be2e6d",
+      "conjetd": "ccb0d3b4b2cdbcfdd08cae2c8408194b326046878942bf6bc9e920ee64a2beda",
+      "Conjet Core": "f88d2f47de2ede0bb2f18b9d2b8cabf9d4e02f6ff884b58bfd786ad9eb2b9db7",
+      "conjet-launchd-linux-arm64": "2f9b846a62e7e1cd71b93b8b6eefe9f3db1997df7100137ca4aca9caa0b9c880"
+    },
+    "startup_trace_footers": [
+      {
+        "attempted": 277,
+        "dropped": 0,
+        "emitted": 277,
+        "kind": "conjet_startup_trace_footer",
+        "process": 76672,
+        "write_errors": 0
+      }
+    ]
+  },
+  {
+    "name": "pilot-detail",
+    "reason": "sysfs disk sampling unavailable; attribution rejected",
+    "raw_receipt_sha256": "1c8ec1dd6e41b15320a78afeb217b7466ea6c3da5751e472eb40334a8fe09430",
+    "passed": true,
+    "elapsed_seconds": 42.16418658295879,
+    "runtime_cleanup": true,
+    "production_unchanged": true,
+    "children_reaped": true,
+    "sha256": {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "0dec665810361eff685861c6316ff9201eedbc25016b7280bf6973367a903d0e",
+      "conjetd": "b9f8963807e156f1d2f37282715a8efa032a611d59147a9ea0bffa7b7aac596a",
+      "Conjet Core": "f88d2f47de2ede0bb2f18b9d2b8cabf9d4e02f6ff884b58bfd786ad9eb2b9db7",
+      "conjet-launchd-linux-arm64": "2f9b846a62e7e1cd71b93b8b6eefe9f3db1997df7100137ca4aca9caa0b9c880"
+    },
+    "startup_trace_footers": [
+      {
+        "attempted": 908,
+        "dropped": 0,
+        "emitted": 908,
+        "kind": "conjet_startup_trace_footer",
+        "process": 79624,
+        "write_errors": 0
+      }
+    ]
+  },
+  {
+    "name": "pilot-diskstats",
+    "reason": "qualified pilot excluded from paired controls",
+    "raw_receipt_sha256": "9d487868e855beacac020a3d24d31e123d6d43ca0a705e16aa72a4884c364aed",
+    "passed": true,
+    "elapsed_seconds": 40.602478082990274,
+    "runtime_cleanup": true,
+    "production_unchanged": true,
+    "children_reaped": true,
+    "sha256": {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "0dec665810361eff685861c6316ff9201eedbc25016b7280bf6973367a903d0e",
+      "conjetd": "b9f8963807e156f1d2f37282715a8efa032a611d59147a9ea0bffa7b7aac596a",
+      "Conjet Core": "8784b8b4550720ad567ccd0ce464718c2389eb4dc4cba040debf7698911075d6",
+      "conjet-launchd-linux-arm64": "8bd09c496a3be1ec7687d9eb3ee12b5068b782aa181a64965062d2aeed245ab1"
+    },
+    "startup_trace_footers": [
+      {
+        "attempted": 919,
+        "dropped": 0,
+        "emitted": 919,
+        "kind": "conjet_startup_trace_footer",
+        "process": 83339,
+        "write_errors": 0
+      }
+    ]
+  },
+  {
+    "name": "unique-2-detail",
+    "reason": "unpaired: following off run failed",
+    "raw_receipt_sha256": "4c969b9054a13ff63e68d11d98e93d1b4e0d43db9ae1ea565a78756c93c0cd4e",
+    "passed": true,
+    "elapsed_seconds": 47.44091287499759,
+    "runtime_cleanup": true,
+    "production_unchanged": true,
+    "children_reaped": true,
+    "sha256": {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "0dec665810361eff685861c6316ff9201eedbc25016b7280bf6973367a903d0e",
+      "conjetd": "b9f8963807e156f1d2f37282715a8efa032a611d59147a9ea0bffa7b7aac596a",
+      "Conjet Core": "8784b8b4550720ad567ccd0ce464718c2389eb4dc4cba040debf7698911075d6",
+      "conjet-launchd-linux-arm64": "8bd09c496a3be1ec7687d9eb3ee12b5068b782aa181a64965062d2aeed245ab1"
+    },
+    "startup_trace_footers": [
+      {
+        "attempted": 1099,
+        "dropped": 0,
+        "emitted": 1099,
+        "kind": "conjet_startup_trace_footer",
+        "process": 88836,
+        "write_errors": 0
+      }
+    ]
+  },
+  {
+    "name": "unique-2-off",
+    "reason": "compose create failed: failed to fill whole buffer; cause unestablished",
+    "raw_receipt_sha256": "992e7c811267e9b073c325c581b9734667b361a919ed30c90f27a4d9bce74e64",
+    "passed": false,
+    "elapsed_seconds": 33.08146991604008,
+    "runtime_cleanup": true,
+    "production_unchanged": true,
+    "children_reaped": true,
+    "sha256": {
+      "docker": "cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077",
+      "docker-buildx": "32208f721e053f3cf56741e16c585019f9281e4a1cda9bbbeaee35a32fb0d28f",
+      "docker-compose": "ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559",
+      "conjet": "0dec665810361eff685861c6316ff9201eedbc25016b7280bf6973367a903d0e",
+      "conjetd": "b9f8963807e156f1d2f37282715a8efa032a611d59147a9ea0bffa7b7aac596a",
+      "Conjet Core": "8784b8b4550720ad567ccd0ce464718c2389eb4dc4cba040debf7698911075d6",
+      "conjet-launchd-linux-arm64": "8bd09c496a3be1ec7687d9eb3ee12b5068b782aa181a64965062d2aeed245ab1"
+    },
+    "startup_trace_footers": []
+  }
+]

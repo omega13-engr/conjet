@@ -1,0 +1,66 @@
+{
+  "shared": {
+    "vda": {
+      "median_delta": {
+        "reads_completed": 0,
+        "sectors_read": 0,
+        "read_ms": 0,
+        "writes_completed": 0,
+        "sectors_written": 0,
+        "write_ms": 0,
+        "io_ms": 0,
+        "weighted_io_ms": 0,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "max_observed_outstanding": 0
+    },
+    "vdb": {
+      "median_delta": {
+        "reads_completed": 25294,
+        "sectors_read": 541968,
+        "read_ms": 3543,
+        "writes_completed": 146133,
+        "sectors_written": 4509208,
+        "write_ms": 581430,
+        "io_ms": 2424,
+        "weighted_io_ms": 584262,
+        "read_bytes": 277487616,
+        "write_bytes": 2308714496
+      },
+      "max_observed_outstanding": 121
+    }
+  },
+  "unique": {
+    "vda": {
+      "median_delta": {
+        "reads_completed": 0,
+        "sectors_read": 0,
+        "read_ms": 0,
+        "writes_completed": 0,
+        "sectors_written": 0,
+        "write_ms": 0,
+        "io_ms": 0,
+        "weighted_io_ms": 0,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "max_observed_outstanding": 0
+    },
+    "vdb": {
+      "median_delta": {
+        "reads_completed": 18191,
+        "sectors_read": 1233816,
+        "read_ms": 3389,
+        "writes_completed": 108532,
+        "sectors_written": 7978584,
+        "write_ms": 2525251,
+        "io_ms": 6136,
+        "weighted_io_ms": 2528640,
+        "read_bytes": 631713792,
+        "write_bytes": 4085035008
+      },
+      "max_observed_outstanding": 128
+    }
+  }
+}

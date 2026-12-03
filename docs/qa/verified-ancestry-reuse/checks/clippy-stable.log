@@ -1,0 +1,68 @@
+    Checking cfg-if v1.0.4
+    Checking typenum v1.20.1
+    Checking libc v0.2.186
+    Checking subtle v2.6.1
+    Checking serde_core v1.0.228
+    Checking adler2 v2.0.1
+    Checking bitflags v2.13.0
+    Checking linux-raw-sys v0.12.1
+    Checking simd-adler32 v0.3.10
+    Checking crc32fast v1.5.5
+    Checking zmij v1.0.21
+    Checking sha2-asm v0.6.4
+    Checking miniz_oxide v0.9.1
+    Checking itoa v1.0.18
+    Checking rustix v1.1.4
+    Checking fastrand v2.4.1
+    Checking once_cell v1.21.4
+    Checking memchr v2.8.2
+    Checking thiserror v2.0.18
+    Checking anyhow v1.0.102
+    Checking base64 v0.22.1
+    Checking cpufeatures v0.2.17
+    Checking generic-array v0.14.7
+    Checking filetime v0.2.30
+    Checking getrandom v0.4.3
+    Checking getrandom v0.3.4
+    Checking tar v0.4.46
+    Checking flate2 v1.1.11
+    Checking crypto-common v0.1.7
+    Checking block-buffer v0.10.4
+    Checking digest v0.10.7
+    Checking hmac v0.12.1
+    Checking sha2 v0.10.9
+    Checking tempfile v3.27.0
+    Checking serde v1.0.228
+    Checking serde_json v1.0.150
+    Checking conjet-launch-service v0.1.0 (/Volumes/ExternalSSD/dev_workspace/tmp/conjet-oci-layers/guest/launch-service)
+warning: methods `contains_history` and `prepare_stream` are never used
+    --> guest/launch-service/src/layer_store.rs:920:19
+     |
+ 370 | impl Store {
+     | ---------- methods in this implementation
+...
+ 920 |     pub(crate) fn contains_history(&self, chain: &str, config: &str) -> anyhow::Result<bool> {
+     |                   ^^^^^^^^^^^^^^^^
+...
+1030 |     pub(crate) fn prepare_stream(
+     |                   ^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: this function has too many arguments (8/7)
+   --> guest/launch-service/src/exec_fixture.rs:195:1
+    |
+195 | / pub(crate) fn execute(
+196 | |     pidfd: OwnedFd,
+197 | |     id: [u8; 16],
+198 | |     spec: LaunchSpec,
+...   |
+203 | |     publish: impl FnOnce(&crate::pty::Master),
+204 | | ) -> io::Result<ExecResult> {
+    | |___________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+    = note: `#[warn(clippy::too_many_arguments)]` on by default
+
+warning: `conjet-launch-service` (lib) generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 5.54s

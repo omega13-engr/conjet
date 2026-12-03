@@ -1,0 +1,30 @@
+
+running 23 tests
+test layer_format::tests::replacement_removes_only_slash_bounded_descendants ... ok
+test layer_jobs::tests::abandoned_owner_wakes_duplicate_with_failure ... ok
+test layer_jobs::tests::two_independent_jobs_progress_while_duplicates_share_one_result ... ok
+test layer_jobs::tests::cancellation_deadline_pressure_and_aggregate_memory_release_reservations ... ok
+test layer_store::tests::corruption_truncation_and_cancellation_never_publish_partial_content ... ok
+test layer_store::tests::gzip_diffid_and_rejected_unsafe_history_preserve_atomicity ... ok
+test layer_store::tests::partial_write_poison_prevents_replay_and_commit ... ok
+test layer_store::tests::pinned_helper_mode_policy_cannot_alias_sanitized_histories ... ok
+test layer_store::tests::quota_exhaustion_releases_transactions_without_publishing ... ok
+test layer_store::tests::image_removal_retains_shared_prefixes_and_rejects_corrupt_receipts ... ok
+test layer_store::tests::malformed_delta_metadata_never_becomes_a_valid_snapshot ... ok
+test layer_store::tests::streaming_parser_matches_seek_validator_and_rejects_bad_archives ... ok
+test layer_store::tests::upload_commit_publishes_same_inode_with_one_charge_and_no_second_hash ... ok
+test layer_store::tests::streaming_length_digest_and_cancellation_fail_before_publication ... ok
+test layer_store::tests::layer_local_receipts_reconstruct_without_inherited_namespace_and_survive_restart ... ok
+test layer_stream::tests::decoded_limit_stops_expansion_and_read_failure_propagates ... ok
+test layer_store::tests::streaming_extract_verifies_both_digests_and_writes_payload_once ... ok
+test layer_store::tests::durable_prefixes_preserve_links_and_apply_whiteouts_without_mutating_parents ... ok
+test layer_store::tests::identical_layers_on_different_parents_have_distinct_snapshot_histories ... ok
+test layer_store::tests::delta_parent_checkpoint_preserves_whiteouts_and_inherited_hardlinks ... ok
+test layer_store::tests::upload_duplicate_destination_and_wrong_store_preserve_content_and_quota ... ok
+test layer_store::tests::upload_corruption_truncation_and_cancellation_never_publish ... ok
+test layer_store::tests::long_delta_history_uses_bounded_full_checkpoint ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 2.59s
+
+
+{"elapsed_seconds": 2.918239666032605, "exit": 0, "cleanup": true, "timeout": false}

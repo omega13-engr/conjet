@@ -42,7 +42,7 @@ fn listener() -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-fn accept(listener: &OwnedFd) -> io::Result<Option<OwnedFd>> {
+fn accept(listener: &OwnedFd) -> io::Result<Option<(OwnedFd, u32)>> {
     let mut address: libc::sockaddr_vm = unsafe { zeroed() };
     let mut size = size_of::<libc::sockaddr_vm>() as libc::socklen_t;
     // accept4 writes only to the bounded sockaddr and returns an independent descriptor.
@@ -72,7 +72,7 @@ fn accept(listener: &OwnedFd) -> io::Result<Option<OwnedFd>> {
     {
         return Ok(None);
     }
-    Ok(Some(fd))
+    Ok(Some((fd, address.svm_port)))
 }
 
 #[derive(Clone, Copy)]
@@ -128,7 +128,7 @@ pub fn serve(key_path: &Path, profile: Profile) -> Result<(), Box<dyn std::error
             Err(_) if shutdown.requested() => break Ok(()),
             Err(error) => break Err(error),
         }
-        let socket = match accept(&listener) {
+        let (socket, host_port) = match accept(&listener) {
             Ok(Some(socket)) => socket,
             Ok(None) => continue,
             Err(error) => break Err(error),
@@ -151,12 +151,15 @@ pub fn serve(key_path: &Path, profile: Profile) -> Result<(), Box<dyn std::error
         let stream = Stream::nonblocking(socket, Some(Arc::clone(&shutdown)));
         let worker_server = Arc::clone(&server);
         match thread::Builder::new()
-            .name("launch-connection".into())
+            .name(format!("launch-{host_port}"))
             .spawn(move || {
                 if let Err(error) = worker_server.serve(stream)
                     && !worker_server.shutdown().requested()
                 {
-                    eprintln!("launch connection closed: {error}");
+                    eprintln!(
+                        "launch connection closed pid={} host_port={host_port}: {error}",
+                        std::process::id()
+                    );
                 }
             }) {
             Ok(worker) => workers.push(worker),

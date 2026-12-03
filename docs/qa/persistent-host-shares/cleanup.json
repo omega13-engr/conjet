@@ -1,0 +1,10 @@
+{
+  "owned_runtime_processes_remaining": 0,
+  "disposable_runtime_roots_removed": 10,
+  "qa_artifact_entries_removed": 309,
+  "borrowed_assets_unchanged": true,
+  "candidate_installed": false,
+  "persistent_jobs_created": false,
+  "production_unchanged": true,
+  "source_retained_in_git": true
+}

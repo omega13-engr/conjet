@@ -1,0 +1,38 @@
+[
+  {
+    "label": "ss003-shared-detail",
+    "group": "ss003",
+    "workload": "shared",
+    "tracing": "detail",
+    "started_unix": 1796175552.531592,
+    "ended_unix": 1796175579.4369202,
+    "exit": 0
+  },
+  {
+    "label": "ss003-shared-off",
+    "group": "ss003",
+    "workload": "shared",
+    "tracing": "off",
+    "started_unix": 1796175597.929963,
+    "ended_unix": 1796175624.090514,
+    "exit": 0
+  },
+  {
+    "label": "ss003-unique-detail",
+    "group": "ss003",
+    "workload": "unique",
+    "tracing": "detail",
+    "started_unix": 1796175646.4016151,
+    "ended_unix": 1796175670.265973,
+    "exit": 0
+  },
+  {
+    "label": "ss003-unique-off",
+    "group": "ss003",
+    "workload": "unique",
+    "tracing": "off",
+    "started_unix": 1796175696.252768,
+    "ended_unix": 1796175722.409751,
+    "exit": 0
+  }
+]

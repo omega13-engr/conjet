@@ -23,7 +23,7 @@ const DIRECTORY: libc::c_int = libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOF
 pub(super) struct Root {
     path: PathBuf,
     directory: File,
-    shared_readonly: Option<(PathBuf, File)>,
+    shared: Vec<(PathBuf, File, bool)>,
 }
 
 impl Root {
@@ -49,46 +49,72 @@ impl Root {
         Ok(Self {
             path,
             directory,
-            shared_readonly: None,
+            shared: Vec::new(),
         })
     }
 
-    pub(super) fn share_readonly(mut self, path: PathBuf) -> anyhow::Result<Self> {
+    pub(super) fn share(
+        mut self,
+        path: PathBuf,
+        read_only: bool,
+        removable: bool,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            removable || !path.starts_with("/Volumes"),
+            "shared folder requires enable_removable_host_mounts"
+        );
+        anyhow::ensure!(
+            path != self.path && !self.shared.iter().any(|(root, _, _)| root == &path),
+            "duplicate shared folder"
+        );
         anyhow::ensure!(
             path.is_absolute() && path.parent().is_some() && path.canonicalize()? == path,
-            "read-only share requires a canonical absolute directory"
+            "shared folder requires a canonical absolute non-root directory"
         );
         let mut dir = File::open("/")?;
         for part in path.strip_prefix("/")?.components() {
             let Component::Normal(name) = part else {
-                anyhow::bail!("invalid read-only share path")
+                anyhow::bail!("invalid shared folder path")
             };
             dir = open_at(&dir, &component(name)?, libc::O_RDONLY | DIRECTORY, 0)?;
         }
         let info = dir.metadata()?;
         anyhow::ensure!(
             info.uid() == unsafe { libc::geteuid() } && info.mode() & 0o022 == 0,
-            "read-only share must be owned by the current user without group or world write access"
+            "shared folder must be owned by the current user without group or world write access"
         );
-        self.shared_readonly = Some((path, dir));
+        self.shared.push((path, dir, read_only));
         Ok(self)
     }
 
     pub(super) fn source(&self, source: &Path, read_only: bool) -> Result<File, Rejected> {
-        if let Some((path, directory)) = &self.shared_readonly {
+        let authorized = self
+            .shared
+            .iter()
+            .filter(|(path, _, _)| source.starts_with(path))
+            .max_by_key(|(path, _, _)| path.components().count());
+        // A nested profile-owned root is an explicit read-write authorization.
+        let authorized = authorized.filter(|(path, _, _)| {
+            !source.starts_with(&self.path)
+                || path.components().count() > self.path.components().count()
+        });
+        let (root, anchor) = if let Some((path, directory, only_read)) = authorized {
+            if *only_read && !read_only {
+                return Err(Rejected::bad(
+                    "shared folder only authorizes read-only mounts",
+                ));
+            }
             if source == path {
-                if !read_only {
-                    return Err(Rejected::bad(
-                        "authorized project directory requires a read-only mount",
-                    ));
-                }
                 return directory
                     .try_clone()
                     .map_err(|err| Rejected::internal(err.to_string()));
             }
-        }
+            (path, directory)
+        } else {
+            (&self.path, &self.directory)
+        };
         let path = source
-            .strip_prefix(&self.path)
+            .strip_prefix(root)
             .map_err(|_| Rejected::bad("host bind source lies outside the configured root"))?;
         if path.as_os_str().is_empty() || path.as_os_str().len() > 1024 {
             return Err(Rejected::bad(
@@ -97,7 +123,7 @@ impl Root {
         }
         let open = || -> io::Result<File> {
             let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-            let parent = descend(&self.directory, parent)?;
+            let parent = descend(anchor, parent)?;
             let leaf = component(path.file_name().ok_or(io::ErrorKind::InvalidInput)?)?;
             let flags = if read_only {
                 libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
@@ -143,6 +169,50 @@ fn descend(anchor: &File, relative: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn shares_cover_descendants_with_specific_permissions_and_no_symlink_escape() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let owned = base.join("owned");
+        let shared = base.join("shared");
+        let nested = shared.join("nested");
+        for path in [&owned, &shared, &nested] {
+            std::fs::create_dir(path).unwrap();
+            std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
+        }
+        symlink(&owned, nested.join("escape")).unwrap();
+        let root = Root::open(owned.clone(), &base)
+            .unwrap()
+            .share(shared.clone(), false, true)
+            .unwrap()
+            .share(nested.clone(), true, true)
+            .unwrap();
+        assert!(root.source(&shared, false).is_ok());
+        assert!(root.source(&nested, true).is_ok());
+        assert!(root.source(&nested, false).is_err());
+        assert!(root.source(&nested.join("escape"), true).is_err());
+        assert!(root.source(&nested.join("../"), true).is_err());
+        assert!(root
+            .source(&shared.with_extension("sibling"), true)
+            .is_err());
+        assert!(root.share(nested.clone(), true, true).is_err());
+        assert!(Root::open(owned.clone(), &base)
+            .unwrap()
+            .share(PathBuf::from("/"), true, true)
+            .is_err());
+        assert!(Root::open(owned.clone(), &base)
+            .unwrap()
+            .share(base.join("missing"), true, true)
+            .is_err());
+        if base.starts_with("/Volumes") {
+            assert!(Root::open(owned, &base)
+                .unwrap()
+                .share(shared, true, false)
+                .is_err());
+        }
+    }
 
     #[test]
     fn compose_postgres_keeps_named_data_and_readonly_migrations() {
@@ -234,7 +304,7 @@ mod tests {
         }
         let root = Root::open(owned, &path)
             .unwrap()
-            .share_readonly(project.clone())
+            .share(project.clone(), true, true)
             .unwrap();
         let inode = root
             .source(&project, true)

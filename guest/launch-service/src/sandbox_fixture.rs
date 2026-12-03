@@ -888,7 +888,10 @@ impl Sandbox {
         cgroup_path: Option<&Path>,
         namespaces: &crate::namespace_mount::NamespacePlan<'_>,
         init_fd: Option<std::os::fd::RawFd>,
-        before_filter: impl FnOnce() -> io::Result<()>,
+        callbacks: (
+            impl FnOnce(u64) -> io::Result<()>,
+            impl FnOnce() -> io::Result<()>,
+        ),
     ) -> io::Result<()> {
         // Open the trusted inode in the child's mount namespace. A descriptor
         // opened before clone refers to the parent's mount and cannot be used
@@ -942,6 +945,7 @@ impl Sandbox {
                 )
             }),
         )?;
+        let mount_started = std::time::Instant::now();
         match &self.root {
             RootMode::Overlay(options) => step(
                 "private overlay",
@@ -973,6 +977,10 @@ impl Sandbox {
                 )?;
             }
         }
+        let root_mount_ns = mount_started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        // The helper control socket still occupies stdin here. Later setup
+        // replaces stdin and closes inherited descriptors before exec.
+        (callbacks.0)(root_mount_ns)?;
         if !self.initial_files.is_empty() {
             let root = Path::new(OsStr::from_bytes(self.new_root.to_bytes()));
             for file in &self.initial_files {
@@ -1150,7 +1158,7 @@ impl Sandbox {
                 self.docker_net_admin,
             ),
         )?;
-        before_filter()?;
+        (callbacks.1)()?;
         step("exec signals", security::prepare_exec_signals())?;
         step(
             "seccomp syscall denials",

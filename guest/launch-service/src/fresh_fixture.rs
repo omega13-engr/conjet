@@ -552,6 +552,7 @@ struct Record {
     exec: &'static str,
     exit: Option<Value>,
     helper_failed: bool,
+    root_mount_ns: Option<u64>,
     network_cleanup: &'static str,
     network_enabled: bool,
     networks: Vec<NetworkAttachment>,
@@ -626,6 +627,7 @@ impl Record {
         let mut state = json!({
             "handle": self.handle, "revision": self.revision, "phase": self.phase.name(),
             "exec": self.exec, "exit": self.exit, "helper_failed": self.helper_failed,
+            "root_mount_ns": self.root_mount_ns,
             "network_cleanup": self.network_cleanup,
             "cleanup": match self.phase {
                 Phase::Removed => "complete",
@@ -1112,6 +1114,7 @@ pub(crate) struct FreshFixture {
     allow_crash: bool,
     intent: Intent,
     ledger: Mutex<Ledger>,
+    layers: Option<crate::layer_service::Service>,
     build_runtime: Mutex<BuildRuntime>,
     build_registry: Mutex<Option<BuildRegistry>>,
     private_networks: Arc<
@@ -1135,6 +1138,9 @@ pub(crate) struct ConnectionLease<'a> {
 
 impl Drop for ConnectionLease<'_> {
     fn drop(&mut self) {
+        if let Some(layers) = &self.fresh.layers {
+            layers.disconnect(self.id);
+        }
         let mut ledger = self.fresh.ledger.lock().expect("fresh ledger");
         ledger.images.disconnect(self.id);
         ledger.copies.disconnect(self.id);
@@ -1304,6 +1310,17 @@ impl FreshFixture {
                 .env_clear()
                 .status()?
                 .success();
+        let layers = if oci && image_store::disk_store_enabled() {
+            Some(crate::layer_service::Service::open()?)
+        } else {
+            None
+        };
+        let mut ledger = Ledger::default();
+        if let Some(layers) = &layers {
+            for (config, binding) in layers.bindings()? {
+                ledger.images.register_layer(&config, &binding.chain);
+            }
+        }
         Ok(Arc::new(Self {
             image_digest,
             benchmark_digest,
@@ -1317,7 +1334,8 @@ impl FreshFixture {
             bridge_available,
             allow_crash,
             intent,
-            ledger: Mutex::new(Ledger::default()),
+            ledger: Mutex::new(ledger),
+            layers,
             build_runtime: Mutex::default(),
             build_registry: Mutex::default(),
             private_networks: Default::default(),
@@ -1750,6 +1768,7 @@ impl FreshFixture {
             exec: "pending",
             exit: None,
             helper_failed: false,
+            root_mount_ns: None,
             network_cleanup: if bridge { "pending" } else { "not_applicable" },
             network_enabled: scope.is_some(),
             networks: endpoints
@@ -2238,6 +2257,13 @@ impl FreshFixture {
                 crate::exec_fixture::receive_event(peer.as_raw_fd())?
             {
                 match event {
+                    b'D' if !exit_received => {
+                        let mut duration = [0; 8];
+                        peer.read_exact(&mut duration)?;
+                        self.update(&workload, |record| {
+                            record.root_mount_ns = Some(u64::from_le_bytes(duration));
+                        });
+                    }
                     b'P' => self.update(&workload, |record| {
                         if !record.cancelled {
                             record.change(Phase::Preparing);
@@ -3444,6 +3470,7 @@ impl FreshFixture {
             }
         };
         let mut guard = self.ledger.lock().expect("fresh ledger");
+        let ledger_wait_ns = arrival.elapsed().as_nanos();
         if guard
             .exec_output
             .as_ref()
@@ -3586,7 +3613,9 @@ impl FreshFixture {
                     "last_sequence": guard.highest_sequence,
                     "workload": guard.records.back().map(Record::state),
                     "installed_images": guard.images.snapshot(),
+                    "runtime_features": crate::startup_profile::runtime_features(),
                     "disk_image_store": crate::image_store::disk_store_enabled(),
+                    "layer_store_bytes": self.layers.as_ref().map(|layers| layers.used_bytes()),
                     "exec_active": guard.exec_active,
                     "exec_streams": guard.exec_streams,
                     "active_workloads": guard.active().map(Record::state).collect::<Vec<_>>(),
@@ -3609,13 +3638,16 @@ impl FreshFixture {
                     .active()
                     .map(|record| record.image_digest.clone())
                     .collect();
-                let response = guard.images.handle(
+                let mut response = guard.images.handle(
                     request,
                     connection,
                     &self.image_digest,
                     &live_images,
                     expires,
                 )?;
+                if let Some(timings) = response.get_mut("timings") {
+                    timings["commit_ledger_wait_ns"] = json!(ledger_wait_ns);
+                }
                 Ok((Kind::Image, response))
             }
             Kind::Memory => {
@@ -4229,6 +4261,300 @@ impl FreshFixture {
         }
     }
 
+    pub(crate) fn prepare_layer_stream(
+        &self,
+        frame: Frame,
+        stream: &mut Stream,
+        boot: &str,
+        connection: ConnectionId,
+    ) -> Result<(), WireError> {
+        let request: crate::wire::LayerPrepare = frame.decode()?;
+        if request.boot_id != boot || !request.valid() {
+            return write_error(
+                stream,
+                frame.id,
+                "malformed",
+                "invalid streamed layer request",
+            );
+        }
+        let end = Instant::now() + Duration::from_millis(request.budget_ms);
+        stream.deadline(Some(end));
+        let fd = stream.as_raw_fd();
+        let check = || -> anyhow::Result<()> {
+            anyhow::ensure!(
+                Instant::now() < end,
+                "streamed preparation deadline elapsed"
+            );
+            anyhow::ensure!(!self.ledger.lock().unwrap().closing, "guest is draining");
+            let mut event = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let result = unsafe { libc::poll(&mut event, 1, 0) };
+            anyhow::ensure!(
+                result >= 0
+                    && event.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0,
+                "streamed preparation disconnected"
+            );
+            Ok(())
+        };
+        let correlation = format!(
+            "{}:{}",
+            crate::handshake::hex(&connection),
+            crate::handshake::hex(&frame.id)
+        );
+        let profile =
+            crate::startup_profile::Scope::with_devices(request.profile, correlation.clone());
+        let phase =
+            crate::startup_profile::Span::new("streamed_layer_request", &request.manifest, true);
+        let service = self.layers.as_ref().expect("negotiated layer store");
+        let mut result = service.prepare_stream(&request, connection, frame.id, stream, &check);
+        if result.is_ok() {
+            phase.success(0);
+        } else {
+            drop(phase);
+        }
+        if let Some(report) = profile.finish(result.is_ok()) {
+            let summary = service.save_profile(connection, report);
+            if let Ok(reply) = &mut result {
+                reply["profile"] = summary;
+            }
+        }
+        match result {
+            Ok(reply) => {
+                Frame::write(stream, Kind::LayerPrepare, frame.id, &reply).map_err(|error| {
+                    error.at_request("verified layer completion write", frame.kind, frame.id)
+                })
+            }
+            Err(error) => {
+                // No attempt to parse another frame after an incomplete body.
+                // Diagnostics contain identities/counts, never archive payload.
+                eprintln!(
+                    "layer_stream_failed request={correlation} index={} error={error:#}",
+                    request.index
+                );
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                Err(
+                    io::Error::other(format!("streamed layer preparation failed: {error:#}"))
+                        .into(),
+                )
+            }
+        }
+    }
+
+    pub(crate) fn image_upload(
+        &self,
+        frame: Frame,
+        stream: &mut Stream,
+        boot: &str,
+        connection: ConnectionId,
+    ) -> Result<(), WireError> {
+        let prepare = || -> Result<crate::wire::ImageUpload, Failure> {
+            let request: crate::wire::ImageUpload = frame
+                .decode()
+                .map_err(|_| ("malformed", "invalid image upload header"))?;
+            if request.boot_id != boot {
+                return Err(("stale_generation", "unexpected boot ID"));
+            }
+            if !request.valid() {
+                return Err(("malformed", "invalid image upload bounds"));
+            }
+            let guard = self.ledger.lock().expect("fresh ledger");
+            if guard.closing {
+                return Err(("busy", "fresh fixture is draining"));
+            }
+            drop(guard);
+            if let Some(layers) = &self.layers
+                && layers.owns(&request.transfer, connection)
+            {
+                layers
+                    .check_write(
+                        &request.transfer,
+                        connection,
+                        request.offset,
+                        request.length,
+                    )
+                    .map_err(|_| ("malformed", "invalid layer upload"))?;
+            } else {
+                self.ledger.lock().unwrap().images.check_write(
+                    &request.transfer,
+                    connection,
+                    request.offset,
+                    request.length,
+                )?;
+            }
+            Ok(request)
+        };
+        let request = match prepare() {
+            Ok(request) => request,
+            Err((code, message)) => {
+                write_error(stream, frame.id, code, message)?;
+                return Ok(());
+            }
+        };
+        crate::image_upload::receive(&request, frame.id, stream, |bytes| {
+            let guard = self.ledger.lock().expect("fresh ledger");
+            if guard.closing {
+                Err(("busy", "fresh fixture is draining"))
+            } else {
+                drop(guard);
+                if let Some(layers) = &self.layers
+                    && layers.owns(&request.transfer, connection)
+                {
+                    layers
+                        .write(&request.transfer, connection, request.offset, bytes)
+                        .map_err(|error| {
+                            if error
+                                .downcast_ref::<io::Error>()
+                                .is_some_and(|e| e.raw_os_error() == Some(libc::ENOSPC))
+                            {
+                                (crate::wire::IMAGE_STORAGE_FULL, "no space left on device")
+                            } else if error.to_string().contains("quota")
+                                || error.to_string().contains("image limit exceeded")
+                            {
+                                ("capacity", "layer store disk quota exceeded")
+                            } else {
+                                ("layer_write_failed", "layer transfer write failed")
+                            }
+                        })
+                } else {
+                    self.ledger.lock().unwrap().images.write_bytes(
+                        &request.transfer,
+                        connection,
+                        request.offset,
+                        bytes,
+                    )
+                }
+            }
+        })
+    }
+
+    pub(crate) fn has_layers(&self) -> bool {
+        self.layers.is_some()
+    }
+
+    fn layer_operation(
+        &self,
+        frame: &Frame,
+        stream: &mut Stream,
+        boot: &str,
+        connection: ConnectionId,
+        profiling: bool,
+    ) -> Result<(), WireError> {
+        use anyhow::{Context, ensure};
+        let profile = crate::startup_profile::Scope::with_devices(
+            profiling,
+            if profiling {
+                format!(
+                    "{}:{}",
+                    crate::handshake::hex(&connection),
+                    crate::handshake::hex(&frame.id)
+                )
+            } else {
+                String::new()
+            },
+        );
+        let phase = crate::startup_profile::Span::new("layer_request", boot, true);
+        let mut outcome = (|| -> anyhow::Result<Value> {
+            let service = self.layers.as_ref().context("layer store is unavailable")?;
+            let request: crate::layer_service::Request = frame.decode()?;
+            ensure!(request.boot_id == boot, "stale layer-store generation");
+            ensure!(
+                (1..=30000).contains(&request.budget_ms),
+                "invalid layer deadline"
+            );
+            let end = Instant::now() + Duration::from_millis(request.budget_ms);
+            let check = || -> anyhow::Result<()> {
+                ensure!(Instant::now() < end, "layer preparation deadline elapsed");
+                ensure!(!self.ledger.lock().unwrap().closing, "guest is draining");
+                let mut event = libc::pollfd {
+                    fd: stream.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let result = unsafe { libc::poll(&mut event, 1, 0) };
+                ensure!(
+                    result >= 0
+                        && event.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0,
+                    "layer preparation connection closed"
+                );
+                if event.revents & libc::POLLIN != 0 {
+                    let mut byte = 0u8;
+                    let size = unsafe {
+                        libc::recv(
+                            stream.as_raw_fd(),
+                            (&mut byte as *mut u8).cast(),
+                            1,
+                            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                        )
+                    };
+                    ensure!(size != 0, "layer preparation disconnected");
+                }
+                Ok(())
+            };
+            service.handle(
+                request,
+                connection,
+                end,
+                check,
+                |config, chain| {
+                    let mut ledger = self.ledger.lock().unwrap();
+                    ensure!(
+                        !ledger.closing && config != self.image_digest,
+                        "cannot publish guest image"
+                    );
+                    ledger.images.register_layer(config, chain);
+                    Ok(())
+                },
+                |config| {
+                    let mut ledger = self.ledger.lock().unwrap();
+                    ensure!(
+                        !ledger.closing
+                            && config != self.image_digest
+                            && !ledger.active().any(|record| record.image_digest == config),
+                        "image is pinned by a container"
+                    );
+                    ledger.images.forget_layer(config);
+                    Ok(())
+                },
+            )
+        })();
+        if outcome.is_ok() {
+            phase.success(0);
+        } else {
+            drop(phase);
+        }
+        if let Some(report) = profile.finish(outcome.is_ok())
+            && let Some(service) = &self.layers
+        {
+            let summary = service.save_profile(connection, report);
+            if let Ok(value) = &mut outcome {
+                value["profile"] = summary;
+            }
+        }
+        stream.deadline(Some(Instant::now() + Duration::from_secs(2)));
+        match outcome {
+            Ok(value) => Frame::write(stream, Kind::Image, frame.id, &value),
+            Err(error) => {
+                let code = if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.raw_os_error() == Some(libc::ENOSPC))
+                {
+                    crate::wire::IMAGE_STORAGE_FULL
+                } else if error.to_string().contains("quota")
+                    || error.to_string().contains("image limit exceeded")
+                {
+                    "capacity"
+                } else {
+                    "layer_preparation_failed"
+                };
+                write_error(stream, frame.id, code, &format!("{error:#}"))
+            }
+        }
+        .map_err(|error| error.at_request("layer operation reply write", frame.kind, frame.id))
+    }
+
     pub(crate) fn dispatch(
         self: &Arc<Self>,
         frame: Frame,
@@ -4236,6 +4562,16 @@ impl FreshFixture {
         boot: &str,
         connection: ConnectionId,
     ) -> Result<(), WireError> {
+        if frame.kind == Kind::Image
+            && let Ok(value) = frame.decode::<Value>()
+            && value["operation"]["action"]
+                .as_str()
+                .is_some_and(|action| action.starts_with("layer_"))
+        {
+            let profiling = value["operation"]["profile"].as_bool().unwrap_or(false)
+                && value["operation"]["action"] != "layer_profile_read";
+            return self.layer_operation(&frame, stream, boot, connection, profiling);
+        }
         let reply = self.operation(&frame, boot, connection);
         if let Some(dropped) = &self.lost_exec_reply
             && frame.kind == Kind::Exec
@@ -4254,6 +4590,7 @@ impl FreshFixture {
             Ok((kind, reply)) => Frame::write(stream, kind, frame.id, &reply),
             Err((code, message)) => write_error(stream, frame.id, code, message),
         }
+        .map_err(|error| error.at_request("guest operation reply write", frame.kind, frame.id))
     }
 
     pub(crate) fn dispatch_build(

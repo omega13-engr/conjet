@@ -226,6 +226,7 @@ pub(super) fn probe(owner: &Owner, item: &Item, generation: u64, handle: &Value)
             return;
         }
     }
+    let _probe = super::timing::Span::new(&item.container.id, generation, "health_probe");
     let Ok(start) = events::daemon_time() else {
         return;
     };

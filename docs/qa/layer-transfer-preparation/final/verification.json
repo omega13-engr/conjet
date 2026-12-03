@@ -1,0 +1,52 @@
+{
+  "rust_layer_tests": {
+    "elapsed_seconds": 3.5307897909660824,
+    "exit": 0,
+    "cleanup": true,
+    "timeout": false
+  },
+  "python_profile_tests": {
+    "elapsed_seconds": 0.29248495801584795,
+    "exit": 0,
+    "cleanup": true,
+    "timeout": false
+  },
+  "report_audit": {
+    "elapsed_seconds": 0.8323100830311887,
+    "exit": 0,
+    "cleanup": true,
+    "timeout": false
+  },
+  "diagram_links_csv_audit": {
+    "elapsed_seconds": 1.3107635829946958,
+    "exit": 0,
+    "cleanup": true,
+    "timeout": false
+  },
+  "counts": {
+    "rust_layer_tests": 20,
+    "python_profile_tests": 7,
+    "cold_container_rows": 48,
+    "rendered_timelines": 12,
+    "candidate_detailed_fixtures": 6,
+    "same_binary_off_controls": 2,
+    "warm_checks": 2
+  },
+  "ruff": {
+    "passed": true,
+    "files": [
+      "benchmarks/profile-container-create.py",
+      "benchmarks/test-profile-container-create.py",
+      "benchmarks/compatibility/layer_views.py",
+      "benchmarks/native-fresh-buildx.py"
+    ]
+  },
+  "release_linux_guest_build": true,
+  "release_host_and_swift_staging": true,
+  "strict_clippy": "blocked by pre-existing exec_fixture::execute eight-argument error; see clippy.txt",
+  "graphify_update": {
+    "passed": true,
+    "mode": "AST-only; no LLM",
+    "persistent_job_created": false
+  }
+}

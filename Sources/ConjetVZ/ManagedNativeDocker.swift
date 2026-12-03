@@ -12,14 +12,14 @@ final class ManagedNativeDocker {
     private let cpuCount: Int
     private let memoryMiB: Int
     private let enableHostMounts: Bool
+    private let sharedDirectoryArguments: [String]
     private let networkBindPolicy: ConjetNetworkBindPolicy
     private let qualification: Qualification?
     private var boot: ConjetCoreRustVMMRun?
     private var endpoint: ConjetCoreRustVMMRun?
     private var session: URL?
 
-    init(paths: ConjetPaths, enableHostMounts: Bool, cpuCount: Int, memoryMiB: Int,
-         networkBindPolicy: ConjetNetworkBindPolicy) throws {
+    init(paths: ConjetPaths, enableHostMounts: Bool, cpuCount: Int, memoryMiB: Int, networkBindPolicy: ConjetNetworkBindPolicy, sharedDirectories: [ConjetSharedDirectory] = [], enableRemovableHostMounts: Bool = false) throws {
         guard let executable = ConjetCoreRustVMMTool.packagedNative() else {
             throw ConjetError.unavailable("The packaged Conjet Core VMM for Native Docker is missing")
         }
@@ -31,6 +31,15 @@ final class ManagedNativeDocker {
         self.root = paths.runDirectory.resolvingSymlinksInPath()
         self.state = root.appendingPathComponent("native-data", isDirectory: true)
         self.enableHostMounts = enableHostMounts
+        var entries = sharedDirectories
+        if let path = ProcessInfo.processInfo.environment["CONJET_READ_ONLY_BIND_DIRECTORY"], !path.isEmpty {
+            let entry = try ConjetSharedDirectory(path: path, readOnly: true).validated()
+            if !entries.contains(where: { $0.path == entry.path }) { entries.append(entry) }
+            fputs("CONJET_READ_ONLY_BIND_DIRECTORY is deprecated; use conjet profile share add PATH --read-only\n", stderr)
+        }
+        self.sharedDirectoryArguments = entries.flatMap {
+            [$0.readOnly ? "--shared-directory-read-only" : "--shared-directory-read-write", $0.path]
+        } + (enableRemovableHostMounts ? ["--allow-removable-shares"] : [])
         self.networkBindPolicy = networkBindPolicy
         self.qualification = try Qualification.read(paths: paths, state: state)
         guard paths.dockerSocket.deletingLastPathComponent().resolvingSymlinksInPath().path == root.path,
@@ -157,9 +166,7 @@ final class ManagedNativeDocker {
                     arguments += swarm
                     if enableHostMounts {
                         arguments += ["--bind-root", binds.path]
-                        if let directory = ProcessInfo.processInfo.environment["CONJET_READ_ONLY_BIND_DIRECTORY"] {
-                            arguments += ["--read-only-bind-directory", directory]
-                        }
+                        arguments += sharedDirectoryArguments
                     }
                     if networkBindPolicy == .dockerStrict {
                         arguments.append("--explicit-lan-bindings")
@@ -307,10 +314,16 @@ final class ManagedNativeDocker {
     private func scoped(_ options: [String]) -> [String] { ["native", "--profile-root", root.path] + options }
 
     private func process(_ options: [String], stdout: URL, stderrName: String) throws -> ConjetCoreRustVMMRun {
-        try ConjetCoreRustVMMRun(
+        var environment = ["PATH": "/usr/bin:/bin"]
+        for name in ["CONJET_TRACE_STARTUP", "CONJET_PROFILE_STARTUP"] {
+            if ProcessInfo.processInfo.environment[name] == "1" {
+                environment[name] = "1"
+            }
+        }
+        return try ConjetCoreRustVMMRun(
             executable: executable, arguments: scoped(options), stdoutPath: stdout.path,
             stderrPath: paths.logsDirectory.appendingPathComponent(stderrName).path,
-            environment: ["PATH": "/usr/bin:/bin"]
+            environment: environment
         )
     }
 

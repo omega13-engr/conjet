@@ -240,7 +240,8 @@ pub fn host(stream: &mut (impl Read + Write), key: &Key) -> Result<Capabilities,
             client_nonce: hex(&client_nonce),
         },
     )?;
-    let challenge: Challenge = Frame::read(&mut *stream)?.expect(Kind::Challenge, id)?;
+    let challenge: Challenge =
+        Frame::read_reply(&mut *stream, Kind::Challenge, id, "handshake challenge")?;
     if challenge.version != VERSION {
         return Err(WireError::UnsupportedVersion);
     }
@@ -260,7 +261,8 @@ pub fn host(stream: &mut (impl Read + Write), key: &Key) -> Result<Capabilities,
             proof: transcript.proof(key, b'H'),
         },
     )?;
-    let reply: Capabilities = Frame::read(stream)?.expect(Kind::HelloAck, id)?;
+    let reply: Capabilities =
+        Frame::read_reply(stream, Kind::HelloAck, id, "handshake acknowledgement")?;
     if reply.boot_id != challenge.boot_id {
         return Err(WireError::Unauthorized);
     }

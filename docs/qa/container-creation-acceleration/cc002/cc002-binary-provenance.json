@@ -1,0 +1,8 @@
+{
+  "parent_guest": "a81eb339b1ce02cf814fb38f9c1044dde3d8d6a25b863d487097e0877bcdf24e",
+  "candidate_guest": "11225abba535d86ffb99deb26ae90397f7068530aabda43f143931298a1682a6",
+  "unchanged_host_cores": {
+    "Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core": "8825a9e13d7ddde674e7b76c2ae0bfec0c1d7c3d008d65ed4572843040202e23",
+    "Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core": "8825a9e13d7ddde674e7b76c2ae0bfec0c1d7c3d008d65ed4572843040202e23"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "fixtures": 12,
+  "absent_sockets": [
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-ko57n3cu/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-76sai2rf/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-ioe9osqo/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-6dhy3epu/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-yp5l7awk/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-onecwt9n/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-m7y_696z/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-ueurc_4k/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-mpv1g1jx/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-qe8fb7l5/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-4ouamamo/h/run/docker.sock",
+    "/Volumes/ExternalSSD/dev_workspace/tmp/bx-bpv5a8d0/h/run/docker.sock"
+  ],
+  "owned_executables_remaining": [],
+  "all_runtime_cleanup": true,
+  "all_production_unchanged": true
+}

@@ -682,12 +682,20 @@ fn clone_and_reap(
                 cgroup_view,
                 namespaces,
                 init.as_ref().map(AsRawFd::as_raw_fd),
-                || {
-                    if prepared {
-                        stop_for_tracer()?;
-                    }
-                    Ok(())
-                },
+                (
+                    |root_mount_ns: u64| {
+                        if controlled {
+                            notify_control(b'D', &root_mount_ns.to_le_bytes())?;
+                        }
+                        Ok(())
+                    },
+                    || {
+                        if prepared {
+                            stop_for_tracer()?;
+                        }
+                        Ok(())
+                    },
+                ),
             ) {
                 eprintln!("workload sandbox setup failed: {error}");
                 unsafe { libc::_exit(126) }
@@ -938,7 +946,7 @@ fn pause_for_cancel(mode: &str, stage: &str) -> io::Result<()> {
 }
 
 fn notify_control(event: u8, content: &[u8]) -> io::Result<()> {
-    let mut data = [0; 5];
+    let mut data = [0; 9];
     data[0] = event;
     data[1..1 + content.len()].copy_from_slice(content);
     let bytes = &data[..1 + content.len()];
