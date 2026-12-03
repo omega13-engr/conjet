@@ -23,8 +23,6 @@ use super::{
 use crate::native::oci_stage;
 
 const MAX_STORED: u64 = 256 * 1024 * 1024;
-const MAX_DISK_STORED: u64 = 16 * 1024 * 1024 * 1024;
-pub(super) const MAX_IMAGES: usize = 16;
 pub(super) const MAX_INDEXES: usize = 64;
 const MAX_HEADERS: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
@@ -636,7 +634,7 @@ impl Store {
         }
         ensure!(
             self.free_bytes()? >= PackageEncoding::DiskV2.byte_limit(),
-            "ExternalSSD OCI fallback package capacity exceeded"
+            "OCI backing filesystem has insufficient available bytes for fallback preparation"
         );
         oci_stage::publish_with_encoding(
             &self.root,
@@ -772,11 +770,19 @@ impl Store {
     }
 
     fn free_bytes(&self) -> anyhow::Result<u64> {
-        let capacity = match self.encoding {
-            PackageEncoding::Json => MAX_STORED,
-            PackageEncoding::DiskV2 => MAX_DISK_STORED,
-        };
-        Ok(capacity.saturating_sub(self.stored_bytes()?))
+        // The image store lives on the host filesystem, independently of the
+        // guest volume disk. Do not cap a persistent store by image count or
+        // an unrelated fixed 16 GiB total. f_bavail respects host reservations.
+        let mut raw = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        if unsafe { libc::fstatfs(self._lock.as_raw_fd(), raw.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error()).context("read OCI backing filesystem capacity");
+        }
+        let raw = unsafe { raw.assume_init() };
+        let available = raw.f_bavail.saturating_mul(u64::from(raw.f_bsize));
+        Ok(match self.encoding {
+            PackageEncoding::Json => available.min(MAX_STORED.saturating_sub(self.stored_bytes()?)),
+            PackageEncoding::DiskV2 => available,
+        })
     }
 
     pub(super) fn get(&self, reference: &str) -> anyhow::Result<Option<Image>> {
@@ -963,9 +969,10 @@ impl Store {
         let mut content = 0;
         for digest in Self::references(&image.receipt)? {
             let path = self.root.join("blobs/sha256").join(suffix(&digest)?);
-            let size = oci_stage::open_bounded(&self.root, &path, MAX_DISK_STORED)?
-                .metadata()?
-                .len();
+            let size =
+                oci_stage::open_bounded(&self.root, &path, PackageEncoding::DiskV2.byte_limit())?
+                    .metadata()?
+                    .len();
             content += size;
             if let Some(sizes) = content_sizes.as_deref_mut() {
                 sizes.insert(digest, size);
@@ -1228,10 +1235,6 @@ impl Store {
             self.receipt(manifest)?;
             return Ok(None);
         }
-        ensure!(
-            self.root.join("images").read_dir()?.count() < MAX_IMAGES,
-            "ExternalSSD OCI image capacity exceeded"
-        );
         let mut free = self.free_bytes()?;
         let mut created = Vec::new();
         let result = (|| {
@@ -1249,9 +1252,12 @@ impl Store {
                     continue;
                 }
                 let _unique = super::timing::Span::new(&digest, 0, "blob_unique").bytes(blob.len());
-                free = free
-                    .checked_sub(blob.len())
-                    .context("ExternalSSD OCI image capacity exceeded")?;
+                free = free.checked_sub(blob.len()).with_context(|| {
+                    format!(
+                        "OCI backing filesystem has insufficient available bytes: need {}, remaining {free}",
+                        blob.len()
+                    )
+                })?;
                 let mut pending =
                     tempfile::NamedTempFile::new_in(path.parent().expect("blob parent"))?;
                 let mut verified = oci_stage::DigestWriter::new(&mut pending);
@@ -1266,7 +1272,7 @@ impl Store {
             }
             ensure!(
                 free >= self.encoding.byte_limit(),
-                "ExternalSSD OCI package capacity exceeded"
+                "OCI backing filesystem has insufficient available bytes for image publication"
             );
             self.publish_image(manifest, &target)?;
             Ok(())
@@ -1726,10 +1732,6 @@ impl Store {
         if let Some(image) = self.get_manifest(reference, name.manifest)? {
             return Ok(image);
         }
-        ensure!(
-            self.root.join("images").read_dir()?.count() < MAX_IMAGES,
-            "ExternalSSD OCI image capacity exceeded"
-        );
         let disk = self.encoding == PackageEncoding::DiskV2;
         let mut total_layer = if disk {
             oci_stage::DISK_COMPRESSED_BUDGET as usize
@@ -1769,7 +1771,7 @@ impl Store {
             }
             ensure!(
                 download.free >= self.encoding.byte_limit(),
-                "ExternalSSD OCI package capacity exceeded"
+                "OCI backing filesystem has insufficient available bytes for image publication"
             );
             self.publish_image(name.manifest, &self.path(name.manifest)?)?;
             let mut image = self
@@ -2562,6 +2564,57 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(store.ensure_package(&remaining).is_ok());
+    }
+
+    #[test]
+    fn disk_store_accepts_rebuilds_beyond_sixteen_and_survives_reopen() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let open = || {
+            Store::open(
+                root.clone(),
+                root.parent().unwrap(),
+                None,
+                false,
+                &json!({"disk_image_store":true}),
+            )
+            .unwrap()
+        };
+        let store = open();
+        let mut tags = image::Tags::default();
+        let mut manifests = Vec::new();
+        for n in 0..40 {
+            let import = layer_import(&format!("/rebuild-{n}"), false);
+            let manifest = import.manifest.clone();
+            store.import(vec![import]).unwrap();
+            tags.insert(
+                "rebuild",
+                "latest",
+                format!("{}@{manifest}", archive::LOCAL),
+            )
+            .unwrap();
+            tags.save(&root).unwrap();
+            manifests.push(manifest);
+        }
+        assert_eq!(root.join("images").read_dir().unwrap().count(), 40);
+        // Each build has a distinct config/manifest but reuses one layer blob.
+        assert_eq!(root.join("blobs/sha256").read_dir().unwrap().count(), 81);
+        drop(store);
+        let store = open();
+        for manifest in &manifests {
+            store.receipt(manifest).unwrap();
+        }
+        assert_eq!(
+            image::Tags::load(&root).unwrap().dangling_targets().count(),
+            39
+        );
+        // Reimporting identical content must not consume another image record.
+        store
+            .import(vec![layer_import("/rebuild-39", false)])
+            .unwrap();
+        assert_eq!(root.join("images").read_dir().unwrap().count(), 40);
     }
 
     #[test]

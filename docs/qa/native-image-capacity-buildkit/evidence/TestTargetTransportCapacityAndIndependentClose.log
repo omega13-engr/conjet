@@ -1,0 +1,5 @@
+=== RUN   TestTargetTransportCapacityAndIndependentClose
+2026/12/03 14:55:54 http2: server: error reading preface from client 127.0.0.1:50363: read tcp 127.0.0.1:50362->127.0.0.1:50363: read: connection reset by peer
+--- PASS: TestTargetTransportCapacityAndIndependentClose (0.03s)
+PASS
+{"elapsed_seconds": 0.044299415952991694, "timeout": false, "exit_code": 0, "child_reaped": true}

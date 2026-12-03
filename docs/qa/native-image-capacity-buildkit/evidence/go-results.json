@@ -1,0 +1,46 @@
+[
+  {
+    "test": "TestSolveCanWaitForAConcurrentOwnedSession",
+    "passed": true
+  },
+  {
+    "test": "TestSeventeenStatusStreamsLeaveCapacityForSolve",
+    "passed": true
+  },
+  {
+    "test": "TestListWorkersRecoversFromStartupPrefaceEOF",
+    "passed": true
+  },
+  {
+    "test": "TestInfoRecoversFromStartupPrefaceEOF",
+    "passed": true
+  },
+  {
+    "test": "TestDiscoveryUnreadyWorkerRespectsCallerDeadline",
+    "passed": true
+  },
+  {
+    "test": "TestHTTPUpgradeDefaultExportImportsBeforeAcknowledgment",
+    "passed": true
+  },
+  {
+    "test": "TestPinnedBuildxInspectsDefaultDriverOverUnixUpgrade",
+    "passed": true
+  },
+  {
+    "test": "TestTargetTransportCapacityAndIndependentClose",
+    "passed": true
+  },
+  {
+    "test": "TestReverseSessionTransfersContextAndDockerArchive",
+    "passed": true
+  },
+  {
+    "test": "TestPlanDefaultExport",
+    "passed": true
+  },
+  {
+    "test": "TestArchiveBudgetAndCommit",
+    "passed": true
+  }
+]

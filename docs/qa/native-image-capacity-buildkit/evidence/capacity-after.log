@@ -1,0 +1,7 @@
+
+running 1 test
+test native::docker::registry::tests::disk_store_accepts_rebuilds_beyond_sixteen_and_survives_reopen ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 156 filtered out; finished in 2.43s
+
+{"elapsed_seconds": 3.048611667007208, "timeout": false, "exit_code": 0, "child_reaped": true}

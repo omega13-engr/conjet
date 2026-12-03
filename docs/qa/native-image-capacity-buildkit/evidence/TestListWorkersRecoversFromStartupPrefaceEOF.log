@@ -1,0 +1,4 @@
+=== RUN   TestListWorkersRecoversFromStartupPrefaceEOF
+--- PASS: TestListWorkersRecoversFromStartupPrefaceEOF (0.00s)
+PASS
+{"elapsed_seconds": 0.012940749991685152, "timeout": false, "exit_code": 0, "child_reaped": true}

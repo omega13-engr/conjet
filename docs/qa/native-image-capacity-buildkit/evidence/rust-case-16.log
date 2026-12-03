@@ -1,0 +1,7 @@
+
+running 1 test
+test native::docker::image::tests::tags_resolve_retarget_and_remove_without_network_access ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.00s
+
+{"elapsed_seconds": 0.0072706249775364995, "timeout": false, "exit_code": 0, "child_reaped": true}

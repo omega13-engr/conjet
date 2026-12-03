@@ -1,0 +1,63 @@
+{
+  "passed": true,
+  "engine": "Conjet",
+  "profile": "PATCH-IMAGE-CAPACITY",
+  "started": true,
+  "wall_budget_seconds": 15,
+  "app_executable_sha256": "b9e28c8025231ff7809e295ced83fc3fd192f9fa7c481ee4bae0656f4f1a7d05",
+  "native_artifacts": {
+    "NativeCore/Image": "07afcf622f6389423b6190c76ea68b217de637dd8ad08b3d5625cff16dc6d022"
+  },
+  "sha256": {
+    "Conjet Core": "95c9b68cdf09143038553ffdc64b5627949c65de495c9549e23d5a7ddcc9cf30",
+    "conjet-launchd-linux-arm64": "39cfa4f3dcb0e936c2b633c5dfafa0603a2cb8e9f09c3b6521eb417e0d6b50f3"
+  },
+  "daemon_session_pid": 65070,
+  "identity": {
+    "endpoint": {
+      "path": "/Volumes/ExternalSSD/dev_workspace/tmp/cq-jmclpo2j/h/run/docker.sock",
+      "peer_pid": 65077,
+      "peer_path": "/Volumes/ExternalSSD/dev_workspace/tmp/cq-jmclpo2j/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core",
+      "peer_sha256": "95c9b68cdf09143038553ffdc64b5627949c65de495c9549e23d5a7ddcc9cf30",
+      "device": 16777244,
+      "inode": 37161177
+    },
+    "version": {
+      "Version": "0.1.0",
+      "ApiVersion": "1.44",
+      "Os": "linux",
+      "Arch": "arm64",
+      "MinAPIVersion": "1.44",
+      "platform": "Conjet Native OCI"
+    }
+  },
+  "compatibility": {
+    "endpoint_verified_after": true,
+    "cases": {
+      "PATCH-IMAGE-CAPACITY": {
+        "passed": true,
+        "elapsed_seconds": 7.173782332974952,
+        "imported_images": 24,
+        "verified_after_vm_restart": true,
+        "fixture_elapsed_seconds": 3.301941582991276,
+        "wall_budget_seconds": 15,
+        "timed_out": false
+      }
+    }
+  },
+  "children_reaped": true,
+  "isolated_processes_gone": true,
+  "shutdown": {
+    "event": "shutdown",
+    "free_page_reporting": true,
+    "guest_cleanup": "complete",
+    "reclaim_failures": 0,
+    "reported_free_bytes": 2060763136,
+    "reported_free_reclaimed_bytes": 2060763136
+  },
+  "scratch_removed": true,
+  "production_unchanged": true,
+  "elapsed_seconds": 7.173782332974952,
+  "timed_out": false,
+  "runtime_cleanup": true
+}

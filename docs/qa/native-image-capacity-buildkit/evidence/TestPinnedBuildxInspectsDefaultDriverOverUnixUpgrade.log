@@ -1,0 +1,16 @@
+=== RUN   TestPinnedBuildxInspectsDefaultDriverOverUnixUpgrade
+    http_test.go:418: pinned client response:
+        Name:   default
+        Driver: docker
+
+        Nodes:
+        Name:             default
+        Endpoint:         default
+        Status:           running
+        BuildKit version: v0.35.1
+        Platforms:        linux/arm64
+        Labels:
+         org.mobyproject.buildkit.worker.executor: oci
+--- PASS: TestPinnedBuildxInspectsDefaultDriverOverUnixUpgrade (0.92s)
+PASS
+{"elapsed_seconds": 0.9314497080049478, "timeout": false, "exit_code": 0, "child_reaped": true}

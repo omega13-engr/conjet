@@ -1,0 +1,4 @@
+=== RUN   TestSeventeenStatusStreamsLeaveCapacityForSolve
+--- PASS: TestSeventeenStatusStreamsLeaveCapacityForSolve (0.01s)
+PASS
+{"elapsed_seconds": 0.018232583010103554, "timeout": false, "exit_code": 0, "child_reaped": true}

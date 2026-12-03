@@ -1,0 +1,4 @@
+=== RUN   TestReverseSessionTransfersContextAndDockerArchive
+--- PASS: TestReverseSessionTransfersContextAndDockerArchive (0.01s)
+PASS
+{"elapsed_seconds": 0.025485165999270976, "timeout": false, "exit_code": 0, "child_reaped": true}

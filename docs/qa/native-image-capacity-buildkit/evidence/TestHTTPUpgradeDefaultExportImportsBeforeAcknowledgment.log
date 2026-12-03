@@ -1,0 +1,4 @@
+=== RUN   TestHTTPUpgradeDefaultExportImportsBeforeAcknowledgment
+--- PASS: TestHTTPUpgradeDefaultExportImportsBeforeAcknowledgment (4.02s)
+PASS
+{"elapsed_seconds": 4.027535541972611, "timeout": false, "exit_code": 0, "child_reaped": true}

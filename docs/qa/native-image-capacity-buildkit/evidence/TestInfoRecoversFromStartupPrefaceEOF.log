@@ -1,0 +1,4 @@
+=== RUN   TestInfoRecoversFromStartupPrefaceEOF
+--- PASS: TestInfoRecoversFromStartupPrefaceEOF (0.00s)
+PASS
+{"elapsed_seconds": 0.01448162499582395, "timeout": false, "exit_code": 0, "child_reaped": true}

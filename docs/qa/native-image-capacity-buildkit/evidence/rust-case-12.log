@@ -1,0 +1,7 @@
+
+running 1 test
+test native::docker::image::tests::saved_tags_survive_retarget_removal_and_reject_invalid_files ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.05s
+
+{"elapsed_seconds": 0.05662908300291747, "timeout": false, "exit_code": 0, "child_reaped": true}

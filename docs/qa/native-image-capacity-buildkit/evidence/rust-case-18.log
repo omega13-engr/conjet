@@ -1,0 +1,7 @@
+
+running 1 test
+test native::docker::registry::tests::disk_import_preserves_shared_layers_and_defers_compatible_packages ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.32s
+
+{"elapsed_seconds": 0.33447237499058247, "timeout": false, "exit_code": 0, "child_reaped": true}

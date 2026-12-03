@@ -48,6 +48,7 @@ jobs:
         run: |
           cargo test --locked --workspace
           go -C network-helper test -race ./...
+          go -C buildkit-gateway test -timeout 15s ./...
 
       - name: Build native Linux guest supervisor
         run: |

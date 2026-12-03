@@ -1,0 +1,8 @@
+--- FAIL: TestListWorkersRecoversFromStartupPrefaceEOF (0.00s)
+    discovery_test.go:49: discovery failed after transient worker preface EOF: rpc error: code = Unavailable desc = connection error: desc = "transport: failed to write client preface: io: read/write on closed pipe"
+--- FAIL: TestInfoRecoversFromStartupPrefaceEOF (0.00s)
+    discovery_test.go:56: Info failed after transient worker preface EOF: rpc error: code = Unavailable desc = connection error: desc = "transport: failed to write client preface: io: read/write on closed pipe"
+--- FAIL: TestDiscoveryUnreadyWorkerRespectsCallerDeadline (0.00s)
+    discovery_test.go:63: expected bounded readiness wait, got rpc error: code = Unavailable desc = connection error: desc = "transport: failed to write client preface: io: read/write on closed pipe"
+FAIL
+{"elapsed_seconds": 0.6790336669655517, "timeout": false, "exit_code": 1, "child_reaped": true}

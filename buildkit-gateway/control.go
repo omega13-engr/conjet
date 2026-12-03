@@ -19,6 +19,11 @@ import (
 
 const grpcLimit = 16 << 20
 
+// Discovery may arrive while the lazily started worker is still opening its
+// control socket. Wait for a ready transport only for these read-only RPCs;
+// never replay Solve or extend the caller's earlier cancellation/deadline.
+const discoveryTimeout = 5 * time.Second
+
 type frame []byte
 
 type wireCodec struct{}
@@ -85,12 +90,26 @@ func (b *controlBridge) dispatch(_ any, stream grpc.ServerStream) error {
 			return err
 		}
 		return stream.SendMsg(response)
+	case control.Control_Info_FullMethodName:
+		request := new(control.InfoRequest)
+		if err := stream.RecvMsg(request); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(forwardMetadata(stream.Context()), discoveryTimeout)
+		defer cancel()
+		info, err := control.NewControlClient(b.peer).Info(ctx, request, grpc.WaitForReady(true))
+		if err != nil {
+			return err
+		}
+		return stream.SendMsg(info)
 	case control.Control_ListWorkers_FullMethodName:
 		request := new(control.ListWorkersRequest)
 		if err := stream.RecvMsg(request); err != nil {
 			return err
 		}
-		workers, err := control.NewControlClient(b.peer).ListWorkers(forwardMetadata(stream.Context()), request)
+		ctx, cancel := context.WithTimeout(forwardMetadata(stream.Context()), discoveryTimeout)
+		defer cancel()
+		workers, err := control.NewControlClient(b.peer).ListWorkers(ctx, request, grpc.WaitForReady(true))
 		if err != nil {
 			return err
 		}
@@ -104,7 +123,7 @@ func (b *controlBridge) dispatch(_ any, stream grpc.ServerStream) error {
 		return stream.SendMsg(view)
 	// Buildx reads provenance blobs from the worker's read-only content service.
 	case "/containerd.services.content.v1.Content/Info", "/containerd.services.content.v1.Content/Read",
-		control.Control_Info_FullMethodName, control.Control_Status_FullMethodName, control.Control_ListenBuildHistory_FullMethodName,
+		control.Control_Status_FullMethodName, control.Control_ListenBuildHistory_FullMethodName,
 		gateway.LLBBridge_Ping_FullMethodName, gateway.LLBBridge_Inputs_FullMethodName,
 		gateway.LLBBridge_Return_FullMethodName, gateway.LLBBridge_Solve_FullMethodName,
 		gateway.LLBBridge_ReadFile_FullMethodName, gateway.LLBBridge_ReadDir_FullMethodName,
