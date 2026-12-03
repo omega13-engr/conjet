@@ -134,3 +134,13 @@ resources still present, so the measurement remains failed. Subsequent daemon
 teardown reported complete guest cleanup and zero reclaim failures; runtime
 cleanup and unchanged-production checks passed, and no owned process remained.
 No cached-build or startup result is inferred from this canceled attempt.
+
+## Final local cleanup and asset inventory
+
+[Cleanup receipt](checks/up/cleanup-and-assets.json): the task's staging app,
+Swift/Rust build trees, copied clients, reconstructed archive and staged project
+copies were removed after retaining evidence. Native assets still matched all
+pre-run hashes. Kiri's executable matched the predeclared pin; its guest asset
+hashes are explicitly a post-run inventory, not a retroactive pre-run assertion.
+All six benchmark cases had already verified runtime teardown and production
+preservation. The shared worktree and unrelated user changes were preserved.
