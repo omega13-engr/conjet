@@ -95,7 +95,10 @@ pub(super) struct DataMount {
     pub(super) no_exec: bool,
 }
 
+pub(super) const QEMU_TARGET: &str = "/dev/.buildkit_qemu_emulator";
+
 pub(super) enum DataSource {
+    Emulator(String),
     Snapshot(String),
     Temporary(String),
     Tmpfs(Option<u64>),
@@ -319,6 +322,11 @@ fn data_mounts(
     use crate::spec::mount_paths_overlap;
     use std::collections::BTreeSet;
 
+    let emulated = bundle["process"]["args"].as_array().is_some_and(|args| {
+        args.len() >= 2
+            && args[0] == QEMU_TARGET
+            && args[1].as_str().is_some_and(|arg| !arg.is_empty())
+    });
     let mounts = bundle["mounts"]
         .as_array_mut()
         .ok_or("missing build mounts")?;
@@ -339,7 +347,7 @@ fn data_mounts(
             continue;
         }
         if data.len() >= MAX_DATA_MOUNTS
-            || !valid_data_target(target)
+            || !(valid_data_target(target) || (emulated && target == QEMU_TARGET))
             || data
                 .iter()
                 .any(|other| mount_paths_overlap(&other.target, target))
@@ -361,6 +369,38 @@ fn data_mounts(
             return Err("invalid BuildKit RUN mount flags");
         }
         let source = match mount["type"].as_str() {
+            // BuildKit copies its emulator into a per-exec directory. Never
+            // grant ordinary RUN binds or tmpfs access to the device tree.
+            _ if target == QEMU_TARGET => {
+                let directory = source
+                    .strip_prefix("/tmp/")
+                    .and_then(|path| path.strip_suffix(QEMU_TARGET))
+                    .filter(|dir| {
+                        dir.strip_prefix("buildkit-qemu-emulator")
+                            .is_some_and(decimal)
+                    })
+                    .ok_or("invalid BuildKit emulator source")?;
+                if mount["type"] != "bind"
+                    || !flags.contains("ro")
+                    || flags.contains("bind") == flags.contains("rbind")
+                    || !flags.iter().all(|flag| {
+                        matches!(
+                            *flag,
+                            "bind"
+                                | "rbind"
+                                | "ro"
+                                | "nosuid"
+                                | "nodev"
+                                | "relatime"
+                                | "noatime"
+                                | "nodiratime"
+                        )
+                    })
+                {
+                    return Err("invalid BuildKit emulator bind");
+                }
+                DataSource::Emulator(directory.to_owned())
+            }
             Some("bind") => {
                 let bind_count =
                     usize::from(flags.contains("bind")) + usize::from(flags.contains("rbind"));
@@ -882,6 +922,63 @@ mod tests {
         let duplicate = value["mounts"][9].clone();
         value["mounts"].as_array_mut().unwrap().push(duplicate);
         assert!(parse(&value).is_err());
+    }
+
+    #[test]
+    fn buildkit_qemu_requires_a_read_only_worker_bind_and_emulated_command() {
+        use serde_json::json;
+        let (mut bundle, snapshot) = frontend_bundle();
+        bundle["mounts"].as_array_mut().unwrap().remove(7);
+        bundle["linux"]["namespaces"]
+            .as_array_mut()
+            .unwrap()
+            .remove(4);
+        bundle["process"]["user"]["additionalGids"] = json!([0]);
+        let target = "/dev/.buildkit_qemu_emulator";
+        bundle["process"]["args"] = json!([target, "/bin/sh", "-c", "apt-get update"]);
+        let mount = json!({
+            "type":"bind", "destination":target,
+            "source":"/tmp/buildkit-qemu-emulator123/dev/.buildkit_qemu_emulator",
+            "options":["ro","bind"]
+        });
+        bundle["mounts"].as_array_mut().unwrap().push(mount.clone());
+        let parse = |value: &Value| {
+            parse_live(
+                &serde_json::to_vec(value).unwrap(),
+                snapshot.clone(),
+                crate::spec::BUILDKIT_CONFIG,
+                crate::spec::BUILDKIT_DEFAULT_CONFIG,
+                Snapshotter::Native,
+            )
+        };
+        let run = parse(&bundle).unwrap();
+        assert_eq!(run.spec.argv[0], target);
+        assert_eq!(run.data.len(), 1);
+        assert!(run.data[0].read_only && !run.data[0].no_exec);
+        for (key, value) in [
+            ("destination", json!("/dev/other")),
+            (
+                "source",
+                json!("/tmp/buildkit-qemu-emulator../dev/.buildkit_qemu_emulator"),
+            ),
+            ("source", json!("/tmp/buildkit-mount123/payload")),
+            ("type", json!("tmpfs")),
+            ("options", json!(["bind", "rw"])),
+            ("options", json!(["bind", "ro", "noexec"])),
+        ] {
+            let mut invalid = bundle.clone();
+            invalid["mounts"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()[key] = value;
+            assert!(parse(&invalid).is_err(), "{key}");
+        }
+        let mut duplicate = bundle.clone();
+        duplicate["mounts"].as_array_mut().unwrap().push(mount);
+        assert!(parse(&duplicate).is_err());
+        bundle["process"]["args"] = json!(["/bin/sh"]);
+        assert!(parse(&bundle).is_err());
     }
 
     #[test]

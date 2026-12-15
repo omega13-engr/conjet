@@ -111,10 +111,7 @@ fn headers(header: &str) -> anyhow::Result<Vec<(&str, &str)>> {
         .collect())
 }
 
-pub(super) fn serve(owner: &Owner, stream: &mut Stream, header: &str) -> anyhow::Result<()> {
-    let mut lines = header.split("\r\n");
-    let request = parse(lines.next().context("missing proxy request")?)?;
-    let fields = headers(header)?;
+fn connect(request: &Request<'_>) -> anyhow::Result<TcpStream> {
     let addresses: Vec<_> = (request.host, request.port)
         .to_socket_addrs()?
         .take(16)
@@ -138,10 +135,36 @@ pub(super) fn serve(owner: &Owner, stream: &mut Stream, header: &str) -> anyhow:
             break;
         }
     }
-    let mut remote = connected.context("public web connection failed")?;
+    let remote = connected.context("public web connection failed")?;
     remote.set_write_timeout(Some(Duration::from_secs(10)))?;
+    Ok(remote)
+}
+
+fn upstream(
+    stream: &mut impl Write,
+    result: anyhow::Result<TcpStream>,
+) -> anyhow::Result<TcpStream> {
+    if result.is_err() {
+        stream.write_all(
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
+    }
+    result
+}
+
+pub(super) fn serve(
+    owner: &Owner,
+    stream: &mut Stream,
+    header: &str,
+    prefix: &[u8],
+) -> anyhow::Result<()> {
+    let mut lines = header.split("\r\n");
+    let request = parse(lines.next().context("missing proxy request")?)?;
+    let fields = headers(header)?;
+    let mut remote = upstream(stream, connect(&request))?;
     if request.method == "CONNECT" {
         stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
+        remote.write_all(prefix)?;
     } else {
         write!(
             remote,
@@ -162,6 +185,16 @@ pub(super) fn serve(owner: &Owner, stream: &mut Stream, header: &str) -> anyhow:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_upstream_connection_sends_http_error_before_close() {
+        let mut reply = Vec::new();
+        assert!(upstream(&mut reply, Err(anyhow::anyhow!("offline"))).is_err());
+        assert_eq!(
+            reply,
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+    }
+
     #[test]
     fn accepts_web_downloads_but_rejects_ambiguous_destinations() {
         assert_eq!(

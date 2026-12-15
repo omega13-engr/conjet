@@ -51,7 +51,9 @@ pub fn plan(
     );
     let v6 = toggle(&input["EnableIPv6"], false)?;
     let ipam = &input["IPAM"];
-    if options(ipam, &["Driver", "Config"])?.is_some() {
+    if options(ipam, &["Driver", "Config", "Options"])?.is_some() {
+        // Docker CLI sends an empty map even when no IPAM options were set.
+        options(&ipam["Options"], &[])?;
         ensure!(
             matches!(&ipam["Driver"], Value::Null)
                 || ipam["Driver"]
@@ -179,6 +181,16 @@ mod tests {
         gateway: Ipv4Addr::new(198, 18, 2, 1),
         prefix: 28,
     };
+
+    #[test]
+    fn default_bridge_accepts_empty_cli_ipam_options_only() {
+        let mut input = json!({"IPAM":{"Driver":"default","Options":{},"Config":[]}});
+        assert!(plan(&input, DEFAULT, false).unwrap().is_none());
+        input["IPAM"]["Options"] = json!({"unsupported":"value"});
+        assert!(plan(&input, DEFAULT, false).is_err());
+        input["IPAM"]["Options"] = json!([]);
+        assert!(plan(&input, DEFAULT, false).is_err());
+    }
 
     #[test]
     fn preserves_custom_family_gateways_and_static_endpoint_intent() {

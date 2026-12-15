@@ -273,3 +273,29 @@ also exercise interactive exec and run the checkout's importer on a generated
 Codex JSONL file. After restarting the native VM and recreating the stack, the
 fixture verifies both sessions and captures the populated Sessions view. It
 removes the test stack, volumes, and runtime after collecting observations.
+
+## Local Docker CLI audit
+
+Run from the checkout root. Set `app` to a staged Conjet.app under
+`/Volumes/ExternalSSD/dev_workspace/tmp`. Use a new report path each time.
+
+```sh
+qa_root="$(mktemp -d /Volumes/ExternalSSD/dev_workspace/tmp/cli-audit.XXXXXX)"
+PYTHONPATH=benchmarks python3 -B -m compatibility.command_inventory \
+  --local-audit "$qa_root/report.json" --app "$app"
+```
+
+Omit `--app` for help discovery alone. The audit reads the installed Homebrew
+Docker, Buildx and Compose help with a private config and an unused socket.
+It records versions, command paths, aliases, flags and coverage gaps.
+The exit code stays nonzero while coverage is incomplete. Help availability
+alone never earns a behavioral pass.
+
+With `--app`, inspect the separate `smoke` results for ARM64 run options,
+container lifecycle, bridge and volume persistence, and an AMD64 Compose
+build with image inspection. Each uses a disposable copy of the app and
+a fresh private VM with a 15-second deadline including cleanup. The offline
+Compose fixture uses Homebrew LLVM and the stable Apple Silicon Rustup
+toolchain to build a static Linux AMD64 executable. It checks emulation
+during RUN and preservation of the output architecture. Running a standalone
+AMD64 container still requires runtime emulation outside BuildKit.

@@ -9,7 +9,7 @@ use conjet_launch_service::socket::Stream;
 
 use super::{Owner, STOP};
 
-const HEADER_LIMIT: u64 = 8192;
+const HEADER_LIMIT: usize = 8192;
 const WORKERS: usize = conjet_launch_service::handshake::BUILD_RELAY_CONNECTIONS;
 
 pub(super) struct Relay {
@@ -141,19 +141,39 @@ fn request(line: &str) -> anyhow::Result<(bool, Object<'_>)> {
     ))
 }
 
-fn serve(owner: &Owner, stream: &mut Stream, trace: bool) -> anyhow::Result<()> {
-    // Do not prefetch and discard a CONNECT tunnel's first TLS bytes.
-    let mut header = Vec::new();
-    while !header.ends_with(b"\r\n\r\n") {
-        ensure!(
-            header.len() < HEADER_LIMIT as usize,
-            "registry header limit exceeded"
-        );
-        let mut byte = [0];
-        stream.read_exact(&mut byte)?;
-        header.push(byte[0]);
+// A CONNECT request and the first tunnel bytes may arrive in the same read.
+fn read_header<'a>(
+    reader: &mut impl Read,
+    buffer: &'a mut [u8],
+) -> anyhow::Result<(&'a str, &'a [u8])> {
+    let mut used: usize = 0;
+    loop {
+        ensure!(used < buffer.len(), "registry header limit exceeded");
+        let start = used.saturating_sub(3);
+        let size = reader.read(&mut buffer[used..])?;
+        ensure!(size > 0, "truncated registry header");
+        used += size;
+        if let Some(offset) = buffer[start..used]
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+        {
+            let end = start + offset + 4;
+            return Ok((std::str::from_utf8(&buffer[..end])?, &buffer[end..used]));
+        }
     }
-    let header = std::str::from_utf8(&header)?;
+}
+
+fn serve(owner: &Owner, stream: &mut Stream, trace: bool) -> anyhow::Result<()> {
+    let mut buffer = [0; HEADER_LIMIT];
+    let (header, prefix) = match read_header(stream, &mut buffer) {
+        Ok(parts) => parts,
+        Err(error) => {
+            stream.write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )?;
+            return Err(error);
+        }
+    };
     let line = header
         .split("\r\n")
         .next()
@@ -164,7 +184,7 @@ fn serve(owner: &Owner, stream: &mut Stream, trace: bool) -> anyhow::Result<()> 
             .nth(1)
             .is_some_and(|url| url.starts_with("http://"))
     {
-        return super::build_proxy::serve(owner, stream, header);
+        return super::build_proxy::serve(owner, stream, header, prefix);
     }
     let (head, object) = match request(line) {
         Ok(request) => request,
@@ -184,13 +204,16 @@ fn serve(owner: &Owner, stream: &mut Stream, trace: bool) -> anyhow::Result<()> 
         stream.write_all(b"HTTP/1.1 200 OK\r\nDocker-Distribution-Api-Version: registry/2.0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
         return Ok(());
     };
-    let result = owner
+    // Release the image store before waiting on registry I/O. Container
+    // creation and image inspection must not queue behind a layer download.
+    let mirror = owner
         .store
         .as_ref()
         .context("registry mirror requires a private store")?
         .lock()
         .unwrap()
-        .worker_registry_file(repository, digest, manifest);
+        .build_mirror();
+    let result = mirror.and_then(|cache| cache.lock().unwrap().read(repository, digest, manifest));
     match result {
         Ok((mut file, content_type, digest, cached)) => {
             let size = file.metadata()?.len();
@@ -226,6 +249,23 @@ fn serve(owner: &Owner, stream: &mut Stream, trace: bool) -> anyhow::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_preserves_coalesced_tunnel_bytes_and_split_headers() {
+        let header = "CONNECT example.org:443 HTTP/1.1\r\n\r\n";
+        let tls = b"\x16\x03\x01\xff";
+        let bytes = [header.as_bytes(), tls].concat();
+        let mut buffer = [0; HEADER_LIMIT];
+        for split in 0..header.len() {
+            let mut stream = bytes[..split].chain(&bytes[split..]);
+            assert_eq!(
+                read_header(&mut stream, &mut buffer).unwrap(),
+                (header, tls.as_slice())
+            );
+        }
+        assert!(read_header(&mut &bytes[..header.len() - 1], &mut buffer).is_err());
+        assert!(read_header(&mut bytes.as_slice(), &mut buffer[..header.len() - 1]).is_err());
+    }
 
     #[test]
     fn registry_accepts_only_distribution_reads_by_digest() {

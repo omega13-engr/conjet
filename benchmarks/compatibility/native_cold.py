@@ -78,7 +78,7 @@ def stop_session(process, control, request, report, *, request_timeout=1.5, wait
     report['children_reaped'] = True
 
 
-def run_case(args, launch, production_snapshot):
+def run_case(args, launch, production_snapshot, *, fixture=record_lane):
     if not SCRATCH.parents[1].is_mount():
         raise RuntimeError('ExternalSSD is not mounted')
 
@@ -87,12 +87,12 @@ def run_case(args, launch, production_snapshot):
 
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
-        return qualify(args, launch, production_snapshot)
+        return qualify(args, launch, production_snapshot, fixture=fixture)
     finally:
         signal.signal(signal.SIGTERM, previous)
 
 
-def qualify(args, launch, production_snapshot):
+def qualify(args, launch, production_snapshot, *, fixture=record_lane):
     started = time.monotonic()
     profile = args.compatibility_profile
     # User-approved finite-batch exception; all other cases keep 15 seconds.
@@ -182,7 +182,7 @@ def qualify(args, launch, production_snapshot):
                         if report['identity']['version'].get('platform') != 'Conjet Native OCI':
                             raise RuntimeError('expected the packaged native Docker engine')
                         work_phase = 'API fixture'
-                        report['compatibility'] = record_lane(
+                        report['compatibility'] = fixture(
                             profile, connection, core, report['identity'],
                             seed_alpine=profile in NATIVE_IMAGE_CASES,
                             restart_engine=restart_vm if profile in RESTART_CASES else None,

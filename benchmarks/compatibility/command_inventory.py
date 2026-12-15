@@ -1,17 +1,20 @@
-"""Freeze help from the pinned macOS clients and compare it with Docker's CLI reference."""
+"""Audit installed Docker commands or compare pinned clients with the Docker CLI reference."""
 
 import argparse
 import hashlib
-from html.parser import HTMLParser
 import json
-from pathlib import Path
 import re
-import subprocess
-from tempfile import TemporaryDirectory
 import time
+from html.parser import HTMLParser
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from identity import SCRATCH, sha256
-from run import compare, selection
+if __package__:
+    from .identity import SCRATCH, sha256
+    from .run import CaseSession, compare, preparation_deadline, selection
+else:
+    from identity import SCRATCH, sha256
+    from run import CaseSession, compare, preparation_deadline, selection
 
 HERE = Path(__file__).resolve().parent
 REFERENCE = 'https://docs.docker.com/reference/cli/docker/'
@@ -66,7 +69,7 @@ def parse_help(help_text):
                 alias = alias.strip()
                 if alias.startswith('docker '):
                     aliases.add(alias.removeprefix('docker '))
-        elif section and (section.endswith('Options') or section.endswith('Flags')):
+        elif section and section.endswith(('Options', 'Flags')):
             if match := OPTION.match(line):
                 short, long, value, description = match.groups()
                 last = {'help': description}
@@ -80,40 +83,50 @@ def parse_help(help_text):
     return commands, sorted(aliases), options
 
 
-def collect(root, html):
+def collect(root, html=None):
     config = root / 'config'
     plugins = config / 'cli-plugins'
     plugins.mkdir(parents=True)
     docker = CLIENTS['docker'][0]
     for name, (path, _, _, digest) in CLIENTS.items():
-        if sha256(Path(path)) != digest:
+        if html is not None and sha256(Path(path)) != digest:
             raise ValueError(f'{name} client does not match the frozen SHA-256')
         if name != 'docker':
             (plugins / ('docker-' + name)).symlink_to(path)
     env = {'HOME': str(root), 'DOCKER_CONFIG': str(config), 'TMPDIR': str(root),
            'PATH': '/usr/bin:/bin', 'LANG': 'C', 'TERM': 'dumb', 'BUILDX_EXPERIMENTAL': '1'}
-    deadline = time.monotonic() + 250
+    session = CaseSession(None)
+    checks = {}
 
     def cli(*args):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError('command inventory collection exceeded 250 seconds')
-        return subprocess.run([docker, '--host', f'unix://{root}/unused.sock', *args],
-                              cwd=root, env=env, text=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, timeout=min(5, remaining))
+        start = time.monotonic()
+        with preparation_deadline(15, 2, started=start):
+            result = session.run_host([docker, '--host', f'unix://{root}/unused.sock', *args],
+                                      cwd=root, env=env, text=True, timeout=10)
+        result.stdout += result.stderr
+        checks[' '.join(args)] = {'elapsed_seconds': time.monotonic() - start,
+                                  'exit': result.returncode}
+        return result
 
     versions = {}
-    for name, (_, arguments, version, digest) in CLIENTS.items():
+    for name, (path, arguments, version, digest) in CLIENTS.items():
         result = cli(*arguments)
-        if result.returncode or not re.search(rf'\bv?{re.escape(version)}\b', result.stdout):
+        if result.returncode or (html is not None and not re.search(rf'\bv?{re.escape(version)}\b', result.stdout)):
             raise ValueError(f'unexpected {name} version response: {result.stdout.strip()}')
-        versions[name] = {'version': version, 'sha256': digest, 'reported': result.stdout.strip()}
+        versions[name] = {'version': version if html is not None else result.stdout.strip(),
+                          'sha256': sha256(Path(path)) if html is None else digest, 'reported': result.stdout.strip()}
 
     rows = {}
-    documented = ReferenceLinks(html).commands
+    if html is None:
+        frozen = json.loads((HERE / 'command-inventory.json').read_text())['commands']
+        documented = {key for key, node in frozen.items() if node['documented']}
+    else:
+        documented = ReferenceLinks(html).commands
     if not {'container exec', 'compose exec', 'buildx build'} <= documented:
         raise ValueError('Docker CLI reference is missing expected commands')
     pending = {'', 'system dial-stdio', *documented}
+    if html is None:
+        pending.update(frozen)
     while pending:
         key = min(pending)
         pending.remove(key)
@@ -136,9 +149,11 @@ def collect(root, html):
                      'documented': key in documented, 'help_exit': result.returncode,
                      'status': 'available' if available else 'help unavailable'}
         if available:
-            pending.update(' '.join((key, child)).strip() for child, plugin in commands.items()
+            pending.update(f'{key} {child}'.strip() for child, plugin in commands.items()
                            if key == usage and (not plugin or child in CLIENTS))
             pending.update(aliases)
+    if html is None:
+        return {'clients': versions, 'commands': dict(sorted(rows.items())), 'help_checks': checks}
     return {
         'clients': versions,
         'reference': {'url': REFERENCE, 'commands_sha256': hashlib.sha256(
@@ -230,39 +245,63 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--write', type=Path, help='write a new inventory snapshot')
     mode.add_argument('--check', action='store_true', help='compare with the checked-in snapshot')
+    mode.add_argument('--local-audit', type=Path, metavar='RECEIPT',
+                      help='probe installed CLI, Compose and Buildx help and report behavioral coverage gaps')
     mode.add_argument('--check-coverage', type=Path, metavar='RECEIPT',
                       help='report mappings and fail while any discovered contract is unmapped or blocked')
-    parser.add_argument('--app', type=Path, help='optimized app to match against the comparison receipts')
+    parser.add_argument('--app', type=Path, help='staged app for local smoke cases or verified comparison receipts')
     parser.add_argument('--comparison', type=Path, action='append', default=[],
                         help='include a verified comparison receipt, in observation order')
     args = parser.parse_args()
-    if (args.app or args.comparison) and not args.check_coverage:
+    if args.local_audit and args.app and not __package__:
+        parser.error('use PYTHONPATH=benchmarks python3 -B -m compatibility.command_inventory for live checks')
+    if (args.comparison or (args.app and not args.local_audit)) and not args.check_coverage:
         parser.error('runtime receipts require --check-coverage')
     if (args.comparison and args.app is None) or (
         args.app and (args.app.resolve() != args.app or not args.app.is_relative_to(SCRATCH))
     ):
         parser.error('runtime receipts require a canonical ExternalSSD app path')
-    if args.check_coverage:
-        evidence = args.check_coverage
-        if evidence.resolve() != evidence or not evidence.is_relative_to(SCRATCH):
+    if args.check_coverage or args.local_audit:
+        evidence = args.check_coverage or args.local_audit
+        if evidence.exists() or evidence.resolve() != evidence or not evidence.is_relative_to(SCRATCH):
             parser.error('write mapping evidence under ExternalSSD scratch')
         commands = json.loads((HERE / 'command-inventory.json').read_text())
+        if args.local_audit:
+            with TemporaryDirectory(dir=SCRATCH, prefix='cli-audit-') as scratch:
+                commands = collect(Path(scratch))
         mapping = json.loads((HERE / 'command-coverage.json').read_text())
         artifacts, runtime = None, {}
-        if args.app:
+        if args.app and not args.local_audit:
             try:
                 artifacts, runtime = runtime_results(args.app, args.comparison)
             except (ValueError, OSError, KeyError) as error:
                 parser.error(str(error))
-        rows = coverage(commands['commands'], mapping, {case['id'] for case in selection('all')}, runtime)
+        ids = {case['id'] for case in selection('all')}
+        details = {}
+        if args.local_audit:
+            available = coverage(commands['commands'], {}, ids)
+            missing = sorted(key for key in mapping if key not in available or available[key]['status'] == 'blocked')
+            mapping = {key: row for key, row in mapping.items() if key not in missing}
+            details = {'missing_mappings': missing, 'help_checks': commands['help_checks'],
+                       'commands': commands['commands']}
+            if args.app:
+                from .cli_smoke import run
+                artifacts = package_artifacts(args.app)
+                details['smoke'] = run(args.app, CLIENTS)
+        rows = coverage(commands['commands'], mapping, ids, runtime)
         counts = {status: sum(row['status'] == status for row in rows.values())
                   for status in ('unmapped', 'blocked', 'untested', 'failed', 'passed')}
         with evidence.open('x') as stream:
             json.dump({'inventory': commands['clients'], 'candidate_artifacts': artifacts,
-                       'counts': counts, 'rows': rows}, stream, indent=2)
+                       'counts': counts, 'rows': rows, **details}, stream, indent=2)
             stream.write('\n')
         print(json.dumps(counts))
         incomplete = counts['unmapped'] or counts['blocked']
+        if args.local_audit:
+            incomplete = incomplete or details['missing_mappings'] or counts['untested']
+        for case, result in details.get('smoke', {}).items():
+            print(case, result['passed'], result.get('error', ''))
+            incomplete = incomplete or not result['passed']
         if args.app:
             incomplete = incomplete or counts['untested'] or counts['failed']
         return int(bool(incomplete))

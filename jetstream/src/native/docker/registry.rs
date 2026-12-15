@@ -7,6 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
@@ -45,7 +46,7 @@ pub(super) struct Store {
     tls: Option<super::registry_tls::Trust>,
     public: public_registry::Pins,
     resolved_public: BTreeMap<String, String>,
-    build_mirror: Option<super::build_mirror::Cache>,
+    build_mirror: Option<Arc<Mutex<super::build_mirror::Cache>>>,
     encoding: PackageEncoding,
     installed: BTreeMap<String, String>,
     _lock: File,
@@ -593,9 +594,14 @@ impl Store {
         Ok(receipt)
     }
 
-    fn publish_image(&self, manifest: &str, output: &Path) -> anyhow::Result<()> {
+    fn publish_image(
+        &self,
+        manifest: &str,
+        output: &Path,
+        usage: oci_stage::ImageUse,
+    ) -> anyhow::Result<()> {
         if self.encoding == PackageEncoding::DiskV2 {
-            oci_stage::publish_layer_receipt(&self.root, manifest, output)
+            oci_stage::publish_layer_receipt(&self.root, manifest, usage, output)
         } else {
             oci_stage::publish_with_encoding(&self.root, manifest, output, self.encoding)
                 .map(|_| ())
@@ -998,7 +1004,8 @@ impl Store {
                     .context("missing verified rootfs size")?
             };
         let total = content + unpacked;
-        let platform = serde_json::json!({"os":"linux","architecture":"arm64"});
+        info["Architecture"] = config["architecture"].clone();
+        let platform = json!({"os":"linux","architecture":config["architecture"]});
         info["Size"] = Value::from(total);
         info["Manifests"] = serde_json::json!([{
             "ID":image.manifest, "Available":true, "Kind":"image",
@@ -1029,22 +1036,18 @@ impl Store {
         &self.root
     }
 
-    pub(super) fn worker_registry_file(
+    pub(super) fn build_mirror(
         &mut self,
-        repository: &str,
-        digest: &str,
-        manifest_request: bool,
-    ) -> anyhow::Result<(File, &'static str, String, bool)> {
+    ) -> anyhow::Result<Arc<Mutex<super::build_mirror::Cache>>> {
         ensure!(self.public.enabled(), "public build mirror is disabled");
-        if self.build_mirror.is_none() {
-            self.build_mirror = Some(super::build_mirror::Cache::new(
-                self.root.join("build-mirror"),
-            )?);
+        if let Some(cache) = &self.build_mirror {
+            return Ok(cache.clone());
         }
-        self.build_mirror
-            .as_mut()
-            .unwrap()
-            .read(repository, digest, manifest_request)
+        let cache = Arc::new(Mutex::new(super::build_mirror::Cache::new(
+            self.root.join("build-mirror"),
+        )?));
+        self.build_mirror = Some(cache.clone());
+        Ok(cache)
     }
 
     pub(super) fn archive_layer_limit(&self) -> u64 {
@@ -1059,7 +1062,9 @@ impl Store {
         let mut created = Vec::new();
         let result = (|| {
             for image in images {
-                if let Some(blobs) = self.publish_blobs(&image.manifest, image.blobs)? {
+                if let Some(blobs) =
+                    self.publish_blobs(&image.manifest, image.blobs, oci_stage::ImageUse::Archive)?
+                {
                     created.extend(blobs);
                     manifests.push(image.manifest.clone());
                 }
@@ -1192,7 +1197,8 @@ impl Store {
                 },
             );
         }
-        self.publish_blobs(manifest, blobs).map(|_| ())
+        self.publish_blobs(manifest, blobs, oci_stage::ImageUse::Native)
+            .map(|_| ())
     }
 
     pub(super) fn seed_frozen_layout(&self, layout: &Path) -> anyhow::Result<()> {
@@ -1229,6 +1235,7 @@ impl Store {
         &self,
         manifest: &str,
         blobs: BTreeMap<String, archive::Blob<'_>>,
+        usage: oci_stage::ImageUse,
     ) -> anyhow::Result<Option<Vec<PathBuf>>> {
         let target = self.path(manifest)?;
         if target.try_exists()? {
@@ -1274,7 +1281,7 @@ impl Store {
                 free >= self.encoding.byte_limit(),
                 "OCI backing filesystem has insufficient available bytes for image publication"
             );
-            self.publish_image(manifest, &target)?;
+            self.publish_image(manifest, &target, usage)?;
             Ok(())
         })();
         if result.is_err() {
@@ -1773,7 +1780,11 @@ impl Store {
                 download.free >= self.encoding.byte_limit(),
                 "OCI backing filesystem has insufficient available bytes for image publication"
             );
-            self.publish_image(name.manifest, &self.path(name.manifest)?)?;
+            self.publish_image(
+                name.manifest,
+                &self.path(name.manifest)?,
+                oci_stage::ImageUse::Native,
+            )?;
             let mut image = self
                 .get_manifest(reference, name.manifest)?
                 .context("published OCI receipt is missing")?;
@@ -2083,6 +2094,10 @@ impl Store {
     }
 
     pub(super) fn installed(&self, image: &Image) -> anyhow::Result<bool> {
+        ensure!(
+            image.receipt["platform"] == "linux/arm64",
+            "native containers require a Linux ARM64 image, foreign architectures are supported only for builds"
+        );
         let Some(hash) = self.installed.get(&image.metadata.config_digest) else {
             return Ok(false);
         };
@@ -2435,6 +2450,14 @@ mod tests {
     use super::*;
 
     fn layer_import(command: &str, wrong_diff: bool) -> archive::Import<'static> {
+        platform_import(command, wrong_diff, "arm64")
+    }
+
+    fn platform_import(
+        command: &str,
+        wrong_diff: bool,
+        architecture: &str,
+    ) -> archive::Import<'static> {
         let mut tar = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_ustar();
         header.set_mode(0o755);
@@ -2449,7 +2472,7 @@ mod tests {
         } else {
             archive::digest(&layer)
         };
-        let config = serde_json::to_vec(&json!({"os":"linux", "architecture":"arm64",
+        let config = serde_json::to_vec(&json!({"os":"linux", "architecture":architecture,
             "config":{"Cmd":[command]}, "rootfs":{"type":"layers","diff_ids":[diff]}}))
         .unwrap();
         let descriptor = |bytes: &[u8], media: &str| {
@@ -2470,6 +2493,46 @@ mod tests {
                 .map(|bytes| (archive::digest(&bytes), archive::Blob::Inline(bytes)))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn cross_build_archives_preserve_platform_without_native_installation() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::set_permissions(
+            temp.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut store = Store::open(
+            root.clone(),
+            root.parent().unwrap(),
+            None,
+            true,
+            &json!({"disk_image_store":true}),
+        )
+        .unwrap();
+        let mirror = store.build_mirror().unwrap();
+        let _busy = mirror.lock().unwrap();
+        assert!(Arc::ptr_eq(&mirror, &store.build_mirror().unwrap()));
+        let import = platform_import("/probe", false, "amd64");
+        let reference = import.reference();
+        store.import(vec![import]).unwrap();
+        let image = store.get(&reference).unwrap().unwrap();
+        assert_eq!(image.receipt["platform"], "linux/amd64");
+        assert!(store.installed(&image).is_err());
+        let mut info = json!({});
+        store.add_image_metadata(&image, &mut info, None).unwrap();
+        assert_eq!(info["Architecture"], "amd64");
+        assert_eq!(
+            info["Manifests"][0]["Descriptor"]["platform"]["architecture"],
+            "amd64"
+        );
+        assert!(
+            store
+                .import(vec![platform_import("/probe", false, "unknown")])
+                .is_err()
+        );
     }
 
     #[test]
@@ -3014,7 +3077,9 @@ mod tests {
             },
         )]);
 
-        let error = store.publish_blobs(&digest, blobs).unwrap_err();
+        let error = store
+            .publish_blobs(&digest, blobs, oci_stage::ImageUse::Archive)
+            .unwrap_err();
 
         assert_eq!(
             error.to_string(),
