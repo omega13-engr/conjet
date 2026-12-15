@@ -3,6 +3,7 @@ from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import time
 import unittest
@@ -11,6 +12,14 @@ import uuid
 from builders import WAIT_FOR_RELEASE, buildkit, release_build
 from support import API, alpine, container, demultiplex, exec_command, pinned_image
 from test_build import scratch_shell
+
+
+def wait_for_idle_sample(session, target):
+    # Keep absolute sample times so telemetry overhead cannot accumulate.
+    while (remaining := target - time.monotonic()) > 0:
+        if session.remaining_timeout(remaining) < remaining:
+            raise TimeoutError('idle observation exceeds remaining case budget')
+        time.sleep(remaining)
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -65,14 +74,14 @@ class CompatibilityTests(unittest.TestCase):
                 }
                 with container(self, session, prefix, database) as (db, identifier):
                     checked('POST', db + '/start', 204)
-                    deadline = time.monotonic() + 30
+                    deadline = time.monotonic() + session.remaining_timeout(30)
                     while True:
                         result = exec_command(self, session, db, ['/usr/local/bin/pg_isready', '-h',
                             '127.0.0.1', '-U', db_user, '-d', db_user])
                         if result[0] == 0:
                             break
                         self.assertLess(time.monotonic(), deadline, result)
-                        time.sleep(0.2)
+                        time.sleep(session.remaining_timeout(0.2))
                     execute(db, f'CREATE TABLE {table}(id int PRIMARY KEY, payload text NOT NULL);'
                             f'INSERT INTO {table} SELECT n, repeat(md5(n::text),16) '
                             f'FROM generate_series(1,{initial_rows}) n')
@@ -80,8 +89,7 @@ class CompatibilityTests(unittest.TestCase):
                     initial = sample('warmed')
                     started = time.monotonic()
                     for step in range(1, 19):
-                        while (remaining := started + step * 5 - time.monotonic()) > 0:
-                            time.sleep(remaining)
+                        wait_for_idle_sample(session, started + step * 5)
                         idle = sample(f'idle-{step:02d}')
                     # Conjet's controller must reclaim actual backing with the
                     # database cgroup still populated. Record the reference's
@@ -205,10 +213,10 @@ done
                     for name in ('postgres', 'redis'):
                         checked('POST', paths[name] + '/start', 204)
                     ready = ['/usr/local/bin/pg_isready', '-h', '127.0.0.1', '-U', 'fixture', '-d', 'fixture']
-                    deadline = time.monotonic() + 30
+                    deadline = time.monotonic() + session.remaining_timeout(30)
                     while exec_command(self, session, paths['postgres'], ready)[0] != 0:
                         self.assertLess(time.monotonic(), deadline)
-                        time.sleep(0.2)
+                        time.sleep(session.remaining_timeout(0.2))
                     sql = ['/usr/local/bin/psql', '-U', 'fixture', '-d', 'fixture', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c']
                     command(paths['postgres'], [*sql, "CREATE TABLE soak(value text); INSERT INTO soak VALUES ('stable');"])
                     redis_cli = ['/usr/local/bin/redis-cli']
@@ -219,8 +227,7 @@ done
                     sample = session.runtime_sampler()
                     epochs = []
                     for step in range(duration // interval + 1):
-                        while (left := start + step * interval - time.monotonic()) > 0:
-                            time.sleep(left)
+                        wait_for_idle_sample(session, start + step * interval)
                         epochs.append(sample(f'idle-{step:02d}'))
                     self.assertGreaterEqual(time.monotonic() - start, duration)
                     peer = type(session)(session.connection.peer(timeout=40))
@@ -380,10 +387,13 @@ done
                         with session.mixed_pressure_probe(self, base, prefix) as pressure:
                             with worker.start(log, '--no-cache', '--output', f'type=local,dest={result}',
                                               str(context)) as building:
-                                end = time.monotonic() + 45
-                                while b'owned-build-overlap-begins\n' not in log.read_bytes():
-                                    self.assertIsNone(building.poll(), 'BuildKit stopped before its run marker')
-                                    self.assertLess(time.monotonic(), end, 'BuildKit RUN did not reach overlap gate')
+                                # Plain progress also echoes the Dockerfile instruction.
+                                # Require the timestamped output of the running process.
+                                marker = re.compile(rb'(?m)^#\d+ \d+(?:\.\d+)? owned-build-overlap-begins$')
+                                end = time.monotonic() + session.remaining_timeout(45)
+                                while not marker.search(output := log.read_bytes()):
+                                    self.assertIsNone(building.poll(), output[-4096:])
+                                    self.assertLess(time.monotonic(), end, output[-4096:])
                                     time.sleep(session.remaining_timeout(0.10))
                                 pressure.prepare_bounded_work()
                                 with pressure.activate():

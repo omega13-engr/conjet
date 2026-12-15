@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import select
 import signal
 import subprocess
 import tempfile
@@ -146,7 +147,11 @@ class CompatibilityTests(unittest.TestCase):
                 tty.read_until(b'ready:24 80\r\n')
                 active.append((kind, tty))
             started = time.monotonic()
-            time.sleep(remaining_case_timeout(idle_seconds))
+            clients = {tty.fd: kind for kind, tty in active}
+            ready, _, failed = select.select(list(clients), [], list(clients),
+                                             remaining_case_timeout(idle_seconds))
+            self.assertFalse(ready or failed,
+                             f'PTY output or disconnect during idle: {[clients[fd] for fd in ready + failed]}')
             self.assertGreaterEqual(time.monotonic() - started, idle_seconds)
             for kind, tty in active:
                 self.assertIsNone(tty.process.poll(), (kind, tty.output))

@@ -36,6 +36,11 @@ def prepare(stack, profile, root, home, env, report):
         lost_reply.configure_native(env)
         launcher = Path(__file__).resolve().parents[1] / 'native-fresh-buildx.py'
         return {'lost_reply': lost_reply.native_probe(launcher, report)}
+    if profile in ('DC-032', 'DC-033', 'DC-034'):
+        (home / 'config.toml').write_text(
+            '[vm]\nruntime = "native-docker"\nprofile = "docker-compatibility"\n'
+            'disk_gib = 16\ncpus = 2\nmemory_mib = 4096\nbackend = "hvf-experimental"\n')
+        report.update(configured_cpu_count=2, configured_memory_mib=4096)
     if profile == 'DC-034':
         mixed_pressure.configure_native(env)
         return {'mixed_pressure': mixed_pressure.native_fixture()}

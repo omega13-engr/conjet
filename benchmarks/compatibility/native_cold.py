@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import fixture_assets, native_fixtures, native_swarm
-from .bounded_disk import NativeDisk
+from .bounded_disk import ENTER, NativeDisk
 from .deadline import CASE_WALL_SECONDS
 from .host_gateway import native_fixture as host_gateway_fixture
 from .identity import SCRATCH, DockerConnection, production_sockets, sha256
@@ -37,13 +37,13 @@ CLI_IMAGE_CASES = {
     'DC-004', 'DC-005', 'DC-006', 'DC-007', 'DC-008', 'DC-009', 'DC-010', 'DC-011', 'DC-012',
     'DC-013', 'DC-014', 'DC-015', 'DC-017', 'DC-018', 'DC-019', 'DC-020', 'DC-021', 'DC-022',
     'DC-023', 'DC-024', 'DC-025', 'DC-026', 'DC-027', 'DC-028', 'DC-029', 'DC-030', 'DC-031',
-    'DC-034', 'DC-035', 'DC-038', 'DC-039', 'DC-040', 'DC-041', 'DC-042', 'DC-045', 'DC-046',
-    'DC-047', 'DC-048', 'DC-049', 'DC-050', 'DC-051', 'DC-052', 'DC-053', 'DC-054', 'DC-055',
+    'DC-033', 'DC-034', 'DC-035', 'DC-038', 'DC-039', 'DC-040', 'DC-041', 'DC-042', 'DC-045', 'DC-046',
+    'DC-047', 'DC-048', 'DC-049', 'DC-050', 'DC-051', 'DC-052', 'DC-053', 'DC-054', 'DC-055', 'DC-056',
     'DC-057', 'DC-058', 'DC-059', 'DC-060', 'DC-061', 'DC-062', 'DC-063', 'DC-064', 'DC-065',
     'DC-066', 'DC-067', 'DC-069', 'DC-070', 'DC-071', 'DC-072', 'DC-073', 'DC-074', 'DC-075',
     'DC-079', 'DC-080', 'DC-081', 'DC-082', 'DC-083', 'DC-085', 'DC-086',
     'DC-087', 'DC-088', 'DC-089', 'DC-092', 'DC-093', 'DC-094', 'DC-095', 'DC-099',
-    'DC-100', 'DC-101', 'DC-102',
+    'DC-100', 'DC-101', 'DC-102', 'DC-105',
 }
 NATIVE_IMAGE_CASES = (native_fixtures.REGISTRY_CASES - {'DC-036'}) | IMAGE_CASES | CLI_IMAGE_CASES | {'DC-068', 'FIX-005', 'FIX-002', 'FIX-006', 'FIX-007'}
 RESTART_CASE = 'DC-109'
@@ -54,7 +54,7 @@ TLS_INDEX_CASES = {'DC-127', 'DC-128'}
 TLS_ISSUER_CASES = {'DC-114', TLS_REFRESH_CASE}
 TLS_AUTH_CASES = {'DC-037', 'DC-098', 'DC-111'} | TLS_INDEX_CASES | TLS_BASIC_CASES | TLS_ISSUER_CASES
 # These fixtures supply their own images and never need the Alpine seed.
-SELF_CONTAINED_CASES = {'FIX-008', 'DC-036', 'DC-076', 'DC-084', 'DC-090'}
+SELF_CONTAINED_CASES = {'FIX-008', 'DC-032', 'DC-036', 'DC-076', 'DC-084', 'DC-090'}
 NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES | SELF_CONTAINED_CASES
 RESTART_CASES = {'DC-007', 'DC-008', 'DC-009', 'DC-014', 'DC-034', 'DC-076', 'DC-078', 'DC-079', RESTART_CASE, 'DC-136', 'DC-138', 'DC-142'} | TLS_AUTH_CASES
 
@@ -117,10 +117,10 @@ def run_case(args, launch, production_snapshot, *, fixture=record_lane):
 def qualify(args, launch, production_snapshot, *, fixture=record_lane):
     started = time.monotonic()
     profile = args.compatibility_profile
-    wall_budget = CASE_WALL_SECONDS
+    wall_budget = getattr(args, 'case_budget', CASE_WALL_SECONDS)
     # Reserve the graceful stop (1.5s + 0.75s), process reaping, and
     # ownership verification inside the same hard case deadline.
-    cleanup_seconds = 3
+    cleanup_seconds = 3 if wall_budget <= CASE_WALL_SECONDS else 8
     work_end = started + wall_budget - cleanup_seconds
     report = {'passed': False, 'engine': 'Conjet', 'profile': profile,
               'started': False, 'wall_budget_seconds': wall_budget}
@@ -131,6 +131,13 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
 
     work_phase = enter_phase('production snapshot')
     try:
+        witness = None
+        if profile == 'DC-079' and getattr(args, 'run_upgrade', None):
+            if wall_budget != 300:
+                raise ValueError('upgrade rehearsal requires the full 300-second case budget')
+            work_phase = enter_phase('upgrade rehearsal')
+            witness = args.run_upgrade(report, started=started)
+            work_phase = enter_phase('production snapshot after rehearsal')
         with preparation_deadline(wall_budget, cleanup_seconds, started=started) as enter_cleanup:
             before = production_snapshot()
             root = None
@@ -213,7 +220,8 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                                 raise RuntimeError('Docker endpoint is not owned by the private daemon session')
                             return DockerConnection(endpoint, root, forbidden, peer)
 
-                        disk = NativeDisk(home, report) if profile == 'DC-014' else None
+                        disk = (NativeDisk(home, report, remaining_timeout=remaining_case_timeout)
+                                if profile == 'DC-014' else None)
 
                         def restart_vm(maintenance=None):
                             nonlocal connection
@@ -223,6 +231,11 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                                     raise RuntimeError('disk maintenance outside disk fixture')
                                 disk.transition(maintenance)
                             connection = start_vm()
+                            if maintenance == ENTER and getattr(args, 'assets', None):
+                                # The replacement VM owns a new socket. Verify its
+                                # peer before the first image request on that disk.
+                                connection.capture(core)
+                                fixture_assets.seed(connection, args.assets, profile, report)
                             return connection
 
                         work_phase = enter_phase('native VM startup')
@@ -230,14 +243,13 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                         report['identity'] = connection.capture(core)
                         if report['identity']['version'].get('platform') != 'Conjet Native OCI':
                             raise RuntimeError('expected the packaged native Docker engine')
-                        if getattr(args, 'assets', None):
+                        if profile != 'DC-014' and getattr(args, 'assets', None):
                             work_phase = enter_phase('service image setup')
                             fixture_assets.seed(connection, args.assets, profile, report)
                         work_phase = enter_phase('API fixture')
                         if profile == 'DC-079':
-                            if not getattr(args, 'upgrade_witness', None):
-                                raise RuntimeError('DC-079 requires an installed upgrade rehearsal report')
-                            witness = json.loads(args.upgrade_witness.read_text()).get('upgrade_rehearsal')
+                            if witness is None and getattr(args, 'upgrade_witness', None):
+                                witness = json.loads(args.upgrade_witness.read_text()).get('upgrade_rehearsal')
                             if not isinstance(witness, dict):
                                 raise ValueError('missing upgrade_rehearsal in DC-079 report')
                             options['release_rehearsal'] = partial(verify_native_witness, witness=witness)

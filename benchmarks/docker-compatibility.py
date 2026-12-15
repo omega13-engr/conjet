@@ -7,6 +7,7 @@ import runpy
 import shutil
 import sys
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from compatibility import (
     command_inventory,
     fixture_assets,
     native_cold,
+    release_rehearsal,
 )
 from compatibility.identity import SCRATCH, private_directory, sha256
 from compatibility.run import selection
@@ -49,6 +51,18 @@ def matrix_client(override):
 
 
 OBSERVATION_SECONDS = {'DC-032': 90, 'DC-033': 150, 'DC-056': 150, 'DC-105': 35}
+MATRIX_TIMEOUT_CASES = frozenset({
+    'DC-014', 'DC-032', 'DC-033', 'DC-034', 'DC-056', 'DC-079',
+    'DC-081', 'DC-084', 'DC-090', 'DC-105', 'FIX-007',
+})
+
+
+def case_budget(case, timeouts):
+    if case not in MATRIX_TIMEOUT_CASES or not timeouts:
+        return native_cold.CASE_WALL_SECONDS
+    return timeouts[case]
+
+
 SDK_PATHS = {
     'CONJET_COMPAT_DOCKER_JAVA_CLASSPATH': 'classpath',
     'CONJET_COMPAT_TESTCONTAINERS_PACKAGE': 'node/node_modules/testcontainers/package.json',
@@ -65,11 +79,11 @@ REQUIRED = {
 }
 
 
-def prerequisite(case, witness):
-    if case in OBSERVATION_SECONDS:
-        return f'{OBSERVATION_SECONDS[case]}s observation exceeds the {native_cold.CASE_WALL_SECONDS}s case limit'
+def prerequisite(case, witness, budget=native_cold.CASE_WALL_SECONDS):
+    if case in OBSERVATION_SECONDS and OBSERVATION_SECONDS[case] >= budget:
+        return f'{OBSERVATION_SECONDS[case]}s observation exceeds the {budget}s case limit'
     if case == 'DC-079' and not witness:
-        return 'requires --upgrade-witness from a pinned installed release rehearsal'
+        return 'requires --upgrade-witness or --matrix-timeouts with a pinned --upgrade-baseline'
     if case in ('DC-005', 'DC-074', 'DC-075') and not shutil.which('node'):
         return 'requires Node.js'
     for key in REQUIRED.get(case, ()):
@@ -79,7 +93,7 @@ def prerequisite(case, witness):
         raise ValueError(f'unregistered runtime case {case}')
 
 
-def runtime(app, directory, cases, report, witness, assets):
+def runtime(app, directory, cases, report, witness, assets, timeouts, baseline):
     launch = runpy.run_path(str(Path(__file__).with_name('native-fresh-buildx.py')))
     clients = {key: Path(value[0]) for key, value in command_inventory.CLIENTS.items()}
     rows = report['runtime']
@@ -87,8 +101,9 @@ def runtime(app, directory, cases, report, witness, assets):
     matrix_client = Path(os.environ.get('CONJET_COMPAT_DOCKER', clients['docker']))
     report['matrix_client_sha256'] = sha256(matrix_client)
     for case, name in cases.items():
-        reason = prerequisite(case, witness)
-        rows[case] = {'name': name, 'status': 'pending'}
+        budget = case_budget(case, timeouts)
+        reason = prerequisite(case, witness or baseline, budget)
+        rows[case] = {'name': name, 'status': 'pending', 'wall_budget_seconds': budget}
         if reason:
             rows[case].update(status='blocked', reason=reason)
             print(case, 'blocked', reason, flush=True)
@@ -97,7 +112,11 @@ def runtime(app, directory, cases, report, witness, assets):
         if row['status'] != 'pending':
             continue
         evidence = directory / f'{case}.json'
-        args = SimpleNamespace(app=app, compatibility_profile=case, evidence=evidence, upgrade_witness=witness, assets=assets, **clients)
+        args = SimpleNamespace(app=app, compatibility_profile=case, evidence=evidence,
+                               upgrade_witness=witness, assets=assets,
+                               case_budget=row['wall_budget_seconds'], **clients)
+        if baseline and case == 'DC-079':
+            args.run_upgrade = partial(release_rehearsal.run_upgrade, baseline, app, clients['docker'], launch)
         options = {'fixture': cli_smoke.fixture} if case in cli_smoke.CLI_CASES else {}
         native_cold.run_case(args, launch['LAUNCH'], launch['production'], **options)
         receipt = json.loads(evidence.read_text())
@@ -121,11 +140,15 @@ def main():
     parser.add_argument('--app', type=Path, default=Path('/Applications/Conjet.app'))
     parser.add_argument('--matrix-docker', type=Path,
                         help='checksum-pinned Docker CLI in ExternalSSD scratch for the matrix fixtures')
-    parser.add_argument('--suite', choices=['all', 'runtime', 'cli', 'cleanup'], default='all')
+    parser.add_argument('--suite', choices=['all', 'runtime', 'cli', 'cleanup', 'extended'], default='all')
     parser.add_argument('--case', action='append', help='run a named runtime case only, repeatable')
+    parser.add_argument('--matrix-timeouts', action='store_true',
+                        help='use bounded matrix budgets for the eleven extended compatibility cases')
     parser.add_argument('--sdk-root', type=Path, default=os.getenv('CONJET_COMPAT_SDK_ROOT'),
                         help='private ExternalSSD directory with pinned SDK clients')
-    parser.add_argument('--upgrade-witness', type=Path, help='installed upgrade rehearsal report for DC-079')
+    upgrade = parser.add_mutually_exclusive_group()
+    upgrade.add_argument('--upgrade-baseline', type=Path, help='rehearse DC-079 with a pinned published app in scratch')
+    upgrade.add_argument('--upgrade-witness', type=Path, help='installed upgrade rehearsal report for DC-079')
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--prepare-fixtures', type=Path, help='build pinned test inputs only, into a new directory')
     inputs.add_argument('--fixtures', type=Path, help='use prepared helper binaries and service images')
@@ -140,12 +163,23 @@ def main():
         for key, relative in [('CONJET_COMPAT_DNS_PROBE', 'dns-probe'), ('CONJET_COMPAT_VPN_PROBES', 'vpn')]:
             if (sdk / relative).exists():
                 os.environ.setdefault(key, str(sdk / relative))
+    if args.upgrade_baseline:
+        if not args.matrix_timeouts or not args.upgrade_baseline.is_dir():
+            parser.error('--upgrade-baseline requires --matrix-timeouts and an existing directory')
+        args.upgrade_baseline = args.upgrade_baseline.resolve()
+        if not args.upgrade_baseline.is_relative_to(SCRATCH):
+            parser.error('--upgrade-baseline must be in ExternalSSD scratch')
     if args.upgrade_witness and not args.upgrade_witness.is_file():
         parser.error('--upgrade-witness requires an existing JSON report')
     cases = {name: name for name in cli_smoke.CLI_CASES}
-    cases.update(sorted((item['id'], item['name']) for item in selection('all')))
+    matrix = selection('all')
+    cases.update(sorted((item['id'], item['name']) for item in matrix))
+    timeouts = {item['id']: item.get('timeout_seconds', native_cold.CASE_WALL_SECONDS)
+                for item in matrix if item['id'] in MATRIX_TIMEOUT_CASES} if args.matrix_timeouts else {}
     if args.suite == 'cleanup':
         cases = {name: name for name in cleanup_cli.CASES}
+    elif args.suite == 'extended':
+        cases = {key: cases[key] for key in sorted(MATRIX_TIMEOUT_CASES)}
     if args.case:
         if args.suite == 'cli' or set(args.case) - cases.keys():
             parser.error('--case requires known runtime case names')
@@ -184,7 +218,8 @@ def main():
     print('Report directory', directory, flush=True)
     report = {'suite': args.suite, 'runtime': {}, 'finished': False}
     save(directory / 'summary.json', report)
-    if args.suite != 'cli' and not runtime(app, directory, cases, report, args.upgrade_witness, args.fixtures):
+    if args.suite != 'cli' and not runtime(
+            app, directory, cases, report, args.upgrade_witness, args.fixtures, timeouts, args.upgrade_baseline):
         return 1
     counts = Counter(row['status'] for row in report['runtime'].values())
     report['runtime_counts'] = dict(counts)

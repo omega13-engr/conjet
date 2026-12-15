@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import os
 import shutil
+import signal
 import stat
 import socket
 import subprocess
@@ -16,7 +17,7 @@ import time
 import tomllib
 
 from .identity import DockerConnection, SCRATCH, production_sockets, sha256 as digest
-from .run import remaining_case_timeout
+from .run import preparation_deadline, remaining_case_timeout
 
 TOOLS = Path('Contents/Resources/ConjetTools')
 CORE = TOOLS / 'ConjetCoreVMM/Conjet Core'
@@ -330,28 +331,59 @@ def qualify(root, report, baseline, candidate, docker, launch, peer_pid):
     assert not any(path.is_relative_to(root) for path in owners.values())
 
 
+def run_upgrade(baseline, candidate, docker, launch, report, *, started):
+    """Run before native startup, leaving at least 60s of DC-079's 300s budget."""
+    if not SCRATCH.parents[1].is_mount():
+        raise RuntimeError('ExternalSSD is not mounted')
+    if signal.getitimer(signal.ITIMER_REAL)[0]:
+        raise RuntimeError('cannot nest upgrade rehearsal inside another deadline')
+
+    def interrupt(signum, _frame):
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        with preparation_deadline(240, cleanup_reserve=35, started=started):
+            return rehearse(baseline, candidate, docker, launch['LAUNCH'], launch['peer_pid'],
+                            launch['production'], report)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def source_hashes(directory, files):
+    result = {}
+    for name, relative in files.items():
+        path = directory / relative
+        if path.resolve(strict=True) != path:
+            raise ValueError(f'noncanonical upgrade input: {path}')
+        result[name] = digest(path)
+    return result
+
+
 def rehearse(baseline, candidate, docker, launch, peer_pid, production, report):
-    witness = {'passed': False, 'temporary_removed': False}
+    witness = {'passed': False, 'temporary_removed': False, 'inputs_unchanged': False}
     report['upgrade_rehearsal'] = witness
     before = production()
     root = None
+    release_files = {name: name for name in RELEASE_FILES}
+    candidate_files = {
+        'app': 'Contents/MacOS/Conjet',
+        'cli': TOOLS / 'conjet',
+        'daemon': TOOLS / 'conjetd',
+        'core': CORE,
+        'guest': CORE.parent / 'conjet-launchd-linux-arm64',
+    }
     try:
-        for directory in (baseline, candidate):
-            if not directory.is_relative_to(SCRATCH) or directory.resolve(strict=True) != directory:
-                raise ValueError('upgrade inputs must be canonical ExternalSSD paths')
-        witness['release_sha256'] = {}
+        if not baseline.is_relative_to(SCRATCH) or baseline.resolve(strict=True) != baseline:
+            raise ValueError('upgrade baseline must be a canonical ExternalSSD path')
+        # qualify() starts only binaries in its two disposable app copies.
+        if candidate != Path('/Applications/Conjet.app') and not candidate.is_relative_to(SCRATCH):
+            raise ValueError('expected the installed app or an ExternalSSD candidate')
+        witness['release_sha256'] = source_hashes(baseline, release_files)
         for relative, expected in RELEASE_FILES.items():
-            source = baseline / relative
-            if source.resolve(strict=True) != source or digest(source) != expected:
+            if witness['release_sha256'][relative] != expected:
                 raise ValueError('published Conjet release input differs: ' + relative)
-            witness['release_sha256'][relative] = expected
-        witness['candidate_sha256'] = {
-            'app': digest(candidate / 'Contents/MacOS/Conjet'),
-            'cli': digest(candidate / TOOLS / 'conjet'),
-            'daemon': digest(candidate / TOOLS / 'conjetd'),
-            'core': digest(candidate / CORE),
-            'guest': digest(candidate / CORE.parent / 'conjet-launchd-linux-arm64'),
-        }
+        witness['candidate_sha256'] = source_hashes(candidate, candidate_files)
         with TemporaryDirectory(dir=SCRATCH, prefix='c79-') as scratch:
             root = Path(scratch)
             try:
@@ -363,17 +395,21 @@ def rehearse(baseline, candidate, docker, launch, peer_pid, production, report):
                     file.name: file.read_text(errors='replace')[-8192:]
                     for file in root.glob('*.daemon.log')
                 }
-        witness['passed'] = witness['children_reaped']
     except (Exception, KeyboardInterrupt) as error:
         witness['error'] = f'{type(error).__name__}: {error}'
         raise
     finally:
         witness['temporary_removed'] = root is not None and not root.exists()
         witness['production_unchanged'] = production() == before
-        witness['passed'] = (witness['passed'] and witness['temporary_removed']
-                            and witness['production_unchanged'])
+        if root is not None:
+            witness['inputs_unchanged'] = (
+                source_hashes(baseline, release_files) == witness['release_sha256']
+                and source_hashes(candidate, candidate_files) == witness['candidate_sha256']
+            )
+    witness['passed'] = (witness['children_reaped'] and witness['temporary_removed']
+                         and witness['production_unchanged'] and witness['inputs_unchanged'])
     if not witness['passed']:
-        raise RuntimeError('rollback cleanup or production verification failed')
+        raise RuntimeError('rollback cleanup, source or production verification failed')
     return witness
 
 

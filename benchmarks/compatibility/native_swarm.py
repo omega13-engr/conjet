@@ -180,7 +180,11 @@ class NativeNode:
 
     def stop(self):
         self.connection = None
-        self.request('POST', self.path + '/stop?t=10', (204,))
+        # The parent connection's five-second timeout is shorter than the
+        # requested stop grace. CaseSession still caps this at the case deadline.
+        control = CaseSession(self.session.connection.peer(timeout=15))
+        status, body = control.request('POST', self.path + '/stop?t=10')
+        self.test.assertEqual(status, 204, body)
         self.test.assertFalse(self.inspect()['State']['Running'])
 
     def control_command(self, target):
@@ -381,11 +385,6 @@ def nodes(test, session, core, overlay, evidence):
                     model['Env'].append('CONJET_SWARM_PEER_ENGINE=' + leases[address])
                     if index == 0:
                         model['Cmd'].append('--coordinator')
-                else:
-                    # Keep the same election policy on all three isolated managers
-                    # across restarts. Two default elections alone can take 38s.
-                    model['Cmd'].extend(('--election-tick', '2'))
-                    evidence['election_tick'] = 2
                 path, identifier = cleanup.enter_context(container(test, session, volume, model))
                 node = NativeNode(test, session, parent, index, path, identifier, capability)
                 node.start()

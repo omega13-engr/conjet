@@ -84,6 +84,9 @@ class NativeProbe:
             yield owned
 
     def prepare_bounded_work(self):
+        # Sample before admission so telemetry cannot consume the five-second
+        # prepared lease while we are waiting to trigger eviction.
+        self.low = self.sampler()
         with self.channel() as (stream, _):
             start = self.client['inspect'](stream)
             request = self.client['launch_request'](start, start['image_digest'],
@@ -115,10 +118,10 @@ class NativeProbe:
 
     @contextmanager
     def activate(self):
-        self.low = self.sampler()
         try:
             started = self.memory(pressure=True)
             self.test.assertTrue(started['requested_pressure'])
+            self.test.assertEqual(started['pressure_evictions'], self.evictions + 1)
             until = time.monotonic() + 8
             while True:
                 self.high = self.sampler()
@@ -138,6 +141,7 @@ class NativeProbe:
         self.test.assertFalse(state['prepared_claimed'])
         self.test.assertFalse(state['prepared_expired'])
         during = self.memory()
+        self.test.assertTrue(during['requested_pressure'])
         self.test.assertEqual(during['pressure_evictions'], self.evictions + 1)
         self.test.assertIsNone(during['prepared'])
         self.disposed = True
@@ -147,6 +151,7 @@ class NativeProbe:
         self.test.assertFalse(state['requested_pressure'])
         self.test.assertIsNone(state['prepared'])
         self.test.assertTrue(self.disposed)
+        self.test.assertEqual(state['pressure_evictions'], self.evictions + 1)
         sample = self.sampler()
         self.test.assertTrue(sample['controller']['memory_ledger']['ok'])
         self.test.assertEqual(sample['controller']['balloon']['reclaim_failures'], 0)

@@ -17,7 +17,7 @@ python3 -B benchmarks/docker-compatibility.py
 ```
 
 This runs compatibility checks only. Each enabled runtime case gets a fresh
-private Conjet VM and Docker socket, with a 15-second limit including cleanup.
+private Conjet VM and Docker socket, with a default 15-second limit including cleanup.
 The runner stops if cleanup or the unchanged production state cannot be verified.
 The CLI phase checks command help and tries each advertised long and short
 option with sample input and a deliberately unknown trailing flag against
@@ -26,6 +26,29 @@ all option combinations or execute destructive commands.
 
 Use `--suite cli` or `--suite runtime` for one phase. Repeat `--case` to run
 specific runtime checks, for example `--case compose-amd64 --case DC-133`.
+
+Use `--suite extended` to select DC-014, DC-032, DC-033, DC-034, DC-056,
+DC-079, DC-081, DC-084, DC-090, DC-105 and FIX-007. With explicit approval
+for extended deadlines, `--matrix-timeouts` uses each of these cases' original
+matrix budgets (at most 300 seconds including setup and teardown). All other
+cases retain the 15-second limit. Without the flag, the 35–150 second
+observation contracts are reported as blocked. No observation is shortened.
+
+For the extended suite on a slow connection, prepare the pinned PostgreSQL,
+Redis and registry service images once. Provide a new scratch directory and
+an existing pinned release baseline in ExternalSSD scratch.
+
+```sh
+assets=/Volumes/ExternalSSD/dev_workspace/tmp/conjet-extended-inputs
+python3 -B benchmarks/docker-compatibility.py --suite extended --prepare-fixtures "$assets"
+python3 -B benchmarks/docker-compatibility.py --suite extended --matrix-timeouts \
+  --fixtures "$assets" --upgrade-baseline "$baseline"
+```
+
+Repeat the second command for an independent run. DC-090 always pulls both
+images from Docker Hub into an empty engine. Each report records the selected
+budget, outcome and cleanup status. A timeout or blocked case prevents a
+successful suite result.
 
 The default run includes destructive CLI checks in disposable VMs. Run just
 these checks with `python3 -B benchmarks/docker-compatibility.py --suite cleanup`.
@@ -55,8 +78,10 @@ ExternalSSD scratch directory containing `classpath`, `python/bin/python`,
 `node/node_modules/testcontainers`, `dc074-sdk` and `dc075/node_modules/@devcontainers/cli`.
 Individual SDK environment overrides take precedence. Set `CONJET_COMPAT_TRIVY`
 to a binary matching the DC-039 checksum if the installed version differs.
-DC-079 needs `--upgrade-witness FILE` with an installed upgrade rehearsal for
-the same candidate. FIX-007 needs `CONJET_VPN_TEST_HOST` and
+DC-079 accepts `--upgrade-witness FILE` from an installed upgrade rehearsal for
+the same candidate. Alternatively, `--upgrade-baseline PATH` with
+`--matrix-timeouts` verifies the published release files and rehearses the
+upgrade and rollback on private copies within the same 300-second budget. FIX-007 needs `CONJET_VPN_TEST_HOST` and
 `CONJET_VPN_TEST_ADDRESS` on a VPN-connected host.
 
 The `stop-timeout` case exercises stop and restart with a zero-second container

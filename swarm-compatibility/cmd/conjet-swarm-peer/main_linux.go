@@ -21,7 +21,6 @@ func main() {
 	check := flag.String("check-peer", "", "check one private cluster peer's control listener")
 	workerPort := flag.Uint("worker-port", 0, "owned Linux-to-native engine relay")
 	coordinator := flag.Bool("coordinator", false, "own the private overlay data plane")
-	election := flag.Uint("election-tick", 0, "control-only Raft election ticks (2–10, 0 uses SwarmKit default)")
 	flag.Parse()
 
 	member, badMember := netip.ParseAddr(*memberValue)
@@ -31,7 +30,7 @@ func main() {
 		os.Exit(64)
 	}
 	if *check != "" {
-		if *state != "" || *management != "" || *port != 0 || *election != 0 {
+		if *state != "" || *management != "" || *port != 0 {
 			flag.Usage()
 			os.Exit(64)
 		}
@@ -52,8 +51,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	options := swarm.PeerOptions{ElectionTick: *election}
-	if err := options.RunPeer(ctx, *state, *management, uint16(*port), member, subnet,
+	if err := swarm.RunPeer(ctx, *state, *management, uint16(*port), member, subnet,
 		os.Getenv("CONJET_SWARM_PEER_CONTROL"), uint16(*workerPort), os.Getenv("CONJET_SWARM_PEER_ENGINE"), *coordinator); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

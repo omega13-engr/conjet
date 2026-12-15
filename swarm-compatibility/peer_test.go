@@ -1,7 +1,6 @@
 package swarm
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -46,25 +45,6 @@ func TestPeerAdmitsOnlyItsOwnedAddressAndClusterSubnet(t *testing.T) {
 	for _, remote := range []string{"10.247.16.12:2377", "127.0.0.1:2377", "10.247.15.12:2378", "0.0.0.0:2377"} {
 		if peer.permits(remote) {
 			t.Errorf("out-of-scope control destination admitted: %s", remote)
-		}
-	}
-}
-
-func TestPeerElectionTickValidation(t *testing.T) {
-	for _, test := range []struct {
-		ticks      uint
-		enginePort uint16
-		wantError  bool
-	}{
-		{0, 0, false}, {0, 1024, false}, {1, 0, true}, {2, 0, false},
-		{10, 0, false}, {11, 0, true}, {2, 1024, true},
-	} {
-		// An invalid address stops admitted configurations before opening any resources.
-		options := PeerOptions{ElectionTick: test.ticks}
-		err := options.RunPeer(context.Background(), "", "", 0, netip.Addr{}, netip.Prefix{}, "",
-			test.enginePort, "", false)
-		if err == nil || strings.Contains(err.Error(), "election ticks") != test.wantError {
-			t.Errorf("ticks %d, engine port %d: unexpected validation result %v", test.ticks, test.enginePort, err)
 		}
 	}
 }

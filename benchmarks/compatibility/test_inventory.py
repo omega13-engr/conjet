@@ -22,10 +22,19 @@ class InventoryTests(unittest.TestCase):
         native = runner['native_cold']
         contracts = {case['id'] for case in MATRIX['cases']}
         long_cases = runner['OBSERVATION_SECONDS']
-        self.assertEqual(native.NATIVE_CASES | long_cases.keys(), contracts)
-        self.assertTrue(native.NATIVE_CASES.isdisjoint(long_cases))
+        self.assertEqual(native.NATIVE_CASES, contracts)
+        self.assertTrue(long_cases.keys() <= native.NATIVE_CASES)
+        timeouts = {c['id']: c.get('timeout_seconds', 15) for c in MATRIX['cases']}
+        self.assertEqual(len(runner['MATRIX_TIMEOUT_CASES']), 11)
+        for case in contracts:
+            budget = runner['case_budget'](case, timeouts)
+            self.assertEqual(runner['case_budget'](case, {}), 15)
+            self.assertEqual(budget, timeouts[case] if case in runner['MATRIX_TIMEOUT_CASES'] else 15)
+            self.assertLessEqual(budget, 300)
         for case, duration in long_cases.items():
             self.assertGreater(duration, native.CASE_WALL_SECONDS)
+            self.assertGreater(timeouts[case], duration)
+            self.assertIsNone(runner['prerequisite'](case, None, timeouts[case]))
             self.assertIn('exceeds', runner['prerequisite'](case, None))
         self.assertEqual(native.RESTART_CASES, {
             case['id'] for case in MATRIX['cases'] if case.get('required_restarts')

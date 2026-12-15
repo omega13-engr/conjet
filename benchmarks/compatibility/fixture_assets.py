@@ -28,7 +28,8 @@ IMAGES = {
     'java': ('library/eclipse-temurin', '506274bb45eb6054637f51bd818337a358a04d7b41223810feef596a2d8e6f24'),
 }
 SERVICES = {
-    'DC-014': ('registry',), 'DC-034': ('postgres',), 'DC-035': ('registry',),
+    'DC-014': ('registry',), 'DC-032': ('postgres',), 'DC-033': ('postgres', 'redis'),
+    'DC-034': ('postgres',), 'DC-035': ('registry',),
     'DC-038': ('registry',), 'DC-052': ('node', 'java'), 'DC-060': ('git',),
     'DC-064': ('registry',), 'DC-076': ('postgres', 'redis', 'nginx'),
 }

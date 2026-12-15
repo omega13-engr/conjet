@@ -56,8 +56,8 @@ class CompatibilityTests(unittest.TestCase):
         prefix = 'conjet-swarm-update-' + uuid.uuid4().hex[:12]
         # SwarmKit waits after each slot, then monitors the completed rollout.
         # Keep a distinct interval for observing the first replacement.
-        settings = {'Parallelism': 1, 'Order': 'start-first', 'Delay': 500_000_000,
-                    'Monitor': 2_000_000_000,
+        settings = {'Parallelism': 1, 'Order': 'start-first', 'Delay': 2_000_000_000,
+                    'Monitor': 5_000_000_000,
                     'FailureAction': 'rollback', 'MaxFailureRatio': 0}
         with alpine(self, session) as image, manager(self, session) as swarm:
             service_mode = {'Replicated': {'Replicas': 2}}
@@ -65,16 +65,13 @@ class CompatibilityTests(unittest.TestCase):
             def spec(marker, script=None):
                 command = script or f'printf "%s\\n" {marker}; exec /bin/sleep 120'
                 model = swarm.specification(image, prefix, command, service_mode)
-                model['TaskTemplate']['ContainerSpec']['StopGracePeriod'] = 1_000_000_000
                 model['UpdateConfig'] = settings
                 model['RollbackConfig'] = {'Parallelism': 1, 'FailureAction': 'pause',
-                                           'Monitor': 1_000_000_000}
+                                           'Monitor': 3_000_000_000}
                 return model
 
             def ready(identity, marker, *, status=None):
                 def observe():
-                    if status is None:
-                        observe_job()
                     record = swarm.inspect(identity)
                     candidates = swarm.current(identity)
                     matching = [task for task in candidates if marker in
@@ -91,45 +88,9 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertEqual(swarm.logs(task), ((marker + '\n').encode(), b''))
                 return record, {task['ID'] for task in tasks}
 
-            # Start both independent jobs with the baseline. Sample the replicated
-            # job during rollout so a fast job cannot finish between observations.
-            mode = {'ReplicatedJob': {'MaxConcurrent': 1, 'TotalCompletions': 3}}
-            job = swarm.specification(image, prefix + '-job',
-                                      'printf "%s\\n" fixture-job; /bin/sleep 1', mode)
-            global_mode = {'GlobalJob': {}}
-            global_job = swarm.specification(image, prefix + '-global-job',
-                                             'printf "%s\\n" fixture-global-job', global_mode)
-            peak = 0
-
-            def observe_job():
-                nonlocal peak
-                entries = swarm.tasks(job_id)
-                peak = max(peak, sum(entry['Status']['State'] == 'running' for entry in entries))
-                return [entry for entry in entries if entry['Status']['State'] == 'complete']
-
-            def verify_jobs():
-                complete = swarm.wait(observe_job, lambda entries: len(entries) == 3,
-                                      'replicated job did not finish three real tasks')
-                self.assertEqual((len({item['ID'] for item in complete}), peak), (3, 1))
-                self.assertEqual(swarm.inspect(job_id)['Spec']['Mode'], mode)
-                for task in complete:
-                    self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
-                    self.assertEqual(swarm.logs(task), (b'fixture-job\n', b''))
-
-                complete = swarm.wait(lambda: swarm.tasks(global_id), lambda tasks: len(tasks) == 1
-                                      and tasks[0]['Status']['State'] == 'complete',
-                                      'global job did not complete on the eligible node')
-                task, = complete
-                self.assertEqual(task['NodeID'], swarm.node)
-                self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
-                self.assertEqual(swarm.inspect(global_id)['Spec']['Mode'], global_mode)
-                self.assertEqual(swarm.logs(task), (b'fixture-global-job\n', b''))
-
             initial = spec('fixture-baseline')
             updated = spec('fixture-updated')
-            with swarm.service(initial) as identity, ExitStack() as jobs:
-                job_id = jobs.enter_context(swarm.service(job))
-                global_id = jobs.enter_context(swarm.service(global_job))
+            with swarm.service(initial) as identity:
                 first, old_tasks = ready(identity, 'fixture-baseline')
                 swarm.update(identity, updated)
 
@@ -144,7 +105,6 @@ class CompatibilityTests(unittest.TestCase):
                     return old, new
 
                 def one_slot_updated(pair):
-                    observe_job()
                     old, new = pair
                     if len(new) != 1 or new[0]['Status']['State'] != 'running':
                         return False
@@ -153,10 +113,6 @@ class CompatibilityTests(unittest.TestCase):
 
                 swarm.wait(replacements, one_slot_updated,
                            'expected one replacement to run while the other original slot remained active')
-                verify_jobs()
-                # Release all four completed job containers before the failed
-                # revision needs a new slot alongside the rollout history.
-                jobs.close()
                 second, new_tasks = ready(identity, 'fixture-updated', status='completed')
                 self.assertTrue(old_tasks.isdisjoint(new_tasks))
                 self.assertGreater(second['Version']['Index'], first['Version']['Index'])
@@ -197,6 +153,38 @@ class CompatibilityTests(unittest.TestCase):
                 self.assertTrue(any(entry['Status']['ContainerStatus']['ExitCode'] == 19 for entry in failed))
                 self.assertTrue(survivors.isdisjoint({entry['ID'] for entry in failed}))
 
+            mode = {'ReplicatedJob': {'MaxConcurrent': 1, 'TotalCompletions': 3}}
+            job = swarm.specification(image, prefix + '-job',
+                                      'printf "%s\\n" fixture-job; /bin/sleep 1', mode)
+            with swarm.service(job) as identity:
+                peak = 0
+
+                def observe():
+                    nonlocal peak
+                    entries = swarm.tasks(identity)
+                    peak = max(peak, sum(entry['Status']['State'] == 'running' for entry in entries))
+                    return [entry for entry in entries if entry['Status']['State'] == 'complete']
+
+                complete = swarm.wait(observe, lambda entries: len(entries) == 3,
+                                      'replicated job did not finish three real tasks')
+                self.assertEqual((len({item['ID'] for item in complete}), peak), (3, 1))
+                self.assertEqual(swarm.inspect(identity)['Spec']['Mode'], mode)
+                for task in complete:
+                    self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
+                    self.assertEqual(swarm.logs(task), (b'fixture-job\n', b''))
+
+            mode = {'GlobalJob': {}}
+            job = swarm.specification(image, prefix + '-global-job',
+                                      'printf "%s\\n" fixture-global-job', mode)
+            with swarm.service(job) as identity:
+                complete = swarm.wait(lambda: swarm.tasks(identity), lambda tasks: len(tasks) == 1
+                                      and tasks[0]['Status']['State'] == 'complete',
+                                      'global job did not complete on the eligible node')
+                task, = complete
+                self.assertEqual(task['NodeID'], swarm.node)
+                self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
+                self.assertEqual(swarm.inspect(identity)['Spec']['Mode'], mode)
+                self.assertEqual(swarm.logs(task), (b'fixture-global-job\n', b''))
         session.record({'replicas': 2, 'updated_tasks_changed': True,
                         'serial_start_first': True, 'global_job_completed_on_eligible_node': True,
                         'failed_revision_rolled_back': True, 'replicated_job_completed': 3,
@@ -423,26 +411,40 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
             members = []
             records = {}
 
-            def settled(candidates, excluded=None):
-                timeout = time.monotonic() + session.remaining_timeout(45)
+            def settled(candidates, excluded=None, *, require_all=False):
+                deadline = time.monotonic() + session.remaining_timeout(45)
+                expected = {manager.node for manager in managers}
                 while True:
                     for manager in candidates:
+                        # A follower can stall forwarding to a lost leader even
+                        # after a restart. Rotate read-only probes during recovery too.
+                        remaining = deadline - time.monotonic()
+                        self.assertGreater(remaining, 0, 'owned Swarm did not reach the expected quorum')
+                        probe = type(session)(manager.session.connection.peer(timeout=min(2, remaining)))
                         try:
-                            # A follower can stall forwarding to the lost leader.
-                            # Rotate among voters until one reports a unique successor.
-                            probe = type(session)(manager.session.connection.peer(timeout=0.4))
                             status, raw = probe.request('GET', API + '/nodes')
                         except (OSError, http.client.HTTPException):
                             continue
-                        if status == 200:
-                            rows = json.loads(raw)
-                            elected = [row['ID'] for row in rows if row.get('ManagerStatus', {}).get('Leader')]
-                            if len(elected) == 1 and elected[0] != excluded:
-                                for candidate in candidates:
-                                    if candidate.node == elected[0]:
-                                        return candidate
-                    self.assertLess(time.monotonic(), timeout, 'owned Swarm majority did not elect a leader')
-                    time.sleep(session.remaining_timeout(0.05))
+                        if status != 200:
+                            continue
+                        rows = json.loads(raw)
+                        if require_all:
+                            session.runtime_measurements['quorum_recovery_members'] = [
+                                {'id': row['ID'], 'state': row['Status']['State'],
+                                 'reachability': row.get('ManagerStatus', {}).get('Reachability')}
+                                for row in rows
+                            ]
+                            if len(rows) != 3 or {row['ID'] for row in rows} != expected or not all(
+                                    row['Spec']['Role'] == 'manager' and row['Status']['State'] == 'ready'
+                                    and row.get('ManagerStatus', {}).get('Reachability') == 'reachable'
+                                    for row in rows):
+                                continue
+                        elected = [row['ID'] for row in rows if row.get('ManagerStatus', {}).get('Leader')]
+                        if len(elected) == 1 and elected[0] != excluded:
+                            for candidate in candidates:
+                                if candidate.node == elected[0]:
+                                    return candidate
+                    time.sleep(session.remaining_timeout(0.2))
 
             def add(manager, suffix, payload):
                 record = manager.request('POST', '/configs/create', 201,
@@ -496,14 +498,7 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
                     })
                     members.append(manager)
                     manager.node = manager.request('GET', '/info', 200)['Swarm']['NodeID']
-                leader = settled(managers)
-                rows = leader.wait(lambda: leader.request('GET', '/nodes', 200),
-                                   lambda rows: len(rows) == 3 and all(
-                                       node['Spec']['Role'] == 'manager' and node['Status']['State'] == 'ready'
-                                       and node.get('ManagerStatus', {}).get('Reachability') == 'reachable'
-                                       for node in rows),
-                                   'three owned managers did not reach quorum')
-                self.assertEqual({row['ID'] for row in rows}, {value.node for value in managers})
+                leader = settled(managers, require_all=True)
                 add(leader, '-original', original)
                 stopped = nodes[managers.index(leader)]
                 before_pid = stopped.daemon_pid()
@@ -514,11 +509,7 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
                 self.assertNotEqual(stopped.start(), before_pid)
                 leader.session.connection = stopped.connection
                 verify_reopened_node(leader)
-                successor.wait(lambda: successor.request('GET', '/nodes', 200),
-                               lambda states: all(row.get('ManagerStatus', {}).get('Reachability') == 'reachable'
-                                                  for row in states),
-                               'restarted node did not regain voting reachability')
-                stable = settled(managers)
+                stable = settled(managers, require_all=True)
                 partitioned = nodes[managers.index(stable)]
                 isolated_pid = partitioned.daemon_pid()
                 with partitioned.partition():
@@ -546,23 +537,10 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
                     partitioned.stop()
                 self.assertNotEqual(partitioned.start(), isolated_pid)
                 stable.session.connection = partitioned.connection
-                recovered = settled(healthy)
-                partitioned.verify_control_to(nodes[managers.index(recovered)])
-
-                def recovery_members():
-                    states = recovered.request('GET', '/nodes', 200)
-                    session.runtime_measurements['quorum_recovery_members'] = [
-                        {'id': row['ID'], 'state': row['Status']['State'],
-                         'reachability': row.get('ManagerStatus', {}).get('Reachability')}
-                        for row in states
-                    ]
-                    return states
-
-                recovered.wait(recovery_members, lambda states: len(states) == 3 and all(
-                    row.get('ManagerStatus', {}).get('Reachability') == 'reachable' for row in states),
-                    'partitioned manager did not rejoin quorum')
-                nodes[managers.index(recovered)].verify_control_to(partitioned)
-
+                recovered = settled(healthy, require_all=True)
+                recovered_node = nodes[managers.index(recovered)]
+                partitioned.verify_control_to(recovered_node)
+                recovered_node.verify_control_to(partitioned)
                 verify_reopened_node(stable)
                 for manager in managers:
                     for identifier, fields in records.items():
@@ -574,11 +552,12 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
             finally:
                 active = [item for item, node in zip(managers, nodes, strict=True)
                           if node.connection is not None and item in members]
-                if records and len(active) >= 2:
-                    owner = settled(active)
-                    for identifier in records:
-                        owner.request('DELETE', '/configs/' + identifier, (200, 204, 404))
-                for member in reversed(active):
-                    member.request('POST', '/swarm/leave?force=1', 200)
+                with ExitStack() as cleanup:
+                    for member in active:
+                        cleanup.callback(member.request, 'POST', '/swarm/leave?force=1', 200)
+                    if records and len(active) >= 2:
+                        owner = settled(active)
+                        for identifier in records:
+                            cleanup.callback(owner.request, 'DELETE', '/configs/' + identifier, (200, 204, 404))
         session.record({'three_managers_and_replaced_leader': True, 'majority_wrote_during_partition': True,
                         'minority_write_did_not_commit': True, 'restored_members_agreed_on_unique_state': True})
