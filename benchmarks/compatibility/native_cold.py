@@ -8,10 +8,12 @@ import socket
 import subprocess
 import time
 from contextlib import suppress
+from http.client import HTTPException
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .deadline import CASE_WALL_SECONDS
+from .host_gateway import native_fixture as host_gateway_fixture
 from .identity import SCRATCH, DockerConnection, production_sockets, sha256
 from .registry_tls_lane import native_fixture as tls_fixture
 from .run import (
@@ -22,18 +24,19 @@ from .run import (
 )
 
 # Review fixture operations and teardown before adding cases to this lane.
-API_CASES = {'DC-001', 'DC-002', 'DC-003', 'DC-129', 'DC-130', 'DC-131', 'DC-132', 'DC-133', 'DC-134', 'DC-135', 'DC-136', 'DC-137', 'DC-138', 'DC-139', 'DC-141', 'DC-142'}
+API_CASES = {'DC-001', 'DC-002', 'DC-003', 'DC-077', 'DC-078', 'DC-129', 'DC-130', 'DC-131', 'DC-132', 'DC-133', 'DC-134', 'DC-135', 'DC-136', 'DC-137', 'DC-138', 'DC-139', 'DC-141', 'DC-142'}
 IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108',
                'DC-109', 'DC-110', 'DC-112', 'DC-116', 'DC-117', 'DC-118', 'DC-119', 'DC-120', 'DC-121', 'DC-122'}
 # Single-engine fixtures using the bundled Alpine image and private networks.
 CLI_IMAGE_CASES = {
-    'DC-006', 'DC-007', 'DC-008', 'DC-009', 'DC-010', 'DC-011', 'DC-015', 'DC-017',
-    'DC-019', 'DC-020', 'DC-021', 'DC-022', 'DC-024', 'DC-026', 'DC-027', 'DC-028',
-    'DC-029', 'DC-030', 'DC-031', 'DC-040', 'DC-042', 'DC-045', 'DC-048', 'DC-050',
-    'DC-051', 'DC-053', 'DC-054', 'DC-058', 'DC-067', 'DC-069', 'DC-071', 'DC-093',
+    'DC-006', 'DC-007', 'DC-008', 'DC-009', 'DC-010', 'DC-011', 'DC-012', 'DC-015', 'DC-017', 'DC-018',
+    'DC-019', 'DC-020', 'DC-021', 'DC-022', 'DC-023', 'DC-024', 'DC-026', 'DC-027', 'DC-028',
+    'DC-029', 'DC-030', 'DC-031', 'DC-040', 'DC-041', 'DC-042', 'DC-045', 'DC-046', 'DC-047', 'DC-048', 'DC-049', 'DC-050',
+    'DC-051', 'DC-053', 'DC-054', 'DC-057', 'DC-058', 'DC-067', 'DC-069', 'DC-070', 'DC-071', 'DC-072',
+    'DC-080', 'DC-081', 'DC-082', 'DC-086', 'DC-087', 'DC-088', 'DC-089', 'DC-092', 'DC-093', 'DC-094',
     'DC-095', 'DC-099', 'DC-102',
 }
-NATIVE_IMAGE_CASES = IMAGE_CASES | CLI_IMAGE_CASES | {'DC-068', 'FIX-005', 'FIX-002', 'FIX-006', 'FIX-007', 'FIX-008'}
+NATIVE_IMAGE_CASES = IMAGE_CASES | CLI_IMAGE_CASES | {'DC-068', 'FIX-005', 'FIX-002', 'FIX-006', 'FIX-007'}
 RESTART_CASE = 'DC-109'
 TLS_BASIC_CASE = 'DC-113'
 TLS_BASIC_CASES = {TLS_BASIC_CASE, 'DC-123', 'DC-124', 'DC-125', 'DC-126', 'DC-140'}
@@ -41,8 +44,8 @@ TLS_REFRESH_CASE = 'DC-115'
 TLS_INDEX_CASES = {'DC-127', 'DC-128'}
 TLS_ISSUER_CASES = {'DC-114', TLS_REFRESH_CASE}
 TLS_AUTH_CASES = {'DC-111'} | TLS_INDEX_CASES | TLS_BASIC_CASES | TLS_ISSUER_CASES
-NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES
-RESTART_CASES = {'DC-007', 'DC-008', 'DC-009', RESTART_CASE, 'DC-136', 'DC-138', 'DC-142'} | TLS_AUTH_CASES
+NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES | {'FIX-008'}
+RESTART_CASES = {'DC-007', 'DC-008', 'DC-009', 'DC-078', RESTART_CASE, 'DC-136', 'DC-138', 'DC-142'} | TLS_AUTH_CASES
 
 
 def session_members(sessions):
@@ -104,7 +107,9 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
     started = time.monotonic()
     profile = args.compatibility_profile
     wall_budget = CASE_WALL_SECONDS
-    cleanup_seconds = 4
+    # The Bake fixture waits for normal worker expiry and deletes its own
+    # cache before teardown. Keep three seconds for the remaining VM stop.
+    cleanup_seconds = 3 if profile == 'FIX-008' else 4
     work_end = started + wall_budget - cleanup_seconds
     report = {'passed': False, 'engine': 'Conjet', 'profile': profile,
               'started': False, 'wall_budget_seconds': wall_budget}
@@ -129,7 +134,12 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                     process = None
                     try:
                         work_phase = 'package setup'
-                        shutil.copytree(args.app, app, symlinks=True)
+                        if args.app.stat().st_dev == root.stat().st_dev:
+                            # Use independent copy-on-write files for staged bundles on APFS.
+                            subprocess.run(['/bin/cp', '-cR', args.app, app], check=True,
+                                           timeout=remaining_case_timeout(work_end - time.monotonic()))
+                        else:
+                            shutil.copytree(args.app, app, symlinks=True)
                         for directory in (home, plugins, tmp):
                             directory.mkdir(parents=True, mode=0o700)
                         for key in ('buildx', 'compose'):
@@ -199,6 +209,7 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                         report['compatibility'] = fixture(
                             profile, connection, core, report['identity'],
                             seed_alpine=profile in NATIVE_IMAGE_CASES,
+                            host_gateway=host_gateway_fixture(report) if profile == 'DC-057' else None,
                             restart_engine=restart_vm if profile in RESTART_CASES else None,
                             tls_registry=(tls_fixture(home, report, basic=profile in TLS_BASIC_CASES,
                                                       separate_issuer=profile in TLS_ISSUER_CASES,
@@ -221,10 +232,21 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
             finally:
                 report['scratch_removed'] = root is None or not root.exists()
                 report['production_unchanged'] = production_snapshot() == before
-    except (Exception, CleanupDeadline, KeyboardInterrupt) as error:
+    except (Exception, KeyboardInterrupt) as error:
         report['error'] = f'{type(error).__name__}: {error}'
         report['timed_out'] = isinstance(error, (TimeoutError, subprocess.TimeoutExpired, CleanupDeadline))
         report['timeout_phase' if report['timed_out'] else 'failure_phase'] = work_phase
+        # Retain cleanup evidence on harness defects, but propagate them instead
+        # of treating a programming error as a Docker compatibility failure.
+        if not isinstance(error, (AssertionError, HTTPException, KeyboardInterrupt, OSError,
+                                  RuntimeError, ValueError, subprocess.SubprocessError)):
+            raise
+    finally:
+        write_receipt(args.evidence, report, profile, started, wall_budget)
+    return 0 if report['passed'] else 1
+
+
+def write_receipt(evidence, report, profile, started, wall_budget):
     elapsed = time.monotonic() - started
     report['elapsed_seconds'] = elapsed
     report['timed_out'] = report.get('timed_out', False) or elapsed > wall_budget
@@ -246,7 +268,6 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
         row['passed'] &= (report['runtime_cleanup'] and report.get('production_unchanged') is True
                           and not report['timed_out'] and 'error' not in report)
         report['passed'] = row['passed'] and lane['endpoint_verified_after']
-    with args.evidence.open('x') as stream:
+    with evidence.open('x') as stream:
         json.dump(report, stream, indent=2)
         stream.write('\n')
-    return 0 if report['passed'] else 1

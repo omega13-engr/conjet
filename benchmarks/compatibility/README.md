@@ -26,6 +26,21 @@ all option combinations or execute destructive commands.
 
 Use `--suite cli` or `--suite runtime` for one phase. Repeat `--case` to run
 specific runtime checks, for example `--case compose-amd64 --case DC-133`.
+
+The `stop-timeout` case exercises stop and restart with a zero-second container
+timeout. Native Docker accepts integer values from 0 to 30 seconds. An explicit
+command timeout takes precedence, with a 10-second default if neither is set.
+
+The `ubuntu-metadata` check contacts Docker Hub for the pinned Ubuntu 24.04
+AMD64 base and uses a cache-only Buildx output. It requires outbound network
+access. The separate `compose-amd64` check uses a local executable to exercise
+emulated RUN and image export without downloading the application dependencies.
+Use `--case DC-089` for concurrent detached PTYs, stdin EOF and stream separation,
+`--case DC-071` for scale and recreation with an init process, and
+`--case FIX-008` for a single 17-target Compose Bake invocation. The Bake case
+requires all outputs and the normal idle cleanup to finish inside the same
+15-second deadline.
+
 Use `--app` to test a staged bundle under `/Volumes/ExternalSSD/dev_workspace/tmp`.
 Some fixtures require the frozen Docker 29.10.1 client. If Homebrew differs,
 the runner searches existing `conjet-speedup-evidence/*/*/clients-29.10.1/docker`

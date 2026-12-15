@@ -3083,7 +3083,10 @@ impl FreshFixture {
                 return Err(("malformed", "invalid exec stream budget"));
             }
             let mut ledger = self.ledger.lock().expect("fresh ledger");
-            if ledger.closing || ledger.exec_streams >= 2 {
+            // Detached PTYs keep draining until the guest process exits. Allow
+            // two such sessions alongside a health check and a foreground exec.
+            const MAX_EXEC_STREAMS: usize = 4;
+            if ledger.closing || ledger.exec_streams >= MAX_EXEC_STREAMS {
                 return Err(("busy", "native exec stream slots are occupied"));
             }
             let target = ledger.exec_target(&request.handle, request.argv, &request.overrides)?;

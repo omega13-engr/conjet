@@ -933,16 +933,6 @@ enum Action {
     Events(super::events::Subscription),
 }
 
-fn stop_grace(query: &BTreeMap<String, String>) -> Result<u64> {
-    query.get("t").map_or(Ok(10), |value| {
-        value
-            .parse::<u64>()
-            .ok()
-            .filter(|seconds| *seconds <= 30)
-            .ok_or_else(|| Rejected::bad("stop timeout must be between 0 and 30 seconds"))
-    })
-}
-
 fn parse_boolean(value: Option<&String>) -> Result<bool> {
     match value.map(String::as_str) {
         None | Some("0" | "f" | "F" | "false" | "False" | "FALSE") => Ok(false),
@@ -1775,7 +1765,10 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             Reply::json(200, owner.stats(&item, !disabled(query.get("one-shot")))?)
         }
         ("POST", "stop" | "restart") => {
-            let grace = stop_grace(query)?;
+            let grace = super::request::stop_grace(
+                &item.container.config,
+                query.get("t").map(String::as_str),
+            )?;
             let signal = super::request::stop_signal(
                 query
                     .get("signal")

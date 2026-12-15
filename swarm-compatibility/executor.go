@@ -243,6 +243,18 @@ func (c *controller) Update(_ context.Context, task *api.Task) error {
 	return nil
 }
 
+func taskHostConfig(spec *api.ContainerSpec) map[string]any {
+	host := map[string]any{"NetworkMode": "none"}
+	if spec.Init != nil {
+		host["Init"] = spec.Init.Value
+	}
+	if len(spec.Secrets) != 0 || len(spec.Configs) != 0 {
+		// Task file contents must never be saved in retained container metadata.
+		host["AutoRemove"] = true
+	}
+	return host
+}
+
 func (c *controller) Prepare(ctx context.Context) error {
 	spec := c.task.Spec.GetContainer()
 	label := map[string]string{
@@ -256,7 +268,7 @@ func (c *controller) Prepare(ctx context.Context) error {
 	}
 	model := map[string]any{
 		"Image": spec.Image, "Labels": label,
-		"HostConfig": map[string]string{"NetworkMode": "none"},
+		"HostConfig": taskHostConfig(spec),
 	}
 	if c.assigned != "" {
 		label["dev.conjet.swarm.overlay-address"] = c.assigned
@@ -264,10 +276,8 @@ func (c *controller) Prepare(ctx context.Context) error {
 		label["dev.conjet.swarm.service-name"] = c.serviceName
 	}
 	files := len(spec.Secrets) != 0 || len(spec.Configs) != 0
-	if files {
-		// The engine must never save task file contents in retained
-		// container metadata. Swarm owns recreation of this task.
-		model["HostConfig"] = map[string]any{"NetworkMode": "none", "AutoRemove": true}
+	if spec.StopSignal != "" {
+		model["StopSignal"] = spec.StopSignal
 	}
 	if len(spec.Command) != 0 {
 		model["Entrypoint"] = spec.Command

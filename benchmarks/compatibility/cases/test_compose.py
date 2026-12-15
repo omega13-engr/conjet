@@ -1,26 +1,32 @@
 """Compose conformance fixtures and pending contracts."""
 
-from contextlib import contextmanager
-from datetime import datetime
 import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import tarfile
-from tempfile import TemporaryDirectory
 import time
 import unittest
-from urllib.parse import urlencode
 import uuid
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
+
+try:
+    from compatibility.run import remaining_case_timeout
+except ModuleNotFoundError as error:
+    if error.name != 'compatibility':
+        raise
+    from run import remaining_case_timeout
 
 import image_archives
 from builders import DOCKER, buildkit
 from support import ALPINE, API, alpine, container, demultiplex, exec_command
 from test_build import scratch_shell
-
 
 COMPOSE = Path('/opt/homebrew/lib/docker/cli-plugins/docker-compose')
 DOCKER_SHA256 = 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077'
@@ -73,22 +79,30 @@ def compose_command(test, connection, root, project, options, *, foreground=Fals
     @contextmanager
     def start(log, *args):
         verify()
-        with log.open('w') as output, subprocess.Popen(
-                [*cmd, *args], cwd=root, env=env, stdout=output, stderr=output,
-                start_new_session=True) as command:
+        command = None
+        with log.open('w') as output:
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
             try:
+                try:
+                    command = subprocess.Popen([*cmd, *args], cwd=root, env=env, stdout=output,
+                                               stderr=output, start_new_session=True)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
                 yield command
             finally:
-                if command.poll() is None:
+                if command is not None and command.poll() is None:
                     try:
                         os.killpg(command.pid, signal.SIGINT)
-                    except ProcessLookupError:
+                        command.wait(timeout=remaining_case_timeout(1))
+                    except (ProcessLookupError, subprocess.TimeoutExpired):
                         pass
-                    try:
-                        command.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(command.pid, signal.SIGKILL)
-                        command.wait(timeout=5)
+                    finally:
+                        if command.poll() is None:
+                            try:
+                                os.killpg(command.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            command.wait(timeout=remaining_case_timeout(1))
                 verify()
 
     return start if foreground else call
@@ -528,11 +542,13 @@ services:
         )
         volume_path = API + f'/volumes/{project}_state'
         marker = b'compose-retained-bytes\n'
+        # Forward TERM to sleep instead of running it as a signal-ignoring PID 1.
         base = f'''services:
   worker:
     image: "{ALPINE}"
     pull_policy: never
     network_mode: none
+    init: true
     command: ["/bin/sleep", "120"]
     volumes: ["state:/data"]
 '''
@@ -540,6 +556,7 @@ services:
     image: "{ALPINE}"
     pull_policy: never
     network_mode: none
+    init: true
     command: ["/bin/sleep", "120"]
 '''
         volumes = 'volumes:\n  state:\n'
@@ -657,22 +674,22 @@ services:
         with TemporaryDirectory(dir=session.connection.root) as scratch, alpine(self, session) as image:
             root = Path(scratch)
             base = {'image': image, 'pull_policy': 'never', 'network_mode': 'none'}
-            hold = {**base, 'command': ['/bin/sleep', '120']}
+            hold = {**base, 'init': True, 'command': ['/bin/sleep', '120']}
             state = {**base, 'volumes': ['state:/data']}
             hooks = {
                 **state,
                 'command': [
                     '/bin/sh', '-c',
-                    'test -s /data/hooks || exit 31; grep -qx pre-start /data/hooks || exit 32; '
+                    ('test -s /data/hooks || exit 31; grep -qx pre-start /data/hooks || exit 32; '
                     'trap "echo terminated >>/data/hooks; exit 0" TERM; '
-                    'echo entry >>/data/hooks; while :; do sleep 0.1; done',
+                    'echo entry >>/data/hooks; while :; do sleep 0.1; done'),
                 ],
                 'pre_start': [{'command': ['/bin/sh', '-c', 'echo pre-start >/data/hooks']}],
                 'post_start': [{'command': [
                     '/bin/sh', '-c',
-                    'i=0; until grep -qx entry /data/hooks; do '
+                    ('i=0; until grep -qx entry /data/hooks; do '
                     'i=$$((i+1)); [ "$$i" -le 40 ] || exit 33; sleep 0.1; done; '
-                    'echo post-start >>/data/hooks',
+                    'echo post-start >>/data/hooks'),
                 ]}],
                 'pre_stop': [{'command': [
                     '/bin/sh', '-c',
@@ -854,7 +871,7 @@ services:
                 'FROM scratch AS check\n' + shell
                 + 'RUN --network=none --mount=type=secret,id=fixture,required=true '
                 + json.dumps(['/bin/busybox', 'sh', '-ec',
-                              f'actual=$(/bin/busybox sha256sum /run/secrets/fixture); '
+                              'actual=$(/bin/busybox sha256sum /run/secrets/fixture); '
                               'test "${actual%% *}" = ' + secret_digest + '; printf checked >/check'])
                 + '\nFROM scratch\n' + shell
                 + 'COPY marker /version\nCOPY --from=check /check /check\n'

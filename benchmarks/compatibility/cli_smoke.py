@@ -1,4 +1,4 @@
-"""Offline CLI smoke cases. These do not confer Docker comparison credit."""
+"""Isolated CLI smoke cases. These do not confer Docker comparison credit."""
 
 import json
 import runpy
@@ -13,7 +13,8 @@ from .run import CaseSession
 from .workloads import ALPINE
 
 SMOKE_CASES = ('native-run', 'container-lifecycle', 'volume-network', 'compose-amd64')
-CLI_CASES = (*SMOKE_CASES, 'container-ops', 'image-ops', 'compose-project', 'buildx-bake', 'context-ops')
+CLI_CASES = (*SMOKE_CASES, 'container-ops', 'image-ops', 'compose-project', 'buildx-bake', 'context-ops',
+             'ubuntu-metadata', 'stop-timeout')
 
 
 def run(app, clients):
@@ -83,6 +84,15 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
         command('docker', 'volume', 'rm', 'probe-data')
         command('docker', 'network', 'rm', 'probe-net')
         passed = readback.stdout.strip() == 'volume-ok'
+    elif profile == 'stop-timeout':
+        command('docker', 'run', '--detach', '--network=none', '--name=stop-probe',
+                '--pull=never', '--stop-timeout=0', ALPINE, 'sleep', '60')
+        command('docker', 'restart', 'stop-probe')
+        command('docker', 'stop', 'stop-probe')
+        observed = command('docker', 'inspect', '--format={{.Config.StopTimeout}} {{.State.ExitCode}}',
+                           'stop-probe')
+        command('docker', 'rm', 'stop-probe')
+        passed = observed.stdout.strip() == '0 137'
     elif profile == 'container-ops':
         command('docker', 'container', 'run', '--detach', '--name=probe', '--pull=never',
                 '--network=none', ALPINE, 'sleep', '30')
@@ -128,6 +138,13 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
         host = command('docker', 'context', 'inspect', '--format={{.Endpoints.docker.Host}}', 'probe')
         command('docker', 'context', 'rm', 'probe')
         passed = 'probe' in listed.stdout.splitlines() and host.stdout.strip() == env['DOCKER_HOST']
+    elif profile == 'ubuntu-metadata':
+        # Force resolution of the user's multi-platform base without running apt.
+        base = 'ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a'
+        (context / 'Dockerfile').write_text(f'FROM {base}\nLABEL conjet.probe=metadata\n')
+        output = command('docker', 'buildx', 'build', '--builder=default', '--progress=plain',
+                         '--platform=linux/amd64', '--pull', '--output=type=cacheonly', '.')
+        passed = 'load metadata for docker.io/library/' + base in output.stdout + output.stderr
     elif profile == 'compose-amd64':
         # A static Linux executable keeps the emulator regression independent of Hub.
         # Build with the same LLVM and Rust toolchain used for the guest.

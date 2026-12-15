@@ -1,16 +1,16 @@
 """Run official Docker and Compose exec clients with a macOS pseudo-terminal."""
 
-from contextlib import ExitStack
 import hashlib
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import tempfile
 import time
 import unittest
 import uuid
+from contextlib import ExitStack
+from pathlib import Path
 
 try:
     from compatibility.run import remaining_case_timeout
@@ -22,7 +22,7 @@ except ModuleNotFoundError as error:
     from terminal import kill_group, resize, terminal
 
 from builders import DOCKER
-from support import API, alpine
+from support import alpine
 
 CLIENTS = {
     'docker': (str(DOCKER),
@@ -100,17 +100,26 @@ class CompatibilityTests(unittest.TestCase):
                                     'exit_status': 19})
                     return
                 clients = []
+                disconnected = {}
                 for kind, base in terminals:
                     with self.subTest(client=kind):
                         self.check_terminal(base, env, root, verify)
-                        self.check_disconnect(base, docker, project, kind, env, root, verify, call)
+                        disconnected[kind] = self.disconnect(base, docker, project, kind, env, root, verify, call)
                         clients.append(kind)
+
+                # Observe both four-second guest commands within the same wall clock window.
+                for kind, (observe, deadline) in disconnected.items():
+                    with self.subTest(disconnected=kind):
+                        while (state := observe()) != b'complete':
+                            self.assertEqual(state, b'alive')
+                            self.assertLess(time.monotonic(), deadline, 'guest exec still exists after its command exited')
+                            time.sleep(0.1)
 
                 alias = checked([*docker, 'container', 'exec', project, '/bin/busybox', 'printf', 'alias'])
                 self.assertEqual(alias, b'alias')
                 result = call([*compose, 'exec', '-T', 'probe', '/bin/sh', '-c',
-                               'test ! -t 0 && test ! -t 1 && test ! -t 2 || exit 41; '
-                               'cat; printf eof; printf separate >&2; exit 19'], input=b'input\n')
+                               ('test ! -t 0 && test ! -t 1 && test ! -t 2 || exit 41; '
+                               'cat; printf eof; printf separate >&2; exit 19')], input=b'input\n')
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (19, b'input\neof', b'separate'))
             finally:
@@ -170,7 +179,7 @@ class CompatibilityTests(unittest.TestCase):
             self.assertEqual(tty.process.wait(timeout=remaining_case_timeout(8)), 130, tty.output)
         verify()
 
-    def check_disconnect(self, args, docker, project, kind, env, root, verify, call):
+    def disconnect(self, args, docker, project, kind, env, root, verify, call):
         verify()
         witness = '/tmp/conjet-disconnect-' + kind
         with terminal([*args, '/bin/sh', '-c',
@@ -185,14 +194,10 @@ class CompatibilityTests(unittest.TestCase):
 
         def observe():
             result = call([*docker, 'exec', project, '/bin/sh', '-c',
-                           'if kill -0 "$1" 2>/dev/null; then printf alive; '
-                           'else cat "$2"; fi', 'probe', pid, witness])
+                           ('if kill -0 "$1" 2>/dev/null; then printf alive; '
+                           'else cat "$2"; fi'), 'probe', pid, witness])
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
 
         self.assertEqual(observe(), b'alive')
-        deadline = time.monotonic() + remaining_case_timeout(8)
-        while (state := observe()) != b'complete':
-            self.assertEqual(state, b'alive')
-            self.assertLess(time.monotonic(), deadline, 'guest exec still exists after its command exited')
-            time.sleep(0.1)
+        return observe, time.monotonic() + remaining_case_timeout(8)

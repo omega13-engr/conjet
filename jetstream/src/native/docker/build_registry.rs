@@ -213,7 +213,7 @@ fn serve(owner: &Owner, stream: &mut Stream, trace: bool) -> anyhow::Result<()> 
         .lock()
         .unwrap()
         .build_mirror();
-    let result = mirror.and_then(|cache| cache.lock().unwrap().read(repository, digest, manifest));
+    let result = mirror.and_then(|cache| cache.read(repository, digest, manifest));
     match result {
         Ok((mut file, content_type, digest, cached)) => {
             let size = file.metadata()?.len();

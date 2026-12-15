@@ -5,9 +5,10 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use anyhow::{ensure, Context};
+use anyhow::{Context, ensure};
 use serde_json::Value;
 
 use super::{public_registry, request};
@@ -69,7 +70,35 @@ struct Descriptor {
 
 pub(super) struct Cache {
     root: PathBuf,
-    grants: BTreeMap<(String, String), Descriptor>,
+    grants: Mutex<BTreeMap<(String, String), Descriptor>>,
+    // Serialize misses of the same kind, but never make metadata wait for a layer.
+    manifest_download: Mutex<()>,
+    pub(super) blob_download: Mutex<()>,
+    usage: Mutex<Usage>,
+}
+
+#[derive(Default)]
+struct Usage {
+    objects: usize,
+    bytes: u64,
+}
+
+// Account for both in-flight and published files. An error or a duplicate
+// publication releases the entire reservation.
+struct Reservation<'a> {
+    usage: &'a Mutex<Usage>,
+    bound: u64,
+    published: Option<u64>,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut usage = self.usage.lock().unwrap();
+        usage.bytes -= self.bound - self.published.unwrap_or_default();
+        if self.published.is_none() {
+            usage.objects -= 1;
+        }
+    }
 }
 
 impl Cache {
@@ -80,14 +109,41 @@ impl Cache {
             Err(error) => return Err(error.into()),
         }
         super::private_directory(&root, root.parent().context("missing mirror parent")?)?;
+        let mut usage = Usage::default();
+        for entry in root.read_dir()? {
+            usage.objects += 1;
+            usage.bytes = usage
+                .bytes
+                .checked_add(entry?.metadata()?.len())
+                .context("mirror size overflow")?;
+        }
         Ok(Self {
             root,
-            grants: BTreeMap::new(),
+            grants: Mutex::default(),
+            manifest_download: Mutex::new(()),
+            blob_download: Mutex::new(()),
+            usage: Mutex::new(usage),
+        })
+    }
+
+    fn reserve(&self, bound: u64) -> anyhow::Result<Reservation<'_>> {
+        let mut usage = self.usage.lock().unwrap();
+        ensure!(usage.objects < OBJECTS, "mirror object capacity exceeded");
+        ensure!(
+            bound <= CACHE_BYTES && usage.bytes <= CACHE_BYTES - bound,
+            "build mirror cache capacity exceeded"
+        );
+        usage.objects += 1;
+        usage.bytes += bound;
+        Ok(Reservation {
+            usage: &self.usage,
+            bound,
+            published: None,
         })
     }
 
     pub(super) fn read(
-        &mut self,
+        &self,
         repo: &str,
         reference: &str,
         manifest: bool,
@@ -100,11 +156,13 @@ impl Cache {
         );
         let descriptor = self
             .grants
+            .lock()
+            .unwrap()
             .get(&(repo.to_owned(), reference.to_owned()))
             .copied();
         let bound = if manifest {
             ensure!(
-                descriptor.is_none_or(|d| d.manifest),
+                descriptor.map_or(true, |d| d.manifest),
                 "object is not a manifest"
             );
             METADATA
@@ -114,37 +172,38 @@ impl Cache {
             d.size
         };
         let cached_path = digest.then(|| self.root.join(&reference[7..]));
-        let cached = cached_path.as_ref().is_some_and(|p| p.is_file());
+        let exists = || cached_path.as_ref().is_some_and(|p| p.is_file());
+        let download = if manifest {
+            &self.manifest_download
+        } else {
+            &self.blob_download
+        };
+        let guard = (!exists()).then(|| download.lock().unwrap());
+        // Another request may have published the digest while we waited.
+        let cached = guard.is_none() || exists();
+        let mut resolved = None;
         let mut file = if cached {
             oci_stage::open_bounded(&self.root, cached_path.as_ref().unwrap(), bound as u64)?
         } else {
-            ensure!(
-                self.root.read_dir()?.count() < OBJECTS,
-                "mirror object capacity exceeded"
-            );
-            let used = self.root.read_dir()?.try_fold(0u64, |total, entry| {
-                total
-                    .checked_add(entry?.metadata()?.len())
-                    .context("mirror size overflow")
-            })?;
-            ensure!(
-                used <= CACHE_BYTES.saturating_sub(bound as u64),
-                "build mirror cache capacity exceeded"
-            );
+            let mut reservation = self.reserve(bound as u64)?;
             let deadline = Instant::now() + Duration::from_secs(110);
             let token = public_registry::Token::acquire(repo, deadline)?;
             let mut pending = tempfile::NamedTempFile::new_in(&self.root)?;
-            token.download(
+            let mut writer = oci_stage::DigestWriter::new(pending.as_file_mut());
+            let size = token.download(
                 repo,
                 if manifest { "manifests" } else { "blobs" },
                 reference,
                 bound,
                 deadline,
-                &mut pending,
+                &mut writer,
             )?;
-            let size = pending.as_file().metadata()?.len();
+            let actual = writer.finish();
             ensure!(size > 0, "empty registry object");
-            let actual = oci_stage::digest_file(pending.as_file_mut(), size)?;
+            ensure!(
+                size <= bound as u64 && size == pending.as_file().metadata()?.len(),
+                "registry object size mismatch"
+            );
             ensure!(
                 !digest || actual == reference[7..],
                 "registry object digest mismatch"
@@ -160,19 +219,25 @@ impl Cache {
                 metadata(&body)?;
             }
             pending.as_file().sync_all()?;
-            let path = self.root.join(actual);
+            let path = self.root.join(&actual);
+            resolved = Some(format!("sha256:{actual}"));
             match pending.persist_noclobber(&path) {
-                Ok(file) => file,
+                Ok(file) => {
+                    reservation.published = Some(size);
+                    file
+                }
                 Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                     oci_stage::open_bounded(&self.root, &path, bound as u64)?
                 }
                 Err(error) => return Err(error.into()),
             }
         };
+        drop(guard);
         let size = file.metadata()?.len();
         let actual = format!("sha256:{}", oci_stage::digest_file(&mut file, size)?);
         ensure!(
-            !digest || actual == reference,
+            resolved.as_deref().map_or(true, |hash| actual == hash)
+                && (!digest || actual == reference),
             "cached registry digest mismatch"
         );
         if let Some(d) = descriptor {
@@ -183,19 +248,18 @@ impl Cache {
             let mut body = Vec::new();
             file.read_to_end(&mut body)?;
             let (kind, descriptors) = metadata(&body)?;
+            let mut grants = self.grants.lock().unwrap();
             ensure!(
-                self.grants.len().saturating_add(
+                grants.len().saturating_add(
                     descriptors
                         .iter()
-                        .filter(|(hash, _)| !self
-                            .grants
-                            .contains_key(&(repo.to_owned(), hash.clone())))
+                        .filter(|(hash, _)| !grants.contains_key(&(repo.to_owned(), hash.clone())))
                         .count()
                 ) <= OBJECTS,
                 "mirror descriptor capacity exceeded"
             );
             for (hash, descriptor) in descriptors {
-                self.grants.insert((repo.to_owned(), hash), descriptor);
+                grants.insert((repo.to_owned(), hash), descriptor);
             }
             kind
         } else {
@@ -265,9 +329,25 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     #[test]
+    fn concurrent_downloads_reserve_capacity_and_release_unused_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path().canonicalize().unwrap().join("mirror")).unwrap();
+        let mut layer = cache.reserve(CACHE_BYTES - 10).unwrap();
+        assert!(cache.reserve(11).is_err());
+        let metadata = cache.reserve(10).unwrap();
+        assert!(cache.reserve(1).is_err());
+        drop(metadata);
+        layer.published = Some(9);
+        drop(layer);
+        assert_eq!(cache.usage.lock().unwrap().objects, 1);
+        assert!(cache.reserve(CACHE_BYTES - 8).is_err());
+        assert!(cache.reserve(CACHE_BYTES - 9).is_ok());
+    }
+
+    #[test]
     fn cached_blobs_require_a_manifest_grant_and_matching_content() {
         let root = tempfile::tempdir().unwrap();
-        let mut cache = Cache::new(root.path().canonicalize().unwrap().join("mirror")).unwrap();
+        let cache = Cache::new(root.path().canonicalize().unwrap().join("mirror")).unwrap();
         let blob = b"verified blob";
         let blob_hash = format!("sha256:{:x}", Sha256::digest(blob));
         std::fs::write(cache.root.join(&blob_hash[7..]), blob).unwrap();
@@ -279,6 +359,9 @@ mod tests {
         .unwrap();
         let hash = format!("sha256:{:x}", Sha256::digest(&manifest));
         std::fs::write(cache.root.join(&hash[7..]), &manifest).unwrap();
+        // Cached metadata remains readable even while both download lanes are occupied.
+        let _layer = cache.blob_download.lock().unwrap();
+        let _manifest = cache.manifest_download.lock().unwrap();
         let (_, kind, identity, cached) = cache.read("library/test", &hash, true).unwrap();
         assert_eq!(kind, OCI_MANIFEST);
         assert_eq!(identity, hash);

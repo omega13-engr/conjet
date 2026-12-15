@@ -1,7 +1,7 @@
 """Helpers for real, single-node Swarm fixtures on an owned Docker endpoint."""
-from contextlib import contextmanager
 import json
 import time
+from contextlib import contextmanager
 from urllib.parse import urlencode
 
 from support import API, demultiplex
@@ -45,7 +45,7 @@ class Manager:
         return {
             'Name': name,
             'TaskTemplate': {
-                'ContainerSpec': {'Image': image, 'Command': ['/bin/sh', '-ec'], 'Args': [script]},
+                'ContainerSpec': {'Image': image, 'Init': True, 'Command': ['/bin/sh', '-ec'], 'Args': [script]},
                 'Placement': {'Constraints': ['node.id==' + self.node]},
                 'RestartPolicy': {'Condition': 'none'},
             },
@@ -66,7 +66,7 @@ class Manager:
             self.request('GET', '/services/' + identity, 404)
             for container in filter(None, ids):
                 path = API + '/containers/' + container + '/json'
-                self.wait(lambda: self.session.request('GET', path)[0], lambda code: code == 404,
+                self.wait(lambda path=path: self.session.request('GET', path)[0], lambda code: code == 404,
                           'Swarm left a task container')
 
     def version(self, identity):

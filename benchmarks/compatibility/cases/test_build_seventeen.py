@@ -67,10 +67,14 @@ class CompatibilityTests(unittest.TestCase):
         # cache volume and pinned image created inside this private engine.
         until = time.monotonic() + 8
         while time.monotonic() < until:
-            resources = session.resources()
-            if resources['containers'] == baseline['containers']:
+            # Only containers change while waiting for the worker to expire.
+            # Avoid repeatedly scanning every image and volume during the wait.
+            status, body = session.request('GET', API + '/containers/json?all=1')
+            self.assertEqual(status, 200, body)
+            if sorted(item['Id'] for item in json.loads(body)) == baseline['containers']:
                 break
-            time.sleep(0.05)
+            time.sleep(0.1)
+        resources = session.resources()
         self.assertEqual(resources['containers'], baseline['containers'])
         for volume in set(resources['volumes']) - set(baseline['volumes']):
             self.assertTrue(volume.startswith('buildx_buildkit_conjet-cache-'), volume)

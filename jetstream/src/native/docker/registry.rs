@@ -6,8 +6,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
@@ -46,7 +46,7 @@ pub(super) struct Store {
     tls: Option<super::registry_tls::Trust>,
     public: public_registry::Pins,
     resolved_public: BTreeMap<String, String>,
-    build_mirror: Option<Arc<Mutex<super::build_mirror::Cache>>>,
+    build_mirror: Option<Arc<super::build_mirror::Cache>>,
     encoding: PackageEncoding,
     installed: BTreeMap<String, String>,
     _lock: File,
@@ -1037,16 +1037,14 @@ impl Store {
         &self.root
     }
 
-    pub(super) fn build_mirror(
-        &mut self,
-    ) -> anyhow::Result<Arc<Mutex<super::build_mirror::Cache>>> {
+    pub(super) fn build_mirror(&mut self) -> anyhow::Result<Arc<super::build_mirror::Cache>> {
         ensure!(self.public.enabled(), "public build mirror is disabled");
         if let Some(cache) = &self.build_mirror {
             return Ok(cache.clone());
         }
-        let cache = Arc::new(Mutex::new(super::build_mirror::Cache::new(
+        let cache = Arc::new(super::build_mirror::Cache::new(
             self.root.join("build-mirror"),
-        )?));
+        )?);
         self.build_mirror = Some(cache.clone());
         Ok(cache)
     }
@@ -2514,7 +2512,7 @@ mod tests {
         )
         .unwrap();
         let mirror = store.build_mirror().unwrap();
-        let _busy = mirror.lock().unwrap();
+        let _busy = mirror.blob_download.lock().unwrap();
         assert!(Arc::ptr_eq(&mirror, &store.build_mirror().unwrap()));
         let import = platform_import("/probe", false, "amd64");
         let reference = import.reference();
