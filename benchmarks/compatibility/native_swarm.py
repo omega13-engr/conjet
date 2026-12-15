@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import unittest
 import uuid
 
-from .run import CaseSession
+from .run import CaseSession, remaining_case_timeout
 
 PORT = '18081/tcp'
 SUBNET = '10.247.15.0/24'
@@ -51,11 +51,11 @@ def owned_gateway(connection, binary, image, names, members, controls, evidence)
             if status is None:
                 process.terminate()
                 try:
-                    status = process.wait(timeout=25)
-                except subprocess.TimeoutExpired:
+                    status = process.wait(timeout=remaining_case_timeout(25))
+                except BaseException:
                     process.kill()
-                    process.wait(timeout=5)
-                    raise RuntimeError('packaged peer gateway teardown timed out')
+                    process.wait(timeout=0.3)
+                    raise
             process.stdout.close()
             evidence['gateway_reaped'] = status == 0
             if status != 0:
@@ -64,14 +64,14 @@ def owned_gateway(connection, binary, image, names, members, controls, evidence)
                 raise RuntimeError(f'packaged gateway exited {status}: {error}')
 
         cleanup.callback(stop)
-        ready, _, _ = readiness.select([process.stdout], [], [], 10)
+        ready, _, _ = readiness.select([process.stdout], [], [], remaining_case_timeout(10))
         line = process.stdout.readline(8) if ready else b''
         if not re.fullmatch(rb'[0-9]{4,5}\n', line) or not 1024 <= int(line) <= 65535:
             raise RuntimeError('packaged peer gateway did not advertise a private loopback port')
         manifest.unlink()
         running = subprocess.check_output(
             ['/bin/ps', '-p', str(process.pid), '-o', 'comm='],
-            text=True, timeout=5,
+            text=True, timeout=remaining_case_timeout(5),
         ).strip()
         if Path(running).resolve(strict=True) != binary:
             raise RuntimeError('Swarm gateway process does not belong to the installed package')
@@ -164,7 +164,7 @@ class NativeNode:
         self.test.assertEqual(address['HostIp'], '127.0.0.1')
         self.port = int(address['HostPort'])
         self.connection = NodeConnection(self)
-        deadline = time.monotonic() + 24
+        deadline = time.monotonic() + remaining_case_timeout(24)
         peer = CaseSession(self.connection.peer(timeout=1))
         while True:
             try:

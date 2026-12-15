@@ -3,7 +3,9 @@ import copy
 import json
 from pathlib import Path
 import runpy
+import sys
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 RUNNER = runpy.run_path(str(HERE / 'run.py'))
@@ -13,6 +15,26 @@ MATRIX = json.loads((HERE / 'matrix.json').read_text())
 class InventoryTests(unittest.TestCase):
     def test_every_contract_maps_to_a_test(self):
         RUNNER['validate'](MATRIX)
+
+    def test_unified_runner_accounts_for_every_contract(self):
+        with patch.object(sys, 'path', [str(HERE.parent), *sys.path]):
+            runner = runpy.run_path(str(HERE.parent / 'docker-compatibility.py'))
+        native = runner['native_cold']
+        contracts = {case['id'] for case in MATRIX['cases']}
+        long_cases = runner['OBSERVATION_SECONDS']
+        self.assertEqual(native.NATIVE_CASES | long_cases.keys(), contracts)
+        self.assertTrue(native.NATIVE_CASES.isdisjoint(long_cases))
+        for case, duration in long_cases.items():
+            self.assertGreater(duration, native.CASE_WALL_SECONDS)
+            self.assertIn('exceeds', runner['prerequisite'](case, None))
+        self.assertEqual(native.RESTART_CASES, {
+            case['id'] for case in MATRIX['cases'] if case.get('required_restarts')
+        })
+        cleanup = runner['cleanup_cli'].CASES
+        self.assertTrue(set(cleanup).issubset(runner['cli_smoke'].CLI_CASES))
+        self.assertEqual(len(set(cleanup)), len(cleanup))
+        with self.assertRaisesRegex(ValueError, 'unregistered'):
+            runner['prerequisite']('DC-999', None)
 
     def test_shard_selects_only_requested_cases_in_matrix_order(self):
         selected = RUNNER['selection']('DC-034,DC-032')

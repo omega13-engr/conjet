@@ -418,6 +418,8 @@ enum VolumeOperation {
     },
     RemoveLayer {
         id: String,
+        #[serde(default)]
+        measure: bool,
     },
 }
 
@@ -460,12 +462,13 @@ impl VolumeOperation {
                 volumes::remove(&name).map_err(error)?;
                 json!({"removed": true})
             }
-            Self::RemoveLayer { id } => {
-                crate::workload_layers::remove(&id).map_err(|failure| match failure.kind() {
-                    io::ErrorKind::WouldBlock => ("in_use", "native workload layer is in use"),
-                    _ => error(failure),
-                })?;
-                json!({"removed": true})
+            Self::RemoveLayer { id, measure } => {
+                let bytes = crate::workload_layers::remove(&id, measure.then_some(expires))
+                    .map_err(|failure| match failure.kind() {
+                        io::ErrorKind::WouldBlock => ("in_use", "native workload layer is in use"),
+                        _ => error(failure),
+                    })?;
+                json!({"removed": true, "bytes": bytes})
             }
         };
         Ok((Kind::Volume, response))
@@ -3110,6 +3113,8 @@ impl FreshFixture {
             Ok(opened) => opened,
             Err((code, detail)) => return write_error(stream, frame.id, code, detail),
         };
+        let suppress_exit = self.lost_exec_reply.is_some()
+            && spec.argv == ["/bin/echo", "conjet-owned-daemon-reply"];
         let result = (|| {
             Frame::write(
                 &mut *stream,
@@ -3145,6 +3150,17 @@ impl FreshFixture {
             ledger.exec_streams -= 1;
         }
         self.changed.notify_all();
+        if suppress_exit
+            && matches!(result, Ok(Ok(0)))
+            && let Some(dropped) = &self.lost_exec_reply
+            && !dropped.swap(true, Ordering::AcqRel)
+        {
+            // Streaming exec owns its socket. Suppress the final frame and
+            // keep the socket open past the qualification client's 3s read
+            // deadline, releasing the exec slot before the fault window.
+            std::thread::sleep(Duration::from_secs(4));
+            return Ok(());
+        }
         stream.deadline(Some(Instant::now() + Duration::from_secs(2)));
         match result? {
             Ok(code) => crate::wire::write_exec_stream(stream, 4, &[code as u8])?,

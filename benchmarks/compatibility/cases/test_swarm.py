@@ -404,7 +404,7 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
             records = {}
 
             def settled(candidates, excluded=None):
-                timeout = time.monotonic() + 45
+                timeout = time.monotonic() + session.remaining_timeout(45)
                 while True:
                     for manager in candidates:
                         try:

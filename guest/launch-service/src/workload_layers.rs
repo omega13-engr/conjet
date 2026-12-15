@@ -170,13 +170,18 @@ impl Layer {
     }
 }
 
-pub(crate) fn remove(id: &str) -> io::Result<()> {
+pub(crate) fn remove(id: &str, measure: Option<std::time::Instant>) -> io::Result<u64> {
     let base = path(id)?;
     let _lock = match lock(&base) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error),
     };
+    let bytes = match measure {
+        Some(expires) => crate::volume_disk::guest::tree_bytes(&base, expires)?,
+        None => 0,
+    };
     fs::remove_dir_all(base)?;
-    File::open(ROOT)?.sync_all()
+    File::open(ROOT)?.sync_all()?;
+    Ok(bytes)
 }

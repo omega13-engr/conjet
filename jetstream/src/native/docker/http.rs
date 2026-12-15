@@ -1113,6 +1113,20 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 "native managed Docker plugins are unsupported".into(),
             ));
         }
+        ("POST", "/containers/prune" | "/networks/prune") => {
+            if query.keys().any(|key| key != "filters") || !request.body.is_empty() {
+                return Err(Rejected::bad("invalid Docker prune options"));
+            }
+            let filters = super::prune::Filters::parse(query.get("filters"))?;
+            Reply::json(
+                200,
+                if path == "/containers/prune" {
+                    owner.prune_containers(&filters)?
+                } else {
+                    owner.prune_networks(&filters)?
+                },
+            )
+        }
         ("POST", "/containers/create") => {
             if query
                 .keys()

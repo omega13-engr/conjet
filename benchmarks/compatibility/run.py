@@ -32,7 +32,7 @@ MAX_CASE_TIMEOUT_SECONDS = 300
 RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py', 'bounded_disk.py',
                 'lost_reply.py', 'registry_tls_lane.py', 'mixed_pressure.py',
                 'host_gateway.py', 'vpn_proxy.py', 'release_rehearsal.py', 'host_gateway_guest.py',
-                'deadline.py', 'native_cold.py', 'reference_cold.py', 'offline_alpine.py')
+                'deadline.py', 'native_cold.py', 'native_fixtures.py', 'native_swarm.py', 'reference_cold.py', 'offline_alpine.py')
 RESOURCE_LISTS = {
     'containers': ('/containers/json?all=1', None, 'Id'),
     'images': ('/images/json?all=1', None, 'Id'),
@@ -217,6 +217,8 @@ class CaseSession:
         if self._lost_reply is None:
             raise RuntimeError('launcher did not provide the owned guest reply fixture')
         return self._lost_reply(self, identifier, workload, command)
+
+    remaining_timeout = staticmethod(remaining_case_timeout)
 
     @contextmanager
     def operation_budget(self, seconds):
@@ -506,6 +508,10 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
             arm(cleanup_deadline)
             raise TimeoutError('compatibility case deadline exceeded')
         cleanup_expired = True
+        # ExitStack invokes all registered callbacks even if a previous one
+        # timed out. Keep interrupting blocked callbacks until the outer VM
+        # launcher takes over and restores its own cleanup deadline.
+        signal.setitimer(signal.ITIMER_REAL, 0.2)
         raise CleanupDeadline(f'compatibility {phase} deadline exceeded')
 
     # A cold launcher can own a second alarm outside this fixture. Save its

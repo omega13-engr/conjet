@@ -27,6 +27,23 @@ all option combinations or execute destructive commands.
 Use `--suite cli` or `--suite runtime` for one phase. Repeat `--case` to run
 specific runtime checks, for example `--case compose-amd64 --case DC-133`.
 
+The default run includes destructive CLI checks in disposable VMs. Run just
+these checks with `python3 -B benchmarks/docker-compatibility.py --suite cleanup`.
+They use the verified private socket for `docker rmi`, `image rm`, and the
+`container`, `network`, `volume`, `image`, `system`, `builder` and `buildx` prune
+commands. The global Docker command is `docker system prune`. The checks seed
+resources, verify deletion and filter behavior, repeat prune, and check that
+live data survives. Both builder tests verify cache IDs using `buildx du`.
+
+Use `--sdk-root PATH` or `CONJET_COMPAT_SDK_ROOT` for a private, preprovisioned
+ExternalSSD scratch directory containing `classpath`, `python/bin/python`,
+`node/node_modules/testcontainers`, `dc074-sdk` and `dc075/node_modules/@devcontainers/cli`.
+Individual SDK environment overrides take precedence. Set `CONJET_COMPAT_TRIVY`
+to a binary matching the DC-039 checksum if the installed version differs.
+DC-079 needs `--upgrade-witness FILE` with an installed upgrade rehearsal for
+the same candidate. FIX-007 needs `CONJET_VPN_TEST_HOST` and
+`CONJET_VPN_TEST_ADDRESS` on a VPN-connected host.
+
 The `stop-timeout` case exercises stop and restart with a zero-second container
 timeout. Native Docker accepts integer values from 0 to 30 seconds. An explicit
 command timeout takes precedence, with a 10-second default if neither is set.
@@ -49,21 +66,20 @@ there. Overrides must match the pinned SHA-256. CLI discovery and smoke tests
 use the installed clients.
 
 The printed report directory contains `summary.json`, individual runtime
-receipts and, for the CLI phase, `cli.json`. Cases outside the disposable
-VM launcher and missing VPN prerequisites are marked unavailable.
+receipts and, for the CLI phase, `cli.json`. Missing prerequisites and required
+observations longer than 15 seconds (DC-032, DC-033, DC-056 and DC-105) are
+reported as `blocked` with the reason. They receive no passing credit.
 Exit 0 means the selected checks passed, 1 indicates failure, interruption
 or timeout, and 2 indicates incomplete coverage or invalid arguments.
 
 ## Reference comparisons
 
 The current policy allows 15 seconds per case per engine, including VM
-setup and verified teardown. The candidate launcher supports individual
-DC-001, DC-002, DC-003, DC-043, DC-044, DC-108 and DC-110 cases with the
-default two vCPUs and 2 GiB. Select exactly one of these IDs for a cold
-run. Its receipt records total and fixture-only timings, runtime
-cleanup and production state. The reference launcher supports these
-same single cases with two vCPUs and both prepared disks. Other matrix
-selections write an incomplete receipt and exit 2 before provisioning.
+setup and verified teardown. For a cold comparison, select one ID shared
+by `NATIVE_CASES` in `native_cold.py` and `REFERENCE_CASES` in
+`reference_cold.py`, with the default two vCPUs and 2 GiB. The reference
+launcher needs both prepared disks. Receipts record total and fixture-only
+timings, runtime cleanup and production state.
 Historical comparisons retain their original budgets and fixture hashes.
 
 Build the two reference disks offline from the pinned Debian cloud disk

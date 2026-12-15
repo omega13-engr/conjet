@@ -124,6 +124,7 @@ func (b *controlBridge) dispatch(_ any, stream grpc.ServerStream) error {
 	// Buildx reads provenance blobs from the worker's read-only content service.
 	case "/containerd.services.content.v1.Content/Info", "/containerd.services.content.v1.Content/Read",
 		control.Control_Status_FullMethodName, control.Control_ListenBuildHistory_FullMethodName,
+		control.Control_DiskUsage_FullMethodName, control.Control_Prune_FullMethodName,
 		gateway.LLBBridge_Ping_FullMethodName, gateway.LLBBridge_Inputs_FullMethodName,
 		gateway.LLBBridge_Return_FullMethodName, gateway.LLBBridge_Solve_FullMethodName,
 		gateway.LLBBridge_ReadFile_FullMethodName, gateway.LLBBridge_ReadDir_FullMethodName,

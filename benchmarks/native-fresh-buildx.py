@@ -15,14 +15,12 @@ import subprocess
 import tempfile
 import time
 import urllib.request
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 
 from compatibility.bounded_disk import NativeDisk
-from compatibility.cases.registry_auth_fixture import Server as RegistryServer
-from compatibility.cases.registry_auth_fixture import reserve_registry, token_registry
-from compatibility.cases.registry_push_fixture import push_registry
+from compatibility.cases.registry_auth_fixture import reserve_registry
 from compatibility.deadline import record_cold_lane_deferral
 from compatibility.egress import diagnose as diagnose_egress
 from compatibility.egress import public_ipv4
@@ -33,6 +31,7 @@ from compatibility.mixed_pressure import configure_native as configure_pressure
 from compatibility.mixed_pressure import native_fixture as mixed_pressure_fixture
 from compatibility.native_cold import NATIVE_CASES, stop_session
 from compatibility.native_cold import run_case as run_cold_case
+from compatibility.native_fixtures import REGISTRY_CASES, registry_factory
 from compatibility.native_swarm import fixture as native_swarm_fixture
 from compatibility.published_ports import native_ports
 from compatibility.registry_tls_lane import native_fixture as tls_fixture
@@ -155,7 +154,7 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
         from compatibility.chum_mem import stage_source
         stage_source(chum_mem_project, root / 'chum-mem-source', report)
         chum_mem_project = root / 'chum-mem-source'
-    for path in (home, plugins, tmp):
+    for path in (home, config, plugins, tmp):
         path.mkdir(parents=True, mode=0o700)
     for key in ('buildx', 'compose'):
         (plugins / f'docker-{key}').symlink_to(getattr(args, key))
@@ -653,21 +652,8 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                     report['case_abort_cleanup'] = state
                     return state
 
-                @contextmanager
-                def auth_registry(config, layers, *, manifest_gate=None, push=False):
-                    # The daemon authorizes one port for this lane. A fixture
-                    # owns its server and workers without closing that reservation.
-                    with RegistryServer(token_server.server_address, None, bind_and_activate=False) as server:
-                        server.socket.close()
-                        server.socket = token_server.socket.dup()
-                        server.server_name, server.server_port = token_server.server_name, token_server.server_port
-                        fixture = push_registry(server) if push else token_registry(
-                            server, config, layers, manifest_gate=manifest_gate,
-                        )
-                        with fixture as active:
-                            yield active
                 lane = record_lane(args.compatibility_profile, client, core, report['identity'],
-                                   restart_engine=restart_engine, auth_registry=auth_registry if token_server else None,
+                                   restart_engine=restart_engine, auth_registry=registry_factory(token_server) if token_server else None,
                                    lost_reply=lost_reply, tls_registry=tls_fixture(home, report),
                                    mixed_pressure=mixed_pressure_fixture(),
                                    host_gateway=host_gateway_fixture(report),
@@ -1187,7 +1173,8 @@ def main(argv=None, *, production_snapshot=production, comparison=None,
     args.evidence = args.evidence.resolve()
     if not args.evidence.is_relative_to(SCRATCH) or args.evidence.exists():
         parser.error('choose a new evidence file under ExternalSSD scratch')
-    if (args.compatibility_profile in NATIVE_CASES and not args.upgrade_baseline
+    if (args.compatibility_profile in NATIVE_CASES and args.compatibility_profile != 'DC-079'
+            and not args.upgrade_baseline
             and args.cpus == 2 and args.memory_mib == 2048):
         return run_cold_case(args, LAUNCH, production_snapshot)
     if args.compatibility_profile or (args.chum_mem_project and args.startup_warm_samples is None):
@@ -1211,7 +1198,7 @@ def main(argv=None, *, production_snapshot=production, comparison=None,
             with preparation_deadline(240, cleanup_reserve=35):
                 rehearse(args.upgrade_baseline, args.app, args.docker, LAUNCH, peer_pid, production, report)
             report['case_setup_seconds'] = {'DC-079': time.monotonic() - started}
-        with_registry = profile and any(case['id'] in {'DC-036', 'DC-091', 'DC-096', 'DC-097', 'DC-107'} for case in selection(profile))
+        with_registry = profile and any(case['id'] in REGISTRY_CASES for case in selection(profile))
         registry_context = reserve_registry() if with_registry else nullcontext()
         bounded_lane = args.build_network or args.cache_exec or args.build_cache or args.chum_mem_project or comparison is not None
         # Leave room for writing the receipt and removing the temporary profile.

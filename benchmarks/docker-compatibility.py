@@ -4,14 +4,15 @@ import argparse
 import json
 import os
 import runpy
+import shutil
 import sys
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from types import SimpleNamespace
 
-from compatibility import cli_smoke, command_inventory, native_cold
-from compatibility.identity import SCRATCH, sha256
+from compatibility import cleanup_cli, cli_smoke, command_inventory, native_cold
+from compatibility.identity import SCRATCH, private_directory, sha256
 from compatibility.run import selection
 
 
@@ -41,24 +42,56 @@ def matrix_client(override):
     return None
 
 
-def runtime(app, directory, cases, report):
+OBSERVATION_SECONDS = {'DC-032': 90, 'DC-033': 150, 'DC-056': 150, 'DC-105': 35}
+SDK_PATHS = {
+    'CONJET_COMPAT_DOCKER_JAVA_CLASSPATH': 'classpath',
+    'CONJET_COMPAT_TESTCONTAINERS_PACKAGE': 'node/node_modules/testcontainers/package.json',
+    'CONJET_COMPAT_TESTCONTAINERS_SDK_ROOT': 'dc074-sdk',
+    'CONJET_COMPAT_DEVCONTAINER_CLI': 'dc075/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js',
+    'CONJET_COMPAT_PYTHON': 'python/bin/python',
+}
+REQUIRED = {
+    'DC-004': ['CONJET_COMPAT_DOCKER_JAVA_CLASSPATH'],
+    'DC-005': ['CONJET_COMPAT_TESTCONTAINERS_PACKAGE'],
+    'DC-074': ['CONJET_COMPAT_TESTCONTAINERS_PACKAGE', 'CONJET_COMPAT_TESTCONTAINERS_SDK_ROOT'],
+    'DC-075': ['CONJET_COMPAT_DEVCONTAINER_CLI'],
+    'FIX-007': ['CONJET_VPN_TEST_HOST', 'CONJET_VPN_TEST_ADDRESS'],
+}
+
+
+def prerequisite(case, witness):
+    if case in OBSERVATION_SECONDS:
+        return f'{OBSERVATION_SECONDS[case]}s observation exceeds the {native_cold.CASE_WALL_SECONDS}s case limit'
+    if case == 'DC-079' and not witness:
+        return 'requires --upgrade-witness from a pinned installed release rehearsal'
+    if case in ('DC-005', 'DC-074', 'DC-075') and not shutil.which('node'):
+        return 'requires Node.js'
+    for key in REQUIRED.get(case, ()):
+        if not os.getenv(key) or (key in SDK_PATHS and not Path(os.environ[key]).exists()):
+            return f'requires {key}' + (' or --sdk-root' if key in SDK_PATHS else '')
+    if case not in native_cold.NATIVE_CASES and case not in cli_smoke.CLI_CASES:
+        raise ValueError(f'unregistered runtime case {case}')
+
+
+def runtime(app, directory, cases, report, witness):
     launch = runpy.run_path(str(Path(__file__).with_name('native-fresh-buildx.py')))
     clients = {key: Path(value[0]) for key, value in command_inventory.CLIENTS.items()}
     rows = report['runtime']
     report['artifacts'] = command_inventory.package_artifacts(app)
     matrix_client = Path(os.environ.get('CONJET_COMPAT_DOCKER', clients['docker']))
     report['matrix_client_sha256'] = sha256(matrix_client)
-    for case in cases:
-        rows[case] = {'status': 'pending' if case in native_cold.NATIVE_CASES or case in cli_smoke.CLI_CASES
-                      else 'unavailable', 'name': cases[case]}
+    for case, name in cases.items():
+        reason = prerequisite(case, witness)
+        rows[case] = {'name': name, 'status': 'pending'}
+        if reason:
+            rows[case].update(status='blocked', reason=reason)
+            print(case, 'blocked', reason, flush=True)
+    save(directory / 'summary.json', report)
     for case, row in rows.items():
         if row['status'] != 'pending':
             continue
-        if case == 'FIX-007' and not (os.getenv('CONJET_VPN_TEST_HOST') and os.getenv('CONJET_VPN_TEST_ADDRESS')):
-            row.update(status='unavailable', reason='requires CONJET_VPN_TEST_HOST and CONJET_VPN_TEST_ADDRESS')
-            continue
         evidence = directory / f'{case}.json'
-        args = SimpleNamespace(app=app, compatibility_profile=case, evidence=evidence, **clients)
+        args = SimpleNamespace(app=app, compatibility_profile=case, evidence=evidence, upgrade_witness=witness, **clients)
         options = {'fixture': cli_smoke.fixture} if case in cli_smoke.CLI_CASES else {}
         native_cold.run_case(args, launch['LAUNCH'], launch['production'], **options)
         receipt = json.loads(evidence.read_text())
@@ -82,11 +115,25 @@ def main():
     parser.add_argument('--app', type=Path, default=Path('/Applications/Conjet.app'))
     parser.add_argument('--matrix-docker', type=Path,
                         help='checksum-pinned Docker CLI in ExternalSSD scratch for the matrix fixtures')
-    parser.add_argument('--suite', choices=['all', 'runtime', 'cli'], default='all')
+    parser.add_argument('--suite', choices=['all', 'runtime', 'cli', 'cleanup'], default='all')
     parser.add_argument('--case', action='append', help='run a named runtime case only, repeatable')
+    parser.add_argument('--sdk-root', type=Path, default=os.getenv('CONJET_COMPAT_SDK_ROOT'),
+                        help='private ExternalSSD directory with pinned SDK clients')
+    parser.add_argument('--upgrade-witness', type=Path, help='installed upgrade rehearsal report for DC-079')
     args = parser.parse_args()
+    if args.sdk_root:
+        try:
+            sdk = private_directory(args.sdk_root.resolve(strict=True))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        for key, relative in SDK_PATHS.items():
+            os.environ.setdefault(key, str(sdk / relative))
+    if args.upgrade_witness and not args.upgrade_witness.is_file():
+        parser.error('--upgrade-witness requires an existing JSON report')
     cases = {name: name for name in cli_smoke.CLI_CASES}
     cases.update(sorted((item['id'], item['name']) for item in selection('all')))
+    if args.suite == 'cleanup':
+        cases = {name: name for name in cleanup_cli.CASES}
     if args.case:
         if args.suite == 'cli' or set(args.case) - cases.keys():
             parser.error('--case requires known runtime case names')
@@ -110,13 +157,13 @@ def main():
     print('Report directory', directory, flush=True)
     report = {'suite': args.suite, 'runtime': {}, 'finished': False}
     save(directory / 'summary.json', report)
-    if args.suite != 'cli' and not runtime(app, directory, cases, report):
+    if args.suite != 'cli' and not runtime(app, directory, cases, report, args.upgrade_witness):
         return 1
     counts = Counter(row['status'] for row in report['runtime'].values())
     report['runtime_counts'] = dict(counts)
     if counts:
         print('Runtime', dict(counts))
-    if args.suite != 'runtime':
+    if args.suite in ('all', 'cli'):
         with TemporaryDirectory(dir=SCRATCH, prefix='cli-checks-') as scratch:
             inventory = command_inventory.collect(Path(scratch), probe_options=True)
         save(directory / 'cli.json', inventory)
@@ -128,7 +175,7 @@ def main():
     failed = counts['failed'] or counts['timeout']
     cli = report.get('cli', {})
     failed = failed or any(key in cli.get('option_checks', {}) for key in ('timeout', 'rejected'))
-    incomplete = counts['unavailable'] or any(
+    incomplete = counts['blocked'] or any(
         status != 'accepted' for status in cli.get('option_checks', {}))
     incomplete = incomplete or any(status != 'available' for status in cli.get('commands', {}))
     return 1 if failed else 2 if incomplete else 0

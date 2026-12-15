@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
+from . import cleanup_cli
 from .identity import SCRATCH
 from .native_cold import run_case
 from .run import CaseSession
@@ -14,7 +15,7 @@ from .workloads import ALPINE
 
 SMOKE_CASES = ('native-run', 'container-lifecycle', 'volume-network', 'compose-amd64')
 CLI_CASES = (*SMOKE_CASES, 'container-ops', 'image-ops', 'compose-project', 'buildx-bake', 'context-ops',
-             'ubuntu-metadata', 'stop-timeout')
+             'ubuntu-metadata', 'stop-timeout', *cleanup_cli.CASES)
 
 
 def run(app, clients):
@@ -49,13 +50,19 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
         commands.append([str(arg) for arg in args])
         connection.connect()
         connection.close()
-        result = session.run_host(args, env=env, text=True, cwd=context,
-                                  timeout=work_deadline - time.monotonic())
+        try:
+            result = session.run_host(args, env=env, text=True, cwd=context,
+                                      timeout=work_deadline - time.monotonic())
+        except TimeoutError as error:
+            raise TimeoutError(f'CLI deadline during {args[:6]}') from error
         if result.returncode:
-            raise RuntimeError(f'{args[:3]} exited {result.returncode}: {result.stderr[-1500:]}')
+            raise RuntimeError(f'{args[:6]} exited {result.returncode}: {result.stderr[-1500:]}')
         return result
 
-    if profile == 'native-run':
+    if profile in cleanup_cli.CASES:
+        cleanup_cli.exercise(profile, command, context, connection.endpoint)
+        passed = True
+    elif profile == 'native-run':
         output = command('docker', 'run', '--rm', '--pull=never', '--network=none',
                          '--platform=linux/arm64', '--env', 'PROBE=native-ok',
                          '--workdir=/tmp', '--user=0:0', '--label', 'conjet.probe=yes',

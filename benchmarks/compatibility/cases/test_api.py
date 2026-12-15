@@ -1,17 +1,16 @@
 """API conformance fixtures and pending contracts."""
-from datetime import datetime
 import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import shutil
-import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
-from urllib.parse import urlencode
 import uuid
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
 
 from support import API, alpine, container, exec_command
 
@@ -225,7 +224,7 @@ class CompatibilityTests(unittest.TestCase):
             # its verified identity. They receive an empty credential directory.
             with TemporaryDirectory(dir=home) as sdk_home:
                 invocations = {
-                    'docker-py': [sys.executable, '-B', str(clients / 'exec_probe.py'), endpoint,
+                    'docker-py': [os.environ.get('CONJET_COMPAT_PYTHON', sys.executable), '-B', str(clients / 'exec_probe.py'), endpoint,
                                   identifier, *commands],
                     'docker-java': [java, '-Duser.home=' + sdk_home, '-Djava.io.tmpdir=' + sdk_home,
                                     '-Djna.tmpdir=' + sdk_home, '-cp', classpath,
@@ -237,12 +236,12 @@ class CompatibilityTests(unittest.TestCase):
                     with self.subTest(client=client):
                         connection.connect()
                         connection.close()
-                        result = subprocess.run(
+                        result = session.run_host(
                             arguments, cwd=sdk_home, env={
                                 'HOME': sdk_home, 'PATH': '/usr/bin:/bin', 'TMPDIR': sdk_home,
                                 'DOCKER_CONFIG': sdk_home,
                             },
-                            capture_output=True, timeout=22, check=False,
+                            timeout=22,
                         )
                         connection.connect()
                         connection.close()
@@ -284,14 +283,14 @@ class CompatibilityTests(unittest.TestCase):
             try:
                 connection.connect()
                 connection.close()
-                result = subprocess.run(
+                result = session.run_host(
                     [nodes, str(source), str(package), str(connection.endpoint), image, name],
                     cwd=node_home, env={
                         'HOME': node_home, 'PATH': '/usr/bin:/bin', 'TMPDIR': node_home,
                         'DOCKER_CONFIG': node_home, 'DOCKER_HOST': 'unix://' + str(connection.endpoint),
                         'TESTCONTAINERS_RYUK_DISABLED': 'true', 'TESTCONTAINERS_REUSE_ENABLE': 'false',
                     },
-                    capture_output=True, timeout=30, check=False,
+                    timeout=30,
                 )
                 connection.connect()
                 connection.close()

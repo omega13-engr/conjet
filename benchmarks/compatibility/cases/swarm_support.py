@@ -17,7 +17,7 @@ class Manager:
         return json.loads(raw) if raw else None
 
     def wait(self, observe, accept, description, seconds=45):
-        until = time.monotonic() + seconds
+        until = time.monotonic() + self.session.remaining_timeout(seconds)
         while True:
             state = observe()
             if accept(state):
