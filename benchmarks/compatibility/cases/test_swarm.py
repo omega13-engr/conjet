@@ -324,7 +324,12 @@ while IFS= read -r row && [ "$row" != "$(printf '\r')" ]; do :; done
 printf 'HTTP/1.0 200 OK\r\nContent-Length: 26\r\n\r\nowned-overlay-vip-response'
 REPLY
 chmod 755 /tmp/serve
-exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
+# Keep a TERM handler on PID 1 so the routing fixture can stop gracefully
+# when Swarm removes the service, even while nc is waiting for a client.
+/bin/busybox nc -ll -p 18080 -e /tmp/serve &
+server=$!
+trap 'kill "$server" 2>/dev/null || true; wait "$server" || true; exit 0' TERM
+wait "$server"
 '''
                 worker_image = nodes[0].owner.image
                 service = manager.request('POST', '/services/create', 201, {

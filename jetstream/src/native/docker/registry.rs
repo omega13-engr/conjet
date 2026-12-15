@@ -45,6 +45,7 @@ pub(super) struct Store {
     owned_registry: Option<SocketAddr>,
     tls: Option<super::registry_tls::Trust>,
     public: public_registry::Pins,
+    anonymous: public_registry::metadata::Client,
     resolved_public: BTreeMap<String, String>,
     build_mirror: Option<Arc<super::build_mirror::Cache>>,
     encoding: PackageEncoding,
@@ -508,6 +509,7 @@ impl Store {
                 PackageEncoding::Json
             },
             installed,
+            anonymous: Default::default(),
             resolved_public: BTreeMap::new(),
             build_mirror: None,
             _lock: lock,
@@ -1502,9 +1504,23 @@ impl Store {
             return self.prepare_digest(&reference, name, download);
         }
         let repository = &tagged.repository;
-        let token =
-            public_registry::Token::acquire_scoped(repository, download.hub, download.deadline)?;
-        let (resolved, raw) = token.resolve(repository, tagged.tag, download.deadline)?;
+        let (resolved, raw) = if download.hub.is_some() {
+            let deadline = download.deadline;
+            download
+                .public_token(repository)?
+                .resolve(repository, tagged.tag, deadline)?
+        } else {
+            let mut body = Vec::new();
+            self.anonymous.download(
+                repository,
+                "manifests",
+                tagged.tag,
+                oci_stage::METADATA_LIMIT,
+                download.deadline,
+                &mut body,
+            )?;
+            (public_registry::resolve_manifest(&body)?, body)
+        };
         if repository.as_ref() == "moby/buildkit" && tagged.tag == "buildx-stable-1" {
             ensure!(
                 super::buildkit::approved_manifest(&resolved.digest),
@@ -1512,7 +1528,6 @@ impl Store {
                 resolved.digest
             );
         }
-        download.token = Some(token);
         download.manifest = Some(raw);
         let manifest = resolved.index_digest.as_deref().unwrap_or(&resolved.digest);
         let reference = format!("{}@{manifest}", tagged.name);
@@ -1923,16 +1938,28 @@ impl Store {
             return Ok(());
         }
         let deadline = download.deadline;
-        let token = download.public_token(repository)?;
-        let pending = fetch_blobs(&jobs, |blob, pending| {
-            token.download(
+        let token = download
+            .hub
+            .is_some()
+            .then(|| download.public_token(repository))
+            .transpose()?;
+        let pending = fetch_blobs(&jobs, |blob, pending| match token {
+            Some(token) => token.download(
                 repository,
                 "blobs",
                 &blob.digest,
                 blob.size,
                 deadline,
                 pending,
-            )
+            ),
+            None => self.anonymous.download(
+                repository,
+                "blobs",
+                &blob.digest,
+                blob.size,
+                deadline,
+                pending,
+            ),
         })?;
         for ((blob, file), pending) in jobs.into_iter().zip(pending) {
             pending.persist_noclobber(&file)?;
@@ -1972,6 +1999,14 @@ impl Store {
             bytes.len() as u64
         } else {
             match name.origin {
+                Origin::Public if download.hub.is_none() => self.anonymous.download(
+                    &name.repository,
+                    kind,
+                    digest,
+                    bound,
+                    download.deadline,
+                    &mut pending,
+                )?,
                 Origin::Public => {
                     let deadline = download.deadline;
                     download.public_token(&name.repository)?.download(
@@ -3279,6 +3314,7 @@ mod tests {
             owned_registry: None,
             tls: None,
             public: public_registry::Pins::default(),
+            anonymous: Default::default(),
             resolved_public: BTreeMap::new(),
             build_mirror: None,
             encoding: PackageEncoding::DiskV2,

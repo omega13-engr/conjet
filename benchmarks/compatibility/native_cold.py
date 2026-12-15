@@ -28,6 +28,8 @@ from .run import (
     selection,
 )
 
+METADATA_CASES = ('ubuntu-metadata', 'docker-build-metadata', 'compose-build-metadata')
+
 # Review fixture operations and teardown before adding cases to this lane.
 API_CASES = {'DC-001', 'DC-002', 'DC-003', 'DC-077', 'DC-078', 'DC-129', 'DC-130', 'DC-131', 'DC-132', 'DC-133', 'DC-134', 'DC-135', 'DC-136', 'DC-137', 'DC-138', 'DC-139', 'DC-141', 'DC-142'}
 IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108',
@@ -121,9 +123,11 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
     # Reserve the graceful stop (1.5s + 0.75s), process reaping, and
     # ownership verification inside the same hard case deadline.
     cleanup_seconds = 3 if wall_budget <= CASE_WALL_SECONDS else 8
+    cleanup_started = None
     work_end = started + wall_budget - cleanup_seconds
     report = {'passed': False, 'engine': 'Conjet', 'profile': profile,
-              'started': False, 'wall_budget_seconds': wall_budget}
+              'started': False, 'wall_budget_seconds': wall_budget,
+              'cleanup_reserve_seconds': cleanup_seconds}
 
     def enter_phase(name):
         report.setdefault('phase_start_seconds', {})[name] = round(time.monotonic() - started, 4)
@@ -271,6 +275,7 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                         )
                     finally:
                         enter_cleanup()
+                        cleanup_started = time.monotonic()
                         if process is not None:
                             # Return unused work time to the stop RPC while keeping
                             # 1.5s for process exit, reaping, and ownership checks.
@@ -298,6 +303,8 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                                   RuntimeError, ValueError, subprocess.SubprocessError)):
             raise
     finally:
+        if cleanup_started is not None:
+            report['cleanup_elapsed_seconds'] = round(time.monotonic() - cleanup_started, 4)
         write_receipt(args.evidence, report, profile, started, wall_budget)
     return 0 if report['passed'] else 1
 

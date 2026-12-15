@@ -24,6 +24,19 @@ option with sample input and a deliberately unknown trailing flag against
 an unused socket. Reaching that flag proves parsing only. It does not test
 all option combinations or execute destructive commands.
 
+The CLI report groups unavailable help by command family and reason. A command
+that returns parent help does not count as available. The gate also checks for
+missing long options and removed or reassigned short options against the frozen
+inventory. See `cli.json` for the missing spellings.
+
+The default private config links only Compose and Buildx. To include an
+additional trusted local executable for a missing top-level family, repeat
+`--cli-plugin /path/to/docker-scout` with `--suite cli` or `--suite all`.
+The CLI executes these binaries with your user permissions. The runner links
+them only into the disposable config, records their SHA-256 hashes in
+`cli.json`, and applies the same help and flag checks. It does not install
+plugins, substitute commands for obsolete spellings, or grant runtime credit.
+
 Use `--suite cli` or `--suite runtime` for one phase. Repeat `--case` to run
 specific runtime checks, for example `--case compose-amd64 --case DC-133`.
 
@@ -90,7 +103,15 @@ command timeout takes precedence, with a 10-second default if neither is set.
 
 The `ubuntu-metadata` check contacts Docker Hub for the pinned Ubuntu 24.04
 AMD64 base and uses a cache-only Buildx output. It requires outbound network
-access. The separate `compose-amd64` check uses a local executable to exercise
+access. The `docker-build-metadata` and `compose-build-metadata` checks each
+resolve a mutable Alpine tag with `--pull` and inspect the exported image label.
+Run all three using `--case ubuntu-metadata --case docker-build-metadata --case compose-build-metadata`.
+Each starts with an isolated engine and needs live Docker Hub access. The
+reported wall time includes VM startup and teardown. In each case receipt,
+`compatibility.cases[case].buildkit_metadata_seconds` records the matching
+BuildKit step's duration, or `null` when no matching completion time was printed.
+
+The separate `compose-amd64` check uses a local executable to exercise
 emulated RUN and image export without downloading the application dependencies.
 Use `--case DC-089` for concurrent detached PTYs, stdin EOF and stream separation,
 `--case DC-071` for scale and recreation with an init process, and

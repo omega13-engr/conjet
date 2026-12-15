@@ -12,6 +12,7 @@ import subprocess
 import secrets
 import tarfile
 import time
+import traceback
 from types import SimpleNamespace
 import unittest
 import uuid
@@ -400,7 +401,18 @@ def nodes(test, session, core, overlay, evidence):
                     test.assertEqual(len(packets), 1, 'missing kernel overlay counter receipt')
                     vni, = packets
                     request('GET', API + '/conjet/swarm/overlay/' + vni, (404,))
-            except (OSError, AssertionError, RuntimeError, http.client.HTTPException):
+            except (OSError, AssertionError, RuntimeError, http.client.HTTPException) as error:
+                # Teardown can itself time out. Preserve the first failure without
+                # recording peer request bodies or private control parameters.
+                for _ in range(8):
+                    if error.__context__ is None:
+                        break
+                    error = error.__context__
+                evidence['failure_type'] = type(error).__name__
+                evidence['failure_stack'] = [
+                    f'{Path(frame.filename).name}:{frame.lineno} {frame.name}'
+                    for frame in traceback.extract_tb(error.__traceback__)[-10:]
+                ]
                 from support import demultiplex
                 for node in prepared:
                     status, raw = session.request('GET', node.path + '/logs?stdout=true&stderr=true')

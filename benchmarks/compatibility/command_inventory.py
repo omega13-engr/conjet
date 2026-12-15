@@ -3,8 +3,10 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import time
+from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -85,7 +87,62 @@ def parse_help(help_text):
     return commands, sorted(aliases), options
 
 
-def collect(root, html=None, *, probe_options=False):
+def help_gaps(commands):
+    families = Counter()
+    reasons = Counter()
+    for key, row in commands.items():
+        if row['status'] == 'available':
+            continue
+        families[key.partition(' ')[0] or 'docker'] += 1
+        usage = row['canonical_usage']
+        if row['help_exit']:
+            reasons['nonzero exit'] += 1
+        elif usage is None:
+            reasons['missing usage'] += 1
+        elif not usage and key:
+            reasons['root help'] += 1
+        elif key.startswith(usage + ' '):
+            reasons['parent help'] += 1
+        else:
+            reasons['unexpected usage'] += 1
+    return {'by_family': dict(families.most_common()), 'by_reason': dict(reasons.most_common())}
+
+
+def missing_frozen_options(frozen, commands):
+    # A short spelling reassigned to a different flag no longer meets its original contract.
+    missing = []
+    for key, row in frozen.items():
+        current = commands[key]['options']
+        for name, option in row['options'].items():
+            if name not in current:
+                missing.append(f'{key or "docker"} {name}')
+            short = option.get('short')
+            if short and current.get(name, {}).get('short') != short:
+                missing.append(f'{key or "docker"} {short} ({name})')
+    return sorted(missing)
+
+
+def optional_plugins(paths):
+    """Only opt in to named, trusted executables for absent top-level commands."""
+    if not paths:
+        return {}
+    frozen = json.loads((HERE / 'command-inventory.json').read_text())['commands']
+    plugins = {}
+    for path in paths:
+        name = path.name.removeprefix('docker-')
+        if (not re.fullmatch(r'docker-[a-z][a-z0-9]*', path.name)
+                or frozen.get(name, {}).get('status') != 'help unavailable'):
+            raise ValueError(f'expected an unavailable top-level docker-NAME plugin, got {path.name}')
+        if name in plugins:
+            raise ValueError(f'duplicate plugin {name}')
+        binary = path.resolve(strict=True)
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ValueError(f'expected an executable plugin file for {name}')
+        plugins[name] = binary
+    return plugins
+
+
+def collect(root, html=None, *, probe_options=False, extra_plugins=None):
     config = root / 'config'
     plugins = config / 'cli-plugins'
     plugins.mkdir(parents=True)
@@ -95,6 +152,9 @@ def collect(root, html=None, *, probe_options=False):
             raise ValueError(f'{name} client does not match the frozen SHA-256')
         if name != 'docker':
             (plugins / ('docker-' + name)).symlink_to(path)
+    extra_plugins = extra_plugins or {}
+    for name, binary in extra_plugins.items():
+        (plugins / ('docker-' + name)).symlink_to(binary)
     env = {'HOME': str(root), 'DOCKER_CONFIG': str(config), 'TMPDIR': str(root),
            'PATH': '/usr/bin:/bin', 'LANG': 'C', 'TERM': 'dumb', 'BUILDX_EXPERIMENTAL': '1'}
     session = CaseSession(None)
@@ -157,10 +217,13 @@ def collect(root, html=None, *, probe_options=False):
                      'status': 'available' if available else 'help unavailable'}
         if available:
             pending.update(f'{key} {child}'.strip() for child, plugin in commands.items()
-                           if key == usage and (not plugin or child in CLIENTS))
+                           if key == usage and (not plugin or child in CLIENTS or child in extra_plugins))
             pending.update(aliases)
     if html is None:
-        inventory = {'clients': versions, 'commands': dict(sorted(rows.items())), 'help_checks': checks}
+        inventory = {'clients': versions, 'commands': dict(sorted(rows.items())), 'help_checks': checks,
+                     'help_gaps': help_gaps(rows), 'missing_frozen_options': missing_frozen_options(frozen, rows)}
+        if extra_plugins:
+            inventory['optional_plugins'] = {name: sha256(path) for name, path in extra_plugins.items()}
         if probe_options:
             inventory['option_checks'] = option_checks(rows, cli, root)
         return inventory

@@ -1,7 +1,9 @@
 """Isolated CLI smoke cases. These do not confer Docker comparison credit."""
 
 import json
+import re
 import runpy
+import subprocess
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,13 +11,28 @@ from types import SimpleNamespace
 
 from . import cleanup_cli
 from .identity import SCRATCH
-from .native_cold import run_case
+from .native_cold import METADATA_CASES, run_case
 from .run import CaseSession
 from .workloads import ALPINE
 
 SMOKE_CASES = ('native-run', 'container-lifecycle', 'volume-network', 'compose-amd64')
 CLI_CASES = (*SMOKE_CASES, 'container-ops', 'image-ops', 'compose-project', 'buildx-bake', 'context-ops',
-             'ubuntu-metadata', 'stop-timeout', *cleanup_cli.CASES)
+             *METADATA_CASES, 'stop-timeout', *cleanup_cli.CASES)
+
+
+def metadata_seconds(progress: str, base: str) -> float | None:
+    """Read BuildKit's plain progress time for this base, ignoring interleaved steps."""
+    marker = f'load metadata for docker.io/library/{base}'
+    step = None
+    for line in progress.splitlines():
+        number, _, detail = line.strip().partition(' ')
+        if detail.endswith('] ' + marker) and re.fullmatch(r'#\d+', number):
+            step = number
+        elif number == step:
+            done = re.fullmatch(r'DONE (\d+(?:\.\d+)?)s', detail)
+            if done:
+                return float(done[1])
+    return None
 
 
 def run(app, clients):
@@ -53,6 +70,16 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
         try:
             result = session.run_host(args, env=env, text=True, cwd=context,
                                       timeout=work_deadline - time.monotonic())
+        except subprocess.TimeoutExpired as error:
+            if profile not in METADATA_CASES:
+                raise
+            # These isolated Dockerfiles contain only a public FROM and a LABEL.
+            # Keep the final BuildKit progress lines when the CLI is cancelled.
+            progress = '\n'.join(
+                tail.decode(errors='replace') if isinstance(tail, bytes) else tail
+                for tail in (stream[-1024:] for stream in (error.stdout, error.stderr) if stream)
+            )
+            raise TimeoutError(f'CLI deadline during {args[:6]}: {progress}') from error
         except TimeoutError as error:
             raise TimeoutError(f'CLI deadline during {args[:6]}') from error
         if result.returncode:
@@ -152,6 +179,22 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
         output = command('docker', 'buildx', 'build', '--builder=default', '--progress=plain',
                          '--platform=linux/amd64', '--pull', '--output=type=cacheonly', '.')
         passed = 'load metadata for docker.io/library/' + base in output.stdout + output.stderr
+    elif profile in ('docker-build-metadata', 'compose-build-metadata'):
+        # Exercise mutable tag resolution and the actual exported image through
+        # both entry points, separately from the pinned Buildx metadata check.
+        base = 'alpine:3.20'
+        (context / 'Dockerfile').write_text(f'FROM {base}\nLABEL conjet.probe=metadata\n')
+        image = 'conjet-metadata:local'
+        if profile == 'docker-build-metadata':
+            output = command('docker', 'build', '--progress=plain', '--pull', '-t', image, '.')
+        else:
+            (context / 'compose.yaml').write_text(
+                f'services:\n  probe:\n    build: .\n    image: {image}\n')
+            output = command('docker', 'compose', '--progress=plain', 'build', '--pull')
+        label = command('docker', 'image', 'inspect', '--format',
+                        '{{index .Config.Labels "conjet.probe"}}', image)
+        passed = ('load metadata for docker.io/library/' + base in output.stdout + output.stderr
+                  and label.stdout.strip() == 'metadata')
     elif profile == 'compose-amd64':
         # A static Linux executable keeps the emulator regression independent of Hub.
         # Build with the same LLVM and Rust toolchain used for the guest.
@@ -174,4 +217,6 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
     connection.connect()
     connection.close()
     row = {'elapsed_seconds': time.monotonic() - started, 'passed': passed, 'commands': commands}
+    if profile in METADATA_CASES:
+        row['buildkit_metadata_seconds'] = metadata_seconds(output.stdout + '\n' + output.stderr, base)
     return {'endpoint_verified_after': True, 'cases': {profile: row}}

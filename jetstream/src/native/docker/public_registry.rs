@@ -10,6 +10,10 @@ use anyhow::{ensure, Context};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(super) mod metadata;
+
+const ACCEPT: &str = "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json";
+
 pub(super) const FIXTURES: &str =
     include_str!("../../../../benchmarks/scenarios/docker-comparison-v1.json");
 
@@ -217,14 +221,6 @@ pub(super) struct AnonymousPull {
 }
 
 impl AnonymousPull {
-    pub(super) fn acquire(repository: &str, deadline: Instant) -> anyhow::Result<Self> {
-        Ok(Self {
-            repository: repository.to_owned(),
-            acquired: Instant::now(),
-            token: Token::acquire(repository, deadline)?,
-        })
-    }
-
     pub(super) fn reusable_for(&self, repository: &str) -> bool {
         self.repository == repository && self.acquired.elapsed() < Duration::from_secs(10)
     }
@@ -270,12 +266,14 @@ impl Token {
     }
 
     pub(super) fn acquire(repository: &str, deadline: Instant) -> anyhow::Result<Self> {
-        let url = format!(
-            "https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repository}:pull"
-        );
+        let url = Self::anonymous_url(repository);
         let mut body = Vec::new();
         get(&url, None, 65_536, deadline, &mut body).context("request Docker Hub pull token")?;
         Self::decode_token(&body)
+    }
+
+    fn anonymous_url(repository: &str) -> String {
+        format!("https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repository}:pull")
     }
 
     fn decode_token(body: &[u8]) -> anyhow::Result<Self> {
@@ -469,7 +467,11 @@ fn get(
 // curl may report an empty reply, truncated stream, timeout, receive error
 // or HTTP/2 stream reset. Never append a new response to a partial write.
 fn retryable_get(bytes: u64, code: Option<i32>) -> bool {
-    bytes == 0 && matches!(code, Some(18 | 28 | 52 | 56 | 92))
+    bytes == 0 && transient_transfer(code)
+}
+
+fn transient_transfer(code: Option<i32>) -> bool {
+    matches!(code, Some(18 | 28 | 52 | 56 | 92))
 }
 
 fn attempt(
@@ -493,10 +495,24 @@ fn attempt(
         .as_secs_f64();
     let mut command = Command::new("/usr/bin/curl");
     command.env_clear().args([
-        "--disable", "--fail", "--silent", "--location", "--max-redirs", "4",
-        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "5",
-        "--max-time", &format!("{:.3}", time.max(0.001)), "--max-filesize", &bound.to_string(),
-        "--header", "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json",
+        "--disable",
+        "--fail",
+        "--silent",
+        "--location",
+        "--max-redirs",
+        "4",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        &format!("{:.3}", time.max(0.001)),
+        "--max-filesize",
+        &bound.to_string(),
+        "--header",
+        ACCEPT,
     ]);
     if token.is_some() {
         // curl drops Authorization when a blob redirect changes origin.

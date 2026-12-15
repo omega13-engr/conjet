@@ -8,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1119,7 +1119,9 @@ pub(crate) struct FreshFixture {
     ledger: Mutex<Ledger>,
     layers: Option<crate::layer_service::Service>,
     build_runtime: Mutex<BuildRuntime>,
-    build_registry: Mutex<Option<BuildRegistry>>,
+    // A pending accept can poll for 150 ms. Active relays check ownership
+    // on every buffer and must be able to read it during that wait.
+    build_registry: RwLock<Option<BuildRegistry>>,
     private_networks: Arc<
         Mutex<[Option<crate::bridge_fixture::NetworkOwner>; BridgeScope::SUBNET_COUNT as usize]>,
     >,
@@ -1340,7 +1342,7 @@ impl FreshFixture {
             ledger: Mutex::new(ledger),
             layers,
             build_runtime: Mutex::default(),
-            build_registry: Mutex::default(),
+            build_registry: RwLock::default(),
             private_networks: Default::default(),
             overlays: Default::default(),
             private_resolvers: Default::default(),
@@ -1997,7 +1999,7 @@ impl FreshFixture {
     }
 
     fn drain_worker_builds(&self, owner: &str) -> io::Result<()> {
-        let mut registry = self.build_registry.lock().expect("build registry");
+        let mut registry = self.build_registry.write().expect("build registry");
         if registry
             .as_ref()
             .is_some_and(|registry| registry.owner == owner)
@@ -2360,7 +2362,7 @@ impl FreshFixture {
                                 )?;
                             }
                             if let Some(listener) = listener {
-                                *self.build_registry.lock().expect("build registry") =
+                                *self.build_registry.write().expect("build registry") =
                                     Some(BuildRegistry {
                                         owner: workload.clone(),
                                         address: address.address,
@@ -4651,11 +4653,13 @@ impl FreshFixture {
     }
 
     pub(crate) fn build_registry_current(&self, owner: &str) -> bool {
-        self.build_registry
-            .lock()
+        let current = self
+            .build_registry
+            .read()
             .expect("build registry")
             .as_ref()
-            .is_some_and(|registry| registry.owner == owner)
+            .is_some_and(|registry| registry.owner == owner);
+        current
             && self
                 .ledger
                 .lock()
@@ -4671,7 +4675,7 @@ impl FreshFixture {
 
     pub(crate) fn accept_build_registry(&self) -> io::Result<(String, std::net::TcpStream)> {
         let (owner, expected, stream, peer) = {
-            let registry = self.build_registry.lock().expect("build registry");
+            let registry = self.build_registry.read().expect("build registry");
             let registry = registry.as_ref().ok_or(io::ErrorKind::WouldBlock)?;
             crate::socket::wait(
                 registry.listener.as_raw_fd(),

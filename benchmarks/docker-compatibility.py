@@ -138,6 +138,8 @@ def runtime(app, directory, cases, report, witness, assets, timeouts, baseline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', type=Path, default=Path('/Applications/Conjet.app'))
+    parser.add_argument('--cli-plugin', type=Path, action='append',
+                        help='trusted docker-NAME executable for an unavailable CLI family, repeatable')
     parser.add_argument('--matrix-docker', type=Path,
                         help='checksum-pinned Docker CLI in ExternalSSD scratch for the matrix fixtures')
     parser.add_argument('--suite', choices=['all', 'runtime', 'cli', 'cleanup', 'extended'], default='all')
@@ -153,6 +155,12 @@ def main():
     inputs.add_argument('--prepare-fixtures', type=Path, help='build pinned test inputs only, into a new directory')
     inputs.add_argument('--fixtures', type=Path, help='use prepared helper binaries and service images')
     args = parser.parse_args()
+    if args.cli_plugin and (args.suite not in ('cli', 'all') or args.case or args.prepare_fixtures):
+        parser.error('--cli-plugin requires a CLI phase')
+    try:
+        plugins = command_inventory.optional_plugins(args.cli_plugin)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     if args.sdk_root:
         try:
             sdk = private_directory(args.sdk_root.resolve(strict=True))
@@ -227,11 +235,15 @@ def main():
         print('Runtime', dict(counts))
     if args.suite in ('all', 'cli'):
         with TemporaryDirectory(dir=SCRATCH, prefix='cli-checks-') as scratch:
-            inventory = command_inventory.collect(Path(scratch), probe_options=True)
+            inventory = command_inventory.collect(Path(scratch), probe_options=True, extra_plugins=plugins)
         save(directory / 'cli.json', inventory)
         report['cli'] = {key: dict(Counter(row['status'] for row in inventory[key].values()))
                          for key in ('commands', 'option_checks')}
+        report['cli']['help_gaps'] = inventory['help_gaps']
+        report['cli']['missing_frozen_options'] = len(inventory['missing_frozen_options'])
         print('CLI', report['cli'])
+        if inventory['missing_frozen_options']:
+            print('Missing frozen options (see cli.json)', ', '.join(inventory['missing_frozen_options'][:5]))
     report['finished'] = True
     save(directory / 'summary.json', report)
     failed = counts['failed'] or counts['timeout']
@@ -240,6 +252,7 @@ def main():
     incomplete = counts['blocked'] or any(
         status != 'accepted' for status in cli.get('option_checks', {}))
     incomplete = incomplete or any(status != 'available' for status in cli.get('commands', {}))
+    incomplete = incomplete or cli.get('missing_frozen_options', 0) > 0
     return 1 if failed else 2 if incomplete else 0
 
 

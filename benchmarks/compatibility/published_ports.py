@@ -65,8 +65,12 @@ def native_ports(root, env, report):
     address = ipaddress.IPv4Address(value)
     assert address.is_private and not address.is_loopback and not address.is_link_local
     encoded = executable_payload(root)
+    # This is a single-host binding test. A macOS VPN can intercept a
+    # LAN-to-self connection even for a plain host listener. Pin only the
+    # client's source and still dial each exact published destination.
+    source = ('127.0.0.1', 0)
     report['port_fixture'] = {'host_lan_interface': interface, 'host_lan_ipv4': str(address),
-                              'probe_sha256': PROBE_SHA256}
+                              'client_source_ipv4': source[0], 'probe_sha256': PROBE_SHA256}
 
     def owned(host, port):
         assert host in ('127.0.0.1', str(address))
@@ -75,7 +79,8 @@ def native_ports(root, env, report):
     @contextmanager
     def tcp(host, port):
         owned(host, port)
-        with socket.create_connection((host, port), timeout=4) as stream:
+        with socket.create_connection((host, port), timeout=4, source_address=source) as stream:
+            assert stream.getsockname()[0] == source[0] and stream.getpeername() == (host, port)
             yield stream
 
     def udp(host, port, payloads):
@@ -83,7 +88,9 @@ def native_ports(root, env, report):
         assert 0 < len(payloads) <= 8 and all(0 < len(payload) <= 64 for payload in payloads)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as channel:
             channel.settimeout(3)
+            channel.bind(source)
             channel.connect((host, port))
+            assert channel.getsockname()[0] == source[0] and channel.getpeername() == (host, port)
             responses = []
             for payload in payloads:
                 assert channel.send(payload) == len(payload)
