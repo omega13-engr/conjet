@@ -16,11 +16,27 @@ import (
 
 var nativeBridgeSpace = netip.MustParsePrefix("198.18.0.0/15")
 
+// PeerOptions configures isolated control-only peers. Zero uses SwarmKit defaults.
+type PeerOptions struct {
+	ElectionTick uint
+}
+
 // RunPeer admits a control-only Swarm member on a Linux guest's private links.
 // The node's Swarm traffic uses SwarmKit mutual TLS. The separately published
 // management endpoint uses a per-peer capability held by the profile owner.
 func RunPeer(shutdown context.Context, state, managementInterface string, managementPort uint16,
 	member netip.Addr, network netip.Prefix, capability string, enginePort uint16, engineLease string, coordinator bool) error {
+	return PeerOptions{}.RunPeer(shutdown, state, managementInterface, managementPort, member, network,
+		capability, enginePort, engineLease, coordinator)
+}
+
+// RunPeer starts a peer with the supplied Raft settings.
+func (options PeerOptions) RunPeer(shutdown context.Context, state, managementInterface string, managementPort uint16,
+	member netip.Addr, network netip.Prefix, capability string, enginePort uint16, engineLease string, coordinator bool) error {
+	electionTick := options.ElectionTick
+	if electionTick != 0 && (enginePort != 0 || electionTick < 2 || electionTick > 10) {
+		return errors.New("election ticks must be 2–10 on a control-only Swarm peer")
+	}
 	if !privatePeers(member, network) || !ownedAddress(member) {
 		return errors.New("Swarm member must own an address on its private cluster network")
 	}
@@ -61,7 +77,7 @@ func RunPeer(shutdown context.Context, state, managementInterface string, manage
 		defer engine.http.CloseIdleConnections()
 	}
 	peer := &adapter{
-		engine: engine, coordinate: coordinator,
+		engine: engine, coordinate: coordinator, electionTick: uint32(electionTick),
 		root: data, controlDir: controlDir, cpus: 1, memory: 512 << 20,
 		network: controlNetwork{member: member, subnet: network},
 		overlay: overlayAllocator(),

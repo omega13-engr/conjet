@@ -152,7 +152,7 @@ func (a *adapter) launchManager(startup context.Context, state, address, joinAdd
 		Executor: &nativeExecutor{engine: a.engine, name: hostname,
 			cpus: a.cpus, memory: a.memory, profile: identity.NewID(),
 			dependencies: agent.NewDependencyManager(nil)},
-		Availability: availability, NetworkProvider: provider,
+		Availability: availability, NetworkProvider: provider, ElectionTick: a.electionTick,
 	}
 	n, err := node.New(config)
 	if err != nil {

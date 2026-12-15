@@ -24,15 +24,16 @@ import (
 )
 
 type adapter struct {
-	profile    context.Context
-	engine     *engineClient
-	root       string
-	controlDir string
-	network    controlNetwork
-	overlay    networkallocator.Provider
-	coordinate bool
-	cpus       int64
-	memory     int64
+	profile      context.Context
+	engine       *engineClient
+	root         string
+	controlDir   string
+	network      controlNetwork
+	overlay      networkallocator.Provider
+	coordinate   bool
+	electionTick uint32
+	cpus         int64
+	memory       int64
 
 	mu      sync.Mutex
 	manager *localManager

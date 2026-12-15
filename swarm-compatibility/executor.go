@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gogo/protobuf/proto"
+	"github.com/gogo/protobuf/types"
 	"github.com/moby/swarmkit/v2/agent"
 	"github.com/moby/swarmkit/v2/agent/exec"
 	"github.com/moby/swarmkit/v2/api"
@@ -255,6 +256,19 @@ func taskHostConfig(spec *api.ContainerSpec) map[string]any {
 	return host
 }
 
+// Docker Engine accepts whole seconds. Round a fractional grace period up
+// so the task receives at least the requested time to exit.
+func stopGraceSeconds(spec *api.ContainerSpec) (int, error) {
+	if spec.StopGracePeriod == nil {
+		return 5, nil
+	}
+	grace, err := types.DurationFromProto(spec.StopGracePeriod)
+	if err != nil || grace < 0 || grace > 30*time.Second {
+		return 0, errors.New("native task stop grace period must be between 0 and 30 seconds")
+	}
+	return int((grace + time.Second - 1) / time.Second), nil
+}
+
 func (c *controller) Prepare(ctx context.Context) error {
 	spec := c.task.Spec.GetContainer()
 	label := map[string]string{
@@ -269,6 +283,13 @@ func (c *controller) Prepare(ctx context.Context) error {
 	model := map[string]any{
 		"Image": spec.Image, "Labels": label,
 		"HostConfig": taskHostConfig(spec),
+	}
+	if spec.StopGracePeriod != nil {
+		seconds, err := stopGraceSeconds(spec)
+		if err != nil {
+			return err
+		}
+		model["StopTimeout"] = seconds
 	}
 	if c.assigned != "" {
 		label["dev.conjet.swarm.overlay-address"] = c.assigned
@@ -301,6 +322,11 @@ func (c *controller) Prepare(ctx context.Context) error {
 		return err
 	}
 	owned, err := c.inspect(ctx)
+	if already && errors.Is(err, engineHTTPError{http.StatusNotFound}) {
+		// Capacity conflicts also return 409. Only a matching container
+		// proves an earlier prepare succeeded.
+		return engineHTTPError{http.StatusConflict}
+	}
 	if err != nil {
 		return err
 	}
@@ -362,7 +388,16 @@ func (c *controller) Shutdown(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.engine.call(ctx, "POST", "/containers/"+container.ID+"/stop?t=5",
+	seconds, err := stopGraceSeconds(c.task.Spec.GetContainer())
+	if err != nil {
+		return err
+	}
+	// Keep the ordinary request timeout for other engine operations.
+	engine := *c.engine
+	client := *engine.http
+	client.Timeout = max(client.Timeout, time.Duration(seconds)*time.Second+2*time.Second)
+	engine.http = &client
+	return engine.call(ctx, "POST", fmt.Sprintf("/containers/%s/stop?t=%d", container.ID, seconds),
 		nil, nil, http.StatusNoContent, http.StatusNotModified, http.StatusNotFound)
 }
 
