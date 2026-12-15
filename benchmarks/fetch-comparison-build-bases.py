@@ -47,7 +47,7 @@ def download(reader, url, destination, digest, limit, headers=None):
     return size
 
 
-def stage_base(reader, destination, entry):
+def stage_base(reader, destination, entry, *, allow_index=False):
     match = re.fullmatch(r'docker\.io/([a-z0-9/-]+)@(sha256:[0-9a-f]{64})', entry['ref'])
     if not match:
         raise ValueError('build base must be an immutable Docker Hub reference')
@@ -63,6 +63,21 @@ def stage_base(reader, destination, entry):
     manifest_size = download(reader, f'{registry}/manifests/{digest}', manifest_path, digest, 65536,
                              {**headers, 'Accept': f'{IMAGE}, {DOCKER_IMAGE}'})
     manifest = json.loads(manifest_path.read_bytes())
+    target_type = manifest['mediaType']
+    if allow_index and target_type == 'application/vnd.oci.image.index.v1+json':
+        child, = [item for item in manifest['manifests']
+                  if item.get('platform', {}).get('os') == 'linux'
+                  and item['platform'].get('architecture') == 'arm64'
+                  and item['platform'].get('variant', 'v8') == 'v8']
+        selected = child['digest']
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', selected):
+            raise ValueError('invalid platform child digest')
+        path = blobs / selected[7:]
+        size = download(reader, f'{registry}/manifests/{selected}', path, selected, 65536,
+                        {**headers, 'Accept': f'{IMAGE}, {DOCKER_IMAGE}'})
+        if size != child['size']:
+            raise ValueError('platform child size mismatch')
+        manifest = json.loads(path.read_bytes())
     if manifest['mediaType'] not in (IMAGE, DOCKER_IMAGE) or manifest['schemaVersion'] != 2:
         raise ValueError('expected a pinned platform image manifest')
     descriptors = [manifest['config'], *manifest['layers']]
@@ -82,7 +97,7 @@ def stage_base(reader, destination, entry):
         raise ValueError('build base config does not match its frozen pin')
     (destination / 'oci-layout').write_text('{"imageLayoutVersion":"1.0.0"}\n')
     (destination / 'index.json').write_text(json.dumps({'schemaVersion': 2, 'manifests': [{
-        'mediaType': manifest['mediaType'], 'digest': digest, 'size': manifest_size,
+        'mediaType': target_type, 'digest': digest, 'size': manifest_size,
         'platform': {'os': 'linux', 'architecture': 'arm64'},
     }]}))
 

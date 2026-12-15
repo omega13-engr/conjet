@@ -22,8 +22,9 @@ class Manager:
             state = observe()
             if accept(state):
                 return state
-            self.test.assertLess(time.monotonic(), until, description)
-            time.sleep(0.2)
+            remaining = until - time.monotonic()
+            self.test.assertGreater(remaining, 0, description)
+            time.sleep(min(0.05, remaining))
 
     def tasks(self, identity):
         filters = urlencode({'filters': json.dumps({'service': [identity]})})

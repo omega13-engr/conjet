@@ -1,5 +1,5 @@
 """Provision the native Linux peers used by the registered multi-node Swarm cases."""
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import hashlib
 import http.client
 import io
@@ -175,7 +175,7 @@ class NativeNode:
                 break
             if time.monotonic() >= deadline:
                 self.test.fail('leased native node did not expose its Docker Swarm adapter')
-            time.sleep(0.1)
+            time.sleep(remaining_case_timeout(0.05))
         yield
 
     def stop(self):
@@ -183,16 +183,47 @@ class NativeNode:
         self.request('POST', self.path + '/stop?t=10', (204,))
         self.test.assertFalse(self.inspect()['State']['Running'])
 
-    def control_to(self, target):
-        from support import exec_command
+    def control_command(self, target):
         self.test.assertIs(target.owner, self.owner)
         self.test.assertIsNot(target, self)
-        return exec_command(self.test, self.session, self.path,
-                            ['/swarm-node', '--member', self.address, '--subnet', SUBNET,
-                              '--check-peer', target.address])
+        return ['/swarm-node', '--member', self.address, '--subnet', SUBNET,
+                '--check-peer', target.address]
 
     def verify_control_to(self, target):
-        self.test.assertEqual(self.control_to(target), (0, b'', b''))
+        from support import exec_command
+        result = exec_command(self.test, self.session, self.path, self.control_command(target))
+        self.test.assertEqual(result, (0, b'', b''))
+
+    def verify_partition(self):
+        from support import API, demultiplex
+        # Send all four probes before waiting for the failed TCP dials. Keep
+        # each exec attached so a rejected launch cannot count as isolation.
+        with ExitStack() as sockets:
+            pending = []
+            for peer in self.owner.nodes:
+                if peer is self:
+                    continue
+                for source, target in ((self, peer), (peer, self)):
+                    model = source.request('POST', source.path + '/exec', (201,), {
+                        'Cmd': source.control_command(target), 'AttachStdout': True,
+                        'AttachStderr': True, 'Tty': False,
+                    })
+                    path = API + '/exec/' + model['Id']
+                    client = self.session.connection.peer(timeout=remaining_case_timeout(5))
+                    sockets.callback(client.close)
+                    client.request('POST', path + '/start', b'{"Detach":false,"Tty":false}',
+                                   {'Content-Type': 'application/json'})
+                    pending.append((path, client))
+            for path, client in pending:
+                with client.getresponse() as response:
+                    self.test.assertEqual(response.status, 200)
+                    data = response.read(65537)
+                    self.test.assertLessEqual(len(data), 65536)
+                    demultiplex(self.test, data)
+                result = self.request('GET', path + '/json', (200,))
+                self.test.assertIs(result['Running'], False)
+                self.test.assertIs(type(result['ExitCode']), int)
+                self.test.assertEqual(result['ExitCode'], 1)
 
     def management(self, method, path, allowed, data=None):
         session = CaseSession(self.connection.peer(timeout=12))
@@ -235,10 +266,7 @@ class NativeNode:
         self.request('POST', bridge + '/disconnect', (200,), {'Container': self.identifier})
         self.test.assertNotIn(self.owner.name, self.inspect()['NetworkSettings']['Networks'])
         try:
-            for peer in self.owner.nodes:
-                if peer is not self:
-                    self.test.assertEqual(self.control_to(peer)[0], 1)
-                    self.test.assertEqual(peer.control_to(self)[0], 1)
+            self.verify_partition()
             yield
         finally:
             self.request('POST', bridge + '/connect', (200,), {
@@ -268,15 +296,27 @@ def nodes(test, session, core, overlay, evidence):
     test.assertEqual(binary[:4], b'\x7fELF')
     layer = io.BytesIO()
     with tarfile.open(fileobj=layer, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+        if not overlay:
+            # The statically linked quorum peer only needs a writable temporary
+            # directory for its local control socket and the state volume.
+            for path, mode_bits in (('tmp', 0o1777), ('state', 0o700)):
+                directory = tarfile.TarInfo(path)
+                directory.type, directory.mode = tarfile.DIRTYPE, mode_bits
+                archive.addfile(directory)
         executable = tarfile.TarInfo('swarm-node')
         executable.size, executable.mode = len(binary), 0o755
         archive.addfile(executable, io.BytesIO(binary))
     encoded_layer = layer.getvalue()
     tag = prefix + ':owned'
-    with alpine(test, session) as alpine_name:
-        base = image_archives.saved(test, session, alpine_name)
-        (_, config, layers), = image_archives.records(test, base)
-        image = json.loads(config)
+    with (alpine(test, session) if overlay else nullcontext()) as alpine_name:
+        if overlay:
+            base = image_archives.saved(test, session, alpine_name)
+            (_, config, layers), = image_archives.records(test, base)
+            image = json.loads(config)
+        else:
+            layers = []
+            image = {'architecture': 'arm64', 'os': 'linux', 'config': {},
+                     'rootfs': {'type': 'layers', 'diff_ids': []}}
         image['rootfs']['diff_ids'].append('sha256:' + hashlib.sha256(encoded_layer).hexdigest())
         image['config'].update({'Cmd': ['/swarm-node'], 'Entrypoint': []})
         image = json.dumps(image, sort_keys=True, separators=(',', ':')).encode()
@@ -341,6 +381,11 @@ def nodes(test, session, core, overlay, evidence):
                     model['Env'].append('CONJET_SWARM_PEER_ENGINE=' + leases[address])
                     if index == 0:
                         model['Cmd'].append('--coordinator')
+                else:
+                    # Keep the same election policy on all three isolated managers
+                    # across restarts. Two default elections alone can take 38s.
+                    model['Cmd'].extend(('--election-tick', '2'))
+                    evidence['election_tick'] = 2
                 path, identifier = cleanup.enter_context(container(test, session, volume, model))
                 node = NativeNode(test, session, parent, index, path, identifier, capability)
                 node.start()

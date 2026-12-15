@@ -449,8 +449,12 @@ class CompatibilityTests(unittest.TestCase):
         connection = session.connection
         trivy = Path(os.environ.get('CONJET_COMPAT_TRIVY', '/opt/homebrew/bin/trivy'))
         with trivy.open('rb') as source:
-            self.assertEqual(hashlib.file_digest(source, 'sha256').hexdigest(),
-                             '0a9adc3d88209ab0bc8458f356a6c2a8d78aa22337397f1a167262d4913839ce')
+            self.assertIn(hashlib.file_digest(source, 'sha256').hexdigest(), {
+                '0a9adc3d88209ab0bc8458f356a6c2a8d78aa22337397f1a167262d4913839ce',
+                # trivy/0.77.0/bin/trivy from Homebrew's arm64_golden_gate bottle
+                # sha256:3fbd13663328bc1128451e63ccc20892e9c52a203d93c069d7f92380e8d1842f
+                '4bace0bdadc0985cb8bc1237bd61ba557c74cfac37760db993f16c2118d1a1a6',
+            })
         repo = 'conjet-diffids-' + uuid.uuid4().hex[:16]
         tagged = repo + ':local'
         target = API + '/images/' + quote(tagged, safe='')

@@ -13,10 +13,10 @@ import unittest
 from urllib.parse import urlencode
 import uuid
 
-from builders import buildkit
+from builders import DOCKER, buildkit
 import image_archives
-from sdk_clients import clients
-from support import API, alpine, container, exec_command, pinned_image
+from sdk_clients import clients, start_probe
+from support import API, alpine, exec_command, pinned_image
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -41,44 +41,53 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/response
         check = "printf 'conjet-fixture-request\\n' | /bin/busybox nc -w 1 fixture-peer 18080; exit 19"
         results = {}
 
-        with alpine(self, session) as image, TemporaryDirectory(dir=connection.root) as temporary:
+        def remove(path):
+            code, raw = session.request('DELETE', path + ('?force=true' if '/containers/' in path else ''))
+            self.assertIn(code, (204, 404), raw)
+
+        endpoint = str(connection.endpoint)
+        policy = ('(version 1) (allow default) (deny network-outbound) '
+                  '(allow network-outbound (remote unix-socket (path-literal '
+                  + json.dumps(endpoint) + ')))')
+        # Stop all probes before removing any of their resources on cancellation.
+        with (alpine(self, session) as image, TemporaryDirectory(dir=connection.root) as temporary,
+              ExitStack() as resources, ExitStack() as processes):
             scratch = Path(temporary)
+            pending = []
             for language, version, command, additions in clients(self, scratch):
-                with self.subTest(client=language), session.operation_budget(45):
-                    prefix = 'conjet-tc-' + language + '-' + uuid.uuid4().hex[:12]
-                    endpoint = str(connection.endpoint)
-                    policy = ('(version 1) (allow default) (deny network-outbound) '
-                              '(allow network-outbound (remote unix-socket (path-literal '
-                              + json.dumps(endpoint) + ')))')
-                    targets = [API + '/containers/' + prefix + '-client',
-                               API + '/containers/' + prefix + '-server',
-                               API + '/networks/' + prefix + '-net']
-                    env = {'HOME': str(scratch), 'TMPDIR': str(scratch),
-                           'DOCKER_CONFIG': str(scratch / 'docker-config'),
-                           'DOCKER_HOST': 'unix://' + endpoint, 'DOCKER_API_VERSION': '1.44',
-                           'TESTCONTAINERS_RYUK_DISABLED': 'true', 'TESTCONTAINERS_CHECKS_DISABLE': 'true',
-                           'PATH': '/opt/homebrew/bin:/usr/bin:/bin', **additions}
-                    try:
-                        connection.connect()
-                        connection.close()
-                        probe = session.run_host(
-                            ['/usr/bin/sandbox-exec', '-p', policy, *command, image, prefix, start, check],
-                            cwd=scratch, env=env, text=True, timeout=80,
-                        )
-                        connection.connect()
-                        connection.close()
-                        self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
-                        self.assertEqual(probe.stdout.splitlines().count('fixture-complete'), 1,
-                                         probe.stdout + probe.stderr)
-                        for path in targets:
-                            code, raw = session.request('GET', path + ('/json' if '/containers/' in path else ''))
-                            self.assertEqual(code, 404, raw)
-                        results[language] = version
-                    finally:
-                        for path in targets:
-                            code, raw = session.request(
-                                'DELETE', path + ('?force=true' if '/containers/' in path else ''))
-                            self.assertIn(code, (204, 404), raw)
+                prefix = 'conjet-tc-' + language + '-' + uuid.uuid4().hex[:12]
+                targets = [API + '/containers/' + prefix + '-client',
+                           API + '/containers/' + prefix + '-server',
+                           API + '/networks/' + prefix + '-net']
+                for path in reversed(targets):
+                    resources.callback(remove, path)
+                home = scratch / language
+                home.mkdir(exist_ok=True)
+                env = {'HOME': str(home), 'TMPDIR': str(home),
+                       'DOCKER_CONFIG': str(home / 'docker-config'),
+                       'DOCKER_HOST': 'unix://' + endpoint, 'DOCKER_API_VERSION': '1.44',
+                       'TESTCONTAINERS_RYUK_DISABLED': 'true', 'TESTCONTAINERS_CHECKS_DISABLE': 'true',
+                       'PATH': '/opt/homebrew/bin:/usr/bin:/bin', **additions}
+                connection.connect()
+                connection.close()
+                finish = start_probe(processes, session,
+                                     ['/usr/bin/sandbox-exec', '-p', policy, *command, image, prefix, start, check],
+                                     home, env)
+                pending.append((language, version, targets, finish))
+
+            for language, version, targets, finish in pending:
+                probe = finish()
+                connection.connect()
+                connection.close()
+                detail = f'{language}: {probe.stdout}{probe.stderr}'
+                self.assertEqual(probe.returncode, 0, detail)
+                self.assertEqual(probe.stdout.splitlines().count('fixture-complete'), 1, detail)
+                for path in targets:
+                    code, raw = session.request('GET', path + ('/json' if '/containers/' in path else ''))
+                    self.assertEqual(code, 404, raw)
+                results[language] = version
+            # Every SDK removed its own resources, as verified above.
+            resources.pop_all()
         self.assertEqual(set(results), {'java', 'node', 'python', 'go', 'dotnet'})
         session.record({'clients': results, 'readiness_log_verified': True,
                         'private_alias_response_sha256': hashlib.sha256(b'conjet-sdk-canary\n').hexdigest(),
@@ -124,7 +133,7 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/response
             local_base = prefix + '-base'
             (context / 'Dockerfile').write_text(
                 f'FROM {local_base}\n'
-                'COPY passwd /etc/passwd\nCOPY group /etc/group\n'
+                'COPY passwd group /etc/\n'
                 'COPY release /release\n'
                 'COPY --chown=1234:2345 home/ /home/fixture/\n'
                 'WORKDIR /workspace\n'
@@ -207,7 +216,7 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/response
                     connection.close()
                     result = session.run_host(
                         ['/usr/bin/sandbox-exec', '-p', policy, '/opt/homebrew/bin/node', cli, operation,
-                         '--workspace-folder', workspace, '--docker-path', '/opt/homebrew/bin/docker',
+                         '--workspace-folder', workspace, '--docker-path', DOCKER,
                          *arguments], cwd=work, env=env, timeout=85,
                     )
                     connection.connect()
@@ -246,10 +255,10 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/response
                     first = lifecycle(b'baseline image\n')
                     proof = execute(first, 'id -u; id -g; pwd; cat /release tracked.txt; '
                                     'test "$(cat /home/fixture/fixture-home)" = "owned container home"; '
-                                    'touch /home/fixture/nonroot-writable')
-                    self.assertEqual(proof, b'1234\n2345\n/workspace\nbaseline image\n' + mounted)
-                    self.assertEqual(execute(first, "printf 'changed by non-root\\n' > change.tmp; "
-                                             "mv change.tmp edited.txt; cat edited.txt"), revised)
+                                    'touch /home/fixture/nonroot-writable; '
+                                    "printf 'changed by non-root\\n' > change.tmp; "
+                                    "mv change.tmp edited.txt; cat edited.txt")
+                    self.assertEqual(proof, b'1234\n2345\n/workspace\nbaseline image\n' + mounted + revised)
                     if session.connection.server_version['platform'] == 'Conjet Native OCI':
                         self.assertEqual((source / 'edited.txt').read_bytes(), revised)
                     status, raw = session.request('POST', image_archives.image_path(image)
@@ -358,6 +367,28 @@ exec nginx -c /tmp/nginx.conf -g 'daemon off;'
             self.assertEqual(status, expected, raw)
             return raw
 
+        def batch(method, requests, expected):
+            # Dispatch independent operations before waiting for replies. Each
+            # peer is verified against the current engine, including after restart.
+            peers = {}
+            replies = {}
+            with ExitStack() as connections:
+                for service, (path, body) in requests.items():
+                    peer = session.connection.peer(timeout=session.remaining_timeout(5))
+                    connections.callback(peer.close)
+                    payload = json.dumps(body).encode() if body is not None else None
+                    headers = {'Content-Type': 'application/json'} if payload is not None else {}
+                    peer.request(method, path, body=payload, headers=headers)
+                    peers[service] = peer
+                for service, peer in peers.items():
+                    peer.sock.settimeout(session.remaining_timeout(5))
+                    with peer.getresponse() as response:
+                        raw = response.read(1024 * 1024 + 1)
+                        self.assertLessEqual(len(raw), 1024 * 1024)
+                        self.assertIn(response.status, expected, (method, service, raw))
+                        replies[service] = raw
+            return replies
+
         @contextmanager
         def stack(images):
             specifications = {
@@ -376,50 +407,59 @@ exec nginx -c /tmp/nginx.conf -g 'daemon off;'
                           'Entrypoint': ['/bin/sh', '-c'],
                           'Cmd': [proxy], 'ExposedPorts': {port: {}}},
             }
-            with ExitStack() as workloads:
-                paths = {}
-                for service, spec in specifications.items():
-                    spec['HostConfig'] = {'NetworkMode': network,
-                                          'RestartPolicy': {'Name': 'always'}}
-                    spec['NetworkingConfig'] = {'EndpointsConfig': {
-                        network: {'Aliases': [service]},
-                    }}
-                    if service in volumes:
-                        target = '/data' if service == 'redis' else '/var/lib/postgresql/data'
-                        spec['HostConfig']['Mounts'] = [
-                            {'Type': 'volume', 'Source': volumes[service], 'Target': target}]
-                    if service == 'app':
-                        # The PostgreSQL image declares a volume for its server.
-                        # This container only runs the client.
-                        spec['HostConfig']['Tmpfs'] = {'/var/lib/postgresql/data': 'size=1048576'}
-                    if service == 'proxy':
-                        spec['HostConfig']['PortBindings'] = {port: [
-                            {'HostIp': '127.0.0.1', 'HostPort': ''}]}
-                    path, identifier = workloads.enter_context(
-                        container(self, session, prefix + '-' + service, spec))
-                    checked('POST', path + '/start', 204)
-                    paths[service] = (path, identifier)
+            for service, spec in specifications.items():
+                spec['HostConfig'] = {'NetworkMode': network,
+                                      'RestartPolicy': {'Name': 'always'}}
+                spec['NetworkingConfig'] = {'EndpointsConfig': {
+                    network: {'Aliases': [service]},
+                }}
+                if service in volumes:
+                    target = '/data' if service == 'redis' else '/var/lib/postgresql/data'
+                    spec['HostConfig']['Mounts'] = [
+                        {'Type': 'volume', 'Source': volumes[service], 'Target': target}]
+                if service == 'app':
+                    # The PostgreSQL image declares a volume for its server.
+                    # This container only runs the client.
+                    spec['HostConfig']['Tmpfs'] = {'/var/lib/postgresql/data': 'size=1048576'}
+                if service == 'proxy':
+                    spec['HostConfig']['PortBindings'] = {port: [
+                        {'HostIp': '127.0.0.1', 'HostPort': ''}]}
+
+            names = {service: prefix + '-' + service for service in specifications}
+            routes = {service: API + '/containers/' + name for service, name in names.items()}
+            try:
+                created = batch('POST', {
+                    service: (API + '/containers/create?' + urlencode({'name': name}), specifications[service])
+                    for service, name in names.items()
+                }, (201,))
+                paths = {service: (path, json.loads(created[service])['Id'])
+                         for service, path in routes.items()}
+                batch('POST', {service: (path + '/start', None)
+                               for service, path in routes.items()}, (204,))
                 yield paths
-            for path, _ in paths.values():
-                checked('GET', path + '/json', 404)
+            finally:
+                batch('DELETE', {service: (path + '?force=true', None)
+                                 for service, path in routes.items()}, (204, 404))
+            batch('GET', {service: (path + '/json', None)
+                          for service, path in routes.items()}, (404,))
 
         def seed(paths, command, db, redis):
-            pg = paths['pg'][0]
-            ready = ['/usr/local/bin/pg_isready', '-h', '127.0.0.1', '-U', 'fixture', '-d', 'fixture']
-            deadline = time.monotonic() + 30
-            while (probe := exec_command(self, session, pg, ready))[0] != 0:
-                self.assertLess(time.monotonic(), deadline, probe)
-                time.sleep(0.2)
-            status, out, err = exec_command(self, session, pg, [
-                '/usr/local/bin/psql', '-U', 'fixture', '-d', 'fixture', '-v', 'ON_ERROR_STOP=1',
-                '-c', command.format(db=db)])
+            # Poll inside the database container to avoid three Docker API calls
+            # per attempt. The TCP listener opens only after initdb finishes.
+            seconds = max(1, int(session.remaining_timeout(30)))
+            status, out, err = exec_command(self, session, paths['pg'][0], [
+                '/bin/busybox', 'timeout', str(seconds), '/bin/sh', '-ec',
+                'until /usr/local/bin/pg_isready -q -h 127.0.0.1 -U fixture -d fixture; '
+                'do sleep 0.05; done; '
+                'exec /usr/local/bin/psql -U fixture -d fixture -v ON_ERROR_STOP=1 -c "$1"',
+                'seed', command.format(db=db)])
             self.assertEqual(status, 0, out + err)
             result = exec_command(self, session, paths['redis'][0],
                                   ['/usr/local/bin/redis-cli', 'SET', 'flag', redis])
             self.assertEqual(result, (0, b'OK\n', b''))
 
         def served(paths, db, redis):
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + session.remaining_timeout(30)
             expected = f'postgres={db}\nredis={redis}\n'.encode()
             while True:
                 error = None
@@ -430,7 +470,7 @@ exec nginx -c /tmp/nginx.conf -g 'daemon off;'
                         published, = bindings
                         self.assertEqual(published['HostIp'], '127.0.0.1')
                         with session.published_tcp(int(published['HostPort'])) as stream:
-                            stream.settimeout(3)
+                            stream.settimeout(session.remaining_timeout(3))
                             stream.sendall(b'GET /status HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n')
                             with http.client.HTTPResponse(stream) as response:
                                 response.begin()
@@ -442,6 +482,8 @@ exec nginx -c /tmp/nginx.conf -g 'daemon off;'
                     else:
                         error = f'proxy has no published endpoint: {model["State"]!r}'
                 except (ConnectionError, TimeoutError, http.client.HTTPException) as failure:
+                    if time.monotonic() >= deadline:
+                        raise
                     error = str(failure)
                 if time.monotonic() >= deadline:
                     details = {}
@@ -450,9 +492,11 @@ exec nginx -c /tmp/nginx.conf -g 'daemon off;'
                         code, logs = session.request('GET', path + '/logs?stdout=true&stderr=true')
                         details[service] = (model['State'], code, logs[-4096:])
                     self.fail(f'reverse proxy did not serve the expected response: {error}; {details!r}')
-                time.sleep(0.2)
-            for path, identifier in paths.values():
-                info = json.loads(checked('GET', path + '/json', 200))
+                time.sleep(session.remaining_timeout(0.05))
+            inspected = batch('GET', {service: (path + '/json', None)
+                                      for service, (path, _) in paths.items()}, (200,))
+            for service, (_, identifier) in paths.items():
+                info = json.loads(inspected[service])
                 self.assertEqual(info['Id'], identifier)
                 self.assertIs(info['State']['Running'], True)
             return hashlib.sha256(expected).hexdigest()

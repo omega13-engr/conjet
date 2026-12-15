@@ -35,6 +35,21 @@ commands. The global Docker command is `docker system prune`. The checks seed
 resources, verify deletion and filter behavior, repeat prune, and check that
 live data survives. Both builder tests verify cache IDs using `buildx du`.
 
+The same script can prepare reusable service images and probe binaries.
+Use a new directory under ExternalSSD scratch. Preparation needs network access,
+Homebrew Go and OpenJDK 25. It builds inputs only and records no test results.
+
+```sh
+assets=/Volumes/ExternalSSD/dev_workspace/tmp/conjet-compat-inputs
+python3 -B benchmarks/docker-compatibility.py --prepare-fixtures "$assets"
+python3 -B benchmarks/docker-compatibility.py --fixtures "$assets"
+```
+
+For a subset, supply the same repeated `--case` arguments to both commands.
+The runner loads pinned dependencies into each disposable engine within its
+deadline. Pull targets for cold registry tests stay cold. Without `--fixtures`,
+the cases use their original service pulls and probe setup. SDKs are separate.
+
 Use `--sdk-root PATH` or `CONJET_COMPAT_SDK_ROOT` for a private, preprovisioned
 ExternalSSD scratch directory containing `classpath`, `python/bin/python`,
 `node/node_modules/testcontainers`, `dc074-sdk` and `dc075/node_modules/@devcontainers/cli`.

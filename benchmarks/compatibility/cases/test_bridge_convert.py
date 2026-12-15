@@ -1,16 +1,16 @@
 """Run the official Kubernetes transformation through owned bind directories."""
 
-from contextlib import closing, nullcontext
 import hashlib
 import json
-from pathlib import Path
 import tempfile
 import unittest
-from urllib.parse import quote
 import uuid
+from contextlib import closing, nullcontext
+from pathlib import Path
+from urllib.parse import quote
 
 from support import API, alpine, container, exec_command
-from test_bridge_create import ARM64, PINNED, TRANSFORMER
+from test_bridge_create import ARM64
 from test_exec_cli import CLIENTS
 
 
@@ -18,6 +18,9 @@ class CompatibilityTests(unittest.TestCase):
     def test_kubernetes_model(self):
         session = self.compatibility
         project = 'conjet-bridge-model'
+        # Pull the exact architecture-specific manifest on both cold runs.
+        transformer = 'docker/compose-bridge-kubernetes@' + ARM64
+        image_path = API + '/images/' + quote(transformer, safe='')
         platform = session.connection.server_version['platform']
         if platform == 'Docker Engine - Community':
             shared = session.connection.root / 'bridge-binds'
@@ -43,10 +46,13 @@ class CompatibilityTests(unittest.TestCase):
             env = {'HOME': str(root), 'DOCKER_CONFIG': str(conf), 'TMPDIR': str(root),
                    'PATH': '/usr/bin:/bin'}
 
+            def assert_cold():
+                status, raw = session.request('GET', image_path + '/json')
+                self.assertEqual(status, 404, raw)
+
             def remove_transformer():
-                for reference in (TRANSFORMER, PINNED, 'docker/compose-bridge-kubernetes@' + ARM64):
-                    status, raw = session.request('DELETE', API + '/images/' + quote(reference, safe=''))
-                    self.assertIn(status, (200, 404), raw)
+                status, raw = session.request('DELETE', image_path)
+                self.assertIn(status, (200, 404), raw)
 
             def parse(output):
                 documents = []
@@ -64,12 +70,14 @@ class CompatibilityTests(unittest.TestCase):
                 return documents
 
             expectations = []
+            assert_cold()
             try:
                 for busy in (False, True):
                     if busy:
                         # Force Bridge's own pull path again while the sibling
                         # uses its original Alpine root.
                         remove_transformer()
+                        assert_cold()
                     holder = (container(self, session, 'conjet-bridge-sibling-' + uuid.uuid4().hex[:8], {
                         'Image': image, 'Cmd': ['/bin/sleep', '90'],
                         'HostConfig': {'NetworkMode': 'none'},
@@ -82,7 +90,7 @@ class CompatibilityTests(unittest.TestCase):
                         output.mkdir(mode=0o755)
                         args = [CLIENTS['docker'][0], '--host', f'unix://{session.connection.endpoint}',
                                 'compose', '--project-name', project, '--file', fixture, 'bridge', 'convert',
-                                '--transformation', TRANSFORMER, '--output', output, '--yes']
+                                '--transformation', transformer, '--output', output, '--yes']
                         with closing(session.connection.peer()) as peer:
                             peer.connect()
                         result = session.run_host(args, cwd=root, env=env, timeout=65)

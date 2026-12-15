@@ -11,7 +11,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from types import SimpleNamespace
 
-from compatibility import cleanup_cli, cli_smoke, command_inventory, native_cold
+from compatibility import (
+    cleanup_cli,
+    cli_smoke,
+    command_inventory,
+    fixture_assets,
+    native_cold,
+)
 from compatibility.identity import SCRATCH, private_directory, sha256
 from compatibility.run import selection
 
@@ -73,7 +79,7 @@ def prerequisite(case, witness):
         raise ValueError(f'unregistered runtime case {case}')
 
 
-def runtime(app, directory, cases, report, witness):
+def runtime(app, directory, cases, report, witness, assets):
     launch = runpy.run_path(str(Path(__file__).with_name('native-fresh-buildx.py')))
     clients = {key: Path(value[0]) for key, value in command_inventory.CLIENTS.items()}
     rows = report['runtime']
@@ -91,7 +97,7 @@ def runtime(app, directory, cases, report, witness):
         if row['status'] != 'pending':
             continue
         evidence = directory / f'{case}.json'
-        args = SimpleNamespace(app=app, compatibility_profile=case, evidence=evidence, upgrade_witness=witness, **clients)
+        args = SimpleNamespace(app=app, compatibility_profile=case, evidence=evidence, upgrade_witness=witness, assets=assets, **clients)
         options = {'fixture': cli_smoke.fixture} if case in cli_smoke.CLI_CASES else {}
         native_cold.run_case(args, launch['LAUNCH'], launch['production'], **options)
         receipt = json.loads(evidence.read_text())
@@ -120,6 +126,9 @@ def main():
     parser.add_argument('--sdk-root', type=Path, default=os.getenv('CONJET_COMPAT_SDK_ROOT'),
                         help='private ExternalSSD directory with pinned SDK clients')
     parser.add_argument('--upgrade-witness', type=Path, help='installed upgrade rehearsal report for DC-079')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--prepare-fixtures', type=Path, help='build pinned test inputs only, into a new directory')
+    inputs.add_argument('--fixtures', type=Path, help='use prepared helper binaries and service images')
     args = parser.parse_args()
     if args.sdk_root:
         try:
@@ -128,6 +137,9 @@ def main():
             parser.error(str(error))
         for key, relative in SDK_PATHS.items():
             os.environ.setdefault(key, str(sdk / relative))
+        for key, relative in [('CONJET_COMPAT_DNS_PROBE', 'dns-probe'), ('CONJET_COMPAT_VPN_PROBES', 'vpn')]:
+            if (sdk / relative).exists():
+                os.environ.setdefault(key, str(sdk / relative))
     if args.upgrade_witness and not args.upgrade_witness.is_file():
         parser.error('--upgrade-witness requires an existing JSON report')
     cases = {name: name for name in cli_smoke.CLI_CASES}
@@ -139,6 +151,21 @@ def main():
             parser.error('--case requires known runtime case names')
         cases = {name: cases[name] for name in args.case}
         args.suite = 'runtime'
+    if args.prepare_fixtures or args.fixtures:
+        if not SCRATCH.parents[1].is_mount() or args.suite == 'cli':
+            parser.error('fixture inputs require runtime cases and ExternalSSD')
+        try:
+            if args.prepare_fixtures:
+                fixture_assets.prepare(args.prepare_fixtures, cases)
+                return 0
+            args.fixtures = private_directory(args.fixtures.resolve(strict=True))
+            if 'DC-052' in cases:
+                os.environ['CONJET_COMPAT_DNS_PROBE'] = str(args.fixtures / 'dns-probe')
+                os.environ['CONJET_COMPAT_DNS_CLASS'] = str(args.fixtures / 'DnsProbe.class')
+            if 'DC-059' in cases:
+                os.environ['CONJET_COMPAT_VPN_PROBES'] = str(args.fixtures / 'vpn')
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     app = args.app.resolve()
     if args.suite != 'cli' and (not app.is_dir() or not (
             app == Path('/Applications/Conjet.app') or app.is_relative_to(SCRATCH))):
@@ -157,7 +184,7 @@ def main():
     print('Report directory', directory, flush=True)
     report = {'suite': args.suite, 'runtime': {}, 'finished': False}
     save(directory / 'summary.json', report)
-    if args.suite != 'cli' and not runtime(app, directory, cases, report, args.upgrade_witness):
+    if args.suite != 'cli' and not runtime(app, directory, cases, report, args.upgrade_witness, args.fixtures):
         return 1
     counts = Counter(row['status'] for row in report['runtime'].values())
     report['runtime_counts'] = dict(counts)

@@ -8,11 +8,29 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import time
 from typing import Callable
 from urllib.parse import quote
 import uuid
 
 from support import API
+
+
+# Each test owns a fresh worker. A second solve signals the waiting RUN
+# through a shared cache mount after the overlap assertions have passed.
+WAIT_FOR_RELEASE = (
+    'n=0; until test -f /gate/release; do n=$((n+1)); '
+    'test "$n" -lt 240 || exit 71; /bin/busybox sleep 0.05; done; '
+)
+
+
+def release_build(worker, context):
+    release = context.parent / 'release.Dockerfile'
+    release.write_text(
+        'FROM scratch\nCOPY busybox /bin/busybox\nCOPY loader /lib/ld-musl-aarch64.so.1\n'
+        'RUN --mount=type=cache,id=fixture-gate,target=/gate '
+        '["/bin/busybox","touch","/gate/release"]\n')
+    worker.build('--file', release, '--output', 'type=cacheonly', context)
 
 
 BUILDKIT = 'docker.io/moby/buildkit@sha256:771795ae105f698c5a354aecb1a1be2cf1f1c17c97b348c8b19f7cded83fb97c'
@@ -32,6 +50,7 @@ class BuildKit:
     command: Callable
     start: Callable
     name: str
+    bootstrap: str
 
 
 @contextmanager
@@ -56,12 +75,17 @@ def buildkit(test, session, root, label):
     def call(selector, *arguments, timeout=25, redact=(), expected_exit=0):
         connection.connect()
         connection.close()
+        # Record the operation and duration only. CLI arguments can contain secrets.
+        event = {'operation': ' '.join(arguments[:2])}
+        session.runtime_measurements.setdefault('builder_commands', []).append(event)
+        started = time.monotonic()
         result = session.run_host(
             [DOCKER, '--config', config, *selector, *arguments],
             cwd=root, env=env, text=True, timeout=timeout,
         )
         connection.connect()
         connection.close()
+        event['seconds'] = round(time.monotonic() - started, 4)
         output = result.stdout + result.stderr
         # Verify secrets against the original stream in the fixture, but
         # keep credentials out of exception text if a command fails.
@@ -113,11 +137,11 @@ def buildkit(test, session, root, label):
                             os.killpg(process.pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
-                        process.wait(timeout=10)
+                        process.wait(timeout=session.remaining_timeout(10))
                     connection.connect()
                     connection.close()
 
-        yield BuildKit(build, command, start, name)
+        yield BuildKit(build, command, start, name, ready)
     finally:
         worker = 'buildx_buildkit_' + name + '0'
         worker_path = API + '/containers/' + worker

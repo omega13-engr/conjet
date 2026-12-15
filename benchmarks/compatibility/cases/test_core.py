@@ -8,7 +8,7 @@ import time
 import unittest
 import uuid
 
-from builders import buildkit
+from builders import WAIT_FOR_RELEASE, buildkit, release_build
 from support import API, alpine, container, demultiplex, exec_command, pinned_image
 from test_build import scratch_shell
 
@@ -334,7 +334,8 @@ done
                 'FROM scratch AS busybox\n'
                 'COPY busybox /bin/busybox\nCOPY loader /lib/ld-musl-aarch64.so.1\n'
                 'SHELL ["/bin/busybox", "sh", "-c"]\n'
-                'RUN printf "owned-build-overlap-begins\\n" >&2; /bin/busybox sleep 20; '
+                'RUN --mount=type=cache,id=fixture-gate,target=/gate '
+                'printf "owned-build-overlap-begins\\n" >&2; ' + WAIT_FOR_RELEASE +
                 'printf "owned-build-during-database-pressure\\n" > /build-proof\n'
                 'FROM scratch\nCOPY --from=busybox /build-proof /proof\n'
             )
@@ -344,17 +345,18 @@ done
             api('POST', API + '/volumes/create', 201, {'Name': volume})
             inspect_sql = "SELECT md5(string_agg(data, '' ORDER BY id)) FROM mixed_fixture"
             try:
-                with buildkit(self, session, root, 'mixed-pressure') as worker:
-                    config = {'Image': postgres,
-                              'Env': ['POSTGRES_USER=fixture', 'POSTGRES_DB=fixture',
-                                      'POSTGRES_PASSWORD=local-mixed-fixture'],
-                              'HostConfig': {'NetworkMode': 'none', 'Memory': limit, 'MemorySwap': limit,
-                                  'CgroupParent': 'conjet-services.slice',
-                                  'Mounts': [{'Type': 'volume', 'Source': volume,
-                                              'Target': '/var/lib/postgresql/data'}]}}
-                    with container(self, session, prefix, config) as (db, identifier):
-                        api('POST', db + '/start', 204)
-                        deadline = time.monotonic() + 30
+                config = {'Image': postgres,
+                          'Env': ['POSTGRES_USER=fixture', 'POSTGRES_DB=fixture',
+                                  'POSTGRES_PASSWORD=local-mixed-fixture'],
+                          'HostConfig': {'NetworkMode': 'none', 'Memory': limit, 'MemorySwap': limit,
+                              'CgroupParent': 'conjet-services.slice',
+                              'Mounts': [{'Type': 'volume', 'Source': volume,
+                                          'Target': '/var/lib/postgresql/data'}]}}
+                with container(self, session, prefix, config) as (db, identifier):
+                    api('POST', db + '/start', 204)
+                    # Let initdb run while the independent builder starts.
+                    with buildkit(self, session, root, 'mixed-pressure') as worker:
+                        deadline = time.monotonic() + session.remaining_timeout(30)
                         while True:
                             status, process, error = exec_command(
                                 self, session, db, ['/bin/cat', '/proc/1/comm'])
@@ -368,7 +370,7 @@ done
                             if time.monotonic() >= deadline:
                                 model = api('GET', db + '/json', 200)['State']
                                 self.fail(f'PostgreSQL PID 1 did not accept SQL over its Unix socket: {model!r}')
-                            time.sleep(0.2)
+                            time.sleep(session.remaining_timeout(0.2))
                         limits(db)
                         self.assertEqual(sql(db, 'CREATE TABLE mixed_fixture(id int PRIMARY KEY, data text NOT NULL);'
                                              "INSERT INTO mixed_fixture SELECT n, repeat(md5(n::text), 8) "
@@ -382,7 +384,7 @@ done
                                 while b'owned-build-overlap-begins\n' not in log.read_bytes():
                                     self.assertIsNone(building.poll(), 'BuildKit stopped before its run marker')
                                     self.assertLess(time.monotonic(), end, 'BuildKit RUN did not reach overlap gate')
-                                    time.sleep(0.10)
+                                    time.sleep(session.remaining_timeout(0.10))
                                 pressure.prepare_bounded_work()
                                 with pressure.activate():
                                     self.assertIsNone(building.poll())
@@ -392,7 +394,8 @@ done
                                     limits(db)
                                     pressure.verify_bounded_work_disposition()
                                     self.assertIsNone(building.poll(), 'database and pressure did not overlap active BuildKit RUN')
-                                self.assertEqual(building.wait(timeout=35), 0, log.read_bytes()[-4096:])
+                                release_build(worker, context)
+                                self.assertEqual(building.wait(timeout=session.remaining_timeout(35)), 0, log.read_bytes()[-4096:])
                             pressure.verify_recovered()
                         self.assertEqual((result / 'proof').read_bytes(), build_marker)
                         self.assertEqual(sql(db, inspect_sql), expected_sql)

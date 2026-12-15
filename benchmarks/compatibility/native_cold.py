@@ -13,7 +13,7 @@ from http.client import HTTPException
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import native_fixtures, native_swarm
+from . import fixture_assets, native_fixtures, native_swarm
 from .bounded_disk import NativeDisk
 from .deadline import CASE_WALL_SECONDS
 from .host_gateway import native_fixture as host_gateway_fixture
@@ -41,8 +41,8 @@ CLI_IMAGE_CASES = {
     'DC-047', 'DC-048', 'DC-049', 'DC-050', 'DC-051', 'DC-052', 'DC-053', 'DC-054', 'DC-055',
     'DC-057', 'DC-058', 'DC-059', 'DC-060', 'DC-061', 'DC-062', 'DC-063', 'DC-064', 'DC-065',
     'DC-066', 'DC-067', 'DC-069', 'DC-070', 'DC-071', 'DC-072', 'DC-073', 'DC-074', 'DC-075',
-    'DC-076', 'DC-079', 'DC-080', 'DC-081', 'DC-082', 'DC-083', 'DC-084', 'DC-085', 'DC-086',
-    'DC-087', 'DC-088', 'DC-089', 'DC-090', 'DC-092', 'DC-093', 'DC-094', 'DC-095', 'DC-099',
+    'DC-079', 'DC-080', 'DC-081', 'DC-082', 'DC-083', 'DC-085', 'DC-086',
+    'DC-087', 'DC-088', 'DC-089', 'DC-092', 'DC-093', 'DC-094', 'DC-095', 'DC-099',
     'DC-100', 'DC-101', 'DC-102',
 }
 NATIVE_IMAGE_CASES = (native_fixtures.REGISTRY_CASES - {'DC-036'}) | IMAGE_CASES | CLI_IMAGE_CASES | {'DC-068', 'FIX-005', 'FIX-002', 'FIX-006', 'FIX-007'}
@@ -53,7 +53,9 @@ TLS_REFRESH_CASE = 'DC-115'
 TLS_INDEX_CASES = {'DC-127', 'DC-128'}
 TLS_ISSUER_CASES = {'DC-114', TLS_REFRESH_CASE}
 TLS_AUTH_CASES = {'DC-037', 'DC-098', 'DC-111'} | TLS_INDEX_CASES | TLS_BASIC_CASES | TLS_ISSUER_CASES
-NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES | {'FIX-008', 'DC-036'}
+# These fixtures supply their own images and never need the Alpine seed.
+SELF_CONTAINED_CASES = {'FIX-008', 'DC-036', 'DC-076', 'DC-084', 'DC-090'}
+NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES | SELF_CONTAINED_CASES
 RESTART_CASES = {'DC-007', 'DC-008', 'DC-009', 'DC-014', 'DC-034', 'DC-076', 'DC-078', 'DC-079', RESTART_CASE, 'DC-136', 'DC-138', 'DC-142'} | TLS_AUTH_CASES
 
 
@@ -116,13 +118,18 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
     started = time.monotonic()
     profile = args.compatibility_profile
     wall_budget = CASE_WALL_SECONDS
-    # The Bake fixture waits for normal worker expiry and deletes its own
-    # cache before teardown. Keep three seconds for the remaining VM stop.
-    cleanup_seconds = 3 if profile == 'FIX-008' else 4
+    # Reserve the graceful stop (1.5s + 0.75s), process reaping, and
+    # ownership verification inside the same hard case deadline.
+    cleanup_seconds = 3
     work_end = started + wall_budget - cleanup_seconds
     report = {'passed': False, 'engine': 'Conjet', 'profile': profile,
               'started': False, 'wall_budget_seconds': wall_budget}
-    work_phase = 'production snapshot'
+
+    def enter_phase(name):
+        report.setdefault('phase_start_seconds', {})[name] = round(time.monotonic() - started, 4)
+        return name
+
+    work_phase = enter_phase('production snapshot')
     try:
         with preparation_deadline(wall_budget, cleanup_seconds, started=started) as enter_cleanup:
             before = production_snapshot()
@@ -142,7 +149,7 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                     endpoint = control.with_name('docker.sock')
                     process = None
                     try:
-                        work_phase = 'package setup'
+                        work_phase = enter_phase('package setup')
                         if args.app.stat().st_dev == root.stat().st_dev:
                             # Use independent copy-on-write files for staged bundles on APFS.
                             subprocess.run(['/bin/cp', '-cR', args.app, app], check=True,
@@ -165,7 +172,7 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                                'CONJET_DISABLE_MENU_BAR_APP': '1',
                                'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1'}
                         options = native_fixtures.prepare(stack, profile, root, home, env, report)
-                        work_phase = 'native daemon startup'
+                        work_phase = enter_phase('native daemon startup')
                         # Retain the process handle before a cancellation can
                         # unwind the spawn. The daemon uses signal-based shutdown
                         # through its control socket and does not use SIGALRM.
@@ -218,12 +225,15 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                             connection = start_vm()
                             return connection
 
-                        work_phase = 'native VM startup'
+                        work_phase = enter_phase('native VM startup')
                         connection = start_vm()
                         report['identity'] = connection.capture(core)
                         if report['identity']['version'].get('platform') != 'Conjet Native OCI':
                             raise RuntimeError('expected the packaged native Docker engine')
-                        work_phase = 'API fixture'
+                        if getattr(args, 'assets', None):
+                            work_phase = enter_phase('service image setup')
+                            fixture_assets.seed(connection, args.assets, profile, report)
+                        work_phase = enter_phase('API fixture')
                         if profile == 'DC-079':
                             if not getattr(args, 'upgrade_witness', None):
                                 raise RuntimeError('DC-079 requires an installed upgrade rehearsal report')
@@ -244,12 +254,18 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                                                       identity_refresh=profile == TLS_REFRESH_CASE,
                                                       index=profile in TLS_INDEX_CASES)
                                           if profile in TLS_AUTH_CASES else None),
-                            work_deadline=work_end, **options,
+                            # Return the fixture receipt before the outer alarm starts teardown.
+                            work_deadline=work_end - 0.1, **options,
                         )
                     finally:
                         enter_cleanup()
                         if process is not None:
-                            stop_session(process, control, launch['daemon_request'], report)
+                            # Return unused work time to the stop RPC while keeping
+                            # 1.5s for process exit, reaping, and ownership checks.
+                            stop_budget = max(0.001, remaining_case_timeout(5) - 1.5)
+                            report['stop_request_budget_seconds'] = stop_budget
+                            stop_session(process, control, launch['daemon_request'], report,
+                                         request_timeout=stop_budget)
                             report['isolated_processes_gone'] = not any(
                                 path.is_relative_to(root) for path in launch['processes']().values())
                             boot = home / 'logs/native-boot.jsonl'

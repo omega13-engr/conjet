@@ -32,7 +32,7 @@ MAX_CASE_TIMEOUT_SECONDS = 300
 RUNNER_FILES = ('run.py', 'identity.py', 'workloads.py', 'bounded_disk.py',
                 'lost_reply.py', 'registry_tls_lane.py', 'mixed_pressure.py',
                 'host_gateway.py', 'vpn_proxy.py', 'release_rehearsal.py', 'host_gateway_guest.py',
-                'deadline.py', 'native_cold.py', 'native_fixtures.py', 'native_swarm.py', 'reference_cold.py', 'offline_alpine.py')
+                'deadline.py', 'native_cold.py', 'native_fixtures.py', 'fixture_assets.py', 'native_swarm.py', 'reference_cold.py', 'offline_alpine.py')
 RESOURCE_LISTS = {
     'containers': ('/containers/json?all=1', None, 'Id'),
     'images': ('/images/json?all=1', None, 'Id'),
@@ -56,6 +56,7 @@ def remaining_case_timeout(limit):
 def validate(matrix, root=HERE):
     seen = set()
     targets = set()
+    methods = {}
     for case in matrix['cases']:
         if case['id'] in seen:
             raise ValueError('duplicate case ID: ' + case['id'])
@@ -73,12 +74,13 @@ def validate(matrix, root=HERE):
             support = (root / file).resolve()
             if not support.is_relative_to(root.resolve()) or not support.is_file():
                 raise ValueError('missing or escaping support file: ' + case['id'])
-        tree = ast.parse(path.read_text())
-        classes = [node for node in tree.body if isinstance(node, ast.ClassDef)
-                   and node.name == 'CompatibilityTests']
-        if len(classes) != 1 or not any(
-                isinstance(node, ast.FunctionDef) and node.name == case['test_name']
-                for node in classes[0].body):
+        if path not in methods:
+            tree = ast.parse(path.read_text())
+            classes = [node for node in tree.body if isinstance(node, ast.ClassDef)
+                       and node.name == 'CompatibilityTests']
+            methods[path] = ({item.name for item in classes[0].body if isinstance(item, ast.FunctionDef)}
+                             if len(classes) == 1 else set())
+        if case['test_name'] not in methods[path]:
             raise ValueError('missing test method: ' + case['id'])
         restarts = case.get('required_restarts', 0)
         if type(restarts) is not int or not 0 <= restarts <= 8:
@@ -91,6 +93,16 @@ def validate(matrix, root=HERE):
             raise ValueError('missing acceptance: ' + case['id'])
     if not seen:
         raise ValueError('empty matrix')
+
+
+class CaseResult(unittest.TestResult):
+    deadline_expired = False
+
+    def addError(self, test, err):
+        # A host command may exhaust the work budget just before SIGALRM.
+        if isinstance(err[1], (TimeoutError, subprocess.TimeoutExpired)) and remaining_case_timeout(1) <= 0.26:
+            self.deadline_expired = True
+        super().addError(test, err)
 
 
 def qualified(result, expected):
@@ -234,6 +246,10 @@ class CaseSession:
     def run_host(self, arguments, *, timeout, input=None, **options):
         # CLI tools can start child processes. Own this command's process
         # group so canceling the request can reap both the CLI and plugins.
+        # Reserve time to reap plugin process groups before the work alarm.
+        budget = remaining_case_timeout(timeout + 0.25) - 0.25
+        if budget <= 0:
+            raise TimeoutError('no time left for the host command')
         process = None
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
         try:
@@ -242,7 +258,7 @@ class CaseSession:
                                            start_new_session=True, **options)
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-            stdout, stderr = process.communicate(input=input, timeout=remaining_case_timeout(timeout))
+            stdout, stderr = process.communicate(input=input, timeout=remaining_case_timeout(budget))
         except BaseException:
             if process is not None:
                 try:
@@ -503,6 +519,13 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
         nonlocal stage, cleanup_expired
         row['timed_out'] = True
         row.setdefault('timeout_phase', phase)
+        if 'timeout_stack' not in row:
+            frames = []
+            while _frame and len(frames) < 16:
+                code = _frame.f_code
+                frames.append(f'{Path(code.co_filename).name}:{_frame.f_lineno} {code.co_name}')
+                _frame = _frame.f_back
+            row['timeout_stack'] = frames
         if stage == 'work':
             stage = 'fixture-cleanup'
             arm(cleanup_deadline)
@@ -531,9 +554,12 @@ def execute_case(test, connection, timeout, restart=None, engine_rss=None,
         try:
             baseline = session.resources()
             phase = 'test'
-            result = unittest.TestResult()
+            result = CaseResult()
             test.run(result)
             row['passed'] = qualified(result, 1) and session.observation is not None
+            if result.deadline_expired:
+                row['timed_out'] = True
+                row.setdefault('timeout_phase', phase)
             row['details'] = {
                 name: [message for _, message in getattr(result, name)]
                 for name in ('failures', 'errors', 'skipped', 'expectedFailures')

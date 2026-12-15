@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import tarfile
@@ -860,8 +861,9 @@ services:
             baseline, source, additional = (root / name for name in ('baseline', 'build', 'additional'))
             for directory in (baseline, source, additional):
                 directory.mkdir()
-            scratch_shell(self, session, base, baseline)
             scratch_shell(self, session, base, source)
+            for filename in ('busybox', 'loader'):
+                shutil.copy(source / filename, baseline / filename)
             (baseline / 'marker').write_bytes(old)
             (source / 'marker').write_bytes(new)
             (additional / 'prepared').write_bytes(named)
@@ -922,7 +924,7 @@ services:
                     }
                     with container(self, session, project + '-witness', witness_spec) as (witness, witness_id):
                         self.assertEqual(session.request('POST', witness + '/start')[0], 204)
-                        result = call('up', '--detach', '--build', '--force-recreate')
+                        result = call('up', '--detach', '--build', '--force-recreate', '--timeout', '0')
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         status, raw = session.request('GET', witness + '/json')
                         self.assertEqual(status, 200, raw)

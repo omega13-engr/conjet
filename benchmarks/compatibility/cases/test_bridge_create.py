@@ -1,17 +1,18 @@
 """Extract official Compose Bridge templates after resolving a cold mutable tag."""
 
-from contextlib import closing
 import hashlib
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from contextlib import closing
+from pathlib import Path
 from urllib.parse import quote
 
 from support import API
 from test_compose import DOCKER, compose_command
 
-TRANSFORMER = 'docker/compose-bridge-kubernetes:latest'
+# Exercise registry tag resolution against the same release as the recorded index.
+TRANSFORMER = 'docker/compose-bridge-kubernetes:v0.0.7'
 INDEX = 'sha256:8520c84287a5c051d6e8eba03fc51c1d7cdc08ac12d5dd2a0fb63078eb6272b4'
 ARM64 = 'sha256:223d8210a27b8e942c71645a68724925d2611ac4d756f1f0cadd7a414f4a2b27'
 PINNED = 'docker/compose-bridge-kubernetes@' + INDEX

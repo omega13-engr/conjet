@@ -1,5 +1,6 @@
 """Docker Swarm lifecycle, workload, data and recovery contracts."""
 import base64
+from contextlib import ExitStack, closing
 from datetime import datetime
 import hashlib
 import http.client
@@ -53,8 +54,10 @@ class CompatibilityTests(unittest.TestCase):
         'DC-081: Rolling service update, failure rollback, replicas and job modes follow declared policy.'
         session = self.compatibility
         prefix = 'conjet-swarm-update-' + uuid.uuid4().hex[:12]
-        settings = {'Parallelism': 1, 'Order': 'start-first', 'Delay': 2_000_000_000,
-                    'Monitor': 5_000_000_000,
+        # SwarmKit waits after each slot, then monitors the completed rollout.
+        # Keep a distinct interval for observing the first replacement.
+        settings = {'Parallelism': 1, 'Order': 'start-first', 'Delay': 500_000_000,
+                    'Monitor': 2_000_000_000,
                     'FailureAction': 'rollback', 'MaxFailureRatio': 0}
         with alpine(self, session) as image, manager(self, session) as swarm:
             service_mode = {'Replicated': {'Replicas': 2}}
@@ -62,13 +65,16 @@ class CompatibilityTests(unittest.TestCase):
             def spec(marker, script=None):
                 command = script or f'printf "%s\\n" {marker}; exec /bin/sleep 120'
                 model = swarm.specification(image, prefix, command, service_mode)
+                model['TaskTemplate']['ContainerSpec']['StopGracePeriod'] = 1_000_000_000
                 model['UpdateConfig'] = settings
                 model['RollbackConfig'] = {'Parallelism': 1, 'FailureAction': 'pause',
-                                           'Monitor': 3_000_000_000}
+                                           'Monitor': 1_000_000_000}
                 return model
 
             def ready(identity, marker, *, status=None):
                 def observe():
+                    if status is None:
+                        observe_job()
                     record = swarm.inspect(identity)
                     candidates = swarm.current(identity)
                     matching = [task for task in candidates if marker in
@@ -85,9 +91,45 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertEqual(swarm.logs(task), ((marker + '\n').encode(), b''))
                 return record, {task['ID'] for task in tasks}
 
+            # Start both independent jobs with the baseline. Sample the replicated
+            # job during rollout so a fast job cannot finish between observations.
+            mode = {'ReplicatedJob': {'MaxConcurrent': 1, 'TotalCompletions': 3}}
+            job = swarm.specification(image, prefix + '-job',
+                                      'printf "%s\\n" fixture-job; /bin/sleep 1', mode)
+            global_mode = {'GlobalJob': {}}
+            global_job = swarm.specification(image, prefix + '-global-job',
+                                             'printf "%s\\n" fixture-global-job', global_mode)
+            peak = 0
+
+            def observe_job():
+                nonlocal peak
+                entries = swarm.tasks(job_id)
+                peak = max(peak, sum(entry['Status']['State'] == 'running' for entry in entries))
+                return [entry for entry in entries if entry['Status']['State'] == 'complete']
+
+            def verify_jobs():
+                complete = swarm.wait(observe_job, lambda entries: len(entries) == 3,
+                                      'replicated job did not finish three real tasks')
+                self.assertEqual((len({item['ID'] for item in complete}), peak), (3, 1))
+                self.assertEqual(swarm.inspect(job_id)['Spec']['Mode'], mode)
+                for task in complete:
+                    self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
+                    self.assertEqual(swarm.logs(task), (b'fixture-job\n', b''))
+
+                complete = swarm.wait(lambda: swarm.tasks(global_id), lambda tasks: len(tasks) == 1
+                                      and tasks[0]['Status']['State'] == 'complete',
+                                      'global job did not complete on the eligible node')
+                task, = complete
+                self.assertEqual(task['NodeID'], swarm.node)
+                self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
+                self.assertEqual(swarm.inspect(global_id)['Spec']['Mode'], global_mode)
+                self.assertEqual(swarm.logs(task), (b'fixture-global-job\n', b''))
+
             initial = spec('fixture-baseline')
             updated = spec('fixture-updated')
-            with swarm.service(initial) as identity:
+            with swarm.service(initial) as identity, ExitStack() as jobs:
+                job_id = jobs.enter_context(swarm.service(job))
+                global_id = jobs.enter_context(swarm.service(global_job))
                 first, old_tasks = ready(identity, 'fixture-baseline')
                 swarm.update(identity, updated)
 
@@ -102,6 +144,7 @@ class CompatibilityTests(unittest.TestCase):
                     return old, new
 
                 def one_slot_updated(pair):
+                    observe_job()
                     old, new = pair
                     if len(new) != 1 or new[0]['Status']['State'] != 'running':
                         return False
@@ -110,6 +153,10 @@ class CompatibilityTests(unittest.TestCase):
 
                 swarm.wait(replacements, one_slot_updated,
                            'expected one replacement to run while the other original slot remained active')
+                verify_jobs()
+                # Release all four completed job containers before the failed
+                # revision needs a new slot alongside the rollout history.
+                jobs.close()
                 second, new_tasks = ready(identity, 'fixture-updated', status='completed')
                 self.assertTrue(old_tasks.isdisjoint(new_tasks))
                 self.assertGreater(second['Version']['Index'], first['Version']['Index'])
@@ -132,51 +179,24 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertLess(running, stopped, f"slot {task['Slot']} did not start before stopping")
                 session.runtime_measurements['rolling_update_timestamps'] = rollout_times
 
+                self.assertEqual({key: second['Spec']['RollbackConfig'][key]
+                                  for key in updated['RollbackConfig']}, updated['RollbackConfig'])
                 failing = spec('fixture-failure', 'printf "%s\\n" fixture-failure; exit 19')
                 swarm.update(identity, failing)
                 third, survivors = ready(identity, 'fixture-updated', status='rollback_completed')
                 self.assertGreater(third['Version']['Index'], second['Version']['Index'])
                 self.assertEqual(third['Spec']['TaskTemplate']['ContainerSpec']['Args'],
                                  updated['TaskTemplate']['ContainerSpec']['Args'])
-                failed = [entry for entry in swarm.tasks(identity) if
+                history = swarm.tasks(identity)
+                failed = [entry for entry in history if
                           'fixture-failure' in entry['Spec']['ContainerSpec']['Args'][0]
                           and entry['Status']['State'] == 'failed']
-                self.assertTrue(failed)
+                self.assertTrue(failed, [(entry['Status']['State'], entry['Status'].get('Err'),
+                                          entry['Status'].get('ContainerStatus', {}).get('ExitCode'))
+                                         for entry in history])
                 self.assertTrue(any(entry['Status']['ContainerStatus']['ExitCode'] == 19 for entry in failed))
                 self.assertTrue(survivors.isdisjoint({entry['ID'] for entry in failed}))
 
-            mode = {'ReplicatedJob': {'MaxConcurrent': 1, 'TotalCompletions': 3}}
-            job = swarm.specification(image, prefix + '-job',
-                                      'printf "%s\\n" fixture-job; /bin/sleep 1', mode)
-            with swarm.service(job) as identity:
-                peak = 0
-
-                def observe():
-                    nonlocal peak
-                    entries = swarm.tasks(identity)
-                    peak = max(peak, sum(entry['Status']['State'] == 'running' for entry in entries))
-                    return [entry for entry in entries if entry['Status']['State'] == 'complete']
-
-                complete = swarm.wait(observe, lambda entries: len(entries) == 3,
-                                      'replicated job did not finish three real tasks')
-                self.assertEqual((len({item['ID'] for item in complete}), peak), (3, 1))
-                self.assertEqual(swarm.inspect(identity)['Spec']['Mode'], mode)
-                for task in complete:
-                    self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
-                    self.assertEqual(swarm.logs(task), (b'fixture-job\n', b''))
-
-            mode = {'GlobalJob': {}}
-            job = swarm.specification(image, prefix + '-global-job',
-                                      'printf "%s\\n" fixture-global-job', mode)
-            with swarm.service(job) as identity:
-                complete = swarm.wait(lambda: swarm.tasks(identity), lambda tasks: len(tasks) == 1
-                                      and tasks[0]['Status']['State'] == 'complete',
-                                      'global job did not complete on the eligible node')
-                task, = complete
-                self.assertEqual(task['NodeID'], swarm.node)
-                self.assertEqual(task['Status']['ContainerStatus']['ExitCode'], 0)
-                self.assertEqual(swarm.inspect(identity)['Spec']['Mode'], mode)
-                self.assertEqual(swarm.logs(task), (b'fixture-global-job\n', b''))
         session.record({'replicas': 2, 'updated_tasks_changed': True,
                         'serial_start_first': True, 'global_job_completed_on_eligible_node': True,
                         'failed_revision_rolled_back': True, 'replicated_job_completed': 3,
@@ -408,7 +428,10 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
                 while True:
                     for manager in candidates:
                         try:
-                            status, raw = manager.session.request('GET', API + '/nodes')
+                            # A follower can stall forwarding to the lost leader.
+                            # Rotate among voters until one reports a unique successor.
+                            probe = type(session)(manager.session.connection.peer(timeout=0.4))
+                            status, raw = probe.request('GET', API + '/nodes')
                         except (OSError, http.client.HTTPException):
                             continue
                         if status == 200:
@@ -419,7 +442,7 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
                                     if candidate.node == elected[0]:
                                         return candidate
                     self.assertLess(time.monotonic(), timeout, 'owned Swarm majority did not elect a leader')
-                    time.sleep(0.2)
+                    time.sleep(session.remaining_timeout(0.05))
 
             def add(manager, suffix, payload):
                 record = manager.request('POST', '/configs/create', 201,
@@ -500,18 +523,21 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/serve
                 isolated_pid = partitioned.daemon_pid()
                 with partitioned.partition():
                     healthy = [manager for manager in managers if manager is not stable]
-                    live = settled(healthy, excluded=stable.node)
-                    for identifier, fields in records.items():
-                        data(live, identifier, fields)
-                    add(live, '-majority-only', b'owned-majority-partition-commit')
-                    isolated = type(session)(stable.session.connection.peer(timeout=5))
+                    # Submit the minority write while its former leader is cut
+                    # off. Observe the majority election and commit independently.
                     payload = {'Name': name + '-isolated-write', 'Data': encoded(b'rejected minority write')}
-                    try:
-                        status, raw = isolated.request('POST', API + '/configs/create', payload)
-                    except (TimeoutError, http.client.RemoteDisconnected):
-                        pass
-                    else:
-                        self.assertIn(status, (500, 503), raw)
+                    with closing(stable.session.connection.peer(timeout=1)) as isolated:
+                        isolated.request('POST', API + '/configs/create', json.dumps(payload).encode(),
+                                         {'Content-Type': 'application/json'})
+                        live = settled(healthy, excluded=stable.node)
+                        for identifier, fields in records.items():
+                            data(live, identifier, fields)
+                        add(live, '-majority-only', b'owned-majority-partition-commit')
+                        try:
+                            with isolated.getresponse() as response:
+                                self.assertIn(response.status, (500, 503))
+                        except (TimeoutError, http.client.RemoteDisconnected):
+                            pass
                     visible = [row['Spec']['Name'] for row in live.request('GET', '/configs', 200)]
                     self.assertNotIn(payload['Name'], visible)
                     # The timed-out client call is ambiguous. Reap the isolated
