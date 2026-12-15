@@ -73,6 +73,7 @@ pub(super) struct Cache {
     grants: Mutex<BTreeMap<(String, String), Descriptor>>,
     // Serialize misses of the same kind, but never make metadata wait for a layer.
     manifest_download: Mutex<()>,
+    recent_pull: Mutex<Option<public_registry::AnonymousPull>>,
     pub(super) blob_download: Mutex<()>,
     usage: Mutex<Usage>,
 }
@@ -121,6 +122,7 @@ impl Cache {
             root,
             grants: Mutex::default(),
             manifest_download: Mutex::new(()),
+            recent_pull: Mutex::default(),
             blob_download: Mutex::new(()),
             usage: Mutex::new(usage),
         })
@@ -187,10 +189,16 @@ impl Cache {
         } else {
             let mut reservation = self.reserve(bound as u64)?;
             let deadline = Instant::now() + Duration::from_secs(110);
-            let token = public_registry::Token::acquire(repo, deadline)?;
+            // BuildKit reads the index, platform manifest and config separately.
+            // Take the scope out of the lock for I/O. Failed reads discard it.
+            let recent = self.recent_pull.lock().unwrap().take();
+            let pull = match recent.filter(|pull| pull.reusable_for(repo)) {
+                Some(pull) => pull,
+                None => public_registry::AnonymousPull::acquire(repo, deadline)?,
+            };
             let mut pending = tempfile::NamedTempFile::new_in(&self.root)?;
             let mut writer = oci_stage::DigestWriter::new(pending.as_file_mut());
-            let size = token.download(
+            let size = pull.token.download(
                 repo,
                 if manifest { "manifests" } else { "blobs" },
                 reference,
@@ -217,6 +225,9 @@ impl Cache {
                 let mut body = Vec::new();
                 pending.as_file_mut().read_to_end(&mut body)?;
                 metadata(&body)?;
+            }
+            if pull.reusable_for(repo) {
+                *self.recent_pull.lock().unwrap() = Some(pull);
             }
             pending.as_file().sync_all()?;
             let path = self.root.join(&actual);

@@ -36,7 +36,7 @@ pub(super) struct Gateway {
     docker: PathBuf,
     config: PathBuf,
     native_socket: PathBuf,
-    seed: PathBuf,
+    pub(super) seed: PathBuf,
     worker: Mutex<Option<Worker>>,
 }
 
@@ -228,13 +228,21 @@ impl Gateway {
     }
 
     pub(super) fn expire(&self, owner: &Owner) -> Result<(), Rejected> {
+        self.release_idle(owner, Duration::from_secs(3))
+    }
+
+    pub(super) fn release_idle(
+        &self,
+        owner: &Owner,
+        minimum_idle: Duration,
+    ) -> Result<(), Rejected> {
         let Ok(mut state) = self.worker.try_lock() else {
             return Ok(());
         };
         let Some(worker) = state.as_mut() else {
             return Ok(());
         };
-        if worker.connections == 0 && worker.idle_since.elapsed() >= Duration::from_secs(3) {
+        if worker.can_release(minimum_idle) {
             worker.idle_since = Instant::now();
             worker.remove(owner)?;
             *state = None;
@@ -252,6 +260,10 @@ impl Gateway {
 }
 
 impl Worker {
+    fn can_release(&self, minimum_idle: Duration) -> bool {
+        self.connections == 0 && self.idle_since.elapsed() >= minimum_idle
+    }
+
     fn remove(&mut self, owner: &Owner) -> Result<(), Rejected> {
         drop(self.companion.take());
         if let Some(identity) = &self.identity {
@@ -617,6 +629,20 @@ fn disconnected(client: &UnixStream) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_worker_can_reclaim_only_an_idle_default_slot() {
+        let mut worker = Worker {
+            identity: None,
+            companion: None,
+            connections: 1,
+            idle_since: Instant::now(),
+        };
+        assert!(!worker.can_release(Duration::ZERO));
+        worker.connections = 0;
+        assert!(!worker.can_release(Duration::from_secs(3)));
+        assert!(worker.can_release(Duration::ZERO));
+    }
 
     #[test]
     fn default_buildkit_reserves_only_generated_worker_and_cache_names() {

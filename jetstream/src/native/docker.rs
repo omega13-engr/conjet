@@ -3365,7 +3365,14 @@ impl Owner {
             Some(reference) => store
                 .prepare_tagged(reference, credentials)
                 .map(|image| (image, true)),
-            None => store.prepare(reference, credentials),
+            None => store.prepare(
+                reference,
+                credentials,
+                self.build_client
+                    .as_ref()
+                    .and_then(|client| client.gateway.as_ref())
+                    .map(|gateway| gateway.seed.as_path()),
+            ),
         }
         .map_err(|error| {
             if error
@@ -4545,6 +4552,31 @@ impl Owner {
     ) -> Result<Arc<Item>, Rejected> {
         if name.is_some_and(build_api::private_worker_name) {
             return Err(Rejected::bad("reserved default BuildKit worker name"));
+        }
+        // An explicit Buildx worker shares the default builder's single slot.
+        // Validate the request before evicting any idle worker, and never take
+        // the gateway lock while holding the ledger (worker removal needs it).
+        if config["HostConfig"]["Privileged"] == true {
+            if let Some(gateway) = self
+                .build_client
+                .as_ref()
+                .and_then(|client| client.gateway.as_ref())
+            {
+                let mount = volume::requested(&config)?;
+                {
+                    let ledger = self.ledger.lock().unwrap();
+                    let reference = ledger
+                        .tags
+                        .resolve(config["Image"].as_str().unwrap_or_default());
+                    buildkit::requested(
+                        name.unwrap_or_default(),
+                        &config,
+                        reference,
+                        mount.as_ref(),
+                    )?;
+                }
+                gateway.release_idle(self, Duration::ZERO)?;
+            }
         }
         self.create_item_cancellable(name, config, None, Some(client))
     }
