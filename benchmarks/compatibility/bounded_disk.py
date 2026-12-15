@@ -23,13 +23,18 @@ def identity(path, *, directory=False):
 
 
 class NativeDisk:
-    def __init__(self, home, report):
+    def __init__(self, home, report, *, remaining_timeout=None):
+        self.remaining_timeout = remaining_timeout
         self.home = home
         self.state = home / 'run/native-data'
         self.original = self.state.with_name('.dc014-original')
         self.temporary = self.state.with_name('.dc014-bounded')
         self.report = report
         self.saved = None
+
+    def disk_tool(self, tool, *args):
+        timeout = self.remaining_timeout(15) if self.remaining_timeout else 15
+        subprocess.run([E2FS / tool, *args], timeout=timeout, check=True, capture_output=True)
 
     def transition(self, mode):
         if mode == ENTER:
@@ -51,10 +56,10 @@ class NativeDisk:
             with disk.open('xb') as output:
                 disk.chmod(0o600)
                 output.truncate(SIZE_BYTES)
-            subprocess.run([E2FS / 'mke2fs', '-q', '-F', '-t', 'ext4', '-L', 'CJ_NATIVE_VOL',
-                            '-m', '0', disk], timeout=15, check=True)
-            check_disk(disk)
-            if identity(disk)[2] != SIZE_BYTES:
+            self.disk_tool('mke2fs', '-q', '-F', '-t', 'ext4', '-L', 'CJ_NATIVE_VOL', '-m', '0', disk)
+            self.disk_tool('e2fsck', '-fn', disk)
+            bounded = identity(disk)
+            if bounded[2] != SIZE_BYTES:
                 raise RuntimeError('native bounded disk size differs')
             self.state.rename(self.original)
             try:
@@ -65,15 +70,15 @@ class NativeDisk:
         finally:
             if self.temporary.exists():
                 shutil.rmtree(self.temporary)
-        self.saved = saved
+        self.saved = saved, bounded
         self.report['bounded_data_disk'] = {'bytes': SIZE_BYTES, 'type': 'ext4',
                                            'reserved_root_percent': 0}
 
     def leave(self):
         identity(self.state, directory=True)
-        if self.saved is None or identity(self.original / 'volume.raw') != self.saved:
+        if self.saved is None or identity(self.original / 'volume.raw') != self.saved[0]:
             raise RuntimeError('native standard disk identity changed')
-        if identity(self.state / 'volume.raw')[2] != SIZE_BYTES or self.temporary.exists():
+        if identity(self.state / 'volume.raw') != self.saved[1] or self.temporary.exists():
             raise RuntimeError('native bounded disk identity changed')
         self.state.rename(self.temporary)
         try:
@@ -81,19 +86,15 @@ class NativeDisk:
         except OSError:
             self.temporary.rename(self.state)
             raise
-        if identity(self.state / 'volume.raw') != self.saved:
+        if identity(self.state / 'volume.raw') != self.saved[0]:
             raise RuntimeError('native standard disk was not restored')
         try:
-            check_disk(self.temporary / 'volume.raw')
+            self.disk_tool('e2fsck', '-fn', self.temporary / 'volume.raw')
         finally:
             shutil.rmtree(self.temporary)
         self.saved = None
         self.report['bounded_data_disk']['standard_disk_restored'] = True
         self.report['bounded_data_disk']['bounded_disk_removed'] = not self.temporary.exists()
-
-
-def check_disk(disk):
-    subprocess.run([E2FS / 'e2fsck', '-fn', disk], timeout=15, check=True, capture_output=True)
 
 
 class ReferenceDisk:
@@ -130,7 +131,8 @@ class ReferenceDisk:
             mounted = True
             witness = self.guest('findmnt', '-n', '-o', 'FSTYPE,MAJ:MIN', '--mountpoint',
                                  self.target, timeout=8).split()
-            if (len(witness) != 2 or witness[0] != 'ext4' or self.target_id() == original
+            bounded = self.target_id()
+            if (len(witness) != 2 or witness[0] != 'ext4' or bounded == original
                     or self.guest('stat', '-c', '%s', self.image, timeout=8) != str(SIZE_BYTES)):
                 raise RuntimeError('reference bounded disk did not replace the standard mount')
         except BaseException:
@@ -138,15 +140,15 @@ class ReferenceDisk:
                 self.guest('sudo', '-n', 'umount', '--', self.target, timeout=10)
             self.guest('rm', '--', self.image, timeout=8)
             raise
-        self.saved = original
+        self.saved = original, bounded
         self.report['bounded_data_disk'] = {'bytes': SIZE_BYTES, 'type': 'ext4',
                                            'reserved_root_percent': 0, 'guest_block_device': witness[1]}
 
     def leave(self):
-        if self.saved is None or self.target_id() == self.saved:
+        if self.saved is None or self.target_id() != self.saved[1]:
             raise RuntimeError('reference bounded mount was not active')
         self.guest('sudo', '-n', 'umount', '--', self.target, timeout=10)
-        if self.target_id() != self.saved:
+        if self.target_id() != self.saved[0]:
             raise RuntimeError('reference standard disk was not restored')
         try:
             self.guest('sudo', '-n', 'e2fsck', '-fn', self.image, timeout=15)

@@ -26,6 +26,7 @@ mod network_ipam;
 mod overlay;
 mod port;
 mod process_list;
+mod prune;
 mod public_registry;
 mod registry;
 mod registry_auth;
@@ -1435,6 +1436,12 @@ impl Drop for ImagePreparation<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    Explicit { force: bool },
+    Prune,
+}
+
 struct Owner {
     vcpu_count: u8,
     memory_bytes: u64,
@@ -1522,7 +1529,9 @@ impl Owner {
         for (id, record) in restore_order {
             let result = if record.removing {
                 let mut ledger = owner.ledger.lock().unwrap();
-                owner.remove_saved_container(&mut ledger, id)
+                owner
+                    .remove_saved_container(&mut ledger, id, false)
+                    .map(|_| ())
             } else {
                 owner
                     .create_item(
@@ -1570,18 +1579,24 @@ impl Owner {
         Ok(())
     }
 
-    fn remove_saved_container(&self, ledger: &mut Ledger, id: &str) -> Result<(), Rejected> {
+    fn remove_saved_container(
+        &self,
+        ledger: &mut Ledger,
+        id: &str,
+        measure: bool,
+    ) -> Result<u64, Rejected> {
         let mut records = ledger.saved_containers.clone();
         let Some(record) = records.get_mut(id) else {
-            return Ok(());
+            return Ok(0);
         };
         if !record.removing {
             record.removing = true;
             self.publish_containers(ledger, records.clone())?;
         }
-        volume::remove_layer(self, id)?;
+        let bytes = volume::remove_layer(self, id, measure)?;
         records.remove(id);
-        self.publish_containers(ledger, records)
+        self.publish_containers(ledger, records)?;
+        Ok(bytes)
     }
 
     fn publish_tags(&self, ledger: &mut Ledger, mut tags: image::Tags) -> Result<(), Rejected> {
@@ -1653,10 +1668,12 @@ impl Owner {
                 "authenticated native channel is unresolved",
             ));
         }
-        let peer = native
-            .pool
-            .last_mut()
-            .ok_or_else(|| Rejected::internal("native channel is occupied"))?;
+        let Some(peer) = native.pool.last_mut() else {
+            // A live container can retain the last pooled connection. Use a
+            // separately authenticated channel, never retry a sent operation.
+            drop(native);
+            return call(&mut self.scoped_peer()?).map_err(Rejected::guest);
+        };
         let result = call(peer);
         if let Err(error) = &result {
             if error
@@ -2247,6 +2264,16 @@ impl Owner {
             .iter()
             .position(|network| network.matches(reference))
             .ok_or_else(|| Rejected(404, "private bridge was not found".into()))?;
+        if !self.remove_network_at(&mut ledger, index)? {
+            return Err(Rejected(
+                409,
+                "private bridge still has attached containers".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn remove_network_at(&self, ledger: &mut Ledger, index: usize) -> Result<bool, Rejected> {
         let network = &ledger.networks[index];
         if network.overlay.is_some() {
             return Err(Rejected(
@@ -2260,10 +2287,7 @@ impl Owner {
                 .iter()
                 .any(|entry| entry.network.id == network.id)
         }) {
-            return Err(Rejected(
-                409,
-                "private bridge still has attached containers".into(),
-            ));
+            return Ok(false);
         }
         let reply = self.exchange_network(json!({"action":"remove","scope":network.scope}))?;
         if reply["removed"] != true {
@@ -2274,7 +2298,8 @@ impl Owner {
         }
         let mut networks = ledger.networks.clone();
         networks.remove(index);
-        self.publish_networks(&mut ledger, networks)
+        self.publish_networks(ledger, networks)?;
+        Ok(true)
     }
 
     fn change_network(
@@ -3340,7 +3365,14 @@ impl Owner {
             Some(reference) => store
                 .prepare_tagged(reference, credentials)
                 .map(|image| (image, true)),
-            None => store.prepare(reference, credentials),
+            None => store.prepare(
+                reference,
+                credentials,
+                self.build_client
+                    .as_ref()
+                    .and_then(|client| client.gateway.as_ref())
+                    .map(|gateway| gateway.seed.as_path()),
+            ),
         }
         .map_err(|error| {
             if error
@@ -4520,6 +4552,31 @@ impl Owner {
     ) -> Result<Arc<Item>, Rejected> {
         if name.is_some_and(build_api::private_worker_name) {
             return Err(Rejected::bad("reserved default BuildKit worker name"));
+        }
+        // An explicit Buildx worker shares the default builder's single slot.
+        // Validate the request before evicting any idle worker, and never take
+        // the gateway lock while holding the ledger (worker removal needs it).
+        if config["HostConfig"]["Privileged"] == true {
+            if let Some(gateway) = self
+                .build_client
+                .as_ref()
+                .and_then(|client| client.gateway.as_ref())
+            {
+                let mount = volume::requested(&config)?;
+                {
+                    let ledger = self.ledger.lock().unwrap();
+                    let reference = ledger
+                        .tags
+                        .resolve(config["Image"].as_str().unwrap_or_default());
+                    buildkit::requested(
+                        name.unwrap_or_default(),
+                        &config,
+                        reference,
+                        mount.as_ref(),
+                    )?;
+                }
+                gateway.release_idle(self, Duration::ZERO)?;
+            }
         }
         self.create_item_cancellable(name, config, None, Some(client))
     }
@@ -6146,14 +6203,33 @@ impl Owner {
     }
 
     fn remove(&self, item: &Arc<Item>, force: bool) -> Result<(), Rejected> {
+        self.remove_container(item, Removal::Explicit { force })
+            .map(|_| ())
+    }
+
+    // A prune (no explicit removal request) skips containers that started,
+    // restarted or disappeared between discovery and taking the control lock.
+    fn remove_container(
+        &self,
+        item: &Arc<Item>,
+        mode: Removal,
+    ) -> Result<Option<u64>, Rejected> {
         let _control = item.control.lock().unwrap();
         let mut cancelled = false;
         loop {
             let mut ledger = self.ledger.lock().unwrap();
             let mut state = item.state();
+            if mode == Removal::Prune {
+                if ledger.closing || ledger.poisoned {
+                    return Err(Rejected(409, "native OCI state is unresolved".into()));
+                }
+                if state.removed || !matches!(state.status(), "created" | "exited") {
+                    return Ok(None);
+                }
+            }
             if state.removed {
                 if cancelled {
-                    return Ok(());
+                    return Ok(None);
                 }
                 return Err(Rejected(404, "container was already removed".into()));
             }
@@ -6161,14 +6237,18 @@ impl Owner {
                 return Err(Rejected::internal("guest cleanup is unresolved"));
             }
             if !state.started || state.terminal.is_some() {
-                self.remove_saved_container(&mut ledger, &item.container.id)?;
+                let bytes = self.remove_saved_container(
+                    &mut ledger,
+                    &item.container.id,
+                    mode == Removal::Prune,
+                )?;
                 self.retire(&mut ledger, item, &mut state);
                 drop(state);
                 self.collect_retired_image(&mut ledger, item.container.image.target());
                 self.collect_removed_platform(&mut ledger, &item.container.image.manifest);
-                return Ok(());
+                return Ok(Some(bytes));
             }
-            if !force {
+            if !matches!(mode, Removal::Explicit { force: true }) {
                 return Err(Rejected(409, "container is running".into()));
             }
             if state.paused {

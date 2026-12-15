@@ -387,6 +387,26 @@ pub(crate) mod guest {
             };
 
             let source = match source {
+                DataSource::Emulator(directory) => {
+                    let tmp = open_mounted_path(scope.root, "tmp")?;
+                    let source = open_mounted_path(
+                        &tmp,
+                        &format!("{directory}{}", super::bundle::QEMU_TARGET),
+                    )?;
+                    let info = source.metadata()?;
+                    if mount_id(&source)? != mount_id(&tmp)?
+                        || !info.is_file()
+                        || info.nlink() != 1
+                        || info.uid() != crate::spec::UID_BASE
+                        || info.gid() != crate::spec::GID_BASE
+                        || info.mode() & 0o7777 != 0o555
+                        || info.len() == 0
+                    {
+                        return Err(io::Error::other("invalid BuildKit emulator file identity"));
+                    }
+                    let namespace = crate::exec_fixture::target_mount_namespace(scope.pidfd)?;
+                    return Ok((clone_worker_overlay(&namespace, &source)?, false));
+                }
                 DataSource::Snapshot(relative) => from_cache(relative)?,
                 DataSource::Temporary(relative) => {
                     let path = format!("tmp/{relative}");

@@ -300,25 +300,56 @@ impl Service {
             ),
             Ticket::Owner(reservation) => {
                 let result = (|| -> anyhow::Result<String> {
-                    if self.store.contains_transaction(&chain, config, &mut ancestry, check)? {
+                    if self
+                        .store
+                        .contains_transaction(&chain, config, &mut ancestry, check)?
+                    {
                         crate::startup_profile::Operation::new("layer_reused").success(0);
                         return Ok(chain.clone());
                     }
                     let local = self.store.has_blob(blob, size)?;
-                    Frame::write(&mut *stream, Kind::LayerPrepare, id, &json!({"state":if local { "local" } else { "ready" }, "size":if local { 0 } else { size }, "chain":chain}))?;
+                    let ready = json!({
+                        "state": if local { "local" } else { "ready" },
+                        "size": if local { 0 } else { size },
+                        "chain": chain,
+                    });
+                    Frame::write(&mut *stream, Kind::LayerPrepare, id, &ready)?;
+                    let preparation = crate::layer_store::Preparation {
+                        parent: parent.as_deref(),
+                        diff_id: diff,
+                        blob,
+                        media_type: media,
+                        config,
+                    };
                     if local {
-                        self.store.prepare_transaction(crate::layer_store::Preparation { parent: parent.as_deref(), diff_id: diff, blob, media_type: media, config }, None, &mut ancestry, check)
-                    } else {
-                        crate::startup_profile::Operation::new("stream_reserved_bytes").success(crate::wire::LAYER_STREAM_RESERVATION as u64);
-                        let result = self.store.prepare_transaction(crate::layer_store::Preparation { parent: parent.as_deref(), diff_id: diff, blob, media_type: media, config }, Some((stream, size)), &mut ancestry, check);
-                        if result.is_ok() { received_bytes = size; }
-                        result
+                        return self.store.prepare_transaction(
+                            preparation,
+                            None,
+                            &mut ancestry,
+                            check,
+                        );
                     }
-                })().map_err(|error| format!("{error:#}"));
+                    crate::startup_profile::Operation::new("stream_reserved_bytes")
+                        .success(crate::wire::LAYER_STREAM_RESERVATION as u64);
+                    let result = crate::layer_stream::receive(stream, size, |body| {
+                        self.store.prepare_transaction(
+                            preparation,
+                            Some((body, size)),
+                            &mut ancestry,
+                            check,
+                        )
+                    });
+                    if result.is_ok() {
+                        received_bytes = size;
+                    }
+                    result
+                })();
                 if result.is_ok() {
                     timings = self.store.take_timings(&chain);
                 }
-                reservation.finish(result).map_err(anyhow::Error::msg)?;
+                // Waiters share text diagnostics. Keep the typed cause for the wire reply.
+                let _ = reservation.finish(result.as_ref().cloned().map_err(|e| format!("{e:#}")));
+                result?;
             }
         }
         check()?;

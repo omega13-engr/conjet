@@ -409,7 +409,14 @@ pub(crate) mod guest {
     pub(crate) fn remove_measured(name: &str, expires: Instant) -> io::Result<u64> {
         inspect(name)?;
         let root = Path::new(VOLUMES).join(name);
-        let mut directories = vec![fs::read_dir(&root)?];
+        let size = tree_bytes(&root, expires)?;
+        fs::remove_dir_all(root)?;
+        File::open(VOLUMES)?.sync_all()?;
+        Ok(size)
+    }
+
+    pub(crate) fn tree_bytes(root: &Path, expires: Instant) -> io::Result<u64> {
+        let mut directories = vec![fs::read_dir(root)?];
         let mut links = HashSet::new();
         let mut size = 0u64;
         while let Some(directory) = directories.last_mut() {
@@ -432,8 +439,6 @@ pub(crate) mod guest {
         if Instant::now() >= expires {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        fs::remove_dir_all(root)?;
-        File::open(VOLUMES)?.sync_all()?;
         Ok(size)
     }
 

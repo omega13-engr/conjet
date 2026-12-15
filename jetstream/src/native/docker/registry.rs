@@ -6,6 +6,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -44,8 +45,9 @@ pub(super) struct Store {
     owned_registry: Option<SocketAddr>,
     tls: Option<super::registry_tls::Trust>,
     public: public_registry::Pins,
+    anonymous: public_registry::metadata::Client,
     resolved_public: BTreeMap<String, String>,
-    build_mirror: Option<super::build_mirror::Cache>,
+    build_mirror: Option<Arc<super::build_mirror::Cache>>,
     encoding: PackageEncoding,
     installed: BTreeMap<String, String>,
     _lock: File,
@@ -245,8 +247,59 @@ struct Download<'a> {
     created: Vec<PathBuf>,
     deadline: Instant,
     token: Option<public_registry::Token>,
+    manifest: Option<Vec<u8>>,
     local: Option<LocalAuth<'a>>,
     hub: Option<&'a registry_auth::Credentials>,
+}
+
+impl Download<'_> {
+    fn public_token(&mut self, repository: &str) -> anyhow::Result<&public_registry::Token> {
+        if self.token.is_none() {
+            self.token = Some(public_registry::Token::acquire_scoped(
+                repository,
+                self.hub,
+                self.deadline,
+            )?);
+        }
+        Ok(self.token.as_ref().expect("scoped public token"))
+    }
+}
+
+fn fetch_blobs(
+    jobs: &[(&oci_stage::Descriptor, PathBuf)],
+    fetch: impl Fn(&oci_stage::Descriptor, &mut tempfile::NamedTempFile) -> anyhow::Result<u64> + Sync,
+) -> anyhow::Result<Vec<tempfile::NamedTempFile>> {
+    let mut results = Vec::with_capacity(jobs.len());
+    let fetch = &fetch;
+    for batch in jobs.chunks(4) {
+        std::thread::scope(|scope| -> anyhow::Result<()> {
+            let mut workers = Vec::new();
+            for (blob, path) in batch {
+                workers.push(std::thread::Builder::new().spawn_scoped(scope, move || {
+                    let mut pending =
+                        tempfile::NamedTempFile::new_in(path.parent().expect("blob parent"))?;
+                    let size = fetch(blob, &mut pending)?;
+                    ensure!(size == blob.size as u64, "registry blob size mismatch");
+                    ensure!(
+                        oci_stage::digest_file(pending.as_file_mut(), size)?
+                            == suffix(&blob.digest)?,
+                        "registry blob digest mismatch"
+                    );
+                    pending.as_file().sync_all()?;
+                    Ok::<_, anyhow::Error>(pending)
+                })?);
+            }
+            for worker in workers {
+                results.push(
+                    worker
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("registry worker panicked"))??,
+                );
+            }
+            Ok(())
+        })?;
+    }
+    Ok(results)
 }
 
 struct LocalAuth<'a> {
@@ -456,6 +509,7 @@ impl Store {
                 PackageEncoding::Json
             },
             installed,
+            anonymous: Default::default(),
             resolved_public: BTreeMap::new(),
             build_mirror: None,
             _lock: lock,
@@ -593,9 +647,14 @@ impl Store {
         Ok(receipt)
     }
 
-    fn publish_image(&self, manifest: &str, output: &Path) -> anyhow::Result<()> {
+    fn publish_image(
+        &self,
+        manifest: &str,
+        output: &Path,
+        usage: oci_stage::ImageUse,
+    ) -> anyhow::Result<()> {
         if self.encoding == PackageEncoding::DiskV2 {
-            oci_stage::publish_layer_receipt(&self.root, manifest, output)
+            oci_stage::publish_layer_receipt(&self.root, manifest, usage, output)
         } else {
             oci_stage::publish_with_encoding(&self.root, manifest, output, self.encoding)
                 .map(|_| ())
@@ -981,24 +1040,26 @@ impl Store {
         let unpacked =
             if let Some((path, receipt)) = self.package_receipt(&image.manifest, &image.receipt)? {
                 let encoding = package_encoding(&receipt)?;
-                let size = oci_stage::open_bounded(
+                oci_stage::open_bounded(
                     &self.root,
                     &path.join(package_name(encoding)),
                     encoding.byte_limit(),
                 )?
                 .metadata()?
-                .len();
-                if let Some(sizes) = content_sizes {
-                    sizes.insert(format!("package:{}", image.manifest), size);
-                }
-                size
+                .len()
             } else {
                 image.receipt["rootfs_bytes"]
                     .as_u64()
                     .context("missing verified rootfs size")?
             };
+        // Multiple index targets share the same rootfs even before a fallback
+        // package is materialized. Account for it under the leaf manifest.
+        if let Some(sizes) = content_sizes {
+            sizes.insert(format!("package:{}", image.manifest), unpacked);
+        }
         let total = content + unpacked;
-        let platform = serde_json::json!({"os":"linux","architecture":"arm64"});
+        info["Architecture"] = config["architecture"].clone();
+        let platform = json!({"os":"linux","architecture":config["architecture"]});
         info["Size"] = Value::from(total);
         info["Manifests"] = serde_json::json!([{
             "ID":image.manifest, "Available":true, "Kind":"image",
@@ -1029,22 +1090,16 @@ impl Store {
         &self.root
     }
 
-    pub(super) fn worker_registry_file(
-        &mut self,
-        repository: &str,
-        digest: &str,
-        manifest_request: bool,
-    ) -> anyhow::Result<(File, &'static str, String, bool)> {
+    pub(super) fn build_mirror(&mut self) -> anyhow::Result<Arc<super::build_mirror::Cache>> {
         ensure!(self.public.enabled(), "public build mirror is disabled");
-        if self.build_mirror.is_none() {
-            self.build_mirror = Some(super::build_mirror::Cache::new(
-                self.root.join("build-mirror"),
-            )?);
+        if let Some(cache) = &self.build_mirror {
+            return Ok(cache.clone());
         }
-        self.build_mirror
-            .as_mut()
-            .unwrap()
-            .read(repository, digest, manifest_request)
+        let cache = Arc::new(super::build_mirror::Cache::new(
+            self.root.join("build-mirror"),
+        )?);
+        self.build_mirror = Some(cache.clone());
+        Ok(cache)
     }
 
     pub(super) fn archive_layer_limit(&self) -> u64 {
@@ -1059,7 +1114,9 @@ impl Store {
         let mut created = Vec::new();
         let result = (|| {
             for image in images {
-                if let Some(blobs) = self.publish_blobs(&image.manifest, image.blobs)? {
+                if let Some(blobs) =
+                    self.publish_blobs(&image.manifest, image.blobs, oci_stage::ImageUse::Archive)?
+                {
                     created.extend(blobs);
                     manifests.push(image.manifest.clone());
                 }
@@ -1192,7 +1249,8 @@ impl Store {
                 },
             );
         }
-        self.publish_blobs(manifest, blobs).map(|_| ())
+        self.publish_blobs(manifest, blobs, oci_stage::ImageUse::Native)
+            .map(|_| ())
     }
 
     pub(super) fn seed_frozen_layout(&self, layout: &Path) -> anyhow::Result<()> {
@@ -1229,6 +1287,7 @@ impl Store {
         &self,
         manifest: &str,
         blobs: BTreeMap<String, archive::Blob<'_>>,
+        usage: oci_stage::ImageUse,
     ) -> anyhow::Result<Option<Vec<PathBuf>>> {
         let target = self.path(manifest)?;
         if target.try_exists()? {
@@ -1274,7 +1333,7 @@ impl Store {
                 free >= self.encoding.byte_limit(),
                 "OCI backing filesystem has insufficient available bytes for image publication"
             );
-            self.publish_image(manifest, &target)?;
+            self.publish_image(manifest, &target, usage)?;
             Ok(())
         })();
         if result.is_err() {
@@ -1289,12 +1348,27 @@ impl Store {
         &mut self,
         reference: &str,
         credentials: Option<&registry_auth::Credentials>,
+        buildkit_seed: Option<&Path>,
     ) -> anyhow::Result<(Image, bool)> {
         let name = self.reference(reference)?;
         let scoped = !matches!(name.origin, Origin::Public);
         let reference = name.canonical(name.manifest);
         if !scoped && credentials.is_none() {
             if let Some(image) = self.get(&reference)? {
+                return Ok((image, false));
+            }
+            // Buildx pulls its docker-container worker even on managed hosts
+            // that bundle the same immutable OCI layout as the default driver.
+            if let Some(layout) = buildkit_seed.filter(|_| reference == super::buildkit::IMAGE) {
+                self.seed_layout(
+                    layout,
+                    &reference,
+                    conjet_launch_service::spec::BUILDKIT_CONFIG,
+                )
+                .context("stage the pinned BuildKit worker")?;
+                let image = self
+                    .get(&reference)?
+                    .context("missing staged BuildKit image")?;
                 return Ok((image, false));
             }
         }
@@ -1313,6 +1387,7 @@ impl Store {
                 &mut proof,
             )?;
             public_registry::verified_manifest(&proof, name.manifest)?;
+            download.manifest = Some(proof);
             if let Some(image) = self.get(&reference)? {
                 return Ok((image, true));
             }
@@ -1425,12 +1500,27 @@ impl Store {
                 manifest: &digest,
                 origin: tagged.origin,
             };
+            download.manifest = Some(raw);
             return self.prepare_digest(&reference, name, download);
         }
         let repository = &tagged.repository;
-        let token =
-            public_registry::Token::acquire_scoped(repository, download.hub, download.deadline)?;
-        let resolved = token.resolve(repository, tagged.tag, download.deadline)?;
+        let (resolved, raw) = if download.hub.is_some() {
+            let deadline = download.deadline;
+            download
+                .public_token(repository)?
+                .resolve(repository, tagged.tag, deadline)?
+        } else {
+            let mut body = Vec::new();
+            self.anonymous.download(
+                repository,
+                "manifests",
+                tagged.tag,
+                oci_stage::METADATA_LIMIT,
+                download.deadline,
+                &mut body,
+            )?;
+            (public_registry::resolve_manifest(&body)?, body)
+        };
         if repository.as_ref() == "moby/buildkit" && tagged.tag == "buildx-stable-1" {
             ensure!(
                 super::buildkit::approved_manifest(&resolved.digest),
@@ -1438,7 +1528,7 @@ impl Store {
                 resolved.digest
             );
         }
-        download.token = Some(token);
+        download.manifest = Some(raw);
         let manifest = resolved.index_digest.as_deref().unwrap_or(&resolved.digest);
         let reference = format!("{}@{manifest}", tagged.name);
         let name = Reference {
@@ -1717,6 +1807,7 @@ impl Store {
             created: Vec::new(),
             deadline: Instant::now() + Duration::from_secs(seconds),
             token: None,
+            manifest: None,
             local,
             hub,
         })
@@ -1754,26 +1845,34 @@ impl Store {
                 );
             }
             let manifest = oci_stage::read_manifest(&self.root, name.manifest)?;
-            self.receive(
-                name,
-                "blobs",
-                &manifest.config.digest,
-                manifest.config.size.min(METADATA),
-                &mut download,
-            )?;
-            for layer in manifest.layers {
+            for layer in &manifest.layers {
                 ensure!(
                     layer.size <= total_layer,
                     "OCI layer descriptors exceed network budget"
                 );
-                self.receive(name, "blobs", &layer.digest, layer.size, &mut download)?;
                 total_layer -= layer.size;
+            }
+            ensure!(
+                manifest.config.size <= METADATA,
+                "OCI config exceeds network budget"
+            );
+            let blobs = std::iter::once(&manifest.config).chain(&manifest.layers);
+            if matches!(name.origin, Origin::Public) {
+                self.receive_public_blobs(&name.repository, blobs, &mut download)?;
+            } else {
+                for blob in blobs {
+                    self.receive(name, "blobs", &blob.digest, blob.size, &mut download)?;
+                }
             }
             ensure!(
                 download.free >= self.encoding.byte_limit(),
                 "OCI backing filesystem has insufficient available bytes for image publication"
             );
-            self.publish_image(name.manifest, &self.path(name.manifest)?)?;
+            self.publish_image(
+                name.manifest,
+                &self.path(name.manifest)?,
+                oci_stage::ImageUse::Native,
+            )?;
             let mut image = self
                 .get_manifest(reference, name.manifest)?
                 .context("published OCI receipt is missing")?;
@@ -1797,14 +1896,7 @@ impl Store {
         Ok(name.canonical(name.manifest))
     }
 
-    fn receive(
-        &self,
-        name: &Reference,
-        kind: &str,
-        digest: &str,
-        bound: usize,
-        download: &mut Download<'_>,
-    ) -> anyhow::Result<()> {
+    fn missing_blob(&self, digest: &str, bound: usize) -> anyhow::Result<Option<PathBuf>> {
         let expected = suffix(digest)?;
         let file = self.root.join("blobs/sha256").join(expected);
         if file.try_exists()? {
@@ -1814,41 +1906,128 @@ impl Store {
                 oci_stage::digest_file(&mut stored, size)? == expected,
                 "cached OCI blob digest mismatch"
             );
+            return Ok(None);
+        }
+        Ok(Some(file))
+    }
+
+    fn receive_public_blobs<'a>(
+        &self,
+        repository: &str,
+        blobs: impl Iterator<Item = &'a oci_stage::Descriptor>,
+        download: &mut Download<'_>,
+    ) -> anyhow::Result<()> {
+        // Reserve the entire batch before starting workers. Repeated layers
+        // share a single transfer and only the owner publishes verified files.
+        let mut seen = BTreeMap::new();
+        let mut jobs = Vec::new();
+        let mut available = download.free;
+        for blob in blobs {
+            if let Some(size) = seen.insert(&blob.digest, blob.size) {
+                ensure!(size == blob.size, "conflicting OCI blob sizes");
+                continue;
+            }
+            if let Some(file) = self.missing_blob(&blob.digest, blob.size)? {
+                available = available
+                    .checked_sub(blob.size as u64)
+                    .context("insufficient space for OCI blobs")?;
+                jobs.push((blob, file));
+            }
+        }
+        if jobs.is_empty() {
             return Ok(());
         }
+        let deadline = download.deadline;
+        let token = download
+            .hub
+            .is_some()
+            .then(|| download.public_token(repository))
+            .transpose()?;
+        let pending = fetch_blobs(&jobs, |blob, pending| match token {
+            Some(token) => token.download(
+                repository,
+                "blobs",
+                &blob.digest,
+                blob.size,
+                deadline,
+                pending,
+            ),
+            None => self.anonymous.download(
+                repository,
+                "blobs",
+                &blob.digest,
+                blob.size,
+                deadline,
+                pending,
+            ),
+        })?;
+        for ((blob, file), pending) in jobs.into_iter().zip(pending) {
+            pending.persist_noclobber(&file)?;
+            download.free -= blob.size as u64;
+            download.created.push(file);
+        }
+        Ok(())
+    }
+
+    fn receive(
+        &self,
+        name: &Reference,
+        kind: &str,
+        digest: &str,
+        bound: usize,
+        download: &mut Download<'_>,
+    ) -> anyhow::Result<()> {
+        // Consume the tag or scoped digest response even on cache hits so an
+        // index body can never be mistaken for its selected child manifest.
+        let response = if kind == "manifests" {
+            download.manifest.take()
+        } else {
+            None
+        };
+        let expected = suffix(digest)?;
+        let Some(file) = self.missing_blob(digest, bound)? else {
+            return Ok(());
+        };
         let bound = bound.min(download.free as usize);
         let mut pending = tempfile::NamedTempFile::new_in(file.parent().expect("blob parent"))?;
-        let size = match name.origin {
-            Origin::Public => {
-                if download.token.is_none() {
-                    download.token = Some(public_registry::Token::acquire_scoped(
-                        &name.repository,
-                        download.hub,
-                        download.deadline,
-                    )?);
-                }
-                download
-                    .token
-                    .as_ref()
-                    .expect("scoped public token")
-                    .download(
+        let size = if let Some(bytes) = response {
+            ensure!(
+                bytes.len() <= bound,
+                "registry manifest exceeds its byte bound"
+            );
+            pending.write_all(&bytes)?;
+            bytes.len() as u64
+        } else {
+            match name.origin {
+                Origin::Public if download.hub.is_none() => self.anonymous.download(
+                    &name.repository,
+                    kind,
+                    digest,
+                    bound,
+                    download.deadline,
+                    &mut pending,
+                )?,
+                Origin::Public => {
+                    let deadline = download.deadline;
+                    download.public_token(&name.repository)?.download(
                         &name.repository,
                         kind,
                         digest,
                         bound,
-                        download.deadline,
+                        deadline,
                         &mut pending,
                     )?
+                }
+                origin => self.receive_scoped(
+                    origin,
+                    Some(&name.repository),
+                    &format!("/v2/{}/{kind}/{digest}", name.repository),
+                    kind == "blobs",
+                    bound,
+                    download,
+                    &mut pending,
+                )?,
             }
-            origin => self.receive_scoped(
-                origin,
-                Some(&name.repository),
-                &format!("/v2/{}/{kind}/{digest}", name.repository),
-                kind == "blobs",
-                bound,
-                download,
-                &mut pending,
-            )?,
         };
         ensure!(
             oci_stage::digest_file(pending.as_file_mut(), size)? == expected,
@@ -2083,6 +2262,10 @@ impl Store {
     }
 
     pub(super) fn installed(&self, image: &Image) -> anyhow::Result<bool> {
+        ensure!(
+            image.receipt["platform"] == "linux/arm64",
+            "native containers require a Linux ARM64 image, foreign architectures are supported only for builds"
+        );
         let Some(hash) = self.installed.get(&image.metadata.config_digest) else {
             return Ok(false);
         };
@@ -2435,6 +2618,14 @@ mod tests {
     use super::*;
 
     fn layer_import(command: &str, wrong_diff: bool) -> archive::Import<'static> {
+        platform_import(command, wrong_diff, "arm64")
+    }
+
+    fn platform_import(
+        command: &str,
+        wrong_diff: bool,
+        architecture: &str,
+    ) -> archive::Import<'static> {
         let mut tar = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_ustar();
         header.set_mode(0o755);
@@ -2449,7 +2640,7 @@ mod tests {
         } else {
             archive::digest(&layer)
         };
-        let config = serde_json::to_vec(&json!({"os":"linux", "architecture":"arm64",
+        let config = serde_json::to_vec(&json!({"os":"linux", "architecture":architecture,
             "config":{"Cmd":[command]}, "rootfs":{"type":"layers","diff_ids":[diff]}}))
         .unwrap();
         let descriptor = |bytes: &[u8], media: &str| {
@@ -2470,6 +2661,77 @@ mod tests {
                 .map(|bytes| (archive::digest(&bytes), archive::Blob::Inline(bytes)))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn pinned_buildkit_pull_rejects_a_corrupt_packaged_manifest() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let seed = root.join("seed");
+        let images = root.join("images");
+        for path in [&seed, &images] {
+            fs::create_dir(path).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let reference = super::super::buildkit::IMAGE;
+        let digest = reference.split_once("@sha256:").unwrap().1;
+        let blobs = seed.join("blobs/sha256");
+        fs::create_dir_all(&blobs).unwrap();
+        fs::write(blobs.join(digest), b"corrupt manifest").unwrap();
+        let mut store = Store::open(images, &root, None, true, &json!({})).unwrap();
+        let error = store
+            .prepare(
+                reference.trim_start_matches("docker.io/"),
+                None,
+                Some(&seed),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "stage the pinned BuildKit worker");
+        assert_eq!(error.root_cause().to_string(), "OCI blob digest mismatch");
+        assert!(store.get(reference).unwrap().is_none());
+    }
+
+    #[test]
+    fn cross_build_archives_preserve_platform_without_native_installation() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::set_permissions(
+            temp.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut store = Store::open(
+            root.clone(),
+            root.parent().unwrap(),
+            None,
+            true,
+            &json!({"disk_image_store":true}),
+        )
+        .unwrap();
+        let mirror = store.build_mirror().unwrap();
+        let _busy = mirror.blob_download.lock().unwrap();
+        assert!(Arc::ptr_eq(&mirror, &store.build_mirror().unwrap()));
+        let import = platform_import("/probe", false, "amd64");
+        let reference = import.reference();
+        store.import(vec![import]).unwrap();
+        let image = store.get(&reference).unwrap().unwrap();
+        assert_eq!(image.receipt["platform"], "linux/amd64");
+        assert!(store.installed(&image).is_err());
+        let mut info = json!({});
+        store.add_image_metadata(&image, &mut info, None).unwrap();
+        assert_eq!(info["Architecture"], "amd64");
+        assert_eq!(
+            info["Manifests"][0]["Descriptor"]["platform"]["architecture"],
+            "amd64"
+        );
+        assert!(
+            store
+                .import(vec![platform_import("/probe", false, "unknown")])
+                .is_err()
+        );
     }
 
     #[test]
@@ -2518,8 +2780,13 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut info = json!({"Config":{}});
-        store.add_image_metadata(&image, &mut info, None).unwrap();
+        let mut sizes = BTreeMap::new();
+        store
+            .add_image_metadata(&image, &mut info, Some(&mut sizes))
+            .unwrap();
         assert!(info["Size"].as_u64().unwrap() > 0);
+        assert_eq!(info["Size"], sizes.values().sum::<u64>());
+        assert_eq!(sizes[&format!("package:{}", manifests[0])], 7);
         // save/load works before any fallback has been materialized.
         let file = archive::export(
             &store,
@@ -2916,6 +3183,49 @@ mod tests {
     }
 
     #[test]
+    fn public_blob_fetch_overlaps_requests_and_discards_invalid_batches() {
+        use std::sync::{Condvar, Mutex};
+        let root = tempfile::tempdir().unwrap();
+        let blobs: Vec<oci_stage::Descriptor> = [b"a", b"b"]
+            .iter()
+            .map(|body| {
+                serde_json::from_value(json!({
+                    "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                    "size": 1, "digest": format!("sha256:{:x}", Sha256::digest(body))
+                }))
+                .unwrap()
+            })
+            .collect();
+        let jobs: Vec<_> = blobs
+            .iter()
+            .map(|blob| (blob, root.path().join(&blob.digest)))
+            .collect();
+        let started = Mutex::new(0);
+        let ready = Condvar::new();
+        let result = fetch_blobs(&jobs, |blob, file| {
+            let mut count = started.lock().unwrap();
+            *count += 1;
+            ready.notify_all();
+            let (count, _) = ready
+                .wait_timeout_while(count, Duration::from_secs(1), |n| *n < 2)
+                .unwrap();
+            ensure!(*count == 2, "requests did not overlap");
+            drop(count);
+            file.write_all(if blob.digest == blobs[0].digest {
+                b"a"
+            } else {
+                b"x"
+            })?;
+            Ok(1)
+        });
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "registry blob digest mismatch"
+        );
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
     fn registry_errors_roll_back_downloaded_objects() {
         use sha2::{Digest, Sha256};
         use std::net::TcpListener;
@@ -2951,6 +3261,17 @@ mod tests {
                 for (status, body) in [("200 OK", manifest.as_str()), (status, body)] {
                     let (mut client, _) = listener.accept().unwrap();
                     let mut request = BufReader::new(&client);
+                    let mut first = String::new();
+                    request.read_line(&mut first).unwrap();
+                    let resource = if body == manifest {
+                        "manifests"
+                    } else {
+                        "blobs"
+                    };
+                    assert!(
+                        first.starts_with(&format!("GET /v2/fixture/{resource}/")),
+                        "{first}"
+                    );
                     loop {
                         let mut line = String::new();
                         request.read_line(&mut line).unwrap();
@@ -2976,7 +3297,7 @@ mod tests {
             )
             .unwrap();
             let reference = format!("{address}/fixture@{digest}");
-            let result = store.prepare(&reference, None);
+            let result = store.prepare(&reference, None, None);
             serve.join().unwrap();
             assert_eq!(result.err().unwrap().to_string(), expected);
             untouched(root.path());
@@ -2993,6 +3314,7 @@ mod tests {
             owned_registry: None,
             tls: None,
             public: public_registry::Pins::default(),
+            anonymous: Default::default(),
             resolved_public: BTreeMap::new(),
             build_mirror: None,
             encoding: PackageEncoding::DiskV2,
@@ -3014,7 +3336,9 @@ mod tests {
             },
         )]);
 
-        let error = store.publish_blobs(&digest, blobs).unwrap_err();
+        let error = store
+            .publish_blobs(&digest, blobs, oci_stage::ImageUse::Archive)
+            .unwrap_err();
 
         assert_eq!(
             error.to_string(),

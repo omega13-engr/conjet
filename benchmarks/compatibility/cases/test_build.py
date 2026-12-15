@@ -1,5 +1,6 @@
 """Buildx conformance fixtures and pending contracts."""
 import base64
+from contextlib import ExitStack
 import gzip
 import hashlib
 import http.client
@@ -19,7 +20,7 @@ import unittest
 from urllib.parse import quote, urlencode
 import uuid
 
-from builders import BUILDKIT, BUILDX, DOCKER, buildkit
+from builders import BUILDKIT, BUILDX, DOCKER, WAIT_FOR_RELEASE, buildkit, release_build
 from guest_probe import compile_probe
 import image_archives
 from support import API, alpine, container, demultiplex, exec_command, pinned_image
@@ -81,6 +82,10 @@ class CompatibilityTests(unittest.TestCase):
                     output = root / label
                     kit.build('--file', recipe, '--output', f'type=local,dest={output}',
                               *options, source)
+                    verify(label, files)
+
+                def verify(label, files):
+                    output = root / label
                     paths = {item.relative_to(output).as_posix()
                              for item in output.rglob('*') if item.is_file()}
                     self.assertEqual(paths, set(files))
@@ -90,35 +95,55 @@ class CompatibilityTests(unittest.TestCase):
                         self.assertEqual(actual, data)
                         hashes[name] = hashlib.sha256(actual).hexdigest()
                     expected[label] = hashes
-                    return output
 
-                for label, recipe, files, options in (
+                def bake_exports(recipes):
+                    # Keep distinct Dockerfiles (including per-file ignore rules),
+                    # solves and output directories while sharing one Buildx client.
+                    targets = {}
+                    for label, dockerfile, _, args in recipes:
+                        recipe = source / (label + '.Dockerfile')
+                        recipe.write_text(dockerfile)
+                        output = root / label
+                        output.mkdir()
+                        targets[label] = {
+                            'context': str(source), 'dockerfile': recipe.name,
+                            'platforms': ['linux/arm64'], 'network': 'none', 'args': args,
+                            'output': [f'type=local,dest={output}'],
+                        }
+                    plan = root / 'docker-bake.json'
+                    plan.write_text(json.dumps({'target': targets}))
+                    kit.command('bake', '--progress', 'plain', '--file', str(plan), *targets)
+                    for label, _, files, _ in recipes:
+                        with self.subTest(recipe=label):
+                            verify(label, files)
+
+                local_recipes = (
                     ('from-arg-env',
                      'ARG STAGE=linux/arm64\nFROM --platform=${STAGE} scratch AS compile\n'
                      + shell.split('\n', 1)[1] +
                      'ARG PREFIX=default\nENV FIXTURE=${PREFIX}-env\n'
                      'RUN printf "%s\\n" "$FIXTURE" >/app.txt\n'
                      'FROM scratch\nCOPY --from=compile /app.txt /app.txt\n',
-                     {'app.txt': b'passing-env\n'}, ('--build-arg', 'PREFIX=passing')),
+                     {'app.txt': b'passing-env\n'}, {'PREFIX': 'passing'}),
                     ('copy-chown-chmod-link',
                      shell.replace('FROM scratch\n', 'FROM scratch AS verify\n', 1) +
                      'COPY --link --chown=1234:2345 --chmod=0640 payload /payload\n'
                      'RUN /bin/busybox stat -c "%u:%g:%a" /payload >/proof\n'
                      'FROM scratch\nCOPY --from=verify /proof /proof\n',
-                     {'proof': b'1234:2345:640\n'}, ()),
+                     {'proof': b'1234:2345:640\n'}, {}),
                     ('add-archive',
                      shell.replace('FROM scratch\n', 'FROM scratch AS verify\n', 1) +
                      'ADD --link --chown=1001:1002 --chmod=0644 fixture.tar /content/\n'
                      'RUN /bin/busybox stat -c "%u:%g:%a" /content/expanded >/proof\n'
                      'FROM scratch\nCOPY --from=verify /content/expanded /content/expanded\n'
                      'COPY --from=verify /proof /proof\n',
-                     {'content/expanded': b'fixture-archive\n', 'proof': b'1001:1002:644\n'}, ()),
+                     {'content/expanded': b'fixture-archive\n', 'proof': b'1001:1002:644\n'}, {}),
                     ('unpacked-disabled',
                      'FROM scratch\nADD --unpack=false fixture.tar /fixture.tar\n',
-                     {'fixture.tar': (source / 'fixture.tar').read_bytes()}, ()),
+                     {'fixture.tar': (source / 'fixture.tar').read_bytes()}, {}),
                     ('ignore-case',
                      'FROM scratch\nCOPY . /\n',
-                     {'payload': b'fixture-payload\n'}, ()),
+                     {'payload': b'fixture-payload\n'}, {}),
                     ('heredoc-workdir-user-run',
                      shell.replace('FROM scratch\n', 'FROM scratch AS build\n', 1) +
                      'WORKDIR /workspace\nCOPY <<EOF /hello\n' 'hello-heredoc\nEOF\n'
@@ -126,7 +151,7 @@ class CompatibilityTests(unittest.TestCase):
                      'USER 1234:2345\n'
                      'RUN --network=none ["/bin/busybox", "sh", "-c", "/bin/busybox id -u > identity; /bin/busybox id -g >> identity; pwd >> identity; /bin/busybox cat /hello >> identity"]\n'
                      'FROM scratch\nCOPY --from=build /workspace/identity /proof\n',
-                     {'proof': b'1234\n2345\n/workspace\nhello-heredoc\n'}, ()),
+                     {'proof': b'1234\n2345\n/workspace\nhello-heredoc\n'}, {}),
                     ('run-bind-cache-tmpfs',
                      shell.replace('FROM scratch\n', 'FROM scratch AS build\n', 1) +
                      'RUN --mount=type=bind,source=payload,target=/input '
@@ -139,10 +164,8 @@ class CompatibilityTests(unittest.TestCase):
                      'RUN --mount=type=cache,id=dockerfile-meta,target=/fixture-cache,sharing=locked '
                      'test ! -e /volatile/result; exec /bin/busybox cmp /out /fixture-cache/result\n'
                      'FROM scratch\nCOPY --from=build /out /out\n',
-                     {'out': b'fixture-payload\n'}, ()),
-                ):
-                    with self.subTest(recipe=label):
-                        export(label, recipe, files, *options)
+                     {'out': b'fixture-payload\n'}, {}),
+                )
 
                 def owned_address(path):
                     status, raw = session.request('POST', path + '/start')
@@ -198,12 +221,14 @@ exec /bin/busybox nc -ll -p 18080 -e /tmp/response
                            f'RUN --network=host /bin/busybox wget -Y off -q -T 2 -O /data.tar.gz {url}\n'
                            'FROM scratch\nCOPY --from=build /data.tar.gz /data.tar.gz\n',
                            {'data.tar.gz': compressed}, '--allow', 'network.host')
-                    export('verified-remote-unpack',
-                           f'FROM scratch\nADD --checksum={source_digest} --unpack=true {url} /verified/\n',
-                           {'verified/expanded': b'fixture-archive\n'})
-                    export('verified-remote-bytes',
-                           f'FROM scratch\nADD --checksum={source_digest} {url} /data.tar.gz\n',
-                           {'data.tar.gz': compressed})
+                    bake_exports(local_recipes + (
+                        ('verified-remote-unpack',
+                         f'FROM scratch\nADD --checksum={source_digest} --unpack=true {url} /verified/\n',
+                         {'verified/expanded': b'fixture-archive\n'}, {}),
+                        ('verified-remote-bytes',
+                         f'FROM scratch\nADD --checksum={source_digest} {url} /data.tar.gz\n',
+                         {'data.tar.gz': compressed}, {}),
+                    ))
                     recipe = source / 'bad-checksum.Dockerfile'
                     recipe.write_text(f'FROM scratch\nADD --checksum=sha256:{"1" * 64} {url} /proof\n')
                     reject = root / 'bad-checksum'
@@ -245,28 +270,30 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                         'HostConfig': {'NetworkMode': 'bridge', 'Tmpfs': {'/git': 'size=1048576'}},
                 }) as (path, _):
                     address = owned_address(path)
-                    deadline = time.monotonic() + 8
+                    deadline = time.monotonic() + session.remaining_timeout(8)
                     while True:
                         code, out, err = exec_command(self, session, path, ['git', '-C', '/tmp/fixture.git',
                                                                               'rev-parse', 'fixture'])
                         if code == 0:
                             break
                         self.assertLess(time.monotonic(), deadline, out + err)
-                        time.sleep(0.1)
+                        time.sleep(session.remaining_timeout(0.1))
                     commit = out.decode().strip()
                     self.assertRegex(commit, r'^[0-9a-f]{40}$')
                     url = f'git://{address}:9418/fixture.git#fixture'
                     proof = shell.replace('FROM scratch\n', 'FROM scratch AS proof\n', 1)
-                    export('git-kept',
-                           proof + f'ADD --keep-git-dir=true --checksum={commit} {url} /src/\n'
-                           'RUN test -s /src/.git/HEAD\n'
-                           'FROM scratch\nCOPY --from=proof /src/marker /proof\n',
-                           {'proof': b'neutral repository\n'})
-                    export('git-excluded',
-                           proof + f'ADD --keep-git-dir=false {url} /src/\n'
-                           'RUN test ! -e /src/.git\n'
-                           'FROM scratch\nCOPY --from=proof /src/marker /proof\n',
-                           {'proof': b'neutral repository\n'})
+                    bake_exports((
+                        ('git-kept',
+                         proof + f'ADD --keep-git-dir=true --checksum={commit} {url} /src/\n'
+                         'RUN test -s /src/.git/HEAD\n'
+                         'FROM scratch\nCOPY --from=proof /src/marker /proof\n',
+                         {'proof': b'neutral repository\n'}, {}),
+                        ('git-excluded',
+                         proof + f'ADD --keep-git-dir=false {url} /src/\n'
+                         'RUN test ! -e /src/.git\n'
+                         'FROM scratch\nCOPY --from=proof /src/marker /proof\n',
+                         {'proof': b'neutral repository\n'}, {}),
+                    ))
 
                 blocked = (
                     ('unknown-mount', 'RUN --mount=type=never-normalized true', 'unsupported mount type'),
@@ -281,16 +308,25 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                     ('missing-device', 'RUN --device=fixture.local/device=absent,required=true true',
                      'device'),
                 )
-                for label, line, diagnostic in blocked:
-                    with self.subTest(recipe=label):
-                        path = source / (label + '.Dockerfile')
-                        path.write_text(shell + line + '\n')
-                        output = root / (label + '-no-artifact')
-                        refusal = kit.build('--file', path, '--output', f'type=local,dest={output}',
-                                            source, expected_exit=1)
-                        self.assertIn(diagnostic, refusal.lower())
-                        self.assertFalse(output.exists())
-                        expected[label] = {'rejected': diagnostic}
+                # Each rejection must produce its own diagnostic and no artifact.
+                # Bound concurrent solves and reap every CLI before the worker exits.
+                for offset in range(0, len(blocked), 3):
+                    with ExitStack() as processes:
+                        pending = []
+                        for label, line, diagnostic in blocked[offset:offset + 3]:
+                            path = source / (label + '.Dockerfile')
+                            path.write_text(shell + line + '\n')
+                            output = root / (label + '-no-artifact')
+                            log = root / (label + '.log')
+                            process = processes.enter_context(kit.start(
+                                log, '--file', path, '--output', f'type=local,dest={output}', source))
+                            pending.append((label, diagnostic, output, log, process))
+                        for label, diagnostic, output, log, process in pending:
+                            with self.subTest(recipe=label):
+                                self.assertEqual(process.wait(timeout=session.remaining_timeout(15)), 1)
+                                self.assertIn(diagnostic, log.read_text().lower())
+                                self.assertFalse(output.exists())
+                                expected[label] = {'rejected': diagnostic}
 
                 metadata = source / 'metadata.Dockerfile'
                 metadata.write_text(shell.replace('FROM scratch\n', 'FROM scratch AS base\n', 1) +
@@ -405,7 +441,7 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                            'SSH_AUTH_SOCK': str(socket_path)}
             subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '',
                             '-C', 'neutral-buildkit-fixture', '-f', key],
-                           env=environment, cwd=root, check=True, timeout=10,
+                           env=environment, cwd=root, check=True, timeout=session.remaining_timeout(10),
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             public = base64.b64decode(key.with_suffix('.pub').read_bytes().split()[1], validate=True)
             secret_digest = hashlib.sha256(secret).hexdigest()
@@ -439,13 +475,14 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                                      env=environment, cwd=root,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + session.remaining_timeout(5)
                 while not socket_path.is_socket():
                     self.assertIsNone(agent.poll(), 'the fixture SSH agent exited')
                     self.assertLess(time.monotonic(), deadline)
-                    time.sleep(0.025)
+                    time.sleep(session.remaining_timeout(0.025))
                 subprocess.run(['/usr/bin/ssh-add', key], env=environment, cwd=root, check=True,
-                               timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               timeout=session.remaining_timeout(10), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
                 cache = root / 'cache'
                 try:
                     with buildkit(self, session, root, 'secret-ssh') as kit:
@@ -486,10 +523,10 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                 if agent.poll() is None:
                     agent.terminate()
                     try:
-                        agent.wait(timeout=5)
+                        agent.wait(timeout=session.remaining_timeout(5))
                     except subprocess.TimeoutExpired:
                         agent.kill()
-                        agent.wait(timeout=5)
+                        agent.wait(timeout=session.remaining_timeout(5))
                 self.assertIsNotNone(agent.returncode)
         session.record({'secret_mount_verified': True, 'ssh_agent_identity_verified': True,
                         'proof_sha256': hashlib.sha256(proof).hexdigest(),
@@ -527,15 +564,17 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
             (plugins / BUILDX.name).symlink_to(BUILDX)
 
             def default(*arguments):
+                started = time.monotonic()
                 session.connection.connect()
                 session.connection.close()
-                result = subprocess.run(
+                result = session.run_host(
                     [DOCKER, '--host', f'unix://{session.connection.endpoint}', 'buildx', *arguments],
-                    cwd=root, env=environment, capture_output=True, text=True, timeout=60,
+                    cwd=root, env=environment, text=True, timeout=60,
                 )
                 session.connection.connect()
                 session.connection.close()
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                session.runtime_measurements['default_' + arguments[0]] = round(time.monotonic() - started, 4)
                 return result.stdout + result.stderr
 
             def inspect_capabilities(output, driver):
@@ -572,20 +611,8 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                 verify_image(default_tag)
                 normalized['docker'] = {'arm64': True, 'automatic_image_load': True}
 
-                # A default build can briefly retain its worker after the last
-                # control stream closes. Verify that owned resources are reaped
-                # before separately exercising the explicit driver.
-                worker_resources = ('containers', 'volumes')
-                deadline = time.monotonic() + 20
-                while True:
-                    current = session.resources()
-                    if all(current[key] == starting_resources[key] for key in worker_resources):
-                        break
-                    self.assertLess(time.monotonic(), deadline, 'default worker did not release its slots')
-                    time.sleep(.1)
-
                 with buildkit(self, session, root / 'dedicated', 'drivers') as worker:
-                    inspect_capabilities(worker.command('inspect'), 'docker-container')
+                    inspect_capabilities(worker.bootstrap, 'docker-container')
                     output = root / 'local'
                     worker.build('--output', f'type=local,dest={output}', source)
                     self.assertEqual((output / 'proof').read_bytes(), marker)
@@ -593,6 +620,19 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                     verify_image(worker_tag)
                     normalized['docker-container'] = {'arm64': True, 'explicit_image_load': True,
                                                       'local_export_verified': True}
+
+                # The default driver's idle worker may expire while the
+                # dedicated driver runs. After both builds, require complete
+                # reclamation of the two drivers' containers and volumes.
+                worker_resources = ('containers', 'volumes')
+                deadline = time.monotonic() + session.remaining_timeout(20)
+                while True:
+                    current = session.resources()
+                    if all(current[key] == starting_resources[key] for key in worker_resources):
+                        break
+                    self.assertLess(time.monotonic(), deadline, 'default worker did not release its slots')
+                    time.sleep(session.remaining_timeout(.1))
+
             finally:
                 for image in (default_tag, worker_tag):
                     status, raw = session.request('DELETE', API + '/images/' + image)
@@ -632,7 +672,8 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
 
         def registry_get(port, path, expected):
             with session.published_tcp(port) as stream:
-                channel = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+                stream.settimeout(session.remaining_timeout(4))
+                channel = http.client.HTTPConnection('127.0.0.1', port, timeout=stream.gettimeout())
                 channel.sock = stream
                 try:
                     channel.request('GET', path, headers={'Connection': 'close', 'Accept':
@@ -715,14 +756,14 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                         (binding,) = net['Ports'][port_key]
                         self.assertEqual(binding['HostIp'], '127.0.0.1')
                         port = int(binding['HostPort'])
-                        deadline = time.monotonic() + 12
+                        deadline = time.monotonic() + session.remaining_timeout(12)
                         while True:
                             try:
                                 registry_get(port, '/v2/', 200)
                                 break
                             except (OSError, http.client.HTTPException):
                                 self.assertLess(time.monotonic(), deadline, 'registry did not become ready')
-                                time.sleep(0.15)
+                                time.sleep(session.remaining_timeout(0.15))
 
                         name = f'{guest}:5000/{repository}:result'
                         kit.build(*options, '--output',
@@ -739,7 +780,7 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                             body, _ = registry_get(port, f'/v2/{repository}/blobs/' + descriptor['digest'], 200)
                             self.assertEqual((digest(body), len(body)), (descriptor['digest'], descriptor['size']))
                         reference = f'{address}@{actual}'
-                        pull = type(session)(session.connection.peer(timeout=55))
+                        pull = type(session)(session.connection.peer(timeout=session.remaining_timeout(55)))
                         try:
                             query = urlencode({'fromImage': address, 'tag': actual, 'platform': 'linux/arm64'})
                             status, raw = pull.request('POST', '/v1.44/images/create?' + query)
@@ -769,11 +810,11 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
 
         def wait_for(stream, process, marker):
             pattern = re.compile(rf'(?m)^#\d+ \d+(?:\.\d+)? {re.escape(marker)}$')
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + session.remaining_timeout(20)
             while not pattern.search(stream.read_text()):
                 self.assertIsNone(process.poll(), stream.read_text())
                 self.assertLess(time.monotonic(), deadline, stream.read_text())
-                time.sleep(0.05)
+                time.sleep(session.remaining_timeout(0.05))
 
         def use_count(output):
             states = re.findall(r'(?mi)^Reclaimable:\s*(true|false)\s*$', output)
@@ -786,7 +827,8 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
             for context, recipe in (
                     (cancelled, 'echo fixture-cancel-running; /bin/busybox sleep 60; '
                                 '/bin/busybox cp /payload /result'),
-                    (sibling, 'echo fixture-sibling-running; /bin/busybox sleep 12; '
+                    (sibling, 'echo fixture-sibling-running; '
+                              + WAIT_FOR_RELEASE +
                               '/bin/busybox cat /payload > /result')):
                 context.mkdir()
                 scratch_shell(self, session, base, context)
@@ -796,9 +838,12 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                     'COPY busybox /bin/busybox\n'
                     'COPY loader /lib/ld-musl-aarch64.so.1\n'
                     'COPY payload /payload\n'
-                    'RUN ' + json.dumps(['/bin/busybox', 'sh', '-c', recipe]) + '\n'
+                    'RUN --mount=type=cache,id=fixture-gate,target=/gate '
+                    + json.dumps(['/bin/busybox', 'sh', '-c', recipe]) + '\n'
                     'FROM scratch\nCOPY --from=run /result /result\n'
                 )
+            # A fresh dedicated worker owns this cache. Release the sibling
+            # only once the other build has demonstrably exited on SIGINT.
             interrupted_output = root / 'interrupted-output'
             sibling_output = root / 'sibling-output'
             cached_output = root / 'cached-output'
@@ -815,15 +860,17 @@ exec /bin/busybox nc -ll -p 9418 -e /tmp/upload
                         self.assertIsNone(cancelled_build.poll(), cancelled_log.read_text())
                         self.assertIsNone(sibling_build.poll(), sibling_log.read_text())
                         os.killpg(cancelled_build.pid, signal.SIGINT)
-                        self.assertNotEqual(cancelled_build.wait(timeout=10), 0)
+                        self.assertNotEqual(cancelled_build.wait(timeout=session.remaining_timeout(10)), 0)
                         self.assertIsNone(sibling_build.poll(), sibling_log.read_text())
-                        self.assertEqual(sibling_build.wait(timeout=20), 0, sibling_log.read_text())
+                        release_build(kit, sibling)
+                        self.assertEqual(sibling_build.wait(timeout=session.remaining_timeout(20)), 0,
+                                         sibling_log.read_text())
                 self.assertFalse((interrupted_output / 'result').exists())
                 self.assertEqual((sibling_output / 'result').read_bytes(), expected)
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + session.remaining_timeout(10)
                 while use_count(kit.command('du', '--verbose')):
                     self.assertLess(time.monotonic(), deadline, 'BuildKit kept active cache references')
-                    time.sleep(0.1)
+                    time.sleep(session.remaining_timeout(0.1))
 
                 progress = kit.build('--output', f'type=local,dest={cached_output}', sibling)
                 running, = re.findall(r'(?m)^#(\d+) \[run \d+/\d+\] RUN ', progress)
@@ -925,7 +972,7 @@ exec /bin/busybox nc -ll -p 8080 -e /tmp/context-response
                 self.assertEqual(status, 200, raw)
                 address = ipaddress.IPv4Address(json.loads(raw)['NetworkSettings']['Networks']['bridge']['IPAddress'])
                 self.assertFalse(address.is_global)
-                deadline = time.monotonic() + 8
+                deadline = time.monotonic() + session.remaining_timeout(8)
                 while True:
                     response = exec_command(self, session, path, [
                         '/bin/busybox', 'wget', '-q', '-T', '1', '-O', '-', 'http://127.0.0.1:8080/context.tar.gz',
@@ -934,7 +981,7 @@ exec /bin/busybox nc -ll -p 8080 -e /tmp/context-response
                         self.assertEqual(response, (0, compressed, b''))
                         break
                     self.assertLess(time.monotonic(), deadline, response)
-                    time.sleep(0.1)
+                    time.sleep(session.remaining_timeout(0.1))
                 remote = root / 'remote'
                 importer.build('--output', f'type=local,dest={remote}',
                                f'http://{address}:8080/context.tar.gz')

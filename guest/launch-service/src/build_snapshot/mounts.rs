@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use crate::security::checked;
 
 use super::bundle::{
-    DataSource, LiveBundleSpec, MAX_DATA_MOUNTS, MAX_SESSION_MOUNTS, SessionKind, SessionMount,
-    SessionTarget, valid_data_target,
+    DataSource, LiveBundleSpec, MAX_DATA_MOUNTS, MAX_SESSION_MOUNTS, QEMU_TARGET, SessionKind,
+    SessionMount, SessionTarget, valid_data_target,
 };
 
 const SAFE: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
@@ -355,7 +355,15 @@ impl LiveMounts {
             || (fds.len() == 5 && network.is_some())
             || data.len() > MAX_DATA_MOUNTS
             || data.iter().enumerate().any(|(index, mount)| {
-                !valid_data_target(&mount.target)
+                let emulator = mount.target == QEMU_TARGET
+                    && matches!(
+                        &mount.kind,
+                        RunMountKind::Bind {
+                            directory: false,
+                            ..
+                        }
+                    );
+                !(emulator || valid_data_target(&mount.target))
                     || data[..index]
                         .iter()
                         .any(|other| crate::spec::mount_paths_overlap(&mount.target, &other.target))

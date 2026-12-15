@@ -3,7 +3,9 @@ import copy
 import json
 from pathlib import Path
 import runpy
+import sys
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 RUNNER = runpy.run_path(str(HERE / 'run.py'))
@@ -13,6 +15,54 @@ MATRIX = json.loads((HERE / 'matrix.json').read_text())
 class InventoryTests(unittest.TestCase):
     def test_every_contract_maps_to_a_test(self):
         RUNNER['validate'](MATRIX)
+
+    def test_unified_runner_accounts_for_every_contract(self):
+        with patch.object(sys, 'path', [str(HERE.parent), *sys.path]):
+            runner = runpy.run_path(str(HERE.parent / 'docker-compatibility.py'))
+        native = runner['native_cold']
+        contracts = {case['id'] for case in MATRIX['cases']}
+        long_cases = runner['OBSERVATION_SECONDS']
+        self.assertEqual(native.NATIVE_CASES, contracts)
+        self.assertTrue(long_cases.keys() <= native.NATIVE_CASES)
+        timeouts = {c['id']: c.get('timeout_seconds', 15) for c in MATRIX['cases']}
+        self.assertEqual(len(runner['MATRIX_TIMEOUT_CASES']), 11)
+        for case in contracts:
+            budget = runner['case_budget'](case, timeouts)
+            self.assertEqual(runner['case_budget'](case, {}), 15)
+            self.assertEqual(budget, timeouts[case] if case in runner['MATRIX_TIMEOUT_CASES'] else 15)
+            self.assertLessEqual(budget, 300)
+        for case, duration in long_cases.items():
+            self.assertGreater(duration, native.CASE_WALL_SECONDS)
+            self.assertGreater(timeouts[case], duration)
+            self.assertIsNone(runner['prerequisite'](case, None, timeouts[case]))
+            self.assertIn('exceeds', runner['prerequisite'](case, None))
+        self.assertEqual(native.RESTART_CASES, {
+            case['id'] for case in MATRIX['cases'] if case.get('required_restarts')
+        })
+        for case in ('ubuntu-metadata', 'docker-build-metadata', 'compose-build-metadata'):
+            self.assertIn(case, runner['cli_smoke'].CLI_CASES)
+            self.assertIsNone(runner['prerequisite'](case, None))
+            self.assertEqual(runner['case_budget'](case, timeouts), 15)
+        cleanup = runner['cleanup_cli'].CASES
+        self.assertTrue(set(cleanup).issubset(runner['cli_smoke'].CLI_CASES))
+        self.assertEqual(len(set(cleanup)), len(cleanup))
+        with self.assertRaisesRegex(ValueError, 'unregistered'):
+            runner['prerequisite']('DC-999', None)
+
+    def test_metadata_timing_matches_exact_base_and_step(self):
+        with patch.object(sys, 'path', [str(HERE.parent), *sys.path]):
+            from compatibility.cli_smoke import metadata_seconds
+        progress = (
+            '#3 [probe internal] load metadata for docker.io/library/alpine:3.20\n'
+            '#4 [internal] load metadata for docker.io/library/ubuntu:24.04@sha256:abc\n'
+            '#4 DONE 0.0s\n'
+            '#30 DONE 3.4s\n'
+        )
+        self.assertIsNone(metadata_seconds(progress, 'alpine:3.20'))
+        self.assertEqual(metadata_seconds(progress, 'ubuntu:24.04@sha256:abc'), 0.0)
+        self.assertIsNone(metadata_seconds(progress, 'ubuntu:24.04'))
+        self.assertIsNone(metadata_seconds(progress + '#3 CACHED', 'alpine:3.20'))
+        self.assertEqual(metadata_seconds(progress + '#3 DONE 1.2s', 'alpine:3.20'), 1.2)
 
     def test_shard_selects_only_requested_cases_in_matrix_order(self):
         selected = RUNNER['selection']('DC-034,DC-032')

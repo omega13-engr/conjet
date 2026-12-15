@@ -1,14 +1,14 @@
 """Verify a Docker Hub pull without dropping a live PostgreSQL connection."""
 
-from contextlib import ExitStack, closing
 import hashlib
 import json
-from pathlib import Path
 import struct
 import tempfile
 import time
 import unittest
 import uuid
+from contextlib import ExitStack, closing
+from pathlib import Path
 
 try:
     from compatibility.run import remaining_case_timeout
@@ -17,10 +17,9 @@ except ModuleNotFoundError as error:
         raise
     from run import remaining_case_timeout
 
+from builders import DOCKER
 from image_archives import image_path
 
-
-DOCKER = Path('/opt/homebrew/bin/docker')
 DOCKER_SHA256 = 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077'
 POSTGRES = ('docker.io/library/postgres@'
             'sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d')

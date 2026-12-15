@@ -148,15 +148,28 @@ pub(super) fn parse_manifest(bytes: &[u8]) -> anyhow::Result<Manifest> {
     Ok(manifest)
 }
 
-fn verify_metadata(layout: &Path, manifest_digest: &str) -> anyhow::Result<(Manifest, Value)> {
+#[derive(Clone, Copy)]
+pub(super) enum ImageUse {
+    Native,
+    Archive,
+}
+
+fn verify_metadata(
+    layout: &Path,
+    manifest_digest: &str,
+    usage: ImageUse,
+) -> anyhow::Result<(Manifest, Value)> {
     let manifest = read_manifest(layout, manifest_digest)?;
     let config: Value =
         serde_json::from_slice(&read_descriptor(layout, &manifest.config, METADATA_LIMIT)?)?;
+    let platform = match (usage, config["architecture"].as_str()) {
+        (_, Some("arm64")) => "linux/arm64",
+        (ImageUse::Archive, Some("amd64")) => "linux/amd64",
+        _ => anyhow::bail!("unsupported OCI architecture for this image operation"),
+    };
     ensure!(
-        config["os"] == "linux"
-            && config["architecture"] == "arm64"
-            && config["rootfs"]["type"] == "layers",
-        "expected a Linux ARM64 OCI rootfs"
+        config["os"] == "linux" && config["rootfs"]["type"] == "layers",
+        "expected a layered Linux OCI rootfs"
     );
     let diff_ids = config["rootfs"]["diff_ids"]
         .as_array()
@@ -167,12 +180,12 @@ fn verify_metadata(layout: &Path, manifest_digest: &str) -> anyhow::Result<(Mani
     );
     let receipt = json!({"config_digest":manifest.config.digest, "manifest_digest":manifest_digest,
                          "diff_ids":diff_ids, "layers":manifest.layers.iter().map(|layer| &layer.digest).collect::<Vec<_>>(),
-                         "process":process_metadata(&config)?, "platform":"linux/arm64"});
+                         "process":process_metadata(&config)?, "platform":platform});
     Ok((manifest, receipt))
 }
 
 fn verify(layout: &Path, manifest_digest: &str) -> anyhow::Result<(Root, Value)> {
-    let (manifest, mut receipt) = verify_metadata(layout, manifest_digest)?;
+    let (manifest, mut receipt) = verify_metadata(layout, manifest_digest, ImageUse::Native)?;
     let mut budget = LAYER_BUDGET;
     let mut compressed_budget = LAYER_BUDGET;
     let mut tree = Tree::new();
@@ -329,7 +342,7 @@ fn write_disk_package(
     manifest: &str,
     workspace: &Path,
 ) -> anyhow::Result<(String, Value)> {
-    let (manifest, mut receipt) = verify_metadata(layout, manifest)?;
+    let (manifest, mut receipt) = verify_metadata(layout, manifest, ImageUse::Native)?;
     let mut compressed_budget = DISK_COMPRESSED_BUDGET;
     let mut budget = packed::BYTE_LIMIT;
     let mut tree = Tree::new();
@@ -433,6 +446,7 @@ pub(super) fn stage(options: Options, root: &Path) -> anyhow::Result<()> {
 pub(super) fn publish_layer_receipt(
     layout: &Path,
     manifest_digest: &str,
+    usage: ImageUse,
     output: &Path,
 ) -> anyhow::Result<()> {
     let _publish = Span::new(manifest_digest, 0, "layer_receipt_publication");
@@ -440,7 +454,7 @@ pub(super) fn publish_layer_receipt(
     let metadata = ProfileSpan::new("manifest_config_validation", manifest_digest, false);
     let parent = output.parent().context("missing image output parent")?;
     let staged = tempfile::tempdir_in(parent)?;
-    let (manifest, mut receipt) = verify_metadata(layout, manifest_digest)?;
+    let (manifest, mut receipt) = verify_metadata(layout, manifest_digest, usage)?;
     metadata.success(0);
     let mut compressed = DISK_COMPRESSED_BUDGET;
     let mut budget = packed::BYTE_LIMIT;

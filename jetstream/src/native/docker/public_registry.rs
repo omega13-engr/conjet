@@ -10,6 +10,10 @@ use anyhow::{ensure, Context};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(super) mod metadata;
+
+const ACCEPT: &str = "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json";
+
 pub(super) const FIXTURES: &str =
     include_str!("../../../../benchmarks/scenarios/docker-comparison-v1.json");
 
@@ -208,6 +212,20 @@ pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> 
 
 pub(super) struct Token(String);
 
+/// A single anonymous Docker Hub scope for a short sequence of mirror reads.
+/// Account credentials and other repositories never participate.
+pub(super) struct AnonymousPull {
+    repository: String,
+    acquired: Instant,
+    pub(super) token: Token,
+}
+
+impl AnonymousPull {
+    pub(super) fn reusable_for(&self, repository: &str) -> bool {
+        self.repository == repository && self.acquired.elapsed() < Duration::from_secs(10)
+    }
+}
+
 impl Token {
     pub(super) fn acquire_scoped(
         repository: &str,
@@ -248,12 +266,14 @@ impl Token {
     }
 
     pub(super) fn acquire(repository: &str, deadline: Instant) -> anyhow::Result<Self> {
-        let url = format!(
-            "https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repository}:pull"
-        );
+        let url = Self::anonymous_url(repository);
         let mut body = Vec::new();
         get(&url, None, 65_536, deadline, &mut body).context("request Docker Hub pull token")?;
         Self::decode_token(&body)
+    }
+
+    fn anonymous_url(repository: &str) -> String {
+        format!("https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repository}:pull")
     }
 
     fn decode_token(body: &[u8]) -> anyhow::Result<Self> {
@@ -278,7 +298,7 @@ impl Token {
         repository: &str,
         tag: &str,
         deadline: Instant,
-    ) -> anyhow::Result<ResolvedManifest> {
+    ) -> anyhow::Result<(ResolvedManifest, Vec<u8>)> {
         let mut body = Vec::new();
         self.download(
             repository,
@@ -289,7 +309,7 @@ impl Token {
             &mut body,
         )
         .with_context(|| format!("could not resolve Docker Hub tag {repository}:{tag}"))?;
-        resolve_manifest(&body)
+        Ok((resolve_manifest(&body)?, body))
     }
 
     pub(super) fn download(
@@ -435,15 +455,23 @@ fn get(
         if status.success() {
             return Ok(bytes);
         }
-        if retry == 2 || bytes != 0 || status.code() != Some(28) {
+        if retry == 2 || !retryable_get(bytes, status.code()) {
             anyhow::bail!("public Docker Hub request failed ({status})");
         }
-        // Retry a GET timeout only when
-        // the previous attempt could not have written any response bytes.
         let pause = Duration::from_millis(150 * (retry + 1));
         std::thread::sleep(super::registry::remaining(deadline)?.min(pause));
     }
     unreachable!("bounded public registry retry must return")
+}
+
+// curl may report an empty reply, truncated stream, timeout, receive error
+// or HTTP/2 stream reset. Never append a new response to a partial write.
+fn retryable_get(bytes: u64, code: Option<i32>) -> bool {
+    bytes == 0 && transient_transfer(code)
+}
+
+fn transient_transfer(code: Option<i32>) -> bool {
+    matches!(code, Some(18 | 28 | 52 | 56 | 92))
 }
 
 fn attempt(
@@ -467,10 +495,24 @@ fn attempt(
         .as_secs_f64();
     let mut command = Command::new("/usr/bin/curl");
     command.env_clear().args([
-        "--disable", "--fail", "--silent", "--location", "--max-redirs", "4",
-        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "5",
-        "--max-time", &format!("{:.3}", time.max(0.001)), "--max-filesize", &bound.to_string(),
-        "--header", "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json",
+        "--disable",
+        "--fail",
+        "--silent",
+        "--location",
+        "--max-redirs",
+        "4",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        &format!("{:.3}", time.max(0.001)),
+        "--max-filesize",
+        &bound.to_string(),
+        "--header",
+        ACCEPT,
     ]);
     if token.is_some() {
         // curl drops Authorization when a blob redirect changes origin.
@@ -511,6 +553,32 @@ fn attempt(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mirror_scope_is_short_lived_and_repository_specific() {
+        use super::*;
+        let mut pull = AnonymousPull {
+            repository: "library/ubuntu".into(),
+            acquired: Instant::now(),
+            token: Token(String::new()),
+        };
+        assert!(pull.reusable_for("library/ubuntu"));
+        assert!(!pull.reusable_for("library/alpine"));
+        assert!(!pull.reusable_for("ubuntu"));
+        pull.acquired -= Duration::from_secs(10);
+        assert!(!pull.reusable_for("library/ubuntu"));
+    }
+
+    #[test]
+    fn only_retry_transient_get_failures_before_the_first_byte() {
+        for code in [18, 28, 52, 56, 92] {
+            assert!(super::retryable_get(0, Some(code)));
+            assert!(!super::retryable_get(1, Some(code)));
+        }
+        for code in [None, Some(22), Some(60), Some(63)] {
+            assert!(!super::retryable_get(0, code));
+        }
+    }
+
     #[test]
     fn hub_exchange_is_fixed_origin_bounded_and_does_not_follow_redirects() {
         use super::*;

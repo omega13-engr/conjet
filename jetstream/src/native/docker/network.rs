@@ -30,6 +30,8 @@ pub(super) struct Network {
     #[serde(skip)]
     pub overlay: Option<u32>,
     pub(super) labels: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) created: Option<super::archive::ImageTimestamp>,
 }
 
 #[derive(Clone)]
@@ -51,6 +53,7 @@ impl Network {
             ipam: None,
             overlay: None,
             labels: json!({}),
+            created: None,
         }
     }
 
@@ -102,6 +105,9 @@ impl Network {
             scope,
             ipam,
             overlay: None,
+            created: Some(super::image_time::from_system_time(
+                std::time::SystemTime::now(),
+            )),
             labels,
         })
     }

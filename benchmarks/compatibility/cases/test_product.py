@@ -4,12 +4,13 @@ import hashlib
 import json
 import os
 import plistlib
-from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
 import unittest
 import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from builders import DOCKER
 from support import API, alpine, container, exec_command
 from test_compose import pinned_compose
 
@@ -19,7 +20,7 @@ class CompatibilityTests(unittest.TestCase):
         'DC-077: All help and version commands leave processes, Docker config, shell profiles and startup registrations unchanged.'
         session = self.compatibility
         connection = session.connection
-        docker = Path('/opt/homebrew/bin/docker')
+        docker = DOCKER
         plugins_source = Path('/opt/homebrew/lib/docker/cli-plugins')
         with TemporaryDirectory(dir=connection.root) as scratch:
             root = Path(scratch)
@@ -48,10 +49,10 @@ class CompatibilityTests(unittest.TestCase):
                 connection.connect()
                 connection.close()
                 try:
-                    result = subprocess.run(command, cwd=root, env={
+                    result = session.run_host(command, cwd=root, env={
                         'HOME': scratch, 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
                         'DOCKER_CONFIG': str(config), 'CONJET_HOME': str(root / 'conjet-state'),
-                    }, capture_output=True, text=True, timeout=6)
+                    }, text=True, timeout=6)
                 except subprocess.TimeoutExpired:
                     self.fail(f'help/version command did not return: {Path(command[0]).name} {command[1:]}')
                 connection.connect()
@@ -94,7 +95,7 @@ class CompatibilityTests(unittest.TestCase):
     def test_socket_coexistence(self):
         'DC-078: Explicit test context remains isolated; startup and stop do not replace production socket or selected context.'
         session = self.compatibility
-        docker = Path('/opt/homebrew/bin/docker')
+        docker = DOCKER
         with docker.open('rb') as file:
             docker_sha = hashlib.file_digest(file, 'sha256').hexdigest()
         self.assertEqual(docker_sha, 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077')
@@ -113,11 +114,11 @@ class CompatibilityTests(unittest.TestCase):
                 connection = session.connection
                 connection.connect()
                 connection.close()
-                result = subprocess.run(
+                result = session.run_host(
                     [docker, '--config', docker_config, *arguments],
                     cwd=scratch, env={'HOME': scratch, 'PATH': '/usr/bin:/bin',
                                       'DOCKER_CONFIG': str(docker_config)},
-                    capture_output=True, text=True, timeout=12,
+                    text=True, timeout=12,
                 )
                 connection.connect()
                 connection.close()

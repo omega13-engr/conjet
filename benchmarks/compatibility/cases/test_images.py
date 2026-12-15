@@ -1,27 +1,29 @@
 """Unimplemented conformance contracts; replace each failure with its real fixture."""
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 import base64
 import gzip
 import hashlib
 import http.client
 import io
 import json
-from pathlib import Path
+import os
 import re
 import socket
 import subprocess
 import sys
 import tarfile
-from tempfile import TemporaryDirectory
 import time
 import unittest
-from urllib.parse import quote, urlencode
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import quote, urlencode
 
 import image_archives
 import registry_tls_fixture
-from registry_fixture import digest, request as registry_request, seed_owned_registry
+from registry_fixture import digest, seed_owned_registry
+from registry_fixture import request as registry_request
 from support import API, alpine, container, demultiplex, pinned_image
 
 
@@ -180,11 +182,12 @@ class CompatibilityTests(unittest.TestCase):
                             'email': None, 'identitytoken': None, 'registrytoken': None}
                     connection.connect()
                     connection.close()
-                    command = subprocess.run(
-                        ['/usr/bin/sandbox-exec', '-p', policy, sys.executable, '-B', script,
+                    command = session.run_host(
+                        ['/usr/bin/sandbox-exec', '-p', policy,
+                         os.environ.get('CONJET_COMPAT_PYTHON', sys.executable), '-B', script,
                          'unix://' + endpoint, address, 'local'],
                         input=json.dumps({'auth': auth, 'forbidden': forbidden}).encode(),
-                        capture_output=True, timeout=60, cwd=sdk_home,
+                        stdin=subprocess.PIPE, timeout=60, cwd=sdk_home,
                         env={'HOME': sdk_home, 'TMPDIR': sdk_home, 'DOCKER_CONFIG': sdk_home,
                              'PATH': '/usr/bin:/bin'},
                     )
@@ -444,10 +447,14 @@ class CompatibilityTests(unittest.TestCase):
         'DC-039: Inspect RootFS diff IDs match saved archive; Trivy can scan through Docker API.'
         session = self.compatibility
         connection = session.connection
-        trivy = Path('/opt/homebrew/bin/trivy')
+        trivy = Path(os.environ.get('CONJET_COMPAT_TRIVY', '/opt/homebrew/bin/trivy'))
         with trivy.open('rb') as source:
-            self.assertEqual(hashlib.file_digest(source, 'sha256').hexdigest(),
-                             '0a9adc3d88209ab0bc8458f356a6c2a8d78aa22337397f1a167262d4913839ce')
+            self.assertIn(hashlib.file_digest(source, 'sha256').hexdigest(), {
+                '0a9adc3d88209ab0bc8458f356a6c2a8d78aa22337397f1a167262d4913839ce',
+                # trivy/0.77.0/bin/trivy from Homebrew's arm64_golden_gate bottle
+                # sha256:3fbd13663328bc1128451e63ccc20892e9c52a203d93c069d7f92380e8d1842f
+                '4bace0bdadc0985cb8bc1237bd61ba557c74cfac37760db993f16c2118d1a1a6',
+            })
         repo = 'conjet-diffids-' + uuid.uuid4().hex[:16]
         tagged = repo + ':local'
         target = API + '/images/' + quote(tagged, safe='')
@@ -516,7 +523,7 @@ class CompatibilityTests(unittest.TestCase):
                 with TemporaryDirectory(dir=connection.root) as scratch:
                     connection.connect()
                     connection.close()
-                    result = subprocess.run([
+                    result = session.run_host([
                         trivy, '--cache-dir', Path(scratch) / 'cache', 'image', '--image-src', 'docker',
                         '--scanners', 'license', '--format', 'json', '--list-all-pkgs',
                         '--offline-scan', '--skip-db-update', '--skip-java-db-update',
@@ -524,7 +531,7 @@ class CompatibilityTests(unittest.TestCase):
                         '--no-progress', tagged,
                     ], cwd=scratch, env={'HOME': scratch, 'PATH': '/usr/bin:/bin',
                                         'DOCKER_HOST': 'unix://' + str(connection.endpoint)},
-                        capture_output=True, text=True, timeout=25)
+                        text=True, timeout=25)
                     connection.connect()
                     connection.close()
                     self.assertEqual(result.returncode, 0, result.stderr)

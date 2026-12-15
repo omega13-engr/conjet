@@ -19,6 +19,17 @@ pub(super) struct Image {
     pub(super) diff_ids: Option<Vec<String>>,
 }
 
+pub(super) fn stop_grace(config: &Value, timeout: Option<&str>) -> Result<u64, Rejected> {
+    let seconds = match timeout {
+        Some(value) => value.parse::<u64>().ok(),
+        None if config["StopTimeout"].is_null() => Some(10),
+        None => config["StopTimeout"].as_u64(),
+    };
+    seconds
+        .filter(|seconds| *seconds <= 30)
+        .ok_or_else(|| Rejected::bad("stop timeout must be between 0 and 30 seconds"))
+}
+
 pub(super) fn stop_signal(value: Option<&str>) -> Result<u8, Rejected> {
     // These are Linux signal numbers. The macOS host uses different values
     // for several of the names, including SIGUSR1.
@@ -241,6 +252,7 @@ impl Image {
                 "StdinOnce",
                 "Tty",
                 "StopSignal",
+                "StopTimeout",
                 "Labels",
                 "Healthcheck",
                 "NetworkingConfig",
@@ -283,6 +295,7 @@ impl Image {
             return Err(Rejected::bad("invalid Docker StopSignal"));
         }
         stop_signal(data["StopSignal"].as_str())?;
+        stop_grace(data, None)?;
         if !host["Init"].is_null() && !host["Init"].is_boolean() {
             return Err(Rejected::bad("invalid Docker Init"));
         }
@@ -767,6 +780,19 @@ fn resources(host: &Value, vcpu_count: u8) -> Result<ResourceLimits, Rejected> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_timeout_respects_container_defaults_and_request_overrides() {
+        assert_eq!(stop_grace(&json!({}), None).unwrap(), 10);
+        assert_eq!(stop_grace(&json!({"StopTimeout":null}), None).unwrap(), 10);
+        let config = json!({"StopTimeout":0});
+        assert_eq!(stop_grace(&config, None).unwrap(), 0);
+        assert_eq!(stop_grace(&config, Some("30")).unwrap(), 30);
+        assert!(stop_grace(&config, Some("31")).is_err());
+        for bad in [json!(-1), json!(31), json!("1"), json!(false), json!(1.5)] {
+            assert!(stop_grace(&json!({"StopTimeout":bad}), None).is_err());
+        }
+    }
 
     #[test]
     fn aliases_are_limited_to_verified_guest_pseudo_devices() {

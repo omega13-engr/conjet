@@ -273,14 +273,24 @@ pub(super) fn ask(owner: &Owner, action: &str, name: Option<&str>) -> Result<Val
     exchange(owner, operation)
 }
 
-pub(super) fn remove_layer(owner: &Owner, id: &str) -> Result<(), Rejected> {
-    let reply = exchange(owner, json!({"action":"remove_layer","id":id}))?;
+pub(super) fn remove_layer(owner: &Owner, id: &str, measure: bool) -> Result<u64, Rejected> {
+    let mut operation = json!({"action":"remove_layer","id":id});
+    if measure {
+        operation["measure"] = json!(true);
+    }
+    let reply = exchange(owner, operation)?;
     if reply["removed"] != true {
         return Err(Rejected::internal(
             "native workload layer removal was not confirmed",
         ));
     }
-    Ok(())
+    if measure {
+        reply["bytes"]
+            .as_u64()
+            .ok_or_else(|| Rejected::internal("missing writable layer size"))
+    } else {
+        Ok(0)
+    }
 }
 
 fn exchange(owner: &Owner, operation: Value) -> Result<Value, Rejected> {

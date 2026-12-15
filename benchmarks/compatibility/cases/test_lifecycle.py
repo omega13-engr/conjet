@@ -542,11 +542,11 @@ while :; do sleep 0.04; done""",
             source = f'127.0.0.1:{host_port}/{repo}'
             route = API + '/images/create?' + urlencode({'fromImage': source, 'tag': manifest,
                                                         'platform': 'linux/arm64'})
-            witness = type(session)(session.connection.peer(timeout=70))
+            witness = type(session)(session.connection.peer(timeout=session.remaining_timeout(12)))
             return source + '@' + manifest, witness.request('POST', route)
 
         def verify_registry(host_port, manifest):
-            deadline = time.monotonic() + 12
+            deadline = time.monotonic() + session.remaining_timeout(12)
             while True:
                 try:
                     status, headers, raw = registry_request(
@@ -559,8 +559,9 @@ while :; do sleep 0.04; done""",
                         return
                 except (OSError, http.client.HTTPException):
                     pass
-                self.assertLess(time.monotonic(), deadline, 'owned registry did not restore its manifest')
-                time.sleep(0.1)
+                remaining = deadline - time.monotonic()
+                self.assertGreater(remaining, 0, 'owned registry did not restore its manifest')
+                time.sleep(min(0.025, remaining))
 
         # Both launchers must provision this real, owned filesystem and return
         # an endpoint for the same engine artifact. No host filesystem is filled.
@@ -571,8 +572,8 @@ while :; do sleep 0.04; done""",
                         checked('POST', API + '/volumes/create', 201, {'Name': owned})
                     (_, original, layers), = image_archives.records(self, image_archives.saved(self, session, base))
                     fixture_image = image_archives.variant(original, 'disk-pull-recovered')
-                    compressed = [layer if layer.startswith(b'\x1f\x8b') else gzip.compress(layer, mtime=0)
-                                  for layer in layers]
+                    compressed = [layer if layer.startswith(b'\x1f\x8b') else
+                                  gzip.compress(layer, compresslevel=1, mtime=0) for layer in layers]
                     with container(self, session, label + '-registry', {
                             'Image': registry, 'ExposedPorts': {'5000/tcp': {}},
                             'HostConfig': {'NetworkMode': 'bridge',
@@ -585,6 +586,8 @@ while :; do sleep 0.04; done""",
                                                        fixture_image, compressed)
                         initializer = (
                             'umask 077; printf "%s\\n" "owned persistent disk bytes" >/owned/proof; '
+                            # Commit the proof before delayed allocation competes with the filler.
+                            '/bin/busybox sync /owned/proof; '
                             'if /bin/busybox dd if=/dev/zero of=/owned/fill bs=1048576 count=352; '
                             'then exit 72; fi; printf "%s\\n" full-disk-writer'
                         )

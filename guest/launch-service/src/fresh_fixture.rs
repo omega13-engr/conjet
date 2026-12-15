@@ -8,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -418,6 +418,8 @@ enum VolumeOperation {
     },
     RemoveLayer {
         id: String,
+        #[serde(default)]
+        measure: bool,
     },
 }
 
@@ -460,12 +462,13 @@ impl VolumeOperation {
                 volumes::remove(&name).map_err(error)?;
                 json!({"removed": true})
             }
-            Self::RemoveLayer { id } => {
-                crate::workload_layers::remove(&id).map_err(|failure| match failure.kind() {
-                    io::ErrorKind::WouldBlock => ("in_use", "native workload layer is in use"),
-                    _ => error(failure),
-                })?;
-                json!({"removed": true})
+            Self::RemoveLayer { id, measure } => {
+                let bytes = crate::workload_layers::remove(&id, measure.then_some(expires))
+                    .map_err(|failure| match failure.kind() {
+                        io::ErrorKind::WouldBlock => ("in_use", "native workload layer is in use"),
+                        _ => error(failure),
+                    })?;
+                json!({"removed": true, "bytes": bytes})
             }
         };
         Ok((Kind::Volume, response))
@@ -1116,7 +1119,9 @@ pub(crate) struct FreshFixture {
     ledger: Mutex<Ledger>,
     layers: Option<crate::layer_service::Service>,
     build_runtime: Mutex<BuildRuntime>,
-    build_registry: Mutex<Option<BuildRegistry>>,
+    // A pending accept can poll for 150 ms. Active relays check ownership
+    // on every buffer and must be able to read it during that wait.
+    build_registry: RwLock<Option<BuildRegistry>>,
     private_networks: Arc<
         Mutex<[Option<crate::bridge_fixture::NetworkOwner>; BridgeScope::SUBNET_COUNT as usize]>,
     >,
@@ -1337,7 +1342,7 @@ impl FreshFixture {
             ledger: Mutex::new(ledger),
             layers,
             build_runtime: Mutex::default(),
-            build_registry: Mutex::default(),
+            build_registry: RwLock::default(),
             private_networks: Default::default(),
             overlays: Default::default(),
             private_resolvers: Default::default(),
@@ -1994,7 +1999,7 @@ impl FreshFixture {
     }
 
     fn drain_worker_builds(&self, owner: &str) -> io::Result<()> {
-        let mut registry = self.build_registry.lock().expect("build registry");
+        let mut registry = self.build_registry.write().expect("build registry");
         if registry
             .as_ref()
             .is_some_and(|registry| registry.owner == owner)
@@ -2357,7 +2362,7 @@ impl FreshFixture {
                                 )?;
                             }
                             if let Some(listener) = listener {
-                                *self.build_registry.lock().expect("build registry") =
+                                *self.build_registry.write().expect("build registry") =
                                     Some(BuildRegistry {
                                         owner: workload.clone(),
                                         address: address.address,
@@ -3083,7 +3088,10 @@ impl FreshFixture {
                 return Err(("malformed", "invalid exec stream budget"));
             }
             let mut ledger = self.ledger.lock().expect("fresh ledger");
-            if ledger.closing || ledger.exec_streams >= 2 {
+            // Detached PTYs keep draining until the guest process exits. Allow
+            // two such sessions alongside a health check and a foreground exec.
+            const MAX_EXEC_STREAMS: usize = 4;
+            if ledger.closing || ledger.exec_streams >= MAX_EXEC_STREAMS {
                 return Err(("busy", "native exec stream slots are occupied"));
             }
             let target = ledger.exec_target(&request.handle, request.argv, &request.overrides)?;
@@ -3107,6 +3115,8 @@ impl FreshFixture {
             Ok(opened) => opened,
             Err((code, detail)) => return write_error(stream, frame.id, code, detail),
         };
+        let suppress_exit = self.lost_exec_reply.is_some()
+            && spec.argv == ["/bin/echo", "conjet-owned-daemon-reply"];
         let result = (|| {
             Frame::write(
                 &mut *stream,
@@ -3142,6 +3152,17 @@ impl FreshFixture {
             ledger.exec_streams -= 1;
         }
         self.changed.notify_all();
+        if suppress_exit
+            && matches!(result, Ok(Ok(0)))
+            && let Some(dropped) = &self.lost_exec_reply
+            && !dropped.swap(true, Ordering::AcqRel)
+        {
+            // Streaming exec owns its socket. Suppress the final frame and
+            // keep the socket open past the qualification client's 3s read
+            // deadline, releasing the exec slot before the fault window.
+            std::thread::sleep(Duration::from_secs(4));
+            return Ok(());
+        }
         stream.deadline(Some(Instant::now() + Duration::from_secs(2)));
         match result? {
             Ok(code) => crate::wire::write_exec_stream(stream, 4, &[code as u8])?,
@@ -4327,6 +4348,12 @@ impl FreshFixture {
                     error.at_request("verified layer completion write", frame.kind, frame.id)
                 })
             }
+            Err(error) if crate::layer_stream::storage_full(&error) => write_error(
+                stream,
+                frame.id,
+                crate::wire::IMAGE_STORAGE_FULL,
+                "no space left on device",
+            ),
             Err(error) => {
                 // No attempt to parse another frame after an incomplete body.
                 // Diagnostics contain identities/counts, never archive payload.
@@ -4405,10 +4432,7 @@ impl FreshFixture {
                     layers
                         .write(&request.transfer, connection, request.offset, bytes)
                         .map_err(|error| {
-                            if error
-                                .downcast_ref::<io::Error>()
-                                .is_some_and(|e| e.raw_os_error() == Some(libc::ENOSPC))
-                            {
+                            if crate::layer_stream::storage_full(&error) {
                                 (crate::wire::IMAGE_STORAGE_FULL, "no space left on device")
                             } else if error.to_string().contains("quota")
                                 || error.to_string().contains("image limit exceeded")
@@ -4537,10 +4561,7 @@ impl FreshFixture {
         match outcome {
             Ok(value) => Frame::write(stream, Kind::Image, frame.id, &value),
             Err(error) => {
-                let code = if error
-                    .downcast_ref::<io::Error>()
-                    .is_some_and(|e| e.raw_os_error() == Some(libc::ENOSPC))
-                {
+                let code = if crate::layer_stream::storage_full(&error) {
                     crate::wire::IMAGE_STORAGE_FULL
                 } else if error.to_string().contains("quota")
                     || error.to_string().contains("image limit exceeded")
@@ -4632,11 +4653,13 @@ impl FreshFixture {
     }
 
     pub(crate) fn build_registry_current(&self, owner: &str) -> bool {
-        self.build_registry
-            .lock()
+        let current = self
+            .build_registry
+            .read()
             .expect("build registry")
             .as_ref()
-            .is_some_and(|registry| registry.owner == owner)
+            .is_some_and(|registry| registry.owner == owner);
+        current
             && self
                 .ledger
                 .lock()
@@ -4652,7 +4675,7 @@ impl FreshFixture {
 
     pub(crate) fn accept_build_registry(&self) -> io::Result<(String, std::net::TcpStream)> {
         let (owner, expected, stream, peer) = {
-            let registry = self.build_registry.lock().expect("build registry");
+            let registry = self.build_registry.read().expect("build registry");
             let registry = registry.as_ref().ok_or(io::ErrorKind::WouldBlock)?;
             crate::socket::wait(
                 registry.listener.as_raw_fd(),

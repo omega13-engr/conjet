@@ -6,10 +6,10 @@ import hashlib
 import io
 import ipaddress
 import json
+import os
 from pathlib import Path
 import select
 import shutil
-import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 import time
@@ -19,6 +19,43 @@ import uuid
 import image_archives
 from support import API, alpine, container, demultiplex, exec_command, pinned_image
 from test_compose import compose_command
+
+
+# Both differential lanes must report the same executable digest.
+DNS_PROBE_DIGESTS = {
+    '37f8aa653cd176147ce89cc8d353b557ca807fbec46a2b74bcd5490182a3736c',
+    '627e646b0bd1362cab35897b3d7678349eb6d669b7b2a78dba29d17cdac4e037',  # Go 1.27.5
+}
+
+
+def dns_probe(session, source, root, cache, env):
+    supplied = os.environ.get('CONJET_COMPAT_DNS_PROBE')
+    if supplied:
+        probe = Path(supplied)
+        if probe.resolve(strict=True) != probe or not probe.is_relative_to(session.connection.root.parent):
+            raise ValueError('DNS probe must be a canonical path inside ExternalSSD scratch')
+    else:
+        probe = root / 'probe'
+        for name in ('go.mod', 'go.sum', 'main.go'):
+            shutil.copyfile(source / name, root / name)
+        result = session.run_host([
+            '/opt/homebrew/bin/go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+            '-ldflags=-s -w -buildid=', '-o', probe, '.',
+        ], cwd=root, env={
+            **env, 'GOCACHE': str(cache), 'GOENV': 'off', 'GOTOOLCHAIN': 'local',
+            'GOOS': 'linux', 'GOARCH': 'arm64', 'CGO_ENABLED': '0',
+        }, timeout=15)
+        if result.returncode:
+            raise RuntimeError(f'DNS probe compilation failed: {result.stderr!r}')
+    if not probe.is_file():
+        raise ValueError('expected a regular DNS probe file')
+    limit = 16 * 1024 * 1024
+    with probe.open('rb') as stream:
+        payload = stream.read(limit)
+    digest = hashlib.sha256(payload).hexdigest()
+    if len(payload) >= limit or digest not in DNS_PROBE_DIGESTS:
+        raise ValueError(f'unrecognized DNS probe build: {digest}')
+    return payload, digest
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -141,7 +178,6 @@ class CompatibilityTests(unittest.TestCase):
         server_name = 'fixture-dns-server'
         program = '/tmp/conjet-dns-fixture'
         source = Path(__file__).resolve().parents[1] / 'fixtures' / 'dns_clients'
-        go_checksum = '37f8aa653cd176147ce89cc8d353b557ca807fbec46a2b74bcd5490182a3736c'
         verified = {}
 
         def spec(image, argv, alias=None):
@@ -159,25 +195,26 @@ class CompatibilityTests(unittest.TestCase):
             home, cache, tool_tmp = (root / name for name in ('home', 'cache', 'tmp'))
             for directory in (home, cache, tool_tmp):
                 directory.mkdir()
-            for name in ('go.mod', 'go.sum', 'main.go'):
-                shutil.copyfile(source / name, root / name)
-            go, javac = '/opt/homebrew/bin/go', '/opt/homebrew/opt/openjdk@25/bin/javac'
             env = {'HOME': str(home), 'PATH': '/usr/bin:/bin', 'TMPDIR': str(tool_tmp)}
-            compile_go = subprocess.run([
-                go, 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
-                '-ldflags=-s -w -buildid=', '-o', root / 'probe', '.',
-            ], cwd=root, env={
-                **env, 'GOCACHE': str(cache), 'GOENV': 'off', 'GOTOOLCHAIN': 'local',
-                'GOOS': 'linux', 'GOARCH': 'arm64', 'CGO_ENABLED': '0',
-            }, capture_output=True, timeout=150)
-            self.assertEqual(compile_go.returncode, 0, compile_go.stderr)
-            payload = (root / 'probe').read_bytes()
-            self.assertLess(len(payload), 16 * 1024 * 1024)
-            self.assertEqual(hashlib.sha256(payload).hexdigest(), go_checksum)
-            compile_java = subprocess.run([
-                javac, '--release', '21', '-g:none', '-d', root, source / 'DnsProbe.java',
-            ], cwd=root, env=env, capture_output=True, timeout=15)
-            self.assertEqual(compile_java.returncode, 0, compile_java.stderr)
+            payload, go_checksum = dns_probe(session, source, root, cache, env)
+            prepared_java = os.environ.get('CONJET_COMPAT_DNS_CLASS')
+            if prepared_java:
+                compiled = Path(prepared_java)
+                self.assertEqual(compiled.resolve(strict=True), compiled)
+                self.assertTrue(compiled.is_relative_to(session.connection.root.parent))
+                self.assertTrue(compiled.is_file())
+                self.assertLess(compiled.stat().st_size, 65536)
+                bytecode = compiled.read_bytes()
+                self.assertEqual(hashlib.sha256(bytecode).hexdigest(),
+                                 '093072a47248dcfc1fe30b7781fca67c6cda43d4be44e5b0af4c75c8b5e6e6d6')
+            else:
+                compile_java = session.run_host([
+                    '/opt/homebrew/opt/openjdk@25/bin/javac', '--release', '21', '-g:none',
+                    '-d', root, source / 'DnsProbe.java',
+                ], cwd=root, env=env, timeout=15)
+                self.assertEqual(compile_java.returncode, 0, compile_java.stderr)
+
+                bytecode = (root / 'DnsProbe.class').read_bytes()
 
             base = resources.enter_context(alpine(self, session))
             node = resources.enter_context(pinned_image(
@@ -228,7 +265,7 @@ class CompatibilityTests(unittest.TestCase):
                     address = server['NetworkSettings']['Networks'][network]['IPAddress']
                     self.assertEqual(ipaddress.ip_address(address).version, 4)
 
-                    bytecode = base64.b64encode((root / 'DnsProbe.class').read_bytes()).decode()
+                    bytecode = base64.b64encode(bytecode).decode()
                     midpoint = len(bytecode) // 2
                     java_entrypoint = [
                         '/bin/sh', '-ec',
@@ -242,12 +279,18 @@ class CompatibilityTests(unittest.TestCase):
                                         (source / 'probe.js').read_text(), '--', 'fixture']),
                         ('java', java, java_entrypoint),
                     )
-                    waiting = type(session)(session.connection.peer(timeout=20))
+                    # Each resolver runs its complete 100-request workload against the
+                    # same server. Start all three before waiting on any one client.
+                    running = {}
                     for label, image, argv in clients:
-                        with self.subTest(client=label), session.operation_budget(30), container(
-                                self, session, prefix + '-' + label,
-                                spec(image, [*argv, server_name, address])) as (client, _):
-                            start(client)
+                        client, _ = workloads.enter_context(container(
+                            self, session, prefix + '-' + label,
+                            spec(image, [*argv, server_name, address])))
+                        start(client)
+                        running[label] = client
+                    waiting = type(session)(session.connection.peer(timeout=20))
+                    for label, client in running.items():
+                        with self.subTest(client=label):
                             status, raw = waiting.request('POST', client + '/wait?condition=not-running')
                             self.assertEqual(status, 200, raw)
                             exit_code = json.loads(raw)['StatusCode']
@@ -527,7 +570,12 @@ exec /bin/busybox nc -ll -s 0.0.0.0 -p 18081 -e /bin/cat
                 stream.sendall(token)
                 buffer = bytearray()
                 while len(buffer) < len(token):
-                    piece = stream.recv(len(token) - len(buffer))
+                    try:
+                        piece = stream.recv(len(token) - len(buffer))
+                    except TimeoutError as error:
+                        error.add_note(f'{token.decode()} echo from {host}:{port} timed out '
+                                       f'after {len(buffer)}/{len(token)} bytes')
+                        raise
                     self.assertTrue(piece, 'expected live TCP echo')
                     buffer.extend(piece)
                 self.assertEqual(bytes(buffer), token)

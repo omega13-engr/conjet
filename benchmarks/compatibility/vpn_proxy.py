@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 
-from .identity import SCRATCH
+from .identity import SCRATCH, private_directory, sha256
 from .workloads import API
 import select
 import subprocess
@@ -67,8 +67,16 @@ def route_fingerprint():
     return snapshot
 
 
-@contextmanager
-def host_services(tmp, report):
+def helper_binaries(tmp):
+    prepared = os.environ.get('CONJET_COMPAT_VPN_PROBES')
+    if prepared:
+        root = private_directory(Path(prepared))
+        binary, probe = root / 'conjet-vpn-fixture', root / 'probe'
+        if (sha256(binary) != '65202316187183c3a123c296636f94d6529be03d7f39e1131f36af3a9d8beb55'
+                or sha256(probe) != '31a019405c8c414d854fbb5dc07f91a6c1700f3af307f7f29738228e13fb5703'):
+            raise ValueError('VPN probes differ from the pinned Go 1.27.5 builds')
+        return binary, probe
+
     module = Path(__file__).with_name('clients') / 'dc059'
     for name in ('home', 'tmp', 'cache'):
         (tmp / name).mkdir(mode=0o700)
@@ -93,6 +101,12 @@ def host_services(tmp, report):
             capture_output=True, timeout=150)
         if compiled.returncode:
             raise RuntimeError('VPN fixture compiler failed: ' + compiled.stderr.decode(errors='replace')[-1500:])
+    return binary, probe
+
+
+@contextmanager
+def host_services(tmp, report):
+    binary, probe = helper_binaries(tmp)
     with binary.open('rb') as source:
         digest = hashlib.file_digest(source, 'sha256').hexdigest()
     before = route_fingerprint()
