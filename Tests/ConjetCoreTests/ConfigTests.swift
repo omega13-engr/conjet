@@ -2,6 +2,32 @@
 import XCTest
 
 final class ConfigTests: XCTestCase {
+    func testPrivateRunDirectoryAfterUpgrade() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let paths = ConjetPaths(home: root)
+        try paths.ensureBaseDirectories()
+        let run = paths.runDirectory.path
+        XCTAssertEqual(try manager.attributesOfItem(atPath: run)[.posixPermissions] as? Int, 0o700)
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: run)
+        try paths.ensureBaseDirectories()
+        XCTAssertEqual(try manager.attributesOfItem(atPath: run)[.posixPermissions] as? Int, 0o700)
+    }
+
+    func testRejectsSymlinkRunDirectoryWithoutChangingTarget() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let paths = ConjetPaths(home: root)
+        let target = root.appendingPathComponent("other")
+        try manager.createDirectory(at: target, withIntermediateDirectories: true)
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target.path)
+        try manager.createSymbolicLink(at: paths.runDirectory, withDestinationURL: target)
+        XCTAssertThrowsError(try paths.ensureBaseDirectories())
+        XCTAssertEqual(try manager.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int, 0o755)
+    }
+
     func testPackagedNativeDefaultDoesNotDependOnBootAssetAvailability() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

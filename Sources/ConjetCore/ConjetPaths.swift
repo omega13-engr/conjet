@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct ConjetPaths: Codable, Equatable, Sendable {
@@ -66,15 +67,32 @@ public struct ConjetPaths: Codable, Equatable, Sendable {
         let manager = FileManager.default
         let socketDirectory = socket.deletingLastPathComponent()
         let dockerSocketDirectory = dockerSocket.deletingLastPathComponent()
-        for directory in [home, runDirectory, logsDirectory, stateDirectory, vmDirectory, bootstrapShare] {
+        for directory in [home, logsDirectory, stateDirectory, vmDirectory, bootstrapShare] {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        for directory in [socketDirectory, dockerSocketDirectory] where !manager.fileExists(atPath: directory.path) {
+        for directory in Set([runDirectory, socketDirectory, dockerSocketDirectory]) {
             try manager.createDirectory(
                 at: directory,
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+            // Older profiles created run with the default umask. Listener cleanup
+            // requires a private parent, including on the first start after upgrade.
+            try Self.ensurePrivateSocketDirectory(directory)
+        }
+    }
+
+    private static func ensurePrivateSocketDirectory(_ directory: URL) throws {
+        let fd = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(fd) }
+        var metadata = stat()
+        guard fstat(fd, &metadata) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard metadata.st_uid == geteuid() else {
+            throw ConjetError.socket("Socket directory is owned by another user: \(directory.path)")
+        }
+        if metadata.st_mode & 0o077 != 0, fchmod(fd, 0o700) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
 
