@@ -16,7 +16,13 @@ from support import API
 
 
 BUILDKIT = 'docker.io/moby/buildkit@sha256:771795ae105f698c5a354aecb1a1be2cf1f1c17c97b348c8b19f7cded83fb97c'
-DOCKER = Path('/opt/homebrew/bin/docker')
+DOCKER = Path(os.environ.get('CONJET_COMPAT_DOCKER', '/opt/homebrew/bin/docker'))
+if 'CONJET_COMPAT_DOCKER' in os.environ:
+    if DOCKER.resolve(strict=True) != DOCKER or not DOCKER.is_relative_to('/Volumes/ExternalSSD/dev_workspace/tmp'):
+        raise ValueError('Docker override must be a canonical ExternalSSD scratch file')
+    with DOCKER.open('rb') as source:
+        if hashlib.file_digest(source, 'sha256').hexdigest() != 'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077':
+            raise ValueError('Docker override differs from pinned CLI')
 BUILDX = Path('/opt/homebrew/lib/docker/cli-plugins/docker-buildx')
 
 

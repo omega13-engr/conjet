@@ -1,11 +1,34 @@
 """Check command, flag, alias and gap accounting without an engine."""
 
+import subprocess
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 
+from cli_options import STOP, checks
 from command_inventory import coverage, parse_help
 
 
 class CommandInventoryTests(unittest.TestCase):
+    def test_parser_must_reach_stop_for_each_spelling(self):
+        cli = Mock(side_effect=[
+            subprocess.CompletedProcess([], 1, f'unknown flag: {STOP}\n'),
+            subprocess.CompletedProcess([], 1, 'invalid argument'),
+            subprocess.CompletedProcess([], 0, 'Usage: docker'),
+            subprocess.TimeoutExpired('docker', 1),
+        ])
+        commands = {'compose up': {'options': {
+            '--detach': {'short': '-d'}, '--wait': {}, '--timeout': {'value_type': 'int'},
+        }}}
+        with TemporaryDirectory() as directory:
+            results = checks(commands, cli, Path(directory))
+        self.assertEqual({k: v['status'] for k, v in results.items()}, {
+            'compose up --detach': 'accepted', 'compose up -d': 'rejected',
+            'compose up --wait': 'inconclusive', 'compose up --timeout': 'timeout',
+        })
+        cli.assert_called_with('compose', 'up', '--timeout=1', STOP, '--help', option=True)
+
     def test_help_parses_children_aliases_and_multiline_defaults(self):
         commands, aliases, options = parse_help('''Usage: docker container ls
 

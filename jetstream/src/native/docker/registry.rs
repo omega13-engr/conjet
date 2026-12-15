@@ -987,22 +987,23 @@ impl Store {
         let unpacked =
             if let Some((path, receipt)) = self.package_receipt(&image.manifest, &image.receipt)? {
                 let encoding = package_encoding(&receipt)?;
-                let size = oci_stage::open_bounded(
+                oci_stage::open_bounded(
                     &self.root,
                     &path.join(package_name(encoding)),
                     encoding.byte_limit(),
                 )?
                 .metadata()?
-                .len();
-                if let Some(sizes) = content_sizes {
-                    sizes.insert(format!("package:{}", image.manifest), size);
-                }
-                size
+                .len()
             } else {
                 image.receipt["rootfs_bytes"]
                     .as_u64()
                     .context("missing verified rootfs size")?
             };
+        // Multiple index targets share the same rootfs even before a fallback
+        // package is materialized. Account for it under the leaf manifest.
+        if let Some(sizes) = content_sizes {
+            sizes.insert(format!("package:{}", image.manifest), unpacked);
+        }
         let total = content + unpacked;
         info["Architecture"] = config["architecture"].clone();
         let platform = json!({"os":"linux","architecture":config["architecture"]});
@@ -2581,8 +2582,13 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut info = json!({"Config":{}});
-        store.add_image_metadata(&image, &mut info, None).unwrap();
+        let mut sizes = BTreeMap::new();
+        store
+            .add_image_metadata(&image, &mut info, Some(&mut sizes))
+            .unwrap();
         assert!(info["Size"].as_u64().unwrap() > 0);
+        assert_eq!(info["Size"], sizes.values().sum::<u64>());
+        assert_eq!(sizes[&format!("package:{}", manifests[0])], 7);
         // save/load works before any fallback has been materialized.
         let file = archive::export(
             &store,

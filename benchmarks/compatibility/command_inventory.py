@@ -10,9 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 if __package__:
+    from .cli_options import checks as option_checks
     from .identity import SCRATCH, sha256
     from .run import CaseSession, compare, preparation_deadline, selection
 else:
+    from cli_options import checks as option_checks
     from identity import SCRATCH, sha256
     from run import CaseSession, compare, preparation_deadline, selection
 
@@ -83,7 +85,7 @@ def parse_help(help_text):
     return commands, sorted(aliases), options
 
 
-def collect(root, html=None):
+def collect(root, html=None, *, probe_options=False):
     config = root / 'config'
     plugins = config / 'cli-plugins'
     plugins.mkdir(parents=True)
@@ -98,14 +100,19 @@ def collect(root, html=None):
     session = CaseSession(None)
     checks = {}
 
-    def cli(*args):
+    def cli(*args, option=False):
         start = time.monotonic()
+        endpoint = f'unix://{root}/unused.sock'
+        # Docker rejects a second --host and combinations of --context and --host.
+        selector = [] if option else ['--host', endpoint]
         with preparation_deadline(15, 2, started=start):
-            result = session.run_host([docker, '--host', f'unix://{root}/unused.sock', *args],
-                                      cwd=root, env=env, text=True, timeout=10)
+            result = session.run_host([docker, *selector, *args], cwd=root,
+                                      env={**env, 'DOCKER_HOST': endpoint} if option else env,
+                                      text=True, timeout=10)
         result.stdout += result.stderr
-        checks[' '.join(args)] = {'elapsed_seconds': time.monotonic() - start,
-                                  'exit': result.returncode}
+        if not option:
+            checks[' '.join(args)] = {'elapsed_seconds': time.monotonic() - start,
+                                      'exit': result.returncode}
         return result
 
     versions = {}
@@ -153,7 +160,10 @@ def collect(root, html=None):
                            if key == usage and (not plugin or child in CLIENTS))
             pending.update(aliases)
     if html is None:
-        return {'clients': versions, 'commands': dict(sorted(rows.items())), 'help_checks': checks}
+        inventory = {'clients': versions, 'commands': dict(sorted(rows.items())), 'help_checks': checks}
+        if probe_options:
+            inventory['option_checks'] = option_checks(rows, cli, root)
+        return inventory
     return {
         'clients': versions,
         'reference': {'url': REFERENCE, 'commands_sha256': hashlib.sha256(

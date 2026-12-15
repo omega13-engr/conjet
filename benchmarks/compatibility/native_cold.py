@@ -25,7 +25,15 @@ from .run import (
 API_CASES = {'DC-001', 'DC-002', 'DC-003', 'DC-129', 'DC-130', 'DC-131', 'DC-132', 'DC-133', 'DC-134', 'DC-135', 'DC-136', 'DC-137', 'DC-138', 'DC-139', 'DC-141', 'DC-142'}
 IMAGE_CASES = {'DC-016', 'DC-043', 'DC-044', 'DC-103', 'DC-104', 'DC-106', 'DC-108',
                'DC-109', 'DC-110', 'DC-112', 'DC-116', 'DC-117', 'DC-118', 'DC-119', 'DC-120', 'DC-121', 'DC-122'}
-NATIVE_IMAGE_CASES = IMAGE_CASES | {'DC-068', 'FIX-005', 'FIX-002', 'FIX-006', 'FIX-007', 'FIX-008'}
+# Single-engine fixtures using the bundled Alpine image and private networks.
+CLI_IMAGE_CASES = {
+    'DC-006', 'DC-007', 'DC-008', 'DC-009', 'DC-010', 'DC-011', 'DC-015', 'DC-017',
+    'DC-019', 'DC-020', 'DC-021', 'DC-022', 'DC-024', 'DC-026', 'DC-027', 'DC-028',
+    'DC-029', 'DC-030', 'DC-031', 'DC-040', 'DC-042', 'DC-045', 'DC-048', 'DC-050',
+    'DC-051', 'DC-053', 'DC-054', 'DC-058', 'DC-067', 'DC-069', 'DC-071', 'DC-093',
+    'DC-095', 'DC-099', 'DC-102',
+}
+NATIVE_IMAGE_CASES = IMAGE_CASES | CLI_IMAGE_CASES | {'DC-068', 'FIX-005', 'FIX-002', 'FIX-006', 'FIX-007', 'FIX-008'}
 RESTART_CASE = 'DC-109'
 TLS_BASIC_CASE = 'DC-113'
 TLS_BASIC_CASES = {TLS_BASIC_CASE, 'DC-123', 'DC-124', 'DC-125', 'DC-126', 'DC-140'}
@@ -34,7 +42,7 @@ TLS_INDEX_CASES = {'DC-127', 'DC-128'}
 TLS_ISSUER_CASES = {'DC-114', TLS_REFRESH_CASE}
 TLS_AUTH_CASES = {'DC-111'} | TLS_INDEX_CASES | TLS_BASIC_CASES | TLS_ISSUER_CASES
 NATIVE_CASES = API_CASES | NATIVE_IMAGE_CASES | TLS_AUTH_CASES
-RESTART_CASES = {RESTART_CASE, 'DC-136', 'DC-138', 'DC-142'} | TLS_AUTH_CASES
+RESTART_CASES = {'DC-007', 'DC-008', 'DC-009', RESTART_CASE, 'DC-136', 'DC-138', 'DC-142'} | TLS_AUTH_CASES
 
 
 def session_members(sessions):
@@ -95,8 +103,7 @@ def run_case(args, launch, production_snapshot, *, fixture=record_lane):
 def qualify(args, launch, production_snapshot, *, fixture=record_lane):
     started = time.monotonic()
     profile = args.compatibility_profile
-    # User-approved finite-batch exception; all other cases keep 15 seconds.
-    wall_budget = 60 if profile == 'FIX-008' else CASE_WALL_SECONDS
+    wall_budget = CASE_WALL_SECONDS
     cleanup_seconds = 4
     work_end = started + wall_budget - cleanup_seconds
     report = {'passed': False, 'engine': 'Conjet', 'profile': profile,
@@ -151,16 +158,23 @@ def qualify(args, launch, production_snapshot, *, fixture=record_lane):
                             report['daemon_session_pid'] = process.pid
                         finally:
                             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-                        while not control.is_socket():
-                            if process.poll() is not None:
-                                raise RuntimeError('private daemon exited before creating its control socket')
-                            time.sleep(0.01)
-
                         def vm_request(command):
-                            timeout = min(remaining_case_timeout(15), work_end - time.monotonic())
-                            if timeout <= 0:
-                                raise TimeoutError('no time remains for the native VM operation')
-                            launch['daemon_request'](control, process.pid, command, timeout=timeout)
+                            # A bound Unix socket can appear before listen(). Only
+                            # retry refused connects, never a sent request or EOF.
+                            while True:
+                                if process.poll() is not None:
+                                    raise RuntimeError(f'private daemon exited before {command}')
+                                timeout = min(remaining_case_timeout(15), work_end - time.monotonic())
+                                if timeout <= 0:
+                                    raise TimeoutError(f'no time remains for {command}')
+                                if control.is_socket():
+                                    try:
+                                        launch['daemon_request'](control, process.pid, command, timeout=timeout)
+                                        return
+                                    except ConnectionRefusedError:
+                                        if command != 'vm-start':
+                                            raise
+                                time.sleep(0.01)
 
                         def start_vm():
                             vm_request('vm-start')

@@ -7,6 +7,40 @@ See the [plan](../../docs/engineering/docker-compatibility-matrix-plan.md) and
 Python fixtures. An executable mapping alone does not qualify a contract.
 `run.py --check` validates the mapping without accessing an engine.
 
+## Run compatibility checks together
+
+From the repository root on Apple Silicon with ExternalSSD mounted, Homebrew
+Docker, Compose and Buildx installed, and Conjet.app in Applications, run
+
+```sh
+python3 -B benchmarks/docker-compatibility.py
+```
+
+This runs compatibility checks only. Each enabled runtime case gets a fresh
+private Conjet VM and Docker socket, with a 15-second limit including cleanup.
+The runner stops if cleanup or the unchanged production state cannot be verified.
+The CLI phase checks command help and tries each advertised long and short
+option with sample input and a deliberately unknown trailing flag against
+an unused socket. Reaching that flag proves parsing only. It does not test
+all option combinations or execute destructive commands.
+
+Use `--suite cli` or `--suite runtime` for one phase. Repeat `--case` to run
+specific runtime checks, for example `--case compose-amd64 --case DC-133`.
+Use `--app` to test a staged bundle under `/Volumes/ExternalSSD/dev_workspace/tmp`.
+Some fixtures require the frozen Docker 29.10.1 client. If Homebrew differs,
+the runner searches existing `conjet-speedup-evidence/*/*/clients-29.10.1/docker`
+files in that scratch directory. Use `--matrix-docker PATH` for an explicit copy
+there. Overrides must match the pinned SHA-256. CLI discovery and smoke tests
+use the installed clients.
+
+The printed report directory contains `summary.json`, individual runtime
+receipts and, for the CLI phase, `cli.json`. Cases outside the disposable
+VM launcher and missing VPN prerequisites are marked unavailable.
+Exit 0 means the selected checks passed, 1 indicates failure, interruption
+or timeout, and 2 indicates incomplete coverage or invalid arguments.
+
+## Reference comparisons
+
 The current policy allows 15 seconds per case per engine, including VM
 setup and verified teardown. The candidate launcher supports individual
 DC-001, DC-002, DC-003, DC-043, DC-044, DC-108 and DC-110 cases with the

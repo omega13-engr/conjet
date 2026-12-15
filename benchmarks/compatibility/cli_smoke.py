@@ -12,12 +12,15 @@ from .native_cold import run_case
 from .run import CaseSession
 from .workloads import ALPINE
 
+SMOKE_CASES = ('native-run', 'container-lifecycle', 'volume-network', 'compose-amd64')
+CLI_CASES = (*SMOKE_CASES, 'container-ops', 'image-ops', 'compose-project', 'buildx-bake', 'context-ops')
+
 
 def run(app, clients):
     launch = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'native-fresh-buildx.py'))
     results = {}
     with TemporaryDirectory(dir=SCRATCH, prefix='cli-results-') as directory:
-        for profile in ('native-run', 'container-lifecycle', 'volume-network', 'compose-amd64'):
+        for profile in SMOKE_CASES:
             args = SimpleNamespace(app=app, compatibility_profile=profile,
                                    evidence=Path(directory) / f'{profile}.json',
                                    **{key: Path(value[0]) for key, value in clients.items()})
@@ -80,6 +83,51 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
         command('docker', 'volume', 'rm', 'probe-data')
         command('docker', 'network', 'rm', 'probe-net')
         passed = readback.stdout.strip() == 'volume-ok'
+    elif profile == 'container-ops':
+        command('docker', 'container', 'run', '--detach', '--name=probe', '--pull=never',
+                '--network=none', ALPINE, 'sleep', '30')
+        command('docker', 'container', 'rename', 'probe', 'renamed')
+        command('docker', 'container', 'exec', '--env=MSG=exec-ok', 'renamed',
+                'sh', '-ec', 'echo "$MSG" >/tmp/marker')
+        command('docker', 'container', 'cp', 'renamed:/tmp/marker', 'marker')
+        state = command('docker', 'inspect', '--type=container', '--format={{.State.Running}}', 'renamed')
+        command('docker', 'container', 'stop', '--timeout=1', 'renamed')
+        command('docker', 'container', 'rm', 'renamed')
+        passed = state.stdout.strip() == 'true' and (context / 'marker').read_text().strip() == 'exec-ok'
+    elif profile == 'image-ops':
+        command('docker', 'image', 'tag', ALPINE, 'probe:local')
+        listed = command('docker', 'image', 'ls', '--quiet', '--no-trunc', 'probe:local')
+        inspected = command('docker', 'image', 'inspect', '--format={{.Id}}', 'probe:local')
+        command('docker', 'image', 'history', '--no-trunc', 'probe:local')
+        command('docker', 'image', 'rm', 'probe:local')
+        passed = bool(listed.stdout.strip()) and listed.stdout.strip() == inspected.stdout.strip()
+    elif profile == 'compose-project':
+        (context / 'compose.yaml').write_text(
+            f'services:\n  probe:\n    image: {ALPINE}\n    network_mode: none\n'
+            '    command: ["sleep", "30"]\n    pull_policy: never\n')
+        compose = ['docker', 'compose', '--project-name=cli-probe', '--file=compose.yaml']
+        services = command(*compose, 'config', '--services')
+        command(*compose, 'up', '--detach', '--no-build', '--pull=never')
+        running = command(*compose, 'ps', '--services', '--status=running')
+        output = command(*compose, 'exec', '-T', 'probe', 'echo', 'compose-ok')
+        command(*compose, 'logs', '--no-color', '--tail=1')
+        command(*compose, 'down', '--volumes', '--timeout=1')
+        passed = (services.stdout.strip() == running.stdout.strip() == 'probe'
+                  and output.stdout.strip() == 'compose-ok')
+    elif profile == 'buildx-bake':
+        (context / 'Dockerfile').write_text('FROM scratch\nCOPY marker /marker\n')
+        (context / 'marker').write_text('export-ok')
+        (context / 'compose.yaml').write_text('services:\n  probe:\n    build: .\n')
+        command('docker', 'buildx', 'inspect', 'default')
+        command('docker', 'buildx', 'bake', '--builder=default', '--file=compose.yaml',
+                '--progress=plain', '--set', 'probe.output=type=local,dest=out', 'probe')
+        passed = (context / 'out/marker').read_text() == 'export-ok'
+    elif profile == 'context-ops':
+        command('docker', 'context', 'create', 'probe', '--docker', 'host=' + env['DOCKER_HOST'])
+        listed = command('docker', 'context', 'ls', '--format={{.Name}}')
+        host = command('docker', 'context', 'inspect', '--format={{.Endpoints.docker.Host}}', 'probe')
+        command('docker', 'context', 'rm', 'probe')
+        passed = 'probe' in listed.stdout.splitlines() and host.stdout.strip() == env['DOCKER_HOST']
     elif profile == 'compose-amd64':
         # A static Linux executable keeps the emulator regression independent of Hub.
         # Build with the same LLVM and Rust toolchain used for the guest.

@@ -21,10 +21,11 @@ except ModuleNotFoundError as error:
     from run import remaining_case_timeout
     from terminal import kill_group, resize, terminal
 
+from builders import DOCKER
 from support import API, alpine
 
 CLIENTS = {
-    'docker': ('/opt/homebrew/bin/docker',
+    'docker': (str(DOCKER),
                'cb59cf76741a247388e6a84f8defa5054c12dcd5e05d84a3ed8638dac2f34077'),
     'compose': ('/opt/homebrew/lib/docker/cli-plugins/docker-compose',
                 'ef7a33cebc1cc798a9d56d941ad4ba603499051df1bbc2f460aef3b6f3c9f559'),
