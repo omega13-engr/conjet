@@ -4346,6 +4346,12 @@ impl FreshFixture {
                     error.at_request("verified layer completion write", frame.kind, frame.id)
                 })
             }
+            Err(error) if crate::layer_stream::storage_full(&error) => write_error(
+                stream,
+                frame.id,
+                crate::wire::IMAGE_STORAGE_FULL,
+                "no space left on device",
+            ),
             Err(error) => {
                 // No attempt to parse another frame after an incomplete body.
                 // Diagnostics contain identities/counts, never archive payload.
@@ -4424,10 +4430,7 @@ impl FreshFixture {
                     layers
                         .write(&request.transfer, connection, request.offset, bytes)
                         .map_err(|error| {
-                            if error
-                                .downcast_ref::<io::Error>()
-                                .is_some_and(|e| e.raw_os_error() == Some(libc::ENOSPC))
-                            {
+                            if crate::layer_stream::storage_full(&error) {
                                 (crate::wire::IMAGE_STORAGE_FULL, "no space left on device")
                             } else if error.to_string().contains("quota")
                                 || error.to_string().contains("image limit exceeded")
@@ -4556,10 +4559,7 @@ impl FreshFixture {
         match outcome {
             Ok(value) => Frame::write(stream, Kind::Image, frame.id, &value),
             Err(error) => {
-                let code = if error
-                    .downcast_ref::<io::Error>()
-                    .is_some_and(|e| e.raw_os_error() == Some(libc::ENOSPC))
-                {
+                let code = if crate::layer_stream::storage_full(&error) {
                     crate::wire::IMAGE_STORAGE_FULL
                 } else if error.to_string().contains("quota")
                     || error.to_string().contains("image limit exceeded")

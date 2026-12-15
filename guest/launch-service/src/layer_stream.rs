@@ -74,6 +74,34 @@ pub(crate) struct Descriptor<'a> {
     pub config: &'a str,
 }
 
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+pub(crate) fn storage_full(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::StorageFull)
+}
+
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+pub(crate) fn receive<T>(
+    stream: &mut impl Read,
+    size: u64,
+    prepare: impl FnOnce(&mut dyn Read) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    ensure!(
+        size > 0 && size <= packed::BYTE_LIMIT,
+        "invalid layer stream size"
+    );
+    let mut body = stream.take(size);
+    let result = prepare(&mut body);
+    if result.as_ref().is_err_and(storage_full) {
+        // Finish only this declared body under the existing socket deadline.
+        // Closing mid-write would hide ENOSPC behind a host-side EPIPE.
+        io::copy(&mut body, &mut io::sink())?;
+        ensure!(body.limit() == 0, "truncated layer after storage failure");
+    }
+    result
+}
+
 pub(crate) fn extract(
     source: impl Read,
     descriptor: Descriptor<'_>,
@@ -138,6 +166,34 @@ pub(crate) fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn path_wrapped_storage_error_preserves_the_reply() {
+        // tempfile adds path context with io::Error::new, losing raw_os_error().
+        let cause = io::Error::from_raw_os_error(libc::ENOSPC);
+        let wrapped = io::Error::new(cause.kind(), cause);
+        assert_eq!(wrapped.raw_os_error(), None);
+        let mut stream = &b"layernext"[..];
+        let result = receive::<()>(&mut stream, 5, |_| Err(wrapped.into()));
+        assert!(storage_full(&result.unwrap_err()));
+        assert_eq!(stream, b"next");
+    }
+
+    #[test]
+    fn storage_failure_drains_only_the_declared_layer() {
+        let fail = |body: &mut dyn Read| -> anyhow::Result<()> {
+            body.read_exact(&mut [0; 2])?;
+            Err(io::Error::from_raw_os_error(libc::ENOSPC)).context("writing layer")
+        };
+        let mut stream = &b"abcdefnext"[..];
+        assert!(storage_full(&receive(&mut stream, 6, fail).unwrap_err()));
+        assert_eq!(stream, b"next");
+        let truncated = receive(&mut &b"abc"[..], 6, fail).unwrap_err();
+        assert!(truncated.to_string().contains("truncated layer"));
+        let error = receive::<()>(&mut stream, 4, |_| anyhow::bail!("invalid layer")).unwrap_err();
+        assert!(!storage_full(&error));
+        assert_eq!(stream, b"next");
+    }
+
     #[test]
     fn decoded_limit_stops_expansion_and_read_failure_propagates() {
         let check = || Ok(());
