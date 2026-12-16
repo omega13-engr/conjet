@@ -63,6 +63,40 @@ fn psci_handles_version_features_and_cpu_on() {
 }
 
 #[test]
+fn secondary_clusters_use_the_same_affinity_for_gic_and_psci() {
+    let layout = GicLayout::new(64);
+    let mut gic = GicMmio::new(layout);
+    let mut psci = PsciController::new(64).unwrap();
+    for (cpu, mpidr) in [(15, 0x0f), (16, 0x100), (31, 0x10f), (63, 0x30f)] {
+        let typer = layout.redistributor_base + cpu * layout.redistributor_stride + 0x8;
+        assert_eq!(gic.read(typer, 8).unwrap() >> 32, mpidr);
+        assert_eq!(gic.read(typer + 4, 4).unwrap(), mpidr);
+        assert_eq!(
+            psci.handle(PsciFunction::CpuOn64 as u32, mpidr, 0x4020_0000, 0)
+                .action,
+            PsciAction::CpuOn {
+                target_cpu: cpu,
+                entry_point: 0x4020_0000,
+                context_id: 0
+            }
+        );
+        psci.mark_cpu_online(cpu).unwrap();
+        assert_eq!(
+            psci.handle(PsciFunction::AffinityInfo64 as u32, mpidr, 0, 0)
+                .return_value,
+            0
+        );
+    }
+    for invalid in [0x10, 0x400, 0x1_0000] {
+        assert_eq!(
+            psci.handle(PsciFunction::CpuOn64 as u32, invalid, 0x4020_0000, 0)
+                .return_value,
+            PsciReturn::NotPresent.register_value()
+        );
+    }
+}
+
+#[test]
 fn virtio_mmio_exposes_modern_transport_registers() {
     let plan = VirtioMmioDevicePlan::new(VirtioDeviceKind::Block, 0);
     let mut dev = VirtioMmioDevice::new(plan, vec![0xaa, 0xbb, 0xcc, 0xdd]);
@@ -172,6 +206,19 @@ fn fdt_advertises_conjet_direct_kernel_machine() {
     assert!(contains_bytes(&fdt, b"clock-names"));
     assert!(contains_bytes(&fdt, b"current-speed"));
     assert!(contains_bytes(&fdt, &[0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 4]));
+
+    // Generate the larger device tree without allocating RAM or booting.
+    let large_plan = BootPlan {
+        vcpu_count: 32,
+        ram_size_bytes: 128 << 30,
+        ..plan
+    };
+    let fdt = build_linux_boot_fdt(&large_plan, &virtio).unwrap();
+    assert!(contains_bytes(&fdt, b"cpu@f\0"));
+    assert!(contains_bytes(&fdt, b"cpu@100\0"));
+    assert!(contains_bytes(&fdt, b"cpu@10f\0"));
+    assert!(!contains_bytes(&fdt, b"cpu@10\0"));
+    assert!(contains_bytes(&fdt, &(128u64 << 30).to_be_bytes()));
 }
 
 fn arm64_image_file() -> NamedTempFile {

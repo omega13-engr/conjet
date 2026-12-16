@@ -1,4 +1,4 @@
-"""Exercise the built CLI's bundled-Core update response in isolated homes."""
+"""Exercise Native Docker profile validation and bundled-Core updates in isolated homes."""
 import json
 import os
 from pathlib import Path
@@ -20,11 +20,13 @@ class NativeUpdateTests(unittest.TestCase):
         self.home = Path(self.tmp.name)
         self.config = self.home / 'config.toml'
         self.config.write_text('[vm]\nruntime = "native-docker"\n')
-        self.env = {**os.environ, 'CONJET_HOME': str(self.home), 'CONJET_PROFILE': 'default'}
+        self.env = {**os.environ, 'CONJET_HOME': str(self.home), 'CONJET_PROFILE': 'default',
+                    'CONJET_DISABLE_MENU_BAR_APP': '1', 'CONJET_DISABLE_BACKGROUND_SERVICE_REGISTRATION': '1',
+                    'DOCKER_CONFIG': str(self.home / 'docker')}
 
-    def invoke(self, *args):
+    def invoke(self, *args, command='update'):
         before = self.config.read_bytes()
-        process = subprocess.Popen([CLI, 'update', *args], env=self.env,
+        process = subprocess.Popen([CLI, command, *args], env=self.env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, start_new_session=True)
         try:
@@ -39,6 +41,16 @@ class NativeUpdateTests(unittest.TestCase):
         self.assertFalse((self.home / 'run/docker.sock').exists())
         self.assertFalse((self.home / 'run/native-data').exists())
         return result
+
+    def test_excess_resources_are_rejected_before_saving_or_starting(self):
+        for command in ('start', 'restart'):
+            for flag, value in (('--cpu', '1000000'), ('--memory', '1000000G'), ('--disk', '1000000000G')):
+                with self.subTest(command=command, flag=flag):
+                    result = self.invoke(flag, value, command=command)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(flag, result.stderr)
+                    self.assertIn('exceeds', result.stderr)
+                    self.assertNotIn('updated', result.stdout)
 
     def test_plain_update_is_successful_guidance(self):
         result = self.invoke()

@@ -31,22 +31,32 @@ pub fn encode_labels(labels: &VolumeLabels) -> io::Result<Vec<u8>> {
 pub struct VolumeIdentity {
     pub uuid: [u8; 16],
     pub epoch_seconds: u64,
+    pub grow_bytes: Option<u64>,
 }
 
 impl VolumeIdentity {
-    pub fn encode(&self) -> [u8; 24] {
-        let mut wire = [0; 24];
-        wire[..16].copy_from_slice(&self.uuid);
-        wire[16..].copy_from_slice(&self.epoch_seconds.to_le_bytes());
+    pub fn encode(&self) -> Vec<u8> {
+        // Keep the original record for ordinary boots. Older guests reject an
+        // extended record, so they cannot silently skip a requested resize.
+        let mut wire = Vec::with_capacity(32);
+        wire.extend_from_slice(&self.uuid);
+        wire.extend_from_slice(&self.epoch_seconds.to_le_bytes());
+        if let Some(bytes) = self.grow_bytes {
+            wire.extend_from_slice(&bytes.to_le_bytes());
+        }
         wire
     }
 
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        let wire: [u8; 24] = bytes
-            .try_into()
-            .map_err(|_| io::Error::other("invalid native volume boot record"))?;
-        let uuid = wire[..16].try_into().expect("fixed filesystem UUID");
-        let epoch_seconds = u64::from_le_bytes(wire[16..].try_into().expect("fixed timestamp"));
+        let grow_bytes = match bytes.len() {
+            24 => None,
+            32 => Some(u64::from_le_bytes(
+                bytes[24..].try_into().expect("fixed size"),
+            )),
+            _ => return Err(io::Error::other("invalid native volume boot record")),
+        };
+        let uuid = bytes[..16].try_into().expect("fixed filesystem UUID");
+        let epoch_seconds = u64::from_le_bytes(bytes[16..24].try_into().expect("fixed timestamp"));
         if uuid == [0; 16] || !(946_684_800..=4_102_444_800).contains(&epoch_seconds) {
             return Err(io::Error::other(
                 "invalid volume identity or host timestamp",
@@ -55,6 +65,7 @@ impl VolumeIdentity {
         Ok(Self {
             uuid,
             epoch_seconds,
+            grow_bytes,
         })
     }
 }
@@ -72,6 +83,44 @@ pub fn filesystem_uuid(file: &File) -> io::Result<[u8; 16]> {
     Ok(uuid)
 }
 
+/// Return the ext4 resize target in filesystem blocks, or None if already full.
+/// Validate the current geometry before extending a sparse backing file so a
+/// truncated disk cannot be mistaken for a volume awaiting growth.
+pub fn growth_blocks(
+    file: &File,
+    current_bytes: u64,
+    target_bytes: u64,
+) -> io::Result<Option<u64>> {
+    let mut sb = [0u8; 340];
+    file.read_exact_at(&mut sb, 1024)?;
+    let field =
+        |offset: usize| u32::from_le_bytes(sb[offset..offset + 4].try_into().expect("ext4 field"));
+    let log_block_size = field(24);
+    if log_block_size > 6 || sb[56..58] != [0x53, 0xef] {
+        return Err(io::Error::other("invalid native ext4 block size or magic"));
+    }
+    let block_size = 1024u64 << log_block_size;
+    let wide = field(96) & 0x80 != 0; // EXT4_FEATURE_INCOMPAT_64BIT
+    let mut blocks = u64::from(field(4));
+    if wide {
+        blocks |= u64::from(field(336)) << 32;
+    }
+    let target = target_bytes / block_size;
+    if blocks == 0
+        || blocks > current_bytes / block_size
+        || target_bytes < current_bytes
+        || !target_bytes.is_multiple_of(block_size)
+    {
+        return Err(io::Error::other("invalid native ext4 disk geometry"));
+    }
+    if !wide && target > u64::from(u32::MAX) {
+        return Err(io::Error::other(
+            "native ext4 disk needs 64-bit block support",
+        ));
+    }
+    Ok((target > blocks).then_some(target))
+}
+
 pub fn valid_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     name.len() <= 64
@@ -86,7 +135,7 @@ pub(crate) mod guest {
     use std::collections::HashSet;
     use std::ffi::CStr;
     use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
-    use std::io;
+    use std::io::{self, Seek, SeekFrom};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::path::Path;
@@ -96,7 +145,7 @@ pub(crate) mod guest {
 
     use super::{
         LABELS_LIMIT, MARKER, VolumeIdentity, VolumeLabels, encode_labels, filesystem_uuid,
-        valid_name,
+        growth_blocks, valid_name,
     };
     use crate::security::checked;
     use crate::spec::{GID_BASE, UID_BASE, VolumeMount, WORKLOAD_GID, WORKLOAD_UID};
@@ -171,6 +220,29 @@ pub(crate) mod guest {
         }
     }
 
+    fn grow_ext4(source: &CStr, target: &CStr, bytes: u64) -> io::Result<()> {
+        let mut device = File::open(path(source))?;
+        if device.seek(SeekFrom::End(0))? != bytes {
+            return Err(io::Error::other(
+                "native disk capacity differs from boot record",
+            ));
+        }
+        // The mount may have replayed a pending resize from the journal.
+        let Some(blocks) = growth_blocks(&device, bytes, bytes)? else {
+            return Ok(());
+        };
+        let root = File::open(path(target))?;
+        const EXT4_IOC_RESIZE_FS: libc::Ioctl = libc::_IOW::<u64>(b'f' as u32, 16);
+        checked(unsafe { libc::ioctl(root.as_raw_fd(), EXT4_IOC_RESIZE_FS, &blocks) }).map_err(
+            |error| io::Error::new(error.kind(), format!("grow native ext4 disk: {error}")),
+        )?;
+        checked(unsafe { libc::syncfs(root.as_raw_fd()) })?;
+        if growth_blocks(&device, bytes, bytes)?.is_some() {
+            return Err(io::Error::other("native ext4 growth incomplete"));
+        }
+        Ok(())
+    }
+
     pub(crate) struct Store {
         build_volumes: Option<Mount>,
         workspace: Option<Mount>,
@@ -236,6 +308,12 @@ pub(crate) mod guest {
                 (ROOT, base_flags | libc::MS_NODEV)
             };
             let disk = Mount::open(source, target, c"ext4", flags)?;
+            if let Some(bytes) = config.grow_bytes {
+                if !combined {
+                    return Err(io::Error::other("cannot resize a diagnostic volume"));
+                }
+                grow_ext4(source, target, bytes)?;
+            }
             if build_root && !combined {
                 let info = fs::symlink_metadata(path(target))?;
                 if !info.is_dir() || info.uid() != 0 || info.mode() & 0o022 != 0 {
@@ -708,7 +786,9 @@ mod tests {
         let good = VolumeIdentity {
             uuid: [42; 16],
             epoch_seconds: 1_800_000_000,
+            grow_bytes: None,
         };
+        assert_eq!(good.encode().len(), 24);
         assert_eq!(
             VolumeIdentity::decode(&good.encode()).unwrap().uuid,
             good.uuid
@@ -717,6 +797,44 @@ mod tests {
         invalid[16..].fill(0);
         assert!(VolumeIdentity::decode(&invalid).is_err());
         assert!(VolumeIdentity::decode(&good.encode()[..16]).is_err());
+        let expanded = VolumeIdentity {
+            grow_bytes: Some(32 << 30),
+            ..good
+        };
+        let bytes = expanded.encode();
+        assert_eq!(bytes.len(), 32);
+        assert_eq!(
+            VolumeIdentity::decode(&bytes).unwrap().grow_bytes,
+            expanded.grow_bytes
+        );
+        assert!(VolumeIdentity::decode(&bytes[..31]).is_err());
+    }
+
+    #[test]
+    fn growth_validates_ext4_geometry_and_block_count_width() -> io::Result<()> {
+        let file = tempfile::tempfile()?;
+        let mut sb = [0u8; 340];
+        sb[56..58].copy_from_slice(&[0x53, 0xef]);
+        sb[24] = 2; // 4 KiB blocks
+        sb[4..8].copy_from_slice(&4_194_304u32.to_le_bytes());
+        file.write_all_at(&sb, 1024)?;
+        let initial = 16u64 << 30;
+        let wide = 1u64 << 44;
+        assert_eq!(growth_blocks(&file, initial, initial)?, None);
+        assert_eq!(growth_blocks(&file, initial, 2 * initial)?, Some(8_388_608));
+        assert!(growth_blocks(&file, initial - 4096, initial).is_err());
+        assert!(growth_blocks(&file, initial, initial - 4096).is_err());
+        assert!(growth_blocks(&file, initial, initial + 1).is_err());
+        assert!(growth_blocks(&file, initial, wide).is_err());
+        sb[96] = 0x80;
+        sb[336] = 1;
+        file.write_all_at(&sb, 1024)?;
+        assert_eq!(growth_blocks(&file, wide + initial, wide + initial)?, None);
+        assert_eq!(
+            growth_blocks(&file, wide + initial, wide * 2)?,
+            Some(1 << 33)
+        );
+        Ok(())
     }
 
     #[test]

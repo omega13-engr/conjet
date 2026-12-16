@@ -11,6 +11,7 @@ final class ManagedNativeDocker {
     private let state: URL
     private let cpuCount: Int
     private let memoryMiB: Int
+    private let diskGiB: Int
     private let enableHostMounts: Bool
     private let sharedDirectoryArguments: [String]
     private let networkBindPolicy: ConjetNetworkBindPolicy
@@ -19,19 +20,20 @@ final class ManagedNativeDocker {
     private var endpoint: ConjetCoreRustVMMRun?
     private var session: URL?
 
-    init(paths: ConjetPaths, enableHostMounts: Bool, cpuCount: Int, memoryMiB: Int, networkBindPolicy: ConjetNetworkBindPolicy, sharedDirectories: [ConjetSharedDirectory] = [], enableRemovableHostMounts: Bool = false) throws {
+    init(paths: ConjetPaths, config: ConjetConfig) throws {
         guard let executable = ConjetCoreRustVMMTool.packagedNative() else {
             throw ConjetError.unavailable("The packaged Conjet Core VMM for Native Docker is missing")
         }
-        self.cpuCount = try Self.validateCPUCount(cpuCount)
-        self.memoryMiB = try Self.validateMemoryMiB(memoryMiB)
+        self.cpuCount = config.effectiveVMCPUs
+        self.memoryMiB = config.effectiveMemoryMiB
+        self.diskGiB = config.diskGiB
         self.paths = paths
         self.executable = executable
         self.assets = URL(fileURLWithPath: executable).deletingLastPathComponent().appendingPathComponent("NativeCore")
         self.root = paths.runDirectory.resolvingSymlinksInPath()
         self.state = root.appendingPathComponent("native-data", isDirectory: true)
-        self.enableHostMounts = enableHostMounts
-        var entries = sharedDirectories
+        self.enableHostMounts = config.enableHostMounts
+        var entries = config.sharedDirectories
         if let path = ProcessInfo.processInfo.environment["CONJET_READ_ONLY_BIND_DIRECTORY"], !path.isEmpty {
             let entry = try ConjetSharedDirectory(path: path, readOnly: true).validated()
             if !entries.contains(where: { $0.path == entry.path }) { entries.append(entry) }
@@ -39,27 +41,13 @@ final class ManagedNativeDocker {
         }
         self.sharedDirectoryArguments = entries.flatMap {
             [$0.readOnly ? "--shared-directory-read-only" : "--shared-directory-read-write", $0.path]
-        } + (enableRemovableHostMounts ? ["--allow-removable-shares"] : [])
-        self.networkBindPolicy = networkBindPolicy
+        } + (config.enableRemovableHostMounts ? ["--allow-removable-shares"] : [])
+        self.networkBindPolicy = config.networkBindPolicy
         self.qualification = try Qualification.read(paths: paths, state: state)
         guard paths.dockerSocket.deletingLastPathComponent().resolvingSymlinksInPath().path == root.path,
               root.appendingPathComponent("cn-XXXXXX/memory-control.sock").path.utf8CString.count <= 104 else {
             throw ConjetError.unavailable("The profile path is too long for native Docker sockets")
         }
-    }
-
-    static func validateCPUCount(_ value: Int) throws -> Int {
-        guard (1...4).contains(value) else {
-            throw ConjetError.invalidArgument("Native Docker requires 1–4 vCPUs")
-        }
-        return value
-    }
-
-    static func validateMemoryMiB(_ value: Int) throws -> Int {
-        guard (512...8192).contains(value) else {
-            throw ConjetError.invalidArgument("Native Docker memory must be between 512 and 8192 MiB")
-        }
-        return value
     }
 
     var isRunning: Bool { boot?.isRunning == true && endpoint?.isRunning == true }
@@ -129,7 +117,7 @@ final class ManagedNativeDocker {
             "--sha256", record.package_sha256,
             "--guest-memd", assets.appendingPathComponent("conjet-memd").path,
             "--guest-reclaimd", assets.appendingPathComponent("conjet-reclaimd").path,
-            "--core-dynamic-memory", "--volume-disk", disk.path,
+            "--core-dynamic-memory", "--volume-disk", disk.path, "--volume-disk-gib", String(diskGiB),
             "--build-snapshot-disk", "--disk-image-store"
         ] + (qualification?.pressureFixture == true ? ["--core-pressure-fixture"] : [])
           + (qualification?.lostExecReply == true ? ["--lost-exec-reply-fixture"] : [])

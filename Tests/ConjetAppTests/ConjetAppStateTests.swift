@@ -975,15 +975,15 @@ final class ConjetAppStateTests: XCTestCase {
             includeLaunchdEnvironment: false,
             executor: executor
         )
-        let app = ConjetAppState(
-            service: service,
-            profileMemoryBounds: ConjetProfileMemoryBounds(hostMemoryMiB: 32_768)
-        )
+        let app = ConjetAppState(service: service)
         let profile = ConjetProfileContext(paths: paths, isCurrent: true)
 
         app.loadProfileConfig(profile)
-        app.profileConfigDraft?.vmCPUs = 6
-        app.profileConfigDraft?.memoryMiB = 12_288
+        let capacity = try XCTUnwrap(app.profileHostCapacity)
+        let requestedCPUs = min(6, capacity.cpuCount)
+        let requestedMiB = min(12_288, capacity.memoryMiB)
+        app.profileConfigDraft?.vmCPUs = requestedCPUs
+        app.profileConfigDraft?.memoryMiB = requestedMiB
         app.profileConfigDraft?.networkBindPolicy = .lanAllowlist
         app.profileConfigDraft?.networkLANAllowedCIDRs = "192.168.10.0/24"
         app.profileConfigDraft?.networkLANAllowedPorts = "8080, 8443"
@@ -991,8 +991,8 @@ final class ConjetAppStateTests: XCTestCase {
         await app.saveProfileConfig()
         let config = try ConjetConfig.loadOrCreate(paths: paths)
 
-        XCTAssertEqual(config.vmCPUs, 6)
-        XCTAssertEqual(config.memoryMiB, 12_288)
+        XCTAssertEqual(config.vmCPUs, requestedCPUs)
+        XCTAssertEqual(config.memoryMiB, requestedMiB)
         XCTAssertEqual(config.networkBindPolicy, .lanAllowlist)
         XCTAssertEqual(config.networkLANAllowedCIDRs, ["192.168.10.0/24"])
         XCTAssertEqual(config.networkLANAllowedPorts, [8080, 8443])
@@ -1006,7 +1006,7 @@ final class ConjetAppStateTests: XCTestCase {
     }
 
     @MainActor
-    func testSaveProfileConfigClampsMemoryForSixteenGiBHost() async throws {
+    func testSaveNativeProfileRejectsExcessResourcesAndAcceptsHostLimits() async throws {
         let paths = Self.temporaryConjetPaths()
         try paths.ensureBaseDirectories()
         defer { try? FileManager.default.removeItem(at: paths.rootHome) }
@@ -1021,21 +1021,49 @@ final class ConjetAppStateTests: XCTestCase {
             includeLaunchdEnvironment: false,
             executor: executor
         )
-        let app = ConjetAppState(
-            service: service,
-            profileMemoryBounds: ConjetProfileMemoryBounds(hostMemoryMiB: 16_384)
-        )
+        let app = ConjetAppState(service: service)
+        var original = ConjetConfig.nativeDockerDefault
+        original.memoryMiB = 1536
+        try original.save(paths: paths)
         let profile = ConjetProfileContext(paths: paths, isCurrent: true)
+        let hostMiB = Int(ProcessInfo.processInfo.physicalMemory / 1_048_576)
 
         app.loadProfileConfig(profile)
-        app.profileConfigDraft?.memoryMiB = 16_384
+        let capacity = try XCTUnwrap(app.profileHostCapacity)
+        XCTAssertEqual(capacity.memoryMiB, hostMiB)
+        XCTAssertEqual(app.profileMemoryBounds.maximumMiB, hostMiB)
+        XCTAssertEqual(app.profileConfigDraft?.memoryMiB, 1536)
+        let invalidEdits: [(WritableKeyPath<ProfileConfigDraft, Int>, Int, String)] = [
+            (\.vmCPUs, capacity.cpuCount + 1, "cpu"),
+            (\.memoryMiB, hostMiB + 1, "memory"),
+            (\.diskGiB, capacity.diskGiB + 1, "disk"),
+            (\.diskGiB, capacity.minimumDiskGiB - 1, "disk")
+        ]
+        let initial = try XCTUnwrap(app.profileConfigDraft)
+        for (field, value, errorLabel) in invalidEdits {
+            var edited = initial
+            edited[keyPath: field] = value
+            app.profileConfigDraft = edited
+            await app.saveProfileConfig()
 
+            XCTAssertEqual(app.profileConfigDraft, edited)
+            XCTAssertEqual(try ConjetConfig.loadOrCreate(paths: paths), original)
+            XCTAssertTrue(app.profileConfigError?.localizedCaseInsensitiveContains(errorLabel) == true)
+            XCTAssertFalse(app.showProfileRestartPrompt)
+        }
+
+        app.profileConfigDraft?.vmCPUs = capacity.cpuCount
+        app.profileConfigDraft?.memoryMiB = hostMiB
+        app.profileConfigDraft?.diskGiB = capacity.diskGiB
         await app.saveProfileConfig()
-        let config = try ConjetConfig.loadOrCreate(paths: paths)
 
-        XCTAssertEqual(config.memoryMiB, 8192)
-        XCTAssertEqual(app.profileConfigDraft?.memoryMiB, 8192)
         XCTAssertNil(app.profileConfigError)
+        let saved = try ConjetConfig.loadOrCreate(paths: paths)
+        XCTAssertEqual(saved.vmCPUs, capacity.cpuCount)
+        XCTAssertEqual(saved.memoryMiB, hostMiB)
+        XCTAssertEqual(saved.diskGiB, capacity.diskGiB)
+        XCTAssertEqual(app.profileConfigDraft, ProfileConfigDraft(profileName: profile.name, config: saved))
+        XCTAssertTrue(app.showProfileRestartPrompt)
     }
 
     @MainActor
@@ -1122,10 +1150,11 @@ final class ConjetAppStateTests: XCTestCase {
         XCTAssertThrowsError(try draft.makeConfig())
     }
 
-    func testProfileConfigDraftUsesNativeRuntimeLimits() throws {
+    func testProfileConfigDraftPreservesResourcesAcrossNativeRuntimeSwitch() throws {
         var existing = ConjetConfig.default
         existing.vmCPUs = 4
-        existing.memoryMiB = 4096
+        existing.memoryMiB = 16_384
+        existing.architecture = "x86_64"
         existing.diskGiB = 40
         existing.diskImagePath = "/fixture/appliance.raw"
         existing.enableRemovableHostMounts = true
@@ -1134,9 +1163,10 @@ final class ConjetAppStateTests: XCTestCase {
         let native = try draft.makeConfig()
 
         XCTAssertEqual(native.containerRuntime, .nativeDocker)
-        XCTAssertEqual(native.vmCPUs, 2)
-        XCTAssertEqual(native.memoryMiB, 4096)
-        XCTAssertEqual(native.diskGiB, 16)
+        XCTAssertEqual(native.vmCPUs, 4)
+        XCTAssertEqual(native.memoryMiB, 16_384)
+        XCTAssertEqual(native.diskGiB, 40)
+        XCTAssertEqual(native.architecture, "aarch64")
         XCTAssertNil(native.diskImagePath)
         XCTAssertTrue(native.enableRemovableHostMounts)
 

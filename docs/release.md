@@ -71,8 +71,9 @@ passed all 71 frozen cases through the packaged Native Docker path.
 Independent review and the production signing and notarization gates remain open.
 
 Fresh packaged Apple Silicon profiles select `native-docker` through the
-ordinary start path. Native profiles use two vCPUs, a 2 GiB memory ceiling,
-and a 16 GiB sparse disk. Core owns dynamic admission and reclaim. The
+ordinary start path. Native profiles default to two vCPUs, a 2 GiB memory
+ceiling, and a 16 GiB sparse disk. The CLI and app detect CPU and RAM
+limits on the current Mac. Core owns dynamic admission and reclaim. The
 package provides the verified Alpine OCI layout and a clean disk template
 for first boot. The daemon owns the native VM and its Docker socket and
 drains the guest on stop.
@@ -81,7 +82,12 @@ Existing profile settings and Docker appliance disks stay in place. To
 change an engine, first stop that profile. `conjet start --runtime docker`
 selects the appliance. To select Native Docker for an existing profile,
 use `conjet start --runtime native-docker --cpus 2 --memory 2G --disk 16G`
-with packaged boot assets. Native Docker keeps its volume and image data
+with packaged boot assets on a fresh native disk. For an existing larger
+native disk, specify its current size or a larger value. The VMM grows
+the sparse image under an exclusive lock and the bundled Linux guest
+expands ext4 at boot. The maximum is the backing volume's total capacity
+in whole GiB. A profile with a larger disk or higher CPU or RAM settings
+may exceed the limits of older versions. Native Docker keeps its volume and image data
 under the profile's `run/native-data` directory. Engine selection does
 not convert or copy data between the two disks.
 

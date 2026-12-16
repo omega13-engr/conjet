@@ -29,6 +29,12 @@ mod imp {
 
     #[link(name = "Hypervisor", kind = "framework")]
     extern "C" {
+        fn hv_vm_get_max_vcpu_count(count: *mut u32) -> i32;
+        fn hv_vm_config_get_max_ipa_size(bits: *mut u32) -> i32;
+        fn hv_vm_config_get_default_ipa_size(bits: *mut u32) -> i32;
+        fn hv_vm_config_create() -> *mut libc::c_void;
+        fn hv_vm_config_set_ipa_size(config: *mut libc::c_void, bits: u32) -> i32;
+        fn os_release(object: *mut libc::c_void);
         fn hv_vm_create(config: *const libc::c_void) -> i32;
         fn hv_vm_destroy() -> i32;
         fn hv_vm_map(uva: *mut libc::c_void, gpa: u64, size: libc::size_t, flags: u64) -> i32;
@@ -70,9 +76,53 @@ mod imp {
     unsafe impl Sync for Vm {}
 
     impl Vm {
+        pub(crate) fn max_vcpu_count() -> HvfResult<u32> {
+            let mut count = 0;
+            check("hv_vm_get_max_vcpu_count", unsafe {
+                hv_vm_get_max_vcpu_count(&mut count)
+            })?;
+            Ok(count)
+        }
+
+        pub(crate) fn max_ipa_size() -> HvfResult<u32> {
+            let mut bits = 0;
+            check("hv_vm_config_get_max_ipa_size", unsafe {
+                hv_vm_config_get_max_ipa_size(&mut bits)
+            })?;
+            Ok(bits)
+        }
+
         pub fn create() -> HvfResult<Self> {
             check("hv_vm_create", unsafe { hv_vm_create(std::ptr::null()) })?;
             Ok(Self)
+        }
+
+        pub(crate) fn create_for_memory(ram_end: u64) -> HvfResult<Self> {
+            let mut default_bits = 0;
+            check("hv_vm_config_get_default_ipa_size", unsafe {
+                hv_vm_config_get_default_ipa_size(&mut default_bits)
+            })?;
+            // ram_end is exclusive and includes the gap below guest RAM.
+            if u64::BITS - ram_end.saturating_sub(1).leading_zeros() <= default_bits {
+                return Self::create();
+            }
+
+            let bits = Self::max_ipa_size()?;
+            let config = unsafe { hv_vm_config_create() };
+            if config.is_null() {
+                return Err(HvfError {
+                    call: "hv_vm_config_create",
+                    code: -1,
+                });
+            }
+            // The "create" API returns a retained OS object. Release it on
+            // both configuration and VM creation failures.
+            let result = check("hv_vm_config_set_ipa_size", unsafe {
+                hv_vm_config_set_ipa_size(config, bits)
+            })
+            .and_then(|()| check("hv_vm_create", unsafe { hv_vm_create(config) }));
+            unsafe { os_release(config) };
+            result.map(|()| Self)
         }
 
         /// Maps caller-owned host memory into the guest address space.
@@ -235,6 +285,10 @@ mod imp {
     impl Vm {
         pub fn create() -> HvfResult<Self> {
             Err(unsupported("hv_vm_create"))
+        }
+
+        pub(crate) fn create_for_memory(_ram_end: u64) -> HvfResult<Self> {
+            Self::create()
         }
         /// Maps caller-owned host memory into the guest address space.
         ///

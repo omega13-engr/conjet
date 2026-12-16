@@ -128,23 +128,81 @@ final class ConfigTests: XCTestCase {
         XCTAssertFalse(config.enableRemovableHostMounts)
     }
 
-    func testProfileMemoryBoundsConstrainSixteenGiBHostsToEightGiB() throws {
-        let constrained = ConjetProfileMemoryBounds(hostMemoryMiB: 16_384)
+    func testProfileMemoryBoundsUsePhysicalRAMAndPreserveMiBPrecision() {
+        for host in [8192, 16_384, 32_768, 131_072] {
+            let bounds = ConjetProfileMemoryBounds(hostMemoryMiB: host)
+            XCTAssertEqual(bounds.minimumMiB, 512)
+            XCTAssertEqual(bounds.minimumGiB, 1)
+            XCTAssertTrue(bounds.isMaximumConstrainedByHost)
+            XCTAssertEqual(bounds.maximumMiB, host)
+            XCTAssertEqual(bounds.maximumGiB, host / 1024)
+            XCTAssertEqual(bounds.clampedMiB(8191), 8191)
+            XCTAssertEqual(bounds.clampedMiB(511), 512)
+            XCTAssertEqual(bounds.miB(forGiB: Int.max), host)
+            XCTAssertEqual(bounds.miB(forGiB: Int.min), 512)
+        }
+    }
 
-        XCTAssertEqual(constrained.minimumMiB, 2048)
-        XCTAssertEqual(constrained.maximumMiB, 8192)
-        XCTAssertEqual(constrained.minimumGiB, 2)
-        XCTAssertEqual(constrained.maximumGiB, 8)
-        XCTAssertTrue(constrained.isMaximumConstrainedByHost)
-        XCTAssertEqual(constrained.clampedMiB(16_384), 8192)
-        XCTAssertEqual(constrained.clampedMiB(1024), 2048)
+    func testNativeResourceLimitsAreInclusiveAndHostSpecific() throws {
+        var config = ConjetConfig.nativeDockerDefault
+        for (cpus, memory, disk) in [(4, 8192, 80), (8, 16_384, 512), (24, 131_072, 2048)] {
+            let host = ConjetHostCapacity(cpuCount: cpus, memoryMiB: memory, diskGiB: disk, minimumDiskGiB: 16)
+            config.vmCPUs = cpus
+            config.memoryMiB = memory
+            config.diskGiB = disk
+            try host.validate(config)
+            for (key, flag) in [(\ConjetConfig.vmCPUs, "--cpu"), (\.memoryMiB, "--memory"), (\.diskGiB, "--disk")] {
+                var invalid = config
+                invalid[keyPath: key] += 1
+                XCTAssertThrowsError(try host.validate(invalid)) {
+                    XCTAssertTrue(String(describing: $0).contains(flag))
+                }
+            }
+        }
+    }
 
-        let roomy = ConjetProfileMemoryBounds(hostMemoryMiB: 32_768)
+    func testNativeConfigurationRejectsOvercommitBeforeWritingAndAllowsCorrection() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = ConjetPaths(home: root)
+        let capacity = try ConjetHostCapacity.current(paths: paths, nativeDocker: true)
+        XCTAssertEqual(capacity.memoryMiB, Int(ProcessInfo.processInfo.physicalMemory >> 20))
+        XCTAssertLessThanOrEqual(capacity.cpuCount, ProcessInfo.processInfo.processorCount)
+        XCTAssertGreaterThan(capacity.cpuCount, 0)
+        let attributes = try FileManager.default.attributesOfFileSystem(forPath: root.deletingLastPathComponent().path)
+        XCTAssertEqual(capacity.diskGiB, try XCTUnwrap(attributes[.systemSize] as? NSNumber).intValue >> 30)
+        var config = ConjetConfig.nativeDockerDefault
+        try config.save(paths: paths)
+        let saved = try Data(contentsOf: paths.config)
+        config.memoryMiB = capacity.memoryMiB + 1
+        XCTAssertThrowsError(try config.save(paths: paths))
+        XCTAssertEqual(try Data(contentsOf: paths.config), saved)
+        // Profiles copied from a larger host must remain readable for repair.
+        try config.renderTOML().write(to: paths.config, atomically: true, encoding: .utf8)
+        var loaded = try ConjetConfig.loadOrCreate(paths: paths)
+        loaded.memoryMiB = capacity.memoryMiB
+        try loaded.save(paths: paths)
+        XCTAssertEqual(try ConjetConfig.loadOrCreate(paths: paths), loaded)
+    }
 
-        XCTAssertEqual(roomy.maximumMiB, 16_384)
-        XCTAssertEqual(roomy.maximumGiB, 16)
-        XCTAssertFalse(roomy.isMaximumConstrainedByHost)
-        XCTAssertEqual(roomy.clampedMiB(12_288), 12_288)
+    func testNativeDiskGrowthSurvivesProfileRecreationAndRejectsShrinking() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = ConjetPaths(home: root)
+        try paths.ensureBaseDirectories()
+        let image = paths.runDirectory.appendingPathComponent("native-data/volume.raw")
+        try FileManager.default.createDirectory(at: image.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: image)
+        let file = try FileHandle(forWritingTo: image)
+        try file.truncate(atOffset: 32 << 30)
+        try file.close()
+        let fresh = ConjetConfig.freshProfileConfig(paths: paths, packagedNativeDocker: true)
+        XCTAssertEqual(fresh.diskGiB, 32)
+        try fresh.validateHostCapacity(paths: paths)
+        XCTAssertThrowsError(try ConjetConfig.nativeDockerDefault.save(paths: paths)) {
+            XCTAssertTrue(String(describing: $0).contains("32 GiB"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.config.path))
     }
 
     func testEnergyModeIsValidated() throws {

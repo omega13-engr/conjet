@@ -7,6 +7,35 @@ import XCTest
 
 final class ConjetAppSnapshotTests: XCTestCase {
     @MainActor
+    func testNativeProfileResourcesSnapshot() throws {
+        guard let directory = ProcessInfo.processInfo.environment["CONJET_QA_SCREENSHOT_DIR"],
+              !directory.isEmpty else {
+            throw XCTSkip("Set CONJET_QA_SCREENSHOT_DIR to write QA screenshots.")
+        }
+        let output = URL(fileURLWithPath: directory, isDirectory: true)
+        let paths = ConjetPaths(home: output.appendingPathComponent("vm-\(UUID().uuidString.prefix(8))", isDirectory: true))
+        defer { try? FileManager.default.removeItem(at: paths.rootHome) }
+        try ConjetConfig.nativeDockerDefault.save(paths: paths)
+        let tool = ResolvedTool(executable: "/bin/echo", source: "snapshot")
+        let service = ConjetManagementService(
+            environment: ["CONJET_HOME": paths.rootHome.path, "CONJET_PROFILE": "default"],
+            conjetTool: tool, conjetCoreTool: tool, dockerTool: tool,
+            includeLaunchdEnvironment: false
+        )
+        let app = ConjetAppState(service: service)
+        let profile = ConjetProfileContext(paths: paths, isCurrent: true)
+        app.snapshot = Self.qaSnapshot()
+        app.snapshot.profiles = [profile.name]
+        app.snapshot.profileContexts = [profile]
+        app.selectedProfileName = profile.name
+        app.loadProfileConfig(profile)
+        let capacity = try XCTUnwrap(app.profileHostCapacity)
+        app.profileConfigDraft?.vmCPUs = min(4, capacity.cpuCount)
+        app.profileConfigDraft?.memoryMiB = min(16_384, capacity.memoryMiB)
+        try render(section: .profiles, app: app, to: output.appendingPathComponent("native-profile-resources.png"))
+    }
+
+    @MainActor
     func testSharedFoldersSnapshot() throws {
         guard let directory = ProcessInfo.processInfo.environment["CONJET_QA_SCREENSHOT_DIR"] else {
             throw XCTSkip("Set CONJET_QA_SCREENSHOT_DIR to write QA screenshots.")

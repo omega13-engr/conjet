@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::arch::aarch64;
+use crate::devices::psci::cpu_mpidr;
 use crate::devices::virtio::VirtioMmioDevicePlan;
 use crate::vmm::boot::BootPlan;
 
@@ -174,11 +175,12 @@ pub fn build_linux_boot_fdt(
     w.prop_u32("#address-cells", 2)?;
     w.prop_u32("#size-cells", 0)?;
     for cpu in 0..plan.vcpu_count {
-        w.begin_node(&format!("cpu@{cpu:x}"));
+        let mpidr = cpu_mpidr(cpu);
+        w.begin_node(&format!("cpu@{mpidr:x}"));
         w.prop_str("device_type", "cpu")?;
         w.prop_str("compatible", "arm,arm-v8")?;
         w.prop_str("enable-method", "psci")?;
-        w.prop_u64("reg", u64::from(cpu))?;
+        w.prop_u64("reg", mpidr)?;
         w.end_node();
     }
     w.end_node();

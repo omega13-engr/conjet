@@ -1697,7 +1697,20 @@ struct ConjetCLI {
         let paths = ConjetPaths.default()
         var startArgs = args
         let waitMode = try parseVMStartWaitMode(from: &startArgs, defaultMode: .control)
-        let config = try updateProfileConfigFromStartArgs(startArgs, paths: paths, json: json)
+        let (original, config) = try profileConfigForStart(startArgs, paths: paths)
+        if config == original {
+            try config.validateHostCapacity(paths: paths)
+        } else {
+            if config.containerRuntime != original.containerRuntime,
+               daemonIsRunning(socketPath: try socketPath(paths: paths)) {
+                throw ConjetError.invalidArgument("Stop the profile before changing its container runtime")
+            }
+            try config.save(paths: paths)
+            if !json {
+                ConjetFetchUI(enabled: true).step("[profile \(paths.profileName)] updated")
+                printProfileSummary(paths: paths, config: config)
+            }
+        }
         if config.containerRuntime != .nativeDocker { try autoInstallSSHConfig(json: json) }
         try ensureVMConfiguredForStart(json: json, config: config)
         let socketPath = try startDaemonOnly(printStatus: !json)
@@ -1706,6 +1719,12 @@ struct ConjetCLI {
             launchContainingAppForMenuBarIfAvailable()
         }
         let response = try startVMIfConfigured(socketPath: socketPath, config: config, json: json, waitMode: waitMode)
+        if !json, response.ok, let active = response.status?.config,
+           active.effectiveVMCPUs != config.effectiveVMCPUs || active.effectiveMemoryMiB != config.effectiveMemoryMiB
+            || active.diskGiB != config.diskGiB {
+            let restart = paths.profileName == "default" ? "conjet restart" : "conjet --profile \(paths.profileName) restart"
+            writeDiagnostic("The running VM still uses its previous resources. Run '\(restart)' to apply the saved settings.")
+        }
         if response.ok, config.containerRuntime != .nativeDocker, config.ssh.enabled,
            FileManager.default.fileExists(atPath: paths.dockerSocket.path) {
             _ = try? reconcileSSHKnownHosts()
@@ -1944,7 +1963,9 @@ struct ConjetCLI {
         }
     }
 
-    private static func updateProfileConfigFromStartArgs(_ args: [String], paths: ConjetPaths, json: Bool) throws -> ConjetConfig {
+    private static func profileConfigForStart(
+        _ args: [String], paths: ConjetPaths
+    ) throws -> (original: ConjetConfig, requested: ConjetConfig) {
         var config = try ConjetConfig.loadOrCreate(paths: paths)
         if let envProxyEngine = ProcessInfo.processInfo.environment["CONJET_NET_PROXY_ENGINE"],
            !envProxyEngine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2009,18 +2030,7 @@ struct ConjetCLI {
             }
         }
 
-        if config != original {
-            if config.containerRuntime != original.containerRuntime,
-               daemonIsRunning(socketPath: try socketPath(paths: paths)) {
-                throw ConjetError.invalidArgument("Stop the profile before changing its container runtime")
-            }
-            try config.save(paths: paths)
-            if !json {
-                ConjetFetchUI(enabled: true).step("[profile \(paths.profileName)] updated")
-                printProfileSummary(paths: paths, config: config)
-            }
-        }
-        return config
+        return (original, config)
     }
 
     private static func startDaemonOnly(printStatus: Bool) throws -> String {
@@ -2121,6 +2131,12 @@ struct ConjetCLI {
     private static func restart(args: [String] = [], json: Bool = false) throws {
         var startArgs = args
         let timeout = try stopTimeout(from: takeValueOption("--timeout", from: &startArgs))
+        // Reject invalid settings before touching a running VM. Start reloads
+        // the profile after shutdown in case it changed while draining.
+        let paths = ConjetPaths.default()
+        var options = startArgs
+        _ = try parseVMStartWaitMode(from: &options, defaultMode: .control)
+        try profileConfigForStart(options, paths: paths).requested.validateHostCapacity(paths: paths)
         let pruned = try pruneRuntimeCacheIfRunning()
         let stopped = try stopRuntime(timeout: timeout, requireRunning: false)
         if !json {
@@ -5758,10 +5774,10 @@ struct ConjetCLI {
                                [--wait control|docker]
 
                 Options:
-                  --cpus, --cpu N       Set VM CPU count
-                  --memory SIZE         Set VM memory, for example 4G or 4096M
-                  --disk SIZE_OR_PATH   Set VM data disk size or use a custom disk image path
-                  --runtime docker|oci-direct
+                  --cpus, --cpu N       Set vCPUs up to this Mac's CPU limit
+                  --memory SIZE         Set the memory ceiling up to physical RAM (4G or 4096M)
+                  --disk SIZE_OR_PATH   Grow the native disk (e.g. 32G) or set an appliance size or path
+                  --runtime native-docker|docker|oci-direct
                                         Set container runtime preference
                   --arch ARCH           Set guest architecture
                   --energy-mode performance|balanced|eco
@@ -5802,10 +5818,10 @@ struct ConjetCLI {
 
                 Options:
                   --timeout SECONDS     Bound graceful shutdown wait time
-                  --cpus, --cpu N       Set VM CPU count before starting
-                  --memory SIZE         Set VM memory before starting
-                  --disk SIZE_OR_PATH   Set VM data disk size or use a custom disk image path
-                  --runtime docker|oci-direct
+                  --cpus, --cpu N       Set vCPUs up to this Mac's CPU limit
+                  --memory SIZE         Set the memory ceiling up to physical RAM (4G or 4096M)
+                  --disk SIZE_OR_PATH   Grow the native disk (e.g. 32G) or set an appliance size or path
+                  --runtime native-docker|docker|oci-direct
                                         Set container runtime preference
                   --arch ARCH           Set guest architecture
                   --energy-mode performance|balanced|eco

@@ -311,6 +311,17 @@ private struct ProfileConfigEditor: View {
                         .foregroundStyle(.orange)
                 }
                 ProfileConfigForm(draft: draft)
+                    .onChange(of: draft.wrappedValue.runtime) { _, _ in
+                        app.refreshProfileHostCapacity(for: profile)
+                    }
+
+                if let error = app.profileConfigError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
 
                 HStack(spacing: 8) {
                     if let message = app.profileConfigMessage {
@@ -318,12 +329,6 @@ private struct ProfileConfigEditor: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
-                    }
-                    if let error = app.profileConfigError {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .lineLimit(3)
                     }
                     Spacer(minLength: 8)
                     CommandBarButton(title: "Reload", systemImage: "arrow.clockwise") {
@@ -363,20 +368,21 @@ private struct ProfileConfigForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ConfigGroup("VM") {
-                if isNativeDocker {
-                    let native = ConjetConfig.nativeDockerDefault
-                    Text("ARM64 · \(native.vmCPUs) vCPUs · \(draft.memoryMiB) MiB memory · \(native.diskGiB) GiB disk")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ConfigGrid {
-                        NumberField(title: "CPUs", value: $draft.vmCPUs)
-                        MemorySliderField(
-                            memoryMiB: $draft.memoryMiB,
-                            bounds: app.profileMemoryBounds
-                        )
-                        NumberField(title: "Disk GiB", value: $draft.diskGiB)
-                        FieldStack("Architecture") {
+                ConfigGrid {
+                    NumberField(
+                        title: "CPUs",
+                        value: $draft.vmCPUs,
+                        range: app.profileHostCapacity.map { "1–\($0.cpuCount)" }
+                    )
+                    NumberField(
+                        title: "Disk GiB",
+                        value: $draft.diskGiB,
+                        range: app.profileHostCapacity.map { "\($0.minimumDiskGiB)–\($0.diskGiB)" }
+                    )
+                    FieldStack("Architecture") {
+                        if isNativeDocker {
+                            Text("ARM64")
+                        } else {
                             Picker("Architecture", selection: $draft.architecture) {
                                 Text("aarch64").tag("aarch64")
                                 Text("x86_64").tag("x86_64")
@@ -386,10 +392,12 @@ private struct ProfileConfigForm: View {
                     }
                 }
 
+                MemorySliderField(memoryMiB: $draft.memoryMiB, bounds: app.profileMemoryBounds)
+
                 ConfigGrid {
                     if !isNativeDocker {
-                        FieldStack("Memory") {
-                            Picker("Memory", selection: $draft.memoryProfile) {
+                        FieldStack("Memory Profile") {
+                            Picker("Memory Profile", selection: $draft.memoryProfile) {
                                 ForEach(ConjetMemoryProfile.allCases, id: \.self) { profile in
                                     Text(label(profile.rawValue)).tag(profile)
                                 }
@@ -641,10 +649,11 @@ private struct FieldStack<Content: View>: View {
 private struct NumberField: View {
     let title: String
     @Binding var value: Int
+    var range: String?
 
     var body: some View {
-        FieldStack(title) {
-            TextField(title, value: $value, format: .number)
+        FieldStack(range.map { "\(title) (\($0))" } ?? title) {
+            TextField(title, value: $value, format: .number.grouping(.never))
                 .textFieldStyle(.roundedBorder)
         }
     }
@@ -654,40 +663,34 @@ private struct MemorySliderField: View {
     @Binding var memoryMiB: Int
     let bounds: ConjetProfileMemoryBounds
 
-    private var memoryGiB: Int {
-        bounds.clampedMiB(memoryMiB) / 1024
-    }
-
     private var sliderValue: Binding<Double> {
         Binding(
-            get: { Double(memoryGiB) },
-            set: { newValue in
-                memoryMiB = bounds.miB(forGiB: Int(newValue.rounded()))
-            }
+            get: { Double(bounds.clampedMiB(memoryMiB)) },
+            set: { memoryMiB = Int($0.rounded()) }
         )
     }
 
     var body: some View {
-        FieldStack("Memory") {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text("\(memoryGiB) GiB")
-                        .font(.callout.weight(.semibold).monospacedDigit())
-                    Spacer(minLength: 8)
-                    Text("\(bounds.minimumGiB)-\(bounds.maximumGiB) GiB")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        let current = ConjetHostCapacity.memorySize(memoryMiB)
+        let maximum = ConjetHostCapacity.memorySize(bounds.maximumMiB)
+        FieldStack("Memory MiB") {
+            HStack(spacing: 8) {
+                TextField("Memory MiB", value: $memoryMiB, format: .number.grouping(.never))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 84)
+                if bounds.minimumMiB < bounds.maximumMiB {
+                    Slider(
+                        value: sliderValue,
+                        in: Double(bounds.minimumMiB)...Double(bounds.maximumMiB),
+                        step: 512
+                    )
+                    .accessibilityLabel("Memory")
+                    .accessibilityValue(current)
                 }
-                Slider(
-                    value: sliderValue,
-                    in: Double(bounds.minimumGiB)...Double(bounds.maximumGiB),
-                    step: 1
-                )
+                Text("\(current) of \(maximum)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(bounds.clampedMiB(memoryMiB) == memoryMiB ? Color.secondary : Color.red)
             }
-        }
-        .onAppear {
-            memoryMiB = bounds.clampedMiB(memoryMiB)
         }
     }
 }
