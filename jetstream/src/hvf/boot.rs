@@ -21,7 +21,7 @@ use crate::devices::block::{BlockQueueHandler, RawBlockDevice};
 use crate::devices::bus::{MmioDevice, MmioError};
 use crate::devices::net::{NetQueue, NetQueueHandler, NetworkPacketBridge};
 use crate::devices::pl011::Pl011Uart;
-use crate::devices::psci::{PsciAction, PsciController};
+use crate::devices::psci::{cpu_mpidr, PsciAction, PsciController};
 use crate::devices::rng::RngQueueHandler;
 use crate::devices::virtio::{
     default_device_plan, VirtioDeviceKind, VirtioMmioDevice, VirtioMmioDevicePlan,
@@ -2391,7 +2391,7 @@ impl HvfBootRunner {
             }
         };
 
-        let vm = match Vm::create() {
+        let vm = match Vm::create_for_memory(self.plan.ram_end()) {
             Ok(vm) => {
                 stage(
                     &mut stages,
@@ -3588,7 +3588,7 @@ enum StopAction {
 
 fn initialize_boot_vcpu(vcpu: &Vcpu, artifacts: &BootArtifacts) -> Result<(), HvfError> {
     let reset = &artifacts.reset_state;
-    vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, 0)?;
+    vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, cpu_mpidr(0))?;
     vcpu.set_reg(HV_REG_X0, reset.x0)?;
     vcpu.set_reg(HV_REG_X1, reset.x1)?;
     vcpu.set_reg(HV_REG_X2, reset.x2)?;
@@ -3601,11 +3601,9 @@ fn initialize_boot_vcpu(vcpu: &Vcpu, artifacts: &BootArtifacts) -> Result<(), Hv
 
 fn initialize_secondary_vcpu(
     vcpu: &Vcpu,
-    cpu_index: u8,
     entry_point: u64,
     context_id: u64,
 ) -> Result<(), HvfError> {
-    vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, u64::from(cpu_index))?;
     vcpu.set_reg(HV_REG_X0, context_id)?;
     vcpu.set_reg(HV_REG_X1, 0)?;
     vcpu.set_reg(HV_REG_X2, 0)?;
@@ -3627,7 +3625,12 @@ fn spawn_secondary_vcpu(
     std::thread::Builder::new()
         .name(format!("jetstream-vcpu-{cpu_index}"))
         .spawn(move || {
-            let vcpu = match Vcpu::create() {
+            // HVF finalizes GIC topology once the boot CPU starts running.
+            // Publish each secondary's affinity before signaling readiness.
+            let vcpu = match Vcpu::create().and_then(|vcpu| {
+                vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, cpu_mpidr(cpu_index))?;
+                Ok(vcpu)
+            }) {
                 Ok(vcpu) => vcpu,
                 Err(error) => {
                     let detail = describe_hvf_error(&error);
@@ -3654,7 +3657,7 @@ fn spawn_secondary_vcpu(
                 return;
             };
             if let Err(error) =
-                initialize_secondary_vcpu(&vcpu, cpu_index, start.entry_point, start.context_id)
+                initialize_secondary_vcpu(&vcpu, start.entry_point, start.context_id)
             {
                 let detail = describe_hvf_error(&error);
                 shared_stage(

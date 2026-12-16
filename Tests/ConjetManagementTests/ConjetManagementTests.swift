@@ -310,8 +310,10 @@ final class ConjetManagementTests: XCTestCase {
         )
 
         var config = ConjetConfig.default
-        config.vmCPUs = 6
-        config.memoryMiB = 12_288
+        let host = try ConjetHostCapacity.current(paths: paths, nativeDocker: false)
+        config.vmCPUs = min(6, host.cpuCount)
+        config.memoryMiB = min(12_288, host.memoryMiB)
+        config.diskGiB = min(config.diskGiB, host.diskGiB)
         config.networkBindPolicy = .lanAllowlist
         config.networkLANAllowedCIDRs = ["192.168.10.0/24"]
         config.networkLANAllowedPorts = [8080, 8443]
@@ -320,8 +322,8 @@ final class ConjetManagementTests: XCTestCase {
         let defaultConfig = try ConjetConfig.loadOrCreate(paths: paths)
 
         XCTAssertEqual(saved.profile, "staging")
-        XCTAssertEqual(loaded.config.vmCPUs, 6)
-        XCTAssertEqual(loaded.config.memoryMiB, 12_288)
+        XCTAssertEqual(loaded.config.vmCPUs, config.vmCPUs)
+        XCTAssertEqual(loaded.config.memoryMiB, config.memoryMiB)
         XCTAssertEqual(loaded.config.networkBindPolicy, .lanAllowlist)
         XCTAssertEqual(loaded.config.networkLANAllowedCIDRs, ["192.168.10.0/24"])
         XCTAssertEqual(loaded.config.networkLANAllowedPorts, [8080, 8443])

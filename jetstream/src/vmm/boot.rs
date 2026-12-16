@@ -23,6 +23,10 @@ pub enum BootPlanError {
     NoVcpus,
     #[error("vCPU count must not exceed {0}")]
     TooManyVcpus(u8),
+    #[error("could not determine the host's CPU and physical memory limits")]
+    HostResourcesUnavailable,
+    #[error(transparent)]
+    Hypervisor(#[from] crate::hvf::ffi::HvfError),
     #[error("{0} does not fit in guest RAM")]
     RegionDoesNotFit(&'static str),
     #[error(transparent)]
@@ -34,11 +38,100 @@ pub enum BootPlanError {
 }
 
 pub const MIN_MEMORY_MIB: u64 = 512;
-pub const MAX_MEMORY_MIB: u64 = 8 * 1024;
-pub const MAX_VCPU_COUNT: u8 = 4;
 const GUEST_BALLOON_PAGE_SIZE: usize = 4096;
+// A virtio-balloon PFN is a 32-bit guest physical page number. The GIC
+// redistributors must fit between the distributor and the UART.
+pub const MAX_MEMORY_MIB: u64 =
+    (((u32::MAX as u64 + 1) * GUEST_BALLOON_PAGE_SIZE as u64) - aarch64::RAM_BASE) >> 20;
+pub const MAX_VCPU_COUNT: u8 =
+    ((aarch64::UART_BASE - aarch64::GIC_BASE - aarch64::GIC_DISTRIBUTOR_SIZE)
+        / aarch64::GIC_REDISTRIBUTOR_STRIDE) as u8;
 const PAGE_REPORTING_ORDER_PARAMETER: &str = "page_reporting.page_reporting_order=";
 const LEGACY_PAGE_REPORTING_ORDER_PARAMETER: &str = "page_reporting_order=";
+
+#[derive(Debug, Clone, Copy)]
+pub struct VmLimits {
+    pub max_memory_mib: u64,
+    pub max_vcpu_count: u8,
+}
+
+impl VmLimits {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn host() -> Result<Self, BootPlanError> {
+        Self::host_with_ipa(crate::hvf::ffi::Vm::max_ipa_size()?)
+    }
+
+    // A virtualized Mac can report HV_UNSUPPORTED for the IPA query. An
+    // offline plan can still enforce physical RAM, CPU and guest layout.
+    // Native launch uses host() before taking the disk lease.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn for_boot_plan() -> Result<Self, BootPlanError> {
+        let bits = Self::planning_ipa_bits(crate::hvf::ffi::Vm::max_ipa_size())?;
+        Self::host_with_ipa(bits)
+    }
+
+    #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+    fn planning_ipa_bits(
+        query: crate::hvf::ffi::HvfResult<u32>,
+    ) -> crate::hvf::ffi::HvfResult<u32> {
+        match query {
+            Err(error) if error.code == crate::hvf::ffi::HV_UNSUPPORTED => Ok(u64::BITS),
+            result => result,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn host_with_ipa(ipa_bits: u32) -> Result<Self, BootPlanError> {
+        use crate::hvf::ffi::Vm;
+
+        let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+        if pages <= 0 || page_size <= 0 || cpus <= 0 {
+            return Err(BootPlanError::HostResourcesUnavailable);
+        }
+        let memory_bytes = pages
+            .checked_mul(page_size)
+            .ok_or(BootPlanError::HostResourcesUnavailable)?;
+        Ok(Self::for_hardware(
+            memory_bytes as u64,
+            cpus as u64,
+            Vm::max_vcpu_count()?,
+            ipa_bits,
+        ))
+    }
+
+    // Offline planning on other platforms cannot query Hypervisor.framework.
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    pub fn for_boot_plan() -> Result<Self, BootPlanError> {
+        Ok(Self::for_hardware(u64::MAX, u64::MAX, u32::MAX, u64::BITS))
+    }
+
+    fn for_hardware(memory_bytes: u64, cpus: u64, hvf_cpus: u32, ipa_bits: u32) -> Self {
+        let ipa_end = 1u64.checked_shl(ipa_bits).unwrap_or(u64::MAX);
+        let addressable = ipa_end.saturating_sub(aarch64::RAM_BASE);
+        Self {
+            max_memory_mib: MAX_MEMORY_MIB.min(memory_bytes.min(addressable) >> 20),
+            max_vcpu_count: cpus.min(u64::from(hvf_cpus)).min(u64::from(MAX_VCPU_COUNT)) as u8,
+        }
+    }
+
+    pub fn validate(self, memory_mib: u64, vcpu_count: u8) -> Result<(), BootPlanError> {
+        if memory_mib < MIN_MEMORY_MIB {
+            return Err(BootPlanError::MemoryTooSmall);
+        }
+        if memory_mib > self.max_memory_mib {
+            return Err(BootPlanError::MemoryTooLarge(self.max_memory_mib));
+        }
+        if vcpu_count == 0 {
+            return Err(BootPlanError::NoVcpus);
+        }
+        if vcpu_count > self.max_vcpu_count {
+            return Err(BootPlanError::TooManyVcpus(self.max_vcpu_count));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct BootPlan {
@@ -152,18 +245,7 @@ pub fn load_boot_artifacts(
 
 impl BootPlan {
     pub fn new(config: &JetstreamConfig) -> Result<Self, BootPlanError> {
-        if config.memory_mib < MIN_MEMORY_MIB {
-            return Err(BootPlanError::MemoryTooSmall);
-        }
-        if config.memory_mib > MAX_MEMORY_MIB {
-            return Err(BootPlanError::MemoryTooLarge(MAX_MEMORY_MIB));
-        }
-        if config.vcpu_count == 0 {
-            return Err(BootPlanError::NoVcpus);
-        }
-        if config.vcpu_count > MAX_VCPU_COUNT {
-            return Err(BootPlanError::TooManyVcpus(MAX_VCPU_COUNT));
-        }
+        VmLimits::for_boot_plan()?.validate(config.memory_mib, config.vcpu_count)?;
         validate_arm64_linux_image(&config.boot_source.kernel_path)?;
 
         let kernel_size_bytes = file_size(&config.boot_source.kernel_path)?;
@@ -316,6 +398,50 @@ fn file_size(path: &Path) -> Result<u64, BootPlanError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_planning_only_tolerates_an_unsupported_ipa_query() {
+        use crate::hvf::ffi::{HvfError, HV_UNSUPPORTED};
+        let query_error = |code| {
+            Err(HvfError {
+                call: "hv_vm_config_get_max_ipa_size",
+                code,
+            })
+        };
+        let bits = VmLimits::planning_ipa_bits(query_error(HV_UNSUPPORTED)).unwrap();
+        let limits = VmLimits::for_hardware(16 << 30, 8, 4, bits);
+        assert_eq!(limits.max_memory_mib, 16 * 1024);
+        assert_eq!(limits.max_vcpu_count, 4);
+        assert_eq!(VmLimits::planning_ipa_bits(Ok(36)).unwrap(), 36);
+        assert_eq!(
+            VmLimits::planning_ipa_bits(query_error(-1))
+                .unwrap_err()
+                .code,
+            -1
+        );
+    }
+
+    #[test]
+    fn vm_limits_allow_the_host_ceiling_but_respect_hvf_and_guest_layout() {
+        let host = VmLimits::for_hardware(16 << 30, 8, 64, 40);
+        host.validate(16 * 1024, 8).unwrap();
+        assert!(matches!(
+            host.validate(16 * 1024 + 1, 8),
+            Err(BootPlanError::MemoryTooLarge(16384))
+        ));
+        assert!(matches!(
+            host.validate(16384, 9),
+            Err(BootPlanError::TooManyVcpus(8))
+        ));
+        let high_memory = VmLimits::for_hardware(512 << 30, 32, 64, 40);
+        high_memory.validate(512 * 1024, 32).unwrap();
+        let constrained = VmLimits::for_hardware(128 << 30, 32, 16, 36);
+        assert_eq!(constrained.max_memory_mib, 63 * 1024);
+        assert_eq!(constrained.max_vcpu_count, 16);
+        let layout = VmLimits::for_hardware(u64::MAX, u64::MAX, u32::MAX, u64::BITS);
+        assert_eq!(layout.max_memory_mib, MAX_MEMORY_MIB);
+        assert_eq!(layout.max_vcpu_count, MAX_VCPU_COUNT);
+    }
 
     #[test]
     fn computes_page_reporting_order_from_host_granule() {

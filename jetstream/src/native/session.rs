@@ -18,7 +18,10 @@ use sha2::{Digest, Sha256, Sha512};
 use super::client;
 use super::volume_disk::VolumeDisk;
 use crate::{HvfBootOptions, JetstreamConfig, MachineBuilder};
-use jetstream::vmm::{boot::MAX_VCPU_COUNT, config::BootSource};
+use jetstream::vmm::{
+    boot::{VmLimits, MAX_MEMORY_MIB, MAX_VCPU_COUNT, MIN_MEMORY_MIB},
+    config::BootSource,
+};
 
 const DEFAULT_VCPU_COUNT: u8 = 2;
 pub(super) const ENDPOINT: &str = "native-launch.sock";
@@ -37,7 +40,7 @@ pub(super) struct Options {
     #[arg(long, default_value_t = DEFAULT_VCPU_COUNT, value_parser = clap::value_parser!(u8).range(1..=i64::from(MAX_VCPU_COUNT)))]
     cpus: u8,
     /// Maximum guest memory; Core continues to grow and reclaim within this ceiling.
-    #[arg(long, default_value_t = 2048, value_parser = clap::value_parser!(u64).range(512..=8192))]
+    #[arg(long, default_value_t = 2048, value_parser = clap::value_parser!(u64).range(MIN_MEMORY_MIB..=MAX_MEMORY_MIB))]
     memory_mib: u64,
     /// Verified Conjet Core AArch64 Linux Image.
     #[arg(long)]
@@ -99,6 +102,13 @@ pub(super) struct Options {
     /// Exclusively leased ext4 disk for the isolated native Core guest.
     #[arg(long, requires = "core_dynamic_memory")]
     volume_disk: Option<PathBuf>,
+    /// Grow the managed volume disk and its ext4 filesystem to this many GiB.
+    #[arg(
+        long,
+        requires_all = ["volume_disk", "disk_image_store", "build_snapshot_disk"],
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    volume_disk_gib: Option<u64>,
     /// Mount the leased disk as a private BuildKit workspace for diagnostics.
     #[arg(long, requires = "volume_disk")]
     build_snapshot_disk: bool,
@@ -129,7 +139,7 @@ struct GuestBootFiles<'a> {
 }
 
 struct GuestDisk {
-    volume: [u8; 24],
+    volume: Vec<u8>,
     build_workspace: bool,
     image_store: bool,
 }
@@ -338,6 +348,8 @@ pub(super) fn serve(
     docker_root: Option<&Path>,
     parent: Option<libc::pid_t>,
 ) -> anyhow::Result<()> {
+    // Reject an oversized profile before staging assets or leasing a disk.
+    VmLimits::host()?.validate(options.memory_mib, options.cpus)?;
     ensure!(
         !options.core_pressure_fixture
             || options.volume_disk.is_none()
@@ -424,6 +436,7 @@ pub(super) fn serve(
                 docker_root,
                 options.disk_image_store,
                 options.build_snapshot_disk,
+                options.volume_disk_gib,
             )
         })
         .transpose()?;
@@ -1199,7 +1212,7 @@ mod resource_configuration_tests {
             Command::try_parse_from(base).unwrap().options.memory_mib,
             2048
         );
-        for memory in ["512", "4096", "8192"] {
+        for memory in ["512", "4096", "8192", "8193", "16384", "524288"] {
             assert_eq!(
                 Command::try_parse_from(base.into_iter().chain(["--memory-mib", memory]))
                     .unwrap()
@@ -1208,7 +1221,7 @@ mod resource_configuration_tests {
                 memory.parse::<u64>().unwrap()
             );
         }
-        for memory in ["0", "511", "8193"] {
+        for memory in ["0", "511", &u64::MAX.to_string()] {
             assert!(
                 Command::try_parse_from(base.into_iter().chain(["--memory-mib", memory])).is_err()
             );
@@ -1218,7 +1231,7 @@ mod resource_configuration_tests {
         assert_eq!(legacy.memory_mib, 2048);
         assert_eq!(legacy.vcpu_count, 2);
         assert_eq!(Command::try_parse_from(base).unwrap().options.cpus, 2);
-        for cpus in ["1", "2", "3", "4"] {
+        for cpus in ["1", "2", "3", "4", "5", "8", "32", "64"] {
             assert_eq!(
                 Command::try_parse_from(base.into_iter().chain(["--cpus", cpus]))
                     .unwrap()
@@ -1227,7 +1240,7 @@ mod resource_configuration_tests {
                 cpus.parse::<u8>().unwrap()
             );
         }
-        for cpus in ["0", "5", "255"] {
+        for cpus in ["0", "255"] {
             assert!(Command::try_parse_from(base.into_iter().chain(["--cpus", cpus])).is_err());
         }
     }

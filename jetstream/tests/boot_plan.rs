@@ -1,7 +1,7 @@
 use std::io::{Seek, Write};
 
 use jetstream::arch::aarch64;
-use jetstream::vmm::boot::{validate_arm64_linux_image, BootPlan};
+use jetstream::vmm::boot::{validate_arm64_linux_image, BootPlan, BootPlanError, VmLimits};
 use jetstream::vmm::config::{BootSource, JetstreamConfig};
 use tempfile::NamedTempFile;
 
@@ -48,16 +48,29 @@ fn builds_direct_kernel_boot_plan() {
 }
 
 #[test]
-fn rejects_profiles_outside_current_conjet_limits() {
+fn accepts_host_limits_and_rejects_overruns_before_allocation() {
     let kernel = arm64_image_file();
-    let mut config = test_config(kernel.path().to_path_buf(), 8193, 4);
-    let error = BootPlan::new(&config).unwrap_err().to_string();
-    assert!(error.contains("must not exceed 8192 MiB"));
+    let limits = VmLimits::for_boot_plan().unwrap();
+    let mut config = test_config(
+        kernel.path().to_path_buf(),
+        limits.max_memory_mib,
+        limits.max_vcpu_count,
+    );
+    let plan = BootPlan::new(&config).unwrap();
+    assert_eq!(plan.ram_size_bytes, limits.max_memory_mib << 20);
+    assert_eq!(plan.vcpu_count, limits.max_vcpu_count);
 
-    config.memory_mib = 8192;
-    config.vcpu_count = 5;
-    let error = BootPlan::new(&config).unwrap_err().to_string();
-    assert!(error.contains("must not exceed 4"));
+    config.vcpu_count += 1;
+    assert!(
+        matches!(BootPlan::new(&config), Err(BootPlanError::TooManyVcpus(max)) if max == limits.max_vcpu_count)
+    );
+    config.vcpu_count = 1;
+    for memory in [limits.max_memory_mib + 1, u64::MAX] {
+        config.memory_mib = memory;
+        assert!(
+            matches!(BootPlan::new(&config), Err(BootPlanError::MemoryTooLarge(max)) if max == limits.max_memory_mib)
+        );
+    }
 }
 
 fn test_config(

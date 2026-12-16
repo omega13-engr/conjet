@@ -130,23 +130,16 @@ struct ProfileConfigDraft: Equatable {
         self.sshAllowTCPFallback = config.ssh.allowTCPFallback
     }
 
-    mutating func clampMemory(to bounds: ConjetProfileMemoryBounds) {
-        guard ConjetContainerRuntimeKind.parse(runtime) != .nativeDocker else { return }
-        memoryMiB = bounds.clampedMiB(memoryMiB)
-    }
-
-    func makeConfig(memoryBounds: ConjetProfileMemoryBounds? = nil) throws -> ConjetConfig {
-        let effectiveMemoryMiB = memoryBounds?.clampedMiB(memoryMiB) ?? memoryMiB
+    func makeConfig() throws -> ConjetConfig {
         guard let runtime = ConjetContainerRuntimeKind.parse(trimmed(runtime)) else {
             throw ConjetError.invalidArgument("runtime must be \(ConjetContainerRuntimeKind.allowedValuesDescription)")
         }
-        let native = runtime == .nativeDocker ? ConjetConfig.nativeDockerDefault : nil
         let config = ConjetConfig(
-            vmCPUs: native?.vmCPUs ?? vmCPUs,
-            memoryMiB: native == nil ? effectiveMemoryMiB : memoryMiB,
-            architecture: native?.architecture ?? trimmed(architecture),
-            diskGiB: native?.diskGiB ?? diskGiB,
-            diskImagePath: native == nil ? optional(trimmed(diskImagePath)) : nil,
+            vmCPUs: vmCPUs,
+            memoryMiB: memoryMiB,
+            architecture: runtime == .nativeDocker ? ConjetConfig.nativeDockerDefault.architecture : trimmed(architecture),
+            diskGiB: diskGiB,
+            diskImagePath: runtime == .nativeDocker ? nil : optional(trimmed(diskImagePath)),
             runtime: runtime.rawValue,
             vmBackend: vmBackend,
             quietStopMinutes: quietStopMinutes,
@@ -199,8 +192,6 @@ struct ProfileConfigDraft: Equatable {
 
 @MainActor
 final class ConjetAppState: ObservableObject {
-    let profileMemoryBounds: ConjetProfileMemoryBounds
-
     @Published var selectedSection: ManagementSection = .overview {
         didSet {
             if selectedSection != oldValue {
@@ -227,6 +218,7 @@ final class ConjetAppState: ObservableObject {
     @Published var profileActionMessage: String?
     @Published var profileActionError: String?
     @Published var profileConfigDraft: ProfileConfigDraft?
+    @Published private(set) var profileHostCapacity: ConjetHostCapacity?
     @Published var savedProfileConfig: ConjetConfig?
     @Published var profileConfigMessage: String?
     @Published var profileConfigError: String?
@@ -287,12 +279,8 @@ final class ConjetAppState: ObservableObject {
     CMD ["sh", "-c", "echo hello from Conjet && sleep 3600"]
     """
 
-    init(
-        service: ConjetManagementService = ConjetManagementService(),
-        profileMemoryBounds: ConjetProfileMemoryBounds = ConjetProfileMemoryBounds()
-    ) {
+    init(service: ConjetManagementService = ConjetManagementService()) {
         self.service = service
-        self.profileMemoryBounds = profileMemoryBounds
         self.snapshot = DashboardSnapshot.empty()
         self.dockerEditorSource = Self.defaultDockerfileSource
     }
@@ -313,6 +301,11 @@ final class ConjetAppState: ObservableObject {
 
     var selectedVolume: DockerVolume? {
         snapshot.volumes.first { $0.id == selectedVolumeID } ?? snapshot.volumes.first
+    }
+
+    var profileMemoryBounds: ConjetProfileMemoryBounds {
+        guard let capacity = profileHostCapacity else { return ConjetProfileMemoryBounds() }
+        return ConjetProfileMemoryBounds(hostMemoryMiB: capacity.memoryMiB)
     }
 
     var selectedProfileContext: ConjetProfileContext? {
@@ -566,15 +559,36 @@ final class ConjetAppState: ObservableObject {
         guard force || profileConfigDraft?.profileName != profile.name else { return }
         profileConfigMessage = nil
         profileConfigError = nil
+        profileHostCapacity = nil
         do {
             let result = try service.loadProfileConfig(named: profile.name)
-            var draft = ProfileConfigDraft(profileName: result.profile, config: result.config)
-            draft.clampMemory(to: profileMemoryBounds)
-            profileConfigDraft = draft
+            profileConfigDraft = ProfileConfigDraft(profileName: result.profile, config: result.config)
             savedProfileConfig = result.config
+            refreshProfileHostCapacity(for: profile)
         } catch {
             profileConfigDraft = nil
             savedProfileConfig = nil
+            profileConfigError = String(describing: error)
+        }
+    }
+
+    func refreshProfileHostCapacity(for profile: ConjetProfileContext) {
+        guard let draft = profileConfigDraft, draft.profileName == profile.name, !profile.rootHomePath.isEmpty else { return }
+        let paths = ConjetPaths(home: URL(fileURLWithPath: profile.rootHomePath, isDirectory: true), profileName: profile.name)
+        do {
+            let native = ConjetContainerRuntimeKind.parse(draft.runtime) == .nativeDocker
+            let capacity = try ConjetHostCapacity.current(paths: paths, nativeDocker: native)
+            // Switching engines must not turn the saved appliance size into a resize request.
+            if let saved = savedProfileConfig, saved.containerRuntime != .nativeDocker {
+                if native, draft.diskGiB == saved.diskGiB {
+                    profileConfigDraft?.diskGiB = capacity.minimumDiskGiB
+                } else if !native, draft.diskGiB == profileHostCapacity?.minimumDiskGiB {
+                    profileConfigDraft?.diskGiB = saved.diskGiB
+                }
+            }
+            profileHostCapacity = capacity
+        } catch {
+            profileHostCapacity = nil
             profileConfigError = String(describing: error)
         }
     }
@@ -593,10 +607,7 @@ final class ConjetAppState: ObservableObject {
         profileConfigMessage = nil
         profileConfigError = nil
         do {
-            var clampedDraft = draft
-            clampedDraft.clampMemory(to: profileMemoryBounds)
-            profileConfigDraft = clampedDraft
-            let config = try clampedDraft.makeConfig(memoryBounds: profileMemoryBounds)
+            let config = try draft.makeConfig()
             let result = try service.saveProfileConfig(named: draft.profileName, config: config)
             profileConfigDraft = ProfileConfigDraft(profileName: result.profile, config: result.config)
             savedProfileConfig = result.config

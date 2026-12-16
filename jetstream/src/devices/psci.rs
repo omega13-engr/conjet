@@ -2,6 +2,16 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
+// The GICv3 SGI target list addresses 16 Aff0 destinations per cluster
+// without the optional range-selector extension. Keep the guest device
+// tree, HVF's interrupt routing and PSCI CPU_ON in the same topology.
+const CPUS_PER_CLUSTER: u64 = u16::BITS as u64;
+
+pub(crate) fn cpu_mpidr(cpu: u8) -> u64 {
+    let cpu = u64::from(cpu);
+    ((cpu / CPUS_PER_CLUSTER) << 8) | (cpu % CPUS_PER_CLUSTER)
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PsciError {
     #[error("PSCI requires at least one vCPU")]
@@ -225,19 +235,17 @@ impl PsciController {
     }
 
     fn logical_cpu(&self, target_cpu: u64) -> Option<u64> {
-        if self.cpu_states.contains_key(&target_cpu) {
-            return Some(target_cpu);
-        }
         let affinity0 = target_cpu & 0xff;
         let affinity1 = (target_cpu >> 8) & 0xff;
         let affinity2 = (target_cpu >> 16) & 0xff;
         let affinity3 = (target_cpu >> 32) & 0xff;
-        if affinity1 == 0
+        let cpu = affinity1 * CPUS_PER_CLUSTER + affinity0;
+        if affinity0 < CPUS_PER_CLUSTER
             && affinity2 == 0
             && affinity3 == 0
-            && self.cpu_states.contains_key(&affinity0)
+            && self.cpu_states.contains_key(&cpu)
         {
-            Some(affinity0)
+            Some(cpu)
         } else {
             None
         }

@@ -770,7 +770,7 @@ fn resources(host: &Value, vcpu_count: u8) -> Result<ResourceLimits, Rejected> {
         Value::String(value) if value.is_empty() => None,
         Value::String(value) => Some(
             parse_cpu_set(value)
-                .filter(|mask| mask >> vcpu_count == 0)
+                .filter(|mask| mask.checked_shr(u32::from(vcpu_count)).unwrap_or(0) == 0)
                 .ok_or_else(|| Rejected::bad("CpusetCpus requests an unavailable guest CPU"))?,
         ),
         _ => return Err(Rejected::bad("invalid native Docker CpusetCpus")),
@@ -887,6 +887,13 @@ mod tests {
         let cpu = json!({"CpusetCpus":"3"});
         assert!(resource_limits(&cpu, 2).is_err());
         assert_eq!(resource_limits(&cpu, 4).unwrap().cpu_affinity, Some(1 << 3));
+        let last = json!({"CpusetCpus":"63"});
+        assert!(resource_limits(&last, 63).is_err());
+        assert_eq!(
+            resource_limits(&last, 64).unwrap().cpu_affinity,
+            Some(1 << 63)
+        );
+        assert!(resource_limits(&json!({"CpusetCpus":"64"}), 64).is_err());
     }
 
     #[test]

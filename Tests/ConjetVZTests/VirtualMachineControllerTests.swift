@@ -4,21 +4,39 @@ import Darwin
 import XCTest
 
 final class VirtualMachineControllerTests: XCTestCase {
-    func testNativeCPUCountAcceptsSupportedVMMRange() throws {
-        for value in 1...4 {
-            XCTAssertEqual(try ManagedNativeDocker.validateCPUCount(value), value)
-        }
-        for value in [0, 5, Int.max] {
-            XCTAssertThrowsError(try ManagedNativeDocker.validateCPUCount(value))
+    func testNativeControllerRejectsInvalidResourcesBeforeStartingVMM() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = ConjetPaths(home: root)
+        let store = VMImageStore(paths: paths)
+        let controller = VirtualMachineController()
+        let host = try ConjetHostCapacity.current(paths: paths, nativeDocker: true)
+        for (key, flag, values) in [
+            (\ConjetConfig.vmCPUs, "--cpu", [0, host.cpuCount + 1, Int.max]),
+            (\.memoryMiB, "--memory", [0, 511, host.memoryMiB + 1, Int.max]),
+            (\.diskGiB, "--disk", [0, 15, host.diskGiB + 1, Int.max])
+        ] {
+            for value in values {
+                var config = ConjetConfig.nativeDockerDefault
+                config[keyPath: key] = value
+                XCTAssertThrowsError(try controller.startNativeDocker(config: config, store: store)) {
+                    XCTAssertTrue(String(describing: $0).contains(flag))
+                }
+            }
         }
     }
 
-    func testNativeMemoryCeilingAcceptsSupportedVMMRange() throws {
-        for value in [512, 2048, 4096, 8192] {
-            XCTAssertEqual(try ManagedNativeDocker.validateMemoryMiB(value), value)
+    func testNativeBootRequirementsAreReportedIndividually() throws {
+        let paths = ConjetPaths(home: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        var config = ConjetConfig.nativeDockerDefault
+        config.architecture = "x86_64"
+        XCTAssertThrowsError(try config.validateHostCapacity(paths: paths)) {
+            XCTAssertTrue(String(describing: $0).contains("ARM64"))
         }
-        for value in [0, 511, 8193, Int.max] {
-            XCTAssertThrowsError(try ManagedNativeDocker.validateMemoryMiB(value))
+        config.architecture = "aarch64"
+        config.diskImagePath = "/custom"
+        XCTAssertThrowsError(try config.validateHostCapacity(paths: paths)) {
+            XCTAssertTrue(String(describing: $0).contains("packaged"))
         }
     }
 

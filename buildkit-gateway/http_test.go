@@ -350,11 +350,21 @@ func TestHTTPUpgradeDefaultExportImportsBeforeAcknowledgment(t *testing.T) {
 		if err := shared.Close(); err != nil || wait.Err() != nil {
 			t.Fatalf("shared close did not complete before cancellation: %v, %v", err, wait.Err())
 		}
-		bridge.mu.Lock()
-		active := bridge.sessions[shared.ID()] != nil
-		bridge.mu.Unlock()
-		if active {
-			t.Fatal("shared session left an active registration")
+		// Client Close can finish before the server's deferred releaseSession.
+		// Both the ID and its source capacity must be free by the same deadline.
+		for {
+			bridge.mu.Lock()
+			_, active := bridge.sessions[shared.ID()]
+			count := bridge.sourceCount
+			bridge.mu.Unlock()
+			if !active && count == 0 && wait.Err() == nil {
+				return
+			}
+			select {
+			case <-wait.Done():
+				t.Fatalf("shared session cleanup missed deadline: registered=%t, source count=%d", active, count)
+			case <-time.After(time.Millisecond):
+			}
 		}
 	})
 	response, err := controlClient.Solve(ctx, &control.SolveRequest{

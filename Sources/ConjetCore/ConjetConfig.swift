@@ -146,57 +146,41 @@ public struct ConjetVMBackendSelectionStatus: Codable, Equatable, Sendable {
 }
 
 public struct ConjetProfileMemoryBounds: Codable, Equatable, Sendable {
-    public static let minimumMiB = 2048
-    public static let preferredMaximumMiB = 16_384
-    public static let constrainedMaximumMiB = 8192
+    public static let minimumMiB = 512
+
+    @available(*, deprecated, message: "Read maximumMiB from the current profile's memory bounds")
+    public static var preferredMaximumMiB: Int { Self().maximumMiB }
+
+    @available(*, deprecated, message: "Read maximumMiB from the current profile's memory bounds")
+    public static var constrainedMaximumMiB: Int { Self().maximumMiB }
 
     public var hostMemoryMiB: Int
     public var minimumMiB: Int
     public var maximumMiB: Int
 
     public init(hostMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) {
-        let hostMemoryMiB = Int(hostMemoryBytes / 1_048_576)
-        self.init(hostMemoryMiB: hostMemoryMiB)
+        self.init(hostMemoryMiB: Int(hostMemoryBytes >> 20))
     }
 
     public init(hostMemoryMiB: Int) {
         self.hostMemoryMiB = max(0, hostMemoryMiB)
         self.minimumMiB = Self.minimumMiB
-        if hostMemoryMiB > 0, hostMemoryMiB <= Self.preferredMaximumMiB {
-            self.maximumMiB = Self.constrainedMaximumMiB
-        } else {
-            self.maximumMiB = Self.preferredMaximumMiB
-        }
-        self.maximumMiB = max(self.minimumMiB, self.maximumMiB)
+        self.maximumMiB = max(minimumMiB, hostMemoryMiB)
     }
 
-    public var minimumGiB: Int {
-        minimumMiB / 1024
-    }
+    /// Smallest supported whole-GiB selection. Use minimumMiB for sub-GiB values.
+    public var minimumGiB: Int { (minimumMiB + 1023) / 1024 }
+    public var maximumGiB: Int { maximumMiB / 1024 }
 
-    public var maximumGiB: Int {
-        maximumMiB / 1024
-    }
-
-    public var isMaximumConstrainedByHost: Bool {
-        maximumMiB < Self.preferredMaximumMiB
-    }
+    public var isMaximumConstrainedByHost: Bool { maximumMiB == hostMemoryMiB }
 
     public func clampedMiB(_ value: Int) -> Int {
-        min(maximumMiB, max(minimumMiB, roundedToGiBMiB(value)))
+        min(maximumMiB, max(minimumMiB, value))
     }
 
     public func miB(forGiB value: Int) -> Int {
-        clampedMiB(value * 1024)
-    }
-
-    private func roundedToGiBMiB(_ value: Int) -> Int {
-        guard value > 0 else {
-            return minimumMiB
-        }
-        let quantum = 1024
-        let rounded = Int((Double(value) / Double(quantum)).rounded()) * quantum
-        return max(quantum, rounded)
+        guard value <= maximumGiB else { return maximumMiB }
+        return clampedMiB(max(0, value) * 1024)
     }
 }
 
@@ -772,7 +756,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             } catch {
                 throw configurationAccessError(path: paths.config, operation: "read Conjet config", underlying: error)
             }
-            return try parseTOML(text)
+            return try parseTOML(text, paths: paths)
         }
         let config = freshProfileConfig(paths: paths, packagedNativeDocker: bundledNativeDockerAvailable())
         do {
@@ -790,15 +774,20 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
               bootEntries.allSatisfy({ $0 == paths.bootstrapShare.lastPathComponent }),
               let shareEntries = try? manager.contentsOfDirectory(atPath: paths.bootstrapShare.path),
               shareEntries.isEmpty else { return .default }
-        return nativeDockerDefault
+        var config = nativeDockerDefault
+        config.diskGiB = ConjetHostCapacity.nativeDiskMinimum(paths: paths)
+        return config
     }
+
+    // The packaged ext4 filesystem is already this large before first boot.
+    static let nativeDiskTemplateGiB = 16
 
     public static var nativeDockerDefault: ConjetConfig {
         var config = ConjetConfig.default
         config.runtime = ConjetContainerRuntimeKind.nativeDocker.rawValue
         config.vmCPUs = 2
         config.memoryMiB = 2048
-        config.diskGiB = 16
+        config.diskGiB = nativeDiskTemplateGiB
         config.ssh.enabled = false
         return config
     }
@@ -829,6 +818,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
     }
 
     public func save(paths: ConjetPaths = .default()) throws {
+        try validateHostCapacity(paths: paths)
         var validated = self
         validated.sharedDirectories = try ConjetSharedDirectory.validated(sharedDirectories)
         do {
@@ -921,7 +911,12 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
     }
 
     public static func parseTOML(_ text: String) throws -> ConjetConfig {
+        try parseTOML(text, paths: nil)
+    }
+
+    private static func parseTOML(_ text: String, paths: ConjetPaths?) throws -> ConjetConfig {
         var config = ConjetConfig.default
+        var hasDiskSize = false
         var section = ""
 
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -980,6 +975,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             case "vm.architecture":
                 config.architecture = parseString(value)
             case "vm.disk_gib":
+                hasDiskSize = true
                 config.diskGiB = try parseInt(value, key: key)
             case "vm.disk_image_path":
                 let parsed = parseString(value)
@@ -1084,6 +1080,10 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             }
         }
 
+        // A missing size must never expand a native disk to the appliance default.
+        if !hasDiskSize, config.containerRuntime == .nativeDocker {
+            config.diskGiB = paths.map { ConjetHostCapacity.nativeDiskMinimum(paths: $0) } ?? nativeDiskTemplateGiB
+        }
         guard config.sharedDirectories.allSatisfy({ !$0.path.isEmpty }),
               Set(config.sharedDirectories.map(\.path)).count == config.sharedDirectories.count else {
             throw ConjetError.decoding("Shared folders require unique absolute paths")

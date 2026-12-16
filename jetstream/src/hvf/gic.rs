@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::arch::aarch64;
+use crate::devices::psci::cpu_mpidr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GicLayout {
@@ -122,6 +123,7 @@ impl GicMmio {
             0x0000 => 0,
             0x0004 => 0x0102_043b,
             0x0008 => self.redistributor_typer(offset, size),
+            0x000c if size == 4 => self.redistributor_typer(offset, 8) >> 32,
             0x0010 => 0,
             0x0014 => u64::from(self.redistributor_waker),
             0xffe0..=0xffff => peripheral_id(stride_offset),
@@ -163,7 +165,7 @@ impl GicMmio {
         if size == 4 {
             value & 0xffff_ffff
         } else {
-            value
+            value | (cpu_mpidr(redistributor_index as u8) << 32)
         }
     }
 

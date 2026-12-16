@@ -74,6 +74,22 @@ Existing profiles continue to use their configured engine. Native Docker
 supports the pinned ARM64 workload profile described in the release guide.
 [Native Docker scope and rollback](docs/release.md#native-docker-default)
 
+To set resources for a stopped profile, use the CLI or the app's Profiles view.
+
+```sh
+conjet start --cpu 4 --memory 16G
+```
+
+Conjet checks CPU count and physical RAM against the current Mac and its
+hypervisor before saving changes. Memory is a ceiling. Core grows and
+reclaims memory with demand. Leave headroom for macOS and other apps.
+
+Native Docker starts with a 16 GiB sparse disk. Use `--disk 32G` to grow
+it. The maximum is the total size of the volume holding the profile.
+Actual writes still need free space. Conjet preserves existing data and
+rejects requests to shrink the disk. For an active profile, use
+`conjet restart` with the same options to apply changes.
+
 Check status:
 
 ```sh

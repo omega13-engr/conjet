@@ -109,26 +109,20 @@ public final class VirtualMachineController {
         operationLock.lock()
         defer { operationLock.unlock() }
 
+        try config.validateHostCapacity(paths: store.paths)
         return try startJetstreamHVF(manifest: manifest, config: config, store: store, waitMode: waitMode)
     }
 
     public func startNativeDocker(config: ConjetConfig, store: VMImageStore) throws -> VMRuntimeStatus {
         operationLock.lock()
         defer { operationLock.unlock() }
+        try config.validateHostCapacity(paths: store.paths)
         if nativeRun?.isRunning == true { return nativeStatus(store: store) }
         if let nativeRun, !nativeRun.stop() {
             throw ConjetError.unavailable("The previous native Docker session did not fully drain")
         }
-        let native = ConjetConfig.nativeDockerDefault
-        guard ["aarch64", "arm64"].contains(config.architecture),
-              (512...8192).contains(config.effectiveMemoryMiB), config.diskGiB == native.diskGiB,
-              config.diskImagePath == nil, config.kernelImagePath == nil else {
-            throw ConjetError.invalidArgument("Native Docker requires ARM64, 512–8192 MiB, a 16 GiB disk, and packaged boot assets")
-        }
         setProgress(state: .starting, phase: "native-boot", message: "Starting native Docker", resetEvents: true)
-        let run = try ManagedNativeDocker(paths: store.paths, enableHostMounts: config.enableHostMounts,
-                                          cpuCount: config.effectiveVMCPUs, memoryMiB: config.effectiveMemoryMiB, networkBindPolicy: config.networkBindPolicy,
-                                          sharedDirectories: config.sharedDirectories, enableRemovableHostMounts: config.enableRemovableHostMounts)
+        let run = try ManagedNativeDocker(paths: store.paths, config: config)
         nativeRun = run
         do {
             try run.start()
