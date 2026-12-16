@@ -445,11 +445,10 @@ impl Client {
             .map_err(|_| Rejected(409, "another native API build is active".into()))?;
         {
             let ledger = owner.ledger.lock().unwrap();
-            if ledger.closing || ledger.poisoned || !ledger.active.is_empty() {
-                return Err(Rejected(
-                    409,
-                    "native API builds require an idle guest".into(),
-                ));
+            // Worker creation enforces capacity and the single BuildKit slot.
+            // Unrelated containers retain their immutable roots across load_archive.
+            if ledger.closing || ledger.poisoned {
+                return Err(Rejected(409, "native OCI state is unresolved".into()));
             }
         }
         let root = owner
@@ -482,7 +481,7 @@ impl Client {
         );
         let created = create.is_ok();
         let solve = create.and_then(|_| {
-            self.invoke(&["inspect", "--bootstrap", &builder], Some(client))?;
+            // Buildx bootstraps the selected worker on demand during the solve.
             let mut args = vec![
                 "build",
                 "--builder",

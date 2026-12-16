@@ -1,5 +1,81 @@
 //! Darwin accounting supplements RSS with compressed and reusable memory.
 
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+/// Count distinct host pages touched by bulk device I/O. Reusing the same
+/// virtqueue buffers should not repeatedly invalidate the host's hot mappings.
+#[derive(Debug)]
+pub(crate) struct HostTranslations {
+    words: Vec<Cell<u64>>,
+    page_size: usize,
+    touched: Cell<usize>,
+    checkpoint: usize,
+    quiet_since: Option<Instant>,
+    last_trim: Option<Instant>,
+}
+
+impl HostTranslations {
+    pub(crate) fn new(len: usize, page_size: usize) -> Self {
+        Self {
+            words: vec![Cell::new(0); (len / page_size).div_ceil(64)],
+            page_size,
+            touched: Cell::new(0),
+            checkpoint: 0,
+            quiet_since: None,
+            last_trim: None,
+        }
+    }
+
+    pub(crate) fn record(&self, offset: usize, size: usize) {
+        if size < 4096 {
+            return;
+        }
+        for page in offset / self.page_size..=(offset + size - 1) / self.page_size {
+            let word = &self.words[page / 64];
+            let mask = 1 << (page % 64);
+            if word.get() & mask == 0 {
+                word.set(word.get() | mask);
+                self.touched.set(self.touched.get() + self.page_size);
+            }
+        }
+    }
+
+    /// Trim large batches before compression can retain both charges. For a
+    /// smaller tail, wait for distinct-page growth to slow to avoid thrashing.
+    pub(crate) fn take_batch(&mut self, now: Instant) -> bool {
+        const MIB: usize = 1024 * 1024;
+        let touched = self.touched.get();
+        if touched < 16 * MIB {
+            return false;
+        }
+        if touched - self.checkpoint >= MIB {
+            self.checkpoint = touched;
+            self.quiet_since = Some(now);
+        }
+        let elapsed = |t| now.saturating_duration_since(t);
+        if self
+            .last_trim
+            .is_some_and(|t| elapsed(t) < Duration::from_millis(100))
+        {
+            return false;
+        }
+        if touched < 64 * MIB
+            && self
+                .quiet_since
+                .is_some_and(|t| elapsed(t) < Duration::from_millis(100))
+        {
+            return false;
+        }
+        self.words.fill(Cell::new(0));
+        self.touched.set(0);
+        self.checkpoint = 0;
+        self.quiet_since = None;
+        self.last_trim = Some(now);
+        true
+    }
+}
+
 extern "C" {
     fn mach_port_deallocate(task: u32, name: u32) -> i32;
     fn mach_vm_page_range_query(
@@ -236,6 +312,33 @@ pub(crate) fn nonreusable_backing_pages(address: *mut libc::c_void) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn translation_trim_coalesces_distinct_pages_and_rearms() {
+        let start = Instant::now();
+        let mib = 1024 * 1024;
+        let mut batch = HostTranslations::new(64 * mib, 16384);
+        for _ in 0..64 {
+            batch.record(0, mib);
+        }
+        assert_eq!(batch.touched.get(), mib);
+        assert!(!batch.take_batch(start));
+        batch.record(mib, 31 * mib);
+        assert!(!batch.take_batch(start));
+        batch.record(32 * mib, mib);
+        assert!(!batch.take_batch(start + Duration::from_millis(199)));
+        batch.record(33 * mib, 4096);
+        assert!(!batch.take_batch(start + Duration::from_millis(201)));
+        assert!(batch.take_batch(start + Duration::from_millis(400)));
+        assert!(!batch.take_batch(start + Duration::from_millis(401)));
+        batch.record(0, 32 * mib);
+        assert_eq!(batch.touched.get(), 32 * mib);
+        batch.record(32 * mib, 32 * mib);
+        assert!(!batch.take_batch(start + Duration::from_millis(450)));
+        assert!(batch.take_batch(start + Duration::from_millis(500)));
+    }
+
     #[test]
     fn reads_darwin_memory_accounting() {
         assert!(super::task_memory().is_some(), "TASK_VM_INFO unavailable");

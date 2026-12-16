@@ -2998,7 +2998,7 @@ impl HvfBootRunner {
                 stop_reason = Some("virtio-vsock host packet delivery failed".to_string());
                 break;
             }
-            let docker_phase_metrics = docker_phase_metrics(&shared);
+            let docker_phase_metrics = poll_device_memory(&shared);
             let now = Instant::now();
             let native_memory = self.options.native_memory_admission.as_ref();
             let native_observation = native_memory.and_then(|gate| gate.observe(now));
@@ -4401,8 +4401,12 @@ fn apply_core_memory_target_transition(
     }
 }
 
-fn docker_phase_metrics(shared: &SharedBootState) -> crate::vmm::vstate::DockerPhaseMetrics {
+fn poll_device_memory(shared: &SharedBootState) -> crate::vmm::vstate::DockerPhaseMetrics {
     let vm_state = shared.vm_state.lock().expect("VM state mutex poisoned");
+    #[cfg(target_os = "macos")]
+    let mut vm_state = vm_state;
+    #[cfg(target_os = "macos")]
+    vm_state.memory.trim_host_translations(Instant::now());
     vm_state.devices.docker_phase_events()
 }
 
@@ -5463,6 +5467,67 @@ mod tests {
                     memory.read_u32(offset),
                     if index % 2 == 0 { 0 } else { 0x7f }
                 );
+            }
+        }
+        drop(vcpu);
+        vm.unmap_memory(base, memory.len()).unwrap();
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "requires a hypervisor-entitled test executable; run serially"]
+    fn hvf_host_translation_trim_preserves_live_guest_pages() {
+        let base = 0x4000_0000;
+        let size = 64 * 1024 * 1024;
+        let page = 16384;
+        let mut memory = GuestMemory::anonymous(size + page).unwrap();
+        assert_eq!(memory.host_page_size(), page);
+        let vm = Vm::create().unwrap();
+        let flags = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
+        // SAFETY: The mapping remains live until the vCPU is destroyed below.
+        unsafe { vm.map_memory(memory.as_ptr(), base, memory.len(), flags) }.unwrap();
+        // ldr x3,[x0]; then loop over host pages writing the next marker:
+        // str x1,[x0]; add x0,x0,#16384; subs x2,x2,#1; b.ne loop; hvc #0
+        for (i, op) in [
+            0xf9400003u32,
+            0xf9000001,
+            0x91401000,
+            0xf1000442,
+            0x54ffffa1,
+            0xd4000002,
+        ]
+        .iter()
+        .enumerate()
+        {
+            memory.write(i * 4, &op.to_le_bytes());
+        }
+        let vcpu = Vcpu::create().unwrap();
+        for (previous, value) in [(0, 42u64), (42, 43)] {
+            vcpu.set_reg(HV_REG_X0, base + page as u64).unwrap();
+            vcpu.set_reg(HV_REG_X1, value).unwrap();
+            vcpu.set_reg(HV_REG_X2, (size / page) as u64).unwrap();
+            vcpu.set_reg(HV_REG_PC, base).unwrap();
+            vcpu.set_reg(HV_REG_CPSR, 0x3c5).unwrap();
+            vcpu.run().unwrap();
+            assert_eq!(vcpu.get_reg(HV_REG_X2).unwrap(), 0);
+            assert_eq!(vcpu.get_reg(HV_REG_X3).unwrap(), previous);
+            let footprint = || host_memory_footprint().physical_footprint_bytes.unwrap();
+            let guest_only = footprint();
+            for offset in (page..memory.len()).step_by(page) {
+                let bytes = memory.read_at(base, base + offset as u64, 4096).unwrap();
+                assert_eq!(bytes[..8], value.to_le_bytes());
+            }
+            let both = footprint();
+            let now = Instant::now();
+            memory.trim_host_translations(now);
+            memory.trim_host_translations(now + Duration::from_secs(1));
+            let trimmed = footprint();
+            assert!(
+                trimmed <= guest_only + size as u64 / 4,
+                "guest={guest_only} both={both} trimmed={trimmed}"
+            );
+            for offset in (page..memory.len()).step_by(page) {
+                assert_eq!(memory.read_u32(offset), value as u32);
             }
         }
         drop(vcpu);

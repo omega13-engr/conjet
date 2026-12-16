@@ -52,6 +52,62 @@ path for diagnosis. Reported pages then use `MADV_FREE`; balloon-owned backing
 may use the existing reusable/idle-compaction route. Advice success alone does
 not prove that RSS dropped.
 
+## HVF and macOS footprint
+
+Compare the VMM's raw physical footprint with Linux `MemTotal - MemFree`.
+The service cgroups are already part of Linux usage. The configured RAM
+outside MemTotal also includes guest reservations, which may be only partly
+resident. Neither difference alone measures wasted physical RAM.
+
+On Apple silicon, an HVF guest can write a page and the host can then read
+the same backing through a second translation. Both can count toward macOS
+footprint. To reproduce this independently of Docker, run the ignored
+`hvf_host_translation_trim_preserves_live_guest_pages` test alone with the
+hypervisor entitlement. Check the guest marker again after trimming.
+
+Jetstream tracks distinct host pages accessed by device transfers of at
+least 4 KiB. At 64 MiB, or after 100 ms of less than 1 MiB growth above
+a 16 MiB threshold, the device poll briefly removes and restores host
+access under the VM state lock. Trims are spaced at least 100 ms apart.
+This invalidates host translations across the mapping, so subsequent host
+access can fault pages back in. Guest ownership and HVF mappings remain
+unchanged. A lower footprint here does not establish an equal amount of
+physical RAM freed. Check service latency and build times alongside the
+footprint, guest pressure, and balloon ledger.
+
+## Native Docker image and service accounting
+
+On a cold install the guest writes both the compressed layer and the
+expanded files. These writes can leave clean file cache charged to the
+daemon after a container starts. Compare `daemon_cgroup_inactive_file`,
+`page_cache_bytes`, and the VMM's `physical_footprint_bytes` at matched
+times. Guest page cache includes cgroup file pages. Adding the counters
+double-counts memory. A warm disk that already contains the snapshots
+skips installation and should be measured separately.
+
+The Linux layer store advises release of the streamed blob after fsync
+and up to 32 newly extracted files of at least 1 MiB each after syncfs.
+The advice is best effort. Inherited files, small payloads, and running
+services' anonymous memory are outside its scope. Normal guest page
+reporting still determines when Core can release a host granule.
+
+Native Docker defaults nonempty Compose project and service labels to
+`conjet-services.slice` when no cgroup parent was specified. One-off,
+auto-removed, and privileged containers retain their existing behavior.
+Inspect `service_cgroup_populated`, `service_cgroup_memory_current` and
+`core_memory.last_reason` alongside Docker status. A service can be
+running while no foreground workload is counted. Starting, stopping,
+exec and pending work still gate admission. Test with ordinary HTTP
+traffic because repeated exec probes change that classification.
+
+Exercise the native archive build path with `DOCKER_BUILDKIT=0 docker build`
+while services are ready. This selects the Docker build API, which still
+uses a private Buildx worker internally. Compare the first and subsequent
+solves separately because the first may install the worker image. Check
+that service IDs stay unchanged, HTTP probes succeed during the solve,
+and the temporary worker and its volume disappear even on failure.
+Builds still require a free worker slot and available container capacity.
+
 ## Controller Ownership
 
 Jetstream is the sole owner of balloon-target transitions for the direct-kernel

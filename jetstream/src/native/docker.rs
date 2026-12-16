@@ -4759,6 +4759,7 @@ impl Owner {
         if let Some((_, record)) = restored {
             config["Image"] = json!(record.image);
         }
+        request::default_service_parent(&mut config);
         if let Some(host) = config.get_mut("HostConfig") {
             request::default_memory_swap(host);
         }

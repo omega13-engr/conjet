@@ -955,10 +955,17 @@ def qualify(args, root, report, token_server=None, work_deadline=None, enter_cle
                           'buildx_buildkit_invalid0', 'alpine:3.21', checked=False)
         if rejected.returncode == 0 or 'require a verified BuildKit worker' not in rejected.stderr:
             raise RuntimeError('an unrelated privileged container was not rejected at the worker boundary')
-        docker('direct-build', 'build', '--network', 'none', '--tag', 'conjet-buildx-direct:local',
-               FIXTURE / 'smoke', updates={'DOCKER_BUILDKIT': '0'})
-        if docker('direct-run', 'run', '--rm', 'conjet-buildx-direct:local').stdout != 'conjet-buildx-ok\n':
-            raise RuntimeError('direct build returned an unexpected image')
+        service = docker('direct-service', 'run', '--detach', '--label', 'com.docker.compose.project=cjb',
+                         '--label', 'com.docker.compose.service=background', 'alpine:3.21', 'sleep', '300').stdout.strip()
+        try:
+            docker('direct-build', 'build', '--network', 'none', '--tag', 'conjet-buildx-direct:local',
+                   FIXTURE / 'smoke', updates={'DOCKER_BUILDKIT': '0'})
+            if docker('direct-run', 'run', '--rm', 'conjet-buildx-direct:local').stdout != 'conjet-buildx-ok\n':
+                raise RuntimeError('direct build returned an unexpected image')
+            if docker('direct-service-check', 'exec', service, 'echo', 'alive').stdout != 'alive\n':
+                raise RuntimeError('direct build disrupted the running Compose service')
+        finally:
+            docker('direct-service-remove', 'rm', '--force', service)
         report['passed'] = True
     finally:
         cleaning = True
