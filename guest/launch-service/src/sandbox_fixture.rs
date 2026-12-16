@@ -1280,7 +1280,8 @@ fn prepare_oci_hardlinks(lower: &Path, manifest: &Path, upper: &Path) -> io::Res
     {
         return Err(io::Error::other("invalid native OCI hard-link manifest"));
     }
-    let groups: BTreeMap<String, Vec<String>> = serde_json::from_reader(file.take(MAX_METADATA))?;
+    let groups: BTreeMap<String, Vec<String>> =
+        serde_json::from_reader(io::BufReader::new(file.take(MAX_METADATA)))?;
     let mut seen = HashSet::new();
     let mut copied = 0;
     for (source, aliases) in &groups {

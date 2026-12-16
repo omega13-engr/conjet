@@ -125,11 +125,9 @@ pub(super) fn named(name: &str) -> anyhow::Result<Cow<'_, str>> {
 }
 
 pub(super) fn verified_manifest(body: &[u8], expected: &str) -> anyhow::Result<ResolvedManifest> {
-    ensure!(
-        format!("sha256:{:x}", Sha256::digest(body)) == expected,
-        "registry manifest digest mismatch"
-    );
-    resolve_manifest(body)
+    let digest = format!("sha256:{:x}", Sha256::digest(body));
+    ensure!(digest == expected, "registry manifest digest mismatch");
+    parse_manifest(body, digest)
 }
 
 pub(super) fn valid_tag(tag: &str) -> bool {
@@ -153,7 +151,18 @@ pub(super) struct ResolvedManifest {
     pub(super) index_digest: Option<String>,
 }
 
+impl ResolvedManifest {
+    /// Identity of the response, before selecting a platform from an index.
+    pub(super) fn source_digest(&self) -> &str {
+        self.index_digest.as_deref().unwrap_or(&self.digest)
+    }
+}
+
 pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> {
+    parse_manifest(body, format!("sha256:{:x}", Sha256::digest(body)))
+}
+
+fn parse_manifest(body: &[u8], source_digest: String) -> anyhow::Result<ResolvedManifest> {
     let document: Value = serde_json::from_slice(body)?;
     ensure!(
         document["schemaVersion"] == 2,
@@ -169,7 +178,7 @@ pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> 
     });
     match media_type {
         Some(IMAGE_MANIFEST | DOCKER_MANIFEST) => Ok(ResolvedManifest {
-            digest: format!("sha256:{:x}", Sha256::digest(body)),
+            digest: source_digest,
             size: body.len(),
             index_digest: None,
         }),
@@ -203,7 +212,7 @@ pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> 
             Ok(ResolvedManifest {
                 digest: digest.to_owned(),
                 size: size as usize,
-                index_digest: Some(format!("sha256:{:x}", Sha256::digest(body))),
+                index_digest: Some(source_digest),
             })
         }
         _ => anyhow::bail!("unsupported registry manifest media type"),
@@ -227,17 +236,6 @@ impl AnonymousPull {
 }
 
 impl Token {
-    pub(super) fn acquire_scoped(
-        repository: &str,
-        credentials: Option<&super::registry_auth::Credentials>,
-        deadline: Instant,
-    ) -> anyhow::Result<Self> {
-        match credentials {
-            None => Self::acquire(repository, deadline),
-            Some(credentials) => Self::account_token(Some(repository), credentials, deadline),
-        }
-    }
-
     pub(super) fn authenticate(
         credentials: &super::registry_auth::Credentials,
         deadline: Instant,
@@ -251,7 +249,7 @@ impl Token {
         Ok(())
     }
 
-    fn account_token(
+    pub(super) fn account_token(
         repository: Option<&str>,
         credentials: &super::registry_auth::Credentials,
         deadline: Instant,
@@ -262,13 +260,6 @@ impl Token {
             &credentials.basic_header()?,
             deadline,
         )?;
-        Self::decode_token(&body)
-    }
-
-    pub(super) fn acquire(repository: &str, deadline: Instant) -> anyhow::Result<Self> {
-        let url = Self::anonymous_url(repository);
-        let mut body = Vec::new();
-        get(&url, None, 65_536, deadline, &mut body).context("request Docker Hub pull token")?;
         Self::decode_token(&body)
     }
 
@@ -323,7 +314,7 @@ impl Token {
     ) -> anyhow::Result<u64> {
         get(
             &format!("https://registry-1.docker.io/v2/{repository}/{kind}/{digest}"),
-            Some(&self.0),
+            &self.0,
             bound,
             deadline,
             target,
@@ -441,7 +432,7 @@ fn hub_exchange(
 
 fn get(
     url: &str,
-    token: Option<&str>,
+    token: &str,
     bound: usize,
     deadline: Instant,
     target: &mut impl Write,
@@ -476,7 +467,7 @@ fn transient_transfer(code: Option<i32>) -> bool {
 
 fn attempt(
     url: &str,
-    token: Option<&str>,
+    token: &str,
     bound: usize,
     deadline: Instant,
     target: &mut impl Write,
@@ -514,24 +505,19 @@ fn attempt(
         "--header",
         ACCEPT,
     ]);
-    if token.is_some() {
-        // curl drops Authorization when a blob redirect changes origin.
-        command.args(["--header", "@-"]).stdin(Stdio::piped());
-    } else {
-        command.stdin(Stdio::null());
-    }
+    // curl drops Authorization when a blob redirect changes origin.
     let mut child = command
+        .args(["--header", "@-"])
+        .stdin(Stdio::piped())
         .arg(url)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
     let result = (|| {
-        if let Some(token) = token {
-            writeln!(
-                child.stdin.take().expect("piped registry header"),
-                "Authorization: Bearer {token}"
-            )?;
-        }
+        writeln!(
+            child.stdin.take().expect("piped registry header"),
+            "Authorization: Bearer {token}"
+        )?;
         let mut body = child
             .stdout
             .take()
@@ -657,7 +643,10 @@ mod tests {
         )
         .unwrap();
         let digest = format!("sha256:{:x}", Sha256::digest(&body));
-        assert_eq!(verified_manifest(&body, &digest).unwrap().digest, child);
+        let resolved = verified_manifest(&body, &digest).unwrap();
+        assert_eq!(resolved.digest, child);
+        assert_eq!(resolved.source_digest(), digest);
+        assert_eq!(resolve_manifest(&body).unwrap().source_digest(), digest);
         let mut modified = body.clone();
         modified.push(b' ');
         assert!(verified_manifest(&modified, &digest).is_err());
@@ -732,6 +721,12 @@ mod tests {
             format!("sha256:{:x}", Sha256::digest(body))
         );
         assert_eq!(resolved.size, body.len());
+        assert_eq!(
+            verified_manifest(body, &resolved.digest)
+                .unwrap()
+                .source_digest(),
+            resolved.digest
+        );
     }
 
     #[test]

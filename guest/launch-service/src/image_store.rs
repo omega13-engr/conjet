@@ -130,7 +130,7 @@ pub(crate) fn imported_root(config_digest: &str) -> Option<PathBuf> {
         if file.metadata().ok()?.len() > 65536 {
             return None;
         }
-        let binding: crate::layer_store::Binding = serde_json::from_reader(file).ok()?;
+        let binding = crate::layer_store::Binding::read(file).ok()?;
         let (chain, _) = digest(&binding.chain).ok()?;
         let snapshot = Path::new(crate::layer_service::DIRECTORY)
             .join("snapshots")

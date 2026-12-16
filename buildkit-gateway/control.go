@@ -59,9 +59,10 @@ type controlBridge struct {
 	archiveLimit  int64
 	importArchive func(context.Context, io.Reader, string) error
 
-	mu       sync.Mutex
-	sessions map[string]*sessionSlot
-	changed  chan struct{}
+	mu          sync.Mutex
+	sessions    map[string]*sessionSlot
+	sourceCount int
+	changed     chan struct{}
 }
 
 func (b *controlBridge) server() *grpc.Server {
@@ -80,6 +81,8 @@ func (b *controlBridge) dispatch(_ any, stream grpc.ServerStream) error {
 		return status.Error(codes.Internal, "missing BuildKit RPC method")
 	}
 	switch method {
+	case control.Control_Session_FullMethodName:
+		return b.sharedSource(stream)
 	case control.Control_Solve_FullMethodName:
 		request := new(control.SolveRequest)
 		if err := stream.RecvMsg(request); err != nil {
@@ -242,6 +245,10 @@ func (b *controlBridge) waitForSession(ctx context.Context, id string) (*reverse
 	for {
 		b.mu.Lock()
 		slot := b.sessions[id]
+		if slot != nil && slot.sourceOnly {
+			b.mu.Unlock()
+			return nil, status.Error(codes.FailedPrecondition, "shared BuildKit sources cannot export images")
+		}
 		if b.changed == nil {
 			b.changed = make(chan struct{})
 		}

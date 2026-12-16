@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 tempfile = "3.14"
 base64 = "0.22"
 getrandom = "0.3"

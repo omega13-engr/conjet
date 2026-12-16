@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
@@ -125,6 +126,26 @@ func (w *testWorker) Solve(ctx context.Context, request *control.SolveRequest) (
 		return nil, err
 	}
 	return result, nil
+}
+
+func TestSharedSourcesBoundedIndependentlyOfExporter(t *testing.T) {
+	var bridge controlBridge
+	for i := range maxConcurrentTargets {
+		id := fmt.Sprintf("shared-source-%02d", i)
+		slot, err := bridge.reserveSession(id, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer bridge.releaseSession(id, slot)
+	}
+	if _, err := bridge.reserveSession("overflow-source", true); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("source limit not enforced: %v", err)
+	}
+	slot, err := bridge.reserveSession("export-session", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge.releaseSession("export-session", slot)
 }
 
 func TestHTTPUpgradeDefaultExportImportsBeforeAcknowledgment(t *testing.T) {
@@ -263,6 +284,79 @@ func TestHTTPUpgradeDefaultExportImportsBeforeAcknowledgment(t *testing.T) {
 		}
 	}()
 	<-started
+	// Compose keeps its exporter on /session but can reference a separate
+	// Control.Session for the Dockerfile and other shared local inputs.
+	t.Run("shared Dockerfile source", func(t *testing.T) {
+		shared, err := session.NewSession(ctx, "compose-shared")
+		if err != nil {
+			t.Fatal(err)
+		}
+		shared.Allow(filesync.NewFSSyncProvider(filesync.StaticDirSource{"dockerfile": fs}))
+		shared.Allow(filesync.NewFSSyncTarget(filesync.WithFSSyncDir(0, t.TempDir())))
+		wait, stop := context.WithTimeout(ctx, 2*time.Second)
+		done := make(chan error, 1)
+		go func() { done <- shared.Run(wait, grpchijack.Dialer(controlClient)) }()
+		defer func() {
+			stop()
+			if err := <-done; err != nil {
+				t.Errorf("shared session: %v", err)
+			}
+		}()
+		caller, err := manager.Get(wait, shared.ID(), false)
+		if err != nil {
+			t.Fatal("worker did not receive the shared local source", err)
+		}
+		if caller.SharedKey() != "compose-shared" || caller.Supports(filesync.FileSend_DiffCopy_FullMethodName) {
+			t.Fatal("shared source lost its key or exposed an exporter")
+		}
+		if _, err := bridge.waitForSession(wait, shared.ID()); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("shared source was eligible to export: %v", err)
+		}
+		for _, reject := range []struct {
+			name, id, method string
+			want             codes.Code
+		}{
+			{"duplicate HTTP session", build.ID(), filesync.FileSync_DiffCopy_FullMethodName, codes.AlreadyExists},
+			{"duplicate source", shared.ID(), filesync.FileSync_DiffCopy_FullMethodName, codes.AlreadyExists},
+			{"invalid ID", "bad", filesync.FileSync_DiffCopy_FullMethodName, codes.InvalidArgument},
+			{"export only", "another-source", filesync.FileSend_DiffCopy_FullMethodName, codes.Unimplemented},
+			{"combined methods", "another-source", filesync.FileSync_DiffCopy_FullMethodName + ",other", codes.Unimplemented},
+		} {
+			out := metadata.Pairs(sessionUUID, reject.id, sessionMethod, reject.method)
+			stream, err := controlClient.Session(metadata.NewOutgoingContext(wait, out))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stream.Recv(); status.Code(err) != reject.want {
+				t.Errorf("%s: got %v, want %v", reject.name, err, reject.want)
+			}
+		}
+		if conn, err := dial(wait, "/session", http.Header{sessionUUID: {shared.ID()}}); err == nil {
+			conn.Close()
+			t.Fatal("HTTP session took over an active shared source")
+		}
+		dir := t.TempDir()
+		if err := filesync.FSSync(wait, caller, filesync.FSSendRequestOpt{
+			Name: "dockerfile", DestDir: dir, FollowPaths: []string{"proof"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "proof"))
+		if err != nil || string(data) != fixtureProof {
+			t.Fatalf("shared source content differs: %q, %v", data, err)
+		}
+		// Close the send side while the parent stream is still live. A
+		// gateway waiting on its health timer would stall Compose on exit.
+		if err := shared.Close(); err != nil || wait.Err() != nil {
+			t.Fatalf("shared close did not complete before cancellation: %v, %v", err, wait.Err())
+		}
+		bridge.mu.Lock()
+		active := bridge.sessions[shared.ID()] != nil
+		bridge.mu.Unlock()
+		if active {
+			t.Fatal("shared session left an active registration")
+		}
+	})
 	response, err := controlClient.Solve(ctx, &control.SolveRequest{
 		Session: build.ID(), Ref: "started-with-real-session",
 		Exporters: []*control.Exporter{{Type: "moby", Attrs: map[string]string{"name": "fixture:latest"}}},
@@ -289,6 +383,33 @@ func TestHTTPUpgradeDefaultExportImportsBeforeAcknowledgment(t *testing.T) {
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("default load accepted a missing session: %v", err)
 	}
+	t.Run("worker ends before shared source", func(t *testing.T) {
+		wait, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		const id = "shared-worker-close"
+		out := metadata.Pairs(sessionUUID, id, sessionMethod, filesync.FileSync_DiffCopy_FullMethodName)
+		stream, err := controlClient.Session(metadata.NewOutgoingContext(wait, out))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manager.Get(wait, id, false); err != nil {
+			t.Fatal(err)
+		}
+		// Leave the client send direction open to verify handler teardown
+		// never depends on draining an incoming stream to EOF.
+		if err := worker.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			if _, err := stream.Recv(); err != nil {
+				break
+			}
+		}
+		if wait.Err() != nil {
+			t.Fatal("shared source stalled after worker shutdown")
+		}
+	})
+
 }
 
 // This checks the installed client handshake. The deliberate test backend can

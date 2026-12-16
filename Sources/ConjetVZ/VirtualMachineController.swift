@@ -578,6 +578,9 @@ public final class VirtualMachineController {
         setProgress(state: .starting, phase: "docker-ready", message: "waiting for Conjet Docker API readiness")
         let deadline = Date().addingTimeInterval(max(0, timeoutSeconds))
         let probe = DockerSocketReadinessProbe(socketPath: socketPath)
+        // Native Docker often binds within the first 250 ms. Probe early and
+        // back off to the existing cadence for slower appliance boots.
+        var retryDelay: TimeInterval = 0.01
         repeat {
             try livenessCheck?()
             if probe.isReady(timeoutSeconds: min(1, max(0.1, deadline.timeIntervalSinceNow))) {
@@ -586,7 +589,8 @@ public final class VirtualMachineController {
             }
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else { break }
-            Thread.sleep(forTimeInterval: min(0.25, remaining))
+            Thread.sleep(forTimeInterval: min(retryDelay, remaining))
+            retryDelay = min(0.25, retryDelay * 2)
         } while Date() < deadline
         try livenessCheck?()
         throw ConjetError.unavailable("timed out waiting \(Int(timeoutSeconds))s for Conjet Docker API readiness")

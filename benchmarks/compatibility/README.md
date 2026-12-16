@@ -111,6 +111,14 @@ reported wall time includes VM startup and teardown. In each case receipt,
 `compatibility.cases[case].buildkit_metadata_seconds` records the matching
 BuildKit step's duration, or `null` when no matching completion time was printed.
 
+Use `--case compose-shared-context` to time a cold, registry-free Compose build
+with three services sharing one local directory and two Dockerfiles. The case
+checks the exported image labels. Its receipt records wall time from the CLI
+invocation to the first visible Dockerfile line (`first_definition_seconds`),
+the web service’s line (`web_definition_seconds`), BuildKit’s per-step timings
+(`definition_seconds`) and CLI time through build
+completion (`build_seconds`). Overlapping steps can finish together.
+
 The separate `compose-amd64` check uses a local executable to exercise
 emulated RUN and image export without downloading the application dependencies.
 Use `--case DC-089` for concurrent detached PTYs, stdin EOF and stream separation,

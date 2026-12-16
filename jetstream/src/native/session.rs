@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions, Permissions};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -447,6 +447,7 @@ pub(super) fn serve(
     private_file(&directory.join(LOCK), &[])?;
     private_file(&directory.join(MANIFEST), &serde_json::to_vec(&identity)?)?;
     private_file(&directory.join("Image"), &kernel)?;
+    drop(kernel);
     File::create(directory.join("blank.raw"))?.set_len(16 * 1024 * 1024)?;
     let descriptor = serde_json::to_vec(&json!({
         "architecture": "arm64", "os": "linux", "executable_sha256": options.sha256,
@@ -468,6 +469,10 @@ pub(super) fn serve(
             }),
         },
     )?;
+    // The VM boots from the private files. Release the staging copies before
+    // allocating guest RAM instead of retaining them until VM shutdown.
+    let enable_native_memory_bridge = memory_helpers.is_some();
+    drop((oci, workload, guest, memory_helpers));
     let build_https_uplink = parent.is_some() && options.build_snapshot_disk;
     let machine = MachineBuilder::new(JetstreamConfig {
         memory_mib: options.memory_mib,
@@ -550,7 +555,7 @@ pub(super) fn serve(
             enable_native_launch: true,
             native_airgap: true,
             build_https_uplink,
-            enable_native_memory_bridge: memory_helpers.is_some(),
+            enable_native_memory_bridge,
             native_memory_admission: boot_gate,
             leased_data_disk: volume.as_ref().map(|disk| Arc::clone(&disk.file)),
             memory_control_socket: options
@@ -897,11 +902,13 @@ fn build_archive(
     oci: Option<&super::oci::Root>,
     files: GuestBootFiles<'_>,
 ) -> anyhow::Result<()> {
-    let mut archive = OpenOptions::new()
+    let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
+    // Coalesce the small cpio header, path and padding writes per entry.
+    let mut archive = BufWriter::with_capacity(64 * 1024, file);
     let mut inode = 0u32;
     let mut append_entry = |name: &str,
                             mode: u32,
@@ -914,9 +921,11 @@ fn build_archive(
      -> std::io::Result<()> {
         inode += 1;
         let (ino, nlink) = link.unwrap_or((inode, 1));
-        write!(archive,
+        write!(
+            archive,
             "070701{ino:08x}{mode:08x}{uid:08x}{gid:08x}{nlink:08x}00000000{:08x}0000000000000000{major:08x}{minor:08x}{:08x}00000000",
-            data.len(), name.len() + 1
+            data.len(),
+            name.len() + 1
         )?;
         archive.write_all(name.as_bytes())?;
         archive.write_all(&[0; 4][..1 + (4 - (110 + name.len() + 1) % 4) % 4])?;
@@ -1068,8 +1077,6 @@ fn build_archive(
         super::oci::append(root, |name, mode, uid, gid, data, link| {
             append_entry(name, mode, data, 0, 0, uid, gid, link)
         })?;
-        append_entry("TRAILER!!!", 0, &[], 0, 0, 0, 0, None)?;
-        return Ok(());
     } else {
         append(
             "etc/conjet/native-executable",
@@ -1090,7 +1097,8 @@ fn build_archive(
             0,
         )?;
     }
-    append("TRAILER!!!", 0, &[], 0, 0, 0, 0)?;
+    append_entry("TRAILER!!!", 0, &[], 0, 0, 0, 0, None)?;
+    archive.flush()?;
     Ok(())
 }
 
@@ -1133,6 +1141,7 @@ mod resource_configuration_tests {
         std::fs::remove_file(&path).unwrap();
         let mut offset = 0;
         let mut devices = std::collections::BTreeMap::new();
+        let mut trailer = false;
         while offset < bytes.len() {
             let header = &bytes[offset..offset + 110];
             assert_eq!(&header[..6], b"070701");
@@ -1147,12 +1156,16 @@ mod resource_configuration_tests {
             let namesize = field(11);
             let name =
                 std::str::from_utf8(&bytes[offset + 110..offset + 110 + namesize - 1]).unwrap();
+            assert!(!trailer, "unexpected entry after cpio trailer");
+            trailer = name == "TRAILER!!!";
             if name.starts_with("dev/") {
                 devices.insert(name.to_owned(), (field(1), field(9), field(10)));
             }
             offset = (offset + 110 + namesize + 3) & !3;
             offset = (offset + size + 3) & !3;
         }
+        assert!(trailer);
+        assert_eq!(offset, bytes.len());
         for (name, minor) in [
             ("null", 3),
             ("zero", 5),

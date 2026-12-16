@@ -10,6 +10,7 @@ use base64::Engine;
 use clap::Args;
 use conjet_launch_service::handshake::{hex, unhex};
 use conjet_launch_service::layer_format::{Tree, apply, archive, records};
+use conjet_launch_service::layer_stream;
 use conjet_launch_service::oci::{self, Root, packed};
 use conjet_launch_service::startup_profile::{
     Operation as ProfileOperation, Reader as ProfileReader, Span as ProfileSpan,
@@ -288,22 +289,27 @@ impl<W: Write> Write for DigestWriter<W> {
     }
 }
 
+fn open_layer<'a>(layout: &Path, descriptor: &'a Descriptor) -> anyhow::Result<(File, &'a str)> {
+    let digest = descriptor
+        .digest
+        .strip_prefix("sha256:")
+        .context("expected an OCI digest")?;
+    unhex::<32>(digest)?;
+    let source = open_bounded(
+        layout,
+        &layout.join("blobs/sha256").join(digest),
+        descriptor.size as u64,
+    )?;
+    Ok((source, digest))
+}
+
 fn disk_layer(
     layout: &Path,
     workspace: &Path,
     descriptor: &Descriptor,
     budget: u64,
 ) -> anyhow::Result<(File, u64, String)> {
-    let digest = descriptor
-        .digest
-        .strip_prefix("sha256:")
-        .context("expected an OCI digest")?;
-    unhex::<32>(digest)?;
-    let mut source = open_bounded(
-        layout,
-        &layout.join("blobs/sha256").join(digest),
-        descriptor.size as u64,
-    )?;
+    let (mut source, digest) = open_layer(layout, descriptor)?;
     let blob_hash = ProfileSpan::new("blob_hash", &descriptor.digest, false);
     ensure!(
         digest_file(&mut source, descriptor.size as u64)? == digest,
@@ -440,9 +446,8 @@ pub(super) fn stage(options: Options, root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Preserve original blobs; validate the complete filesystem history without
-/// serializing another whole-image payload. Only one decoded layer is spooled
-/// at a time, and the bounded tree contains metadata/file extents only.
+/// Stream the original blobs directly into the shared verifier. Receipts need
+/// metadata and extents only. The fallback package still needs seekable layers.
 pub(super) fn publish_layer_receipt(
     layout: &Path,
     manifest_digest: &str,
@@ -463,22 +468,26 @@ pub(super) fn publish_layer_receipt(
         compressed = compressed
             .checked_sub(descriptor.size as u64)
             .context("OCI descriptor exceeds its disk byte budget")?;
-        let (mut layer, size, diff_id) = disk_layer(layout, staged.path(), descriptor, budget)?;
-        ensure!(
-            receipt["diff_ids"][index] == format!("sha256:{diff_id}"),
-            "uncompressed OCI diff ID mismatch"
-        );
-        budget -= size;
-        let profile_parse = ProfileSpan::new("archive_parse", &descriptor.digest, false);
-        let parse = Span::new(&descriptor.digest, 0, "layer_archive_parse").bytes(size);
-        let entries = archive(
-            &mut BufReader::new(&mut layer),
-            size,
-            index,
-            packed::RECORD_LIMIT,
-            &manifest.config.digest,
+        let (source, _) = open_layer(layout, descriptor)?;
+        let profile_parse =
+            ProfileSpan::new("stream_archive_validation", &descriptor.digest, false);
+        let parse = Span::new(&descriptor.digest, 0, "layer_stream_validation");
+        let (entries, size) = layer_stream::inspect(
+            source,
+            layer_stream::Descriptor {
+                blob: &descriptor.digest,
+                diff_id: receipt["diff_ids"][index]
+                    .as_str()
+                    .context("invalid OCI diff ID")?,
+                media_type: &descriptor.media_type,
+                size: descriptor.size as u64,
+                depth: index,
+                config: &manifest.config.digest,
+            },
+            budget,
         )?;
-        drop(parse);
+        budget -= size;
+        drop(parse.bytes(size));
         profile_parse.items_success(entries.len() as u64);
         let apply_profile = ProfileSpan::new("history_apply", &descriptor.digest, false);
         apply(&mut tree, entries, packed::RECORD_LIMIT)?;

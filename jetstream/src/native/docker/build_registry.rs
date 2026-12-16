@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Context};
 use conjet_launch_service::socket::Stream;
@@ -10,9 +10,12 @@ use conjet_launch_service::socket::Stream;
 use super::{Owner, STOP};
 
 const HEADER_LIMIT: usize = 8192;
+const INLINE_BYTES: u64 = 8192;
+const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const WORKERS: usize = conjet_launch_service::handshake::BUILD_RELAY_CONNECTIONS;
 
 pub(super) struct Relay {
+    owner: Arc<Owner>,
     stop: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
 }
@@ -20,6 +23,7 @@ pub(super) struct Relay {
 impl Relay {
     pub(super) fn start(owner: &Arc<Owner>, trace: bool) -> io::Result<Self> {
         let mut relay = Self {
+            owner: owner.clone(),
             stop: Arc::new(AtomicBool::new(false)),
             workers: Vec::with_capacity(WORKERS),
         };
@@ -41,15 +45,26 @@ impl Relay {
                             if stopping() {
                                 break;
                             }
-                            if !owner.has_build_registry_worker() {
-                                thread::sleep(Duration::from_millis(50));
-                                continue;
+                            // Worker startup publishes a container event under the ledger
+                            // lock. Sleep without polling when no builder is running.
+                            let ledger = owner
+                                .event_changed
+                                .wait_while(owner.ledger.lock().unwrap(), |ledger| {
+                                    !stopping()
+                                        && !ledger.closing
+                                        && !ledger.has_build_registry_worker()
+                                })
+                                .unwrap();
+                            if stopping() || ledger.closing {
+                                break;
                             }
+                            drop(ledger);
                             let Ok(mut peer) = owner.scoped_peer() else {
-                                thread::sleep(Duration::from_millis(50));
+                                thread::sleep(RETRY_INTERVAL);
                                 continue;
                             };
                             while !stopping() && owner.has_build_registry_worker() {
+                                let started = Instant::now();
                                 match peer.poll_build_registry() {
                                     Ok(true) => {
                                         drop(gate.take());
@@ -60,7 +75,15 @@ impl Relay {
                                         }
                                         break;
                                     }
-                                    Ok(false) => thread::sleep(Duration::from_millis(50)),
+                                    Ok(false) => {
+                                        // The guest already waits up to 150 ms for a connection.
+                                        // Back off only on a quick miss (busy or no listener).
+                                        if let Some(wait) =
+                                            RETRY_INTERVAL.checked_sub(started.elapsed())
+                                        {
+                                            thread::sleep(wait);
+                                        }
+                                    }
                                     Err(_) => break,
                                 }
                             }
@@ -74,7 +97,13 @@ impl Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        {
+            // Pair the predicate update with wait_while, including partial
+            // startup where the owner's regular shutdown path did not run.
+            let _ledger = self.owner.ledger.lock().unwrap();
+            self.stop.store(true, Ordering::Release);
+            self.owner.event_changed.notify_all();
+        }
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
@@ -215,16 +244,9 @@ fn serve(owner: &Owner, stream: &mut Stream, trace: bool) -> anyhow::Result<()> 
         .build_mirror();
     let result = mirror.and_then(|cache| cache.read(repository, digest, manifest));
     match result {
-        Ok((mut file, content_type, digest, cached)) => {
+        Ok((file, content_type, digest, cached)) => {
             let size = file.metadata()?.len();
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nDocker-Content-Digest: {digest}\r\nConnection: close\r\n\r\n",
-                size)?;
-            if !head {
-                ensure!(
-                    io::copy(&mut file, stream)? == size,
-                    "registry object size changed during transfer"
-                );
-            }
+            send_object(stream, file, head, content_type, &digest, size)?;
             if trace {
                 eprintln!(
                     "{}",
@@ -246,9 +268,77 @@ fn serve(owner: &Owner, stream: &mut Stream, trace: bool) -> anyhow::Result<()> 
     Ok(())
 }
 
+fn send_object(
+    stream: &mut impl Write,
+    file: impl Read,
+    head: bool,
+    content_type: &str,
+    digest: &str,
+    size: u64,
+) -> anyhow::Result<()> {
+    // Each Stream write polls and sends across the VM boundary. Send a single
+    // frame for HEAD and small manifests, and stream larger objects as before.
+    let mut response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {size}\r\nDocker-Content-Digest: {digest}\r\nConnection: close\r\n\r\n"
+    ).into_bytes();
+    if !head && size <= INLINE_BYTES {
+        response.reserve(size as usize + 1);
+        ensure!(
+            file.take(size + 1).read_to_end(&mut response)? as u64 == size,
+            "registry object size changed during transfer"
+        );
+        stream.write_all(&response)?;
+        return Ok(());
+    }
+    stream.write_all(&response)?;
+    if !head {
+        let mut body = file.take(size);
+        ensure!(
+            io::copy(&mut body, stream)? == size && body.into_inner().read(&mut [0])? == 0,
+            "registry object size changed during transfer"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_reply_coalesces_headers_and_body_without_changing_head_or_layer_bytes() {
+        #[derive(Default)]
+        struct Sink(Vec<Vec<u8>>);
+        impl Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let digest = format!("sha256:{}", "a".repeat(64));
+        for size in [7, INLINE_BYTES, INLINE_BYTES + 1] {
+            let bytes = vec![1; size as usize];
+            for head in [false, true] {
+                let mut sink = Sink::default();
+                send_object(&mut sink, bytes.as_slice(), head, "test", &digest, size).unwrap();
+                if head || size <= INLINE_BYTES {
+                    assert_eq!(sink.0.len(), 1);
+                }
+                let mut expected = format!("HTTP/1.1 200 OK\r\nContent-Type: test\r\nContent-Length: {size}\r\nDocker-Content-Digest: {digest}\r\nConnection: close\r\n\r\n").into_bytes();
+                if !head {
+                    expected.extend_from_slice(&bytes);
+                }
+                assert_eq!(sink.0.concat(), expected);
+            }
+            for actual in [size - 1, size + 1] {
+                let body = io::repeat(0).take(actual);
+                assert!(send_object(&mut io::sink(), body, false, "test", &digest, size).is_err());
+            }
+        }
+    }
 
     #[test]
     fn relay_preserves_coalesced_tunnel_bytes_and_split_headers() {

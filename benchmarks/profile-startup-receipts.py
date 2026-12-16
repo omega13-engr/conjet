@@ -98,6 +98,7 @@ def analyze(data):
     covered = overlap(preparation + transfer, windows)
     import_parents = [(a, b) for a, b, _ in host["layer_receipt_publication"]]
     decode = [(a, b) for a, b, _ in host["layer_decompression_diffid"]]
+    streamed = [(a, b) for a, b, _ in host["layer_stream_validation"]]
     return {
         "import_seconds": comparison["image_load_seconds"],
         "cold_compose_seconds": sample["compose_seconds"],
@@ -113,7 +114,14 @@ def analyze(data):
         "preparation_or_transfer_coverage_seconds": covered / 1e9,
         "create_unattributed_seconds": (create_union - covered) / 1e9,
         "import_receipt_union_seconds": duration(import_parents) / 1e9,
-        "import_decode_inside_receipt_seconds": overlap(import_parents, decode) / 1e9,
+        # Streaming decodes, hashes and parses together. A separate decode
+        # time cannot be inferred from that interval.
+        "import_decode_inside_receipt_seconds": (
+            None if streamed else overlap(import_parents, decode) / 1e9
+        ),
+        "import_stream_validation_inside_receipt_seconds": (
+            overlap(import_parents, streamed) / 1e9 if streamed else None
+        ),
         "host_stages": stages,
         "guest_work_totals_seconds": {
             stage: sum(e["elapsed_ns"] for e in events) / 1e9
@@ -138,6 +146,10 @@ def analyze(data):
             "Below the trace cap does not prove no log loss. Receipts lack an emitted/dropped-event footer.",
         ],
     }
+
+
+def complete_median(values):
+    return None if None in values else median(values)
 
 
 def main():
@@ -165,13 +177,17 @@ def main():
         "create_unattributed_seconds",
         "import_receipt_union_seconds",
         "import_decode_inside_receipt_seconds",
+        "import_stream_validation_inside_receipt_seconds",
     ]
     print(
         json.dumps(
             {
                 "schema_version": 1,
                 "samples": results,
-                "medians": {k: median(r[k] for r in results) for k in keys},
+                "medians": {
+                    key: complete_median([result[key] for result in results])
+                    for key in keys
+                },
             },
             indent=2,
         )

@@ -9,7 +9,6 @@ import (
 
 	control "github.com/moby/buildkit/api/services/control"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -26,7 +25,7 @@ func discoveryClient(t *testing.T, alwaysEOF bool) (control.ControlClient, *atom
 	t.Cleanup(func() { upstream.Stop(); listener.Close(); <-done })
 	attempts := new(atomic.Int32)
 	peer, err := grpc.NewClient("passthrough:///worker", grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{BaseDelay: time.Millisecond, Multiplier: 1.2, MaxDelay: 10 * time.Millisecond}, MinConnectTimeout: 20 * time.Millisecond}),
+		grpc.WithConnectParams(workerConnectParams()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			if attempts.Add(1) == 1 || alwaysEOF {
 				client, server := net.Pipe()
@@ -55,7 +54,7 @@ func discoveryClient(t *testing.T, alwaysEOF bool) (control.ControlClient, *atom
 
 func TestListWorkersRecoversFromStartupPrefaceEOF(t *testing.T) {
 	client, attempts := discoveryClient(t, false)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
 	result, err := client.ListWorkers(ctx, &control.ListWorkersRequest{})
 	if err != nil || len(result.GetRecord()) != 1 {
@@ -68,7 +67,7 @@ func TestListWorkersRecoversFromStartupPrefaceEOF(t *testing.T) {
 
 func TestInfoRecoversFromStartupPrefaceEOF(t *testing.T) {
 	client, attempts := discoveryClient(t, false)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
 	_, err := client.Info(ctx, &control.InfoRequest{})
 	if err != nil {

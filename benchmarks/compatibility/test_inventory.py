@@ -39,7 +39,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(native.RESTART_CASES, {
             case['id'] for case in MATRIX['cases'] if case.get('required_restarts')
         })
-        for case in ('ubuntu-metadata', 'docker-build-metadata', 'compose-build-metadata'):
+        for case in ('ubuntu-metadata', 'docker-build-metadata', 'compose-build-metadata', 'compose-shared-context'):
             self.assertIn(case, runner['cli_smoke'].CLI_CASES)
             self.assertIsNone(runner['prerequisite'](case, None))
             self.assertEqual(runner['case_budget'](case, timeouts), 15)
@@ -48,6 +48,20 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(set(cleanup)), len(cleanup))
         with self.assertRaisesRegex(ValueError, 'unregistered'):
             runner['prerequisite']('DC-999', None)
+
+    def test_definition_times_keep_incomplete_and_interleaved_steps_distinct(self):
+        with patch.object(sys, 'path', [str(HERE.parent), *sys.path]):
+            from compatibility.cli_smoke import definition_times
+        progress = (
+            '#3 [api internal] load build definition from Dockerfile.worker\n'
+            '#4 [web internal] load build definition from Dockerfile\n'
+            '#30 DONE 2.1s\n'
+            '#4 transferring dockerfile: 806B done\n'
+            '#4 DONE 0.0s\n'
+        )
+        self.assertEqual(definition_times(progress), [('Dockerfile.worker', None), ('Dockerfile', 0.0)])
+        self.assertEqual(definition_times(progress + '#3 DONE 5.0s'),
+                         [('Dockerfile.worker', 5.0), ('Dockerfile', 0.0)])
 
     def test_metadata_timing_matches_exact_base_and_step(self):
         with patch.object(sys, 'path', [str(HERE.parent), *sys.path]):

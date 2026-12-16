@@ -3,6 +3,7 @@
 import copy
 import signal
 import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -175,6 +176,26 @@ class LaneCaseTests(unittest.TestCase):
             self.assertEqual(run.remaining_case_timeout(1), 1)
         finally:
             run._case_deadline.reset(original)
+
+    def test_host_progress_observes_both_streams_and_preserves_termination(self):
+        snapshots = []
+        result = run.CaseSession(None).run_host(
+            [sys.executable, '-B', '-c', 'import os, sys; os.write(1, b"one"); os.write(2, b"two"); sys.exit(7)'],
+            timeout=2, text=True, progress=lambda data: snapshots.append(bytes(data)))
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(result.stdout, 'onetwo')
+        self.assertEqual(snapshots[-1], b'onetwo')
+
+    def test_host_progress_timeout_reaps_the_owned_process(self):
+        with (patch.object(run.subprocess, 'Popen') as spawn,
+              patch.object(run.os, 'killpg') as kill_group,
+              patch.object(run.select, 'select', return_value=([], [], []))):
+            child = spawn.return_value
+            child.pid = 75
+            with self.assertRaisesRegex(TimeoutError, 'progress deadline'):
+                run.CaseSession(None).run_host(['owned'], timeout=1, text=True, progress=bytes)
+            kill_group.assert_called_once_with(75, signal.SIGKILL)
+            child.wait.assert_called_once()
 
     def test_canceling_host_command_signals_only_its_process_group(self):
         session = run.CaseSession(None)
