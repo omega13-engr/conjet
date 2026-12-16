@@ -58,6 +58,30 @@ pub struct VmLimits {
 impl VmLimits {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub fn host() -> Result<Self, BootPlanError> {
+        Self::host_with_ipa(crate::hvf::ffi::Vm::max_ipa_size()?)
+    }
+
+    // A virtualized Mac can report HV_UNSUPPORTED for the IPA query. An
+    // offline plan can still enforce physical RAM, CPU and guest layout.
+    // Native launch uses host() before taking the disk lease.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn for_boot_plan() -> Result<Self, BootPlanError> {
+        let bits = Self::planning_ipa_bits(crate::hvf::ffi::Vm::max_ipa_size())?;
+        Self::host_with_ipa(bits)
+    }
+
+    #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+    fn planning_ipa_bits(
+        query: crate::hvf::ffi::HvfResult<u32>,
+    ) -> crate::hvf::ffi::HvfResult<u32> {
+        match query {
+            Err(error) if error.code == crate::hvf::ffi::HV_UNSUPPORTED => Ok(u64::BITS),
+            result => result,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn host_with_ipa(ipa_bits: u32) -> Result<Self, BootPlanError> {
         use crate::hvf::ffi::Vm;
 
         let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
@@ -73,13 +97,13 @@ impl VmLimits {
             memory_bytes as u64,
             cpus as u64,
             Vm::max_vcpu_count()?,
-            Vm::max_ipa_size()?,
+            ipa_bits,
         ))
     }
 
     // Offline planning on other platforms cannot query Hypervisor.framework.
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    pub fn host() -> Result<Self, BootPlanError> {
+    pub fn for_boot_plan() -> Result<Self, BootPlanError> {
         Ok(Self::for_hardware(u64::MAX, u64::MAX, u32::MAX, u64::BITS))
     }
 
@@ -221,7 +245,7 @@ pub fn load_boot_artifacts(
 
 impl BootPlan {
     pub fn new(config: &JetstreamConfig) -> Result<Self, BootPlanError> {
-        VmLimits::host()?.validate(config.memory_mib, config.vcpu_count)?;
+        VmLimits::for_boot_plan()?.validate(config.memory_mib, config.vcpu_count)?;
         validate_arm64_linux_image(&config.boot_source.kernel_path)?;
 
         let kernel_size_bytes = file_size(&config.boot_source.kernel_path)?;
@@ -374,6 +398,28 @@ fn file_size(path: &Path) -> Result<u64, BootPlanError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_planning_only_tolerates_an_unsupported_ipa_query() {
+        use crate::hvf::ffi::{HvfError, HV_UNSUPPORTED};
+        let query_error = |code| {
+            Err(HvfError {
+                call: "hv_vm_config_get_max_ipa_size",
+                code,
+            })
+        };
+        let bits = VmLimits::planning_ipa_bits(query_error(HV_UNSUPPORTED)).unwrap();
+        let limits = VmLimits::for_hardware(16 << 30, 8, 4, bits);
+        assert_eq!(limits.max_memory_mib, 16 * 1024);
+        assert_eq!(limits.max_vcpu_count, 4);
+        assert_eq!(VmLimits::planning_ipa_bits(Ok(36)).unwrap(), 36);
+        assert_eq!(
+            VmLimits::planning_ipa_bits(query_error(-1))
+                .unwrap_err()
+                .code,
+            -1
+        );
+    }
 
     #[test]
     fn vm_limits_allow_the_host_ceiling_but_respect_hvf_and_guest_layout() {

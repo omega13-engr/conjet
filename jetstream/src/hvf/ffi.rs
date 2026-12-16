@@ -9,6 +9,9 @@ pub struct HvfError {
 
 pub type HvfResult<T> = Result<T, HvfError>;
 
+// Hypervisor.framework/Headers/hv_error.h
+pub const HV_UNSUPPORTED: i32 = 0xfae9_400fu32 as i32;
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod imp {
     use super::{HvfError, HvfResult};

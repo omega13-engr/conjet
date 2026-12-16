@@ -50,7 +50,7 @@ fn builds_direct_kernel_boot_plan() {
 #[test]
 fn accepts_host_limits_and_rejects_overruns_before_allocation() {
     let kernel = arm64_image_file();
-    let limits = VmLimits::host().unwrap();
+    let limits = VmLimits::for_boot_plan().unwrap();
     let mut config = test_config(
         kernel.path().to_path_buf(),
         limits.max_memory_mib,
