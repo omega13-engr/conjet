@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import socket
 import stat
@@ -243,22 +244,47 @@ class CaseSession:
         if time.monotonic() > local:
             raise TimeoutError('compatibility operation deadline exceeded')
 
-    def run_host(self, arguments, *, timeout, input=None, **options):
+    @staticmethod
+    def _read_progress(process, deadline, observe):
+        """Observe merged CLI output while the normal process-group deadline is active."""
+        output = bytearray()
+        while True:
+            left = remaining_case_timeout(deadline - time.monotonic())
+            if left <= 0 or not select.select([process.stdout], [], [], left)[0]:
+                raise TimeoutError('host progress deadline exceeded')
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            output.extend(chunk)
+            if len(output) > 1024 * 1024:
+                raise RuntimeError('host progress exceeds 1 MiB')
+            observe(output)
+        process.wait(timeout=remaining_case_timeout(deadline - time.monotonic()))
+        return output.decode('utf-8', errors='replace'), ''
+
+    def run_host(self, arguments, *, timeout, input=None, progress=None, **options):
         # CLI tools can start child processes. Own this command's process
         # group so canceling the request can reap both the CLI and plugins.
         # Reserve time to reap plugin process groups before the work alarm.
         budget = remaining_case_timeout(timeout + 0.25) - 0.25
         if budget <= 0:
             raise TimeoutError('no time left for the host command')
+        if progress is not None and (input is not None or not options.get('text')):
+            raise ValueError('progress requires text output and no input')
+        deadline = time.monotonic() + budget
         process = None
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
         try:
             try:
-                process = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                stderr = subprocess.PIPE if progress is None else subprocess.STDOUT
+                process = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=stderr,
                                            start_new_session=True, **options)
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-            stdout, stderr = process.communicate(input=input, timeout=remaining_case_timeout(budget))
+            if progress is None:
+                stdout, stderr = process.communicate(input=input, timeout=remaining_case_timeout(budget))
+            else:
+                stdout, stderr = self._read_progress(process, deadline, progress)
         except BaseException:
             if process is not None:
                 try:

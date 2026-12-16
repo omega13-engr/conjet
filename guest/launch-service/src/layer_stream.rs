@@ -65,7 +65,7 @@ impl<R: Read, F: Fn() -> anyhow::Result<()>> Read for Verified<'_, R, F> {
     }
 }
 
-pub(crate) struct Descriptor<'a> {
+pub struct Descriptor<'a> {
     pub blob: &'a str,
     pub diff_id: &'a str,
     pub media_type: &'a str,
@@ -109,26 +109,11 @@ pub(crate) fn extract(
     check: &impl Fn() -> anyhow::Result<()>,
     reserve: &mut impl FnMut(u64) -> anyhow::Result<()>,
 ) -> anyhow::Result<(BTreeMap<String, Entry>, u64)> {
-    ensure!(
-        descriptor.size > 0 && descriptor.size <= packed::BYTE_LIMIT,
-        "invalid compressed stream length"
-    );
-    let mut compressed = Verified::new(source, descriptor.size, check, "compressed_sha256");
-    let decoder: Box<dyn Read + '_> = match descriptor.media_type {
-        "application/vnd.oci.image.layer.v1.tar" => Box::new(&mut compressed),
-        "application/vnd.oci.image.layer.v1.tar+gzip"
-        | "application/vnd.docker.image.rootfs.diff.tar.gzip" => Box::new(
-            flate2::read::MultiGzDecoder::new(BufReader::new(&mut compressed)),
-        ),
-        _ => anyhow::bail!("unsupported layer media type"),
-    };
-    let mut decoded = Verified::new(decoder, packed::BYTE_LIMIT, check, "diffid_sha256");
-    let (entries, size) = layer_format::archive_stream(
-        &mut decoded,
+    verify(
+        source,
+        descriptor,
         packed::BYTE_LIMIT,
-        descriptor.depth,
-        packed::RECORD_LIMIT,
-        descriptor.config,
+        check,
         |entry, reader| {
             check()?;
             let length = entry.data.end - entry.data.start;
@@ -151,14 +136,66 @@ pub(crate) fn extract(
             operation.success(length);
             Ok(())
         },
+    )
+}
+
+/// Validate the history for a host receipt without extracting file payloads.
+/// The remaining decoded budget is shared across all layers of the image.
+pub fn inspect(
+    source: impl Read,
+    descriptor: Descriptor<'_>,
+    budget: u64,
+) -> anyhow::Result<(BTreeMap<String, Entry>, u64)> {
+    verify(source, descriptor, budget, &|| Ok(()), |_, _| Ok(()))
+}
+
+fn verify(
+    source: impl Read,
+    descriptor: Descriptor<'_>,
+    budget: u64,
+    check: &impl Fn() -> anyhow::Result<()>,
+    payload: impl FnMut(&Entry, &mut dyn Read) -> anyhow::Result<()>,
+) -> anyhow::Result<(BTreeMap<String, Entry>, u64)> {
+    ensure!(
+        budget <= packed::BYTE_LIMIT,
+        "invalid decoded stream budget"
+    );
+    ensure!(
+        descriptor.size > 0 && descriptor.size <= packed::BYTE_LIMIT,
+        "invalid compressed stream length"
+    );
+    let mut compressed = Verified::new(source, descriptor.size, check, "compressed_sha256");
+    // Keep small tar header reads off the socket and coalesce writes to the
+    // guest's retained blob. Verified caps reads at 64 KiB and the declared size.
+    let input = BufReader::with_capacity(64 * 1024, &mut compressed);
+    let decoder: Box<dyn Read + '_> = match descriptor.media_type {
+        "application/vnd.oci.image.layer.v1.tar" => Box::new(input),
+        "application/vnd.oci.image.layer.v1.tar+gzip"
+        | "application/vnd.docker.image.rootfs.diff.tar.gzip" => {
+            Box::new(flate2::bufread::MultiGzDecoder::new(input))
+        }
+        _ => anyhow::bail!("unsupported layer media type"),
+    };
+    let mut decoded = Verified::new(decoder, budget, check, "diffid_sha256");
+    let (entries, size) = layer_format::archive_stream(
+        &mut decoded,
+        budget,
+        descriptor.depth,
+        packed::RECORD_LIMIT,
+        descriptor.config,
+        payload,
     )?;
-    decoded.verify(descriptor.diff_id)?;
+    decoded
+        .verify(descriptor.diff_id)
+        .context("uncompressed OCI diff ID mismatch")?;
     drop(decoded);
     ensure!(
         compressed.count == descriptor.size,
         "truncated compressed stream"
     );
-    compressed.verify(descriptor.blob)?;
+    compressed
+        .verify(descriptor.blob)
+        .context("OCI blob digest mismatch")?;
     check()?;
     Ok((entries, size))
 }
@@ -166,6 +203,60 @@ pub(crate) fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_inspection_streams_payloads_and_enforces_remaining_image_budget() {
+        use flate2::{Compression, write::GzEncoder};
+
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_size(128 * 1024);
+        tar.append_data(&mut header, "large", io::repeat(42).take(128 * 1024))
+            .unwrap();
+        let layer = tar.into_inner().unwrap();
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(&layer).unwrap();
+        let bytes = gzip.finish().unwrap();
+        let digest = |data: &[u8]| format!("sha256:{:x}", Sha256::digest(data));
+        let blob = digest(&bytes);
+        let diff = digest(&layer);
+        let descriptor = || Descriptor {
+            blob: &blob,
+            diff_id: &diff,
+            media_type: "application/vnd.oci.image.layer.v1.tar+gzip",
+            size: bytes.len() as u64,
+            depth: 3,
+            config: "",
+        };
+        let budget = layer.len() as u64;
+        let mut source = bytes.as_slice();
+        let (entries, size) = inspect(&mut source, descriptor(), budget).unwrap();
+        assert!(source.is_empty());
+        assert_eq!(size, budget);
+        assert_eq!(entries["large"].data, 512..512 + 128 * 1024);
+        assert_eq!(entries["large"].layer, 3);
+        assert!(inspect(bytes.as_slice(), descriptor(), budget - 1).is_err());
+        for invalid in [
+            Descriptor {
+                blob: &diff,
+                ..descriptor()
+            },
+            Descriptor {
+                diff_id: &blob,
+                ..descriptor()
+            },
+            Descriptor {
+                size: bytes.len() as u64 + 1,
+                ..descriptor()
+            },
+        ] {
+            assert!(inspect(bytes.as_slice(), invalid, budget).is_err());
+        }
+    }
+
     #[test]
     fn path_wrapped_storage_error_preserves_the_reply() {
         // tempfile adds path context with io::Error::new, losing raw_os_error().

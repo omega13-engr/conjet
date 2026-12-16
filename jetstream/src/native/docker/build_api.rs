@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::{fs::PermissionsExt, net::UnixStream, process::CommandExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{atomic::Ordering, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ pub(super) const CONTEXT_LIMIT: usize = 32 * 1024 * 1024;
 const CONTEXT_ENTRIES: usize = 4096;
 const LOG_LIMIT: u64 = 16 * 1024;
 const COMMAND_LIMIT: Duration = Duration::from_secs(180);
+const CANCEL_INTERVAL: Duration = Duration::from_millis(25);
 
 pub(super) struct Client {
     docker: PathBuf,
@@ -330,6 +331,59 @@ impl Options {
     }
 }
 
+// Keep try_wait as the sole owner of the exit status. A one-shot notification
+// lets short Buildx commands finish between cancellation checks. A child that
+// already exited or a failed registration falls back to the same bounded poll.
+struct ExitWatch(OwnedFd);
+
+impl ExitWatch {
+    fn register(child: &Child) -> io::Result<Self> {
+        let fd = unsafe { libc::kqueue() };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let queue = Self(unsafe { OwnedFd::from_raw_fd(fd) });
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let change = libc::kevent {
+            ident: child.id() as libc::uintptr_t,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        if unsafe { libc::kevent(fd, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(queue)
+    }
+
+    fn wait(&self, timeout: Duration) -> io::Result<bool> {
+        let timeout = libc::timespec {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_nsec: timeout.subsec_nanos().into(),
+        };
+        let mut event = std::mem::MaybeUninit::uninit();
+        // The queue contains only this child's NOTE_EXIT registration.
+        let count = unsafe {
+            libc::kevent(
+                self.0.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                event.as_mut_ptr(),
+                1,
+                &timeout,
+            )
+        };
+        if count < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(count == 1)
+    }
+}
+
 impl Client {
     pub(super) fn new(
         docker: PathBuf,
@@ -364,7 +418,7 @@ impl Client {
         })
     }
 
-    fn invoke(&self, args: &[&str], client: Option<&UnixStream>) -> anyhow::Result<String> {
+    fn invoke(&self, args: &[&str], client: Option<&UnixStream>) -> anyhow::Result<()> {
         let mut command = Command::new(&self.docker);
         command.env_clear();
         let mut process = command
@@ -381,25 +435,32 @@ impl Client {
             .args(args)
             .process_group(0)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            // The export goes to result.tar. Only stderr contributes diagnostics.
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .context("start the private Buildx client")?;
-        let drain = |mut pipe: Box<dyn Read + Send>| {
-            thread::spawn(move || -> io::Result<Vec<u8>> {
-                let mut log = Vec::new();
-                (&mut pipe).take(LOG_LIMIT).read_to_end(&mut log)?;
-                io::copy(&mut pipe, &mut io::sink())?;
-                Ok(log)
-            })
-        };
-        let stdout = drain(Box::new(
-            process.stdout.take().expect("piped Buildx stdout"),
-        ));
-        let stderr = drain(Box::new(
-            process.stderr.take().expect("piped Buildx stderr"),
-        ));
         let deadline = Instant::now() + COMMAND_LIMIT;
+        let mut exit = ExitWatch::register(&process).ok();
+        let mut pipe = process.stderr.take().expect("piped Buildx stderr");
+        let stderr = thread::spawn(move || -> io::Result<Vec<u8>> {
+            let mut log = Vec::new();
+            (&mut pipe).take(LOG_LIMIT).read_to_end(&mut log)?;
+            io::copy(&mut pipe, &mut io::sink())?;
+            Ok(log)
+        });
+        let mut wait = |until: Instant| {
+            let delay = until
+                .saturating_duration_since(Instant::now())
+                .min(CANCEL_INTERVAL);
+            if let Some(watch) = &exit {
+                if watch.wait(delay).is_err() {
+                    exit = None;
+                }
+            } else {
+                thread::sleep(delay);
+            }
+        };
         let status = loop {
             if let Some(status) = process.try_wait()? {
                 break Ok(status);
@@ -413,23 +474,23 @@ impl Client {
                 unsafe { libc::kill(group, libc::SIGINT) };
                 let grace = Instant::now() + Duration::from_secs(3);
                 while process.try_wait()?.is_none() && Instant::now() < grace {
-                    thread::sleep(Duration::from_millis(25));
+                    wait(grace);
                 }
                 unsafe { libc::kill(group, libc::SIGKILL) };
                 process.wait()?;
                 break Err(anyhow::anyhow!("private Docker build cancelled or expired"));
             }
-            thread::sleep(Duration::from_millis(25));
+            wait(deadline);
         };
-        let stdout = stdout
-            .join()
-            .map_err(|_| anyhow::anyhow!("Buildx output reader failed"))??;
         let stderr = stderr
             .join()
             .map_err(|_| anyhow::anyhow!("Buildx error reader failed"))??;
-        let stderr = String::from_utf8_lossy(&stderr);
-        ensure!(status?.success(), "Buildx failed: {}", stderr.trim());
-        Ok(String::from_utf8_lossy(&stdout).into_owned())
+        ensure!(
+            status?.success(),
+            "Buildx failed: {}",
+            String::from_utf8_lossy(&stderr).trim()
+        );
+        Ok(())
     }
 
     pub(super) fn build(
@@ -554,7 +615,7 @@ impl Client {
 fn unpack(context: File, directory: &Path) -> anyhow::Result<()> {
     let mut context = BufReader::new(context);
     let stream: Box<dyn Read> = if context.fill_buf()?.starts_with(b"\x1f\x8b") {
-        Box::new(flate2::read::GzDecoder::new(context))
+        Box::new(flate2::bufread::GzDecoder::new(context))
     } else {
         Box::new(context)
     };
@@ -628,6 +689,53 @@ fn disconnected(client: &UnixStream) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_watch_notifies_only_on_exit_and_leaves_the_child_reapable() {
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let observed = (|| -> io::Result<_> {
+            let watch = ExitWatch::register(&child)?;
+            let pending = watch.wait(Duration::ZERO)?;
+            drop(child.stdin.take());
+            let exited = watch.wait(Duration::from_secs(2))?;
+            Ok((pending, exited))
+        })();
+        // wait also closes stdin if registration failed.
+        assert!(child.wait().unwrap().success());
+        assert_eq!(observed.unwrap(), (false, true));
+    }
+
+    #[test]
+    fn private_buildx_ignores_stdout_and_bounds_failure_diagnostics() {
+        let root = tempfile::tempdir().unwrap();
+        let docker = root.path().join("docker");
+        std::fs::write(
+            &docker,
+            br#"#!/bin/sh
+printf 'ignored%131072d' 0
+if [ "$4" = build ]; then
+    printf 'failed%131072dend' 0 >&2
+    exit 23
+fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let client = Client {
+            docker,
+            config: root.path().to_owned(),
+            host: "unix://unused".into(),
+            building: Mutex::new(()),
+            gateway: None,
+        };
+        client.invoke(&["create"], None).unwrap();
+        let error = client.invoke(&["build"], None).unwrap_err();
+        assert_eq!(error.to_string(), "Buildx failed: failed");
+        client.invoke(&["rm"], None).unwrap();
+    }
 
     #[test]
     fn explicit_worker_can_reclaim_only_an_idle_default_slot() {
@@ -706,6 +814,19 @@ mod tests {
         unpack(make_archive(false), directory.path()).unwrap();
         assert_eq!(
             std::fs::read(directory.path().join("Dockerfile")).unwrap(),
+            b"FROM scratch\n"
+        );
+        let mut gzip = flate2::write::GzEncoder::new(
+            tempfile::tempfile().unwrap(),
+            flate2::Compression::fast(),
+        );
+        io::copy(&mut make_archive(false), &mut gzip).unwrap();
+        let mut compressed = gzip.finish().unwrap();
+        compressed.rewind().unwrap();
+        let decoded = tempfile::tempdir().unwrap();
+        unpack(compressed, decoded.path()).unwrap();
+        assert_eq!(
+            std::fs::read(decoded.path().join("Dockerfile")).unwrap(),
             b"FROM scratch\n"
         );
         let rejected = tempfile::tempdir().unwrap();

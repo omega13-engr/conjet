@@ -21,7 +21,7 @@ use super::{
     Rejected, STOP, archive, client, image, private_directory, public_registry, registry_auth,
     request,
 };
-use crate::native::oci_stage;
+use crate::native::oci_stage::{self, DigestWriter};
 
 const MAX_STORED: u64 = 256 * 1024 * 1024;
 pub(super) const MAX_INDEXES: usize = 64;
@@ -255,9 +255,9 @@ struct Download<'a> {
 impl Download<'_> {
     fn public_token(&mut self, repository: &str) -> anyhow::Result<&public_registry::Token> {
         if self.token.is_none() {
-            self.token = Some(public_registry::Token::acquire_scoped(
-                repository,
-                self.hub,
+            self.token = Some(public_registry::Token::account_token(
+                Some(repository),
+                self.hub.context("missing Docker Hub account credentials")?,
                 self.deadline,
             )?);
         }
@@ -265,9 +265,70 @@ impl Download<'_> {
     }
 }
 
+// Packaged OCI layers already occupy complete files on the profile volume.
+// Clone the open descriptor into private staging on APFS, then verify the
+// independent snapshot before publication. Never clone a Docker tar extent.
+fn stage_blob(
+    parent: &Path,
+    blob: &archive::Blob<'_>,
+    usage: oci_stage::ImageUse,
+    expected: &str,
+) -> anyhow::Result<tempfile::NamedTempFile> {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+
+    let seed = match (usage, blob) {
+        (oci_stage::ImageUse::Native, archive::Blob::Extent { file, bytes })
+            if bytes.start == 0 && bytes.end == file.metadata()?.len() =>
+        {
+            Some(file)
+        }
+        _ => None,
+    };
+    if let Some(file) = seed {
+        let clone = tempfile::Builder::new().make_in(parent, |path| {
+            let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+            // SAFETY: file and path live through this call. fclonefileat
+            // creates an exclusive new destination and never replaces a file.
+            if unsafe { libc::fclonefileat(file.as_raw_fd(), libc::AT_FDCWD, path.as_ptr(), 0) }
+                == 0
+            {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+        match clone {
+            Ok(staged) => {
+                let path = staged.into_temp_path();
+                let mut snapshot = oci_stage::open_bounded(parent, &path, blob.len())?;
+                snapshot.set_permissions(fs::Permissions::from_mode(0o600))?;
+                ensure!(
+                    oci_stage::digest_file(&mut snapshot, blob.len())? == expected,
+                    "packaged OCI layer digest differs"
+                );
+                return Ok(tempfile::NamedTempFile::from_parts(snapshot, path));
+            }
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EXDEV | libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOSYS)
+                ) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let mut pending = tempfile::NamedTempFile::new_in(parent)?;
+    let mut verified = DigestWriter::new(&mut pending);
+    blob.copy_to(&mut verified)?;
+    ensure!(
+        verified.finish() == expected,
+        "Docker archive blob changed before publication"
+    );
+    Ok(pending)
+}
+
 fn fetch_blobs(
     jobs: &[(&oci_stage::Descriptor, PathBuf)],
-    fetch: impl Fn(&oci_stage::Descriptor, &mut tempfile::NamedTempFile) -> anyhow::Result<u64> + Sync,
+    fetch: impl Fn(&oci_stage::Descriptor, &mut DigestWriter<&mut File>) -> anyhow::Result<u64> + Sync,
 ) -> anyhow::Result<Vec<tempfile::NamedTempFile>> {
     let mut results = Vec::with_capacity(jobs.len());
     let fetch = &fetch;
@@ -278,11 +339,15 @@ fn fetch_blobs(
                 workers.push(std::thread::Builder::new().spawn_scoped(scope, move || {
                     let mut pending =
                         tempfile::NamedTempFile::new_in(path.parent().expect("blob parent"))?;
-                    let size = fetch(blob, &mut pending)?;
-                    ensure!(size == blob.size as u64, "registry blob size mismatch");
+                    let mut verified = DigestWriter::new(pending.as_file_mut());
+                    let size = fetch(blob, &mut verified)?;
+                    let actual = verified.finish();
                     ensure!(
-                        oci_stage::digest_file(pending.as_file_mut(), size)?
-                            == suffix(&blob.digest)?,
+                        size == blob.size as u64 && pending.as_file().metadata()?.len() == size,
+                        "registry blob size mismatch"
+                    );
+                    ensure!(
+                        actual == suffix(&blob.digest)?,
                         "registry blob digest mismatch"
                     );
                     pending.as_file().sync_all()?;
@@ -896,13 +961,13 @@ impl Store {
             .rsplit_once('@')
             .context("image reference must be pinned")?;
         let mut metadata = if target == manifest {
-            request::Image::new(reference.to_owned(), receipt.clone())?
+            request::Image::new(reference.to_owned(), &receipt)?
         } else {
             ensure!(
                 self.resolve_manifest(target)? == manifest,
                 "image index differs from staged manifest"
             );
-            request::Image::new(format!("{repository}@{manifest}"), receipt.clone())?
+            request::Image::new(format!("{repository}@{manifest}"), &receipt)?
         };
         if target != manifest {
             metadata.reference = reference.to_owned();
@@ -997,7 +1062,7 @@ impl Store {
                 .unwrap_or_else(|| format!("{}@{manifest}", archive::LOCAL));
             let receipt = self.receipt(&manifest)?;
             images.push(Image {
-                metadata: request::Image::new(reference, receipt.clone())?,
+                metadata: request::Image::new(reference, &receipt)?,
                 receipt,
                 manifest,
                 fresh_manifest: false,
@@ -1317,14 +1382,8 @@ impl Store {
                         blob.len()
                     )
                 })?;
-                let mut pending =
-                    tempfile::NamedTempFile::new_in(path.parent().expect("blob parent"))?;
-                let mut verified = oci_stage::DigestWriter::new(&mut pending);
-                blob.copy_to(&mut verified)?;
-                ensure!(
-                    verified.finish() == expected,
-                    "Docker archive blob changed before publication"
-                );
+                let pending =
+                    stage_blob(path.parent().expect("blob parent"), &blob, usage, expected)?;
                 pending.as_file().sync_all()?;
                 pending.persist_noclobber(&path)?;
                 created.push(path);
@@ -1489,15 +1548,15 @@ impl Store {
                 &mut download,
                 &mut raw,
             )?;
-            public_registry::resolve_manifest(&raw)?;
-            let digest = format!("sha256:{:x}", Sha256::digest(&raw));
+            let resolved = public_registry::resolve_manifest(&raw)?;
+            let digest = resolved.source_digest();
             let reference = format!("{}@{digest}", tagged.name);
             if let Some(image) = self.get(&reference)? {
                 return Ok(image);
             }
             let name = Reference {
                 repository: tagged.repository.clone(),
-                manifest: &digest,
+                manifest: digest,
                 origin: tagged.origin,
             };
             download.manifest = Some(raw);
@@ -1510,14 +1569,12 @@ impl Store {
                 .public_token(repository)?
                 .resolve(repository, tagged.tag, deadline)?
         } else {
-            let mut body = Vec::new();
-            self.anonymous.download(
+            let body = self.anonymous.read(
                 repository,
                 "manifests",
                 tagged.tag,
                 oci_stage::METADATA_LIMIT,
                 download.deadline,
-                &mut body,
             )?;
             (public_registry::resolve_manifest(&body)?, body)
         };
@@ -1529,7 +1586,7 @@ impl Store {
             );
         }
         download.manifest = Some(raw);
-        let manifest = resolved.index_digest.as_deref().unwrap_or(&resolved.digest);
+        let manifest = resolved.source_digest();
         let reference = format!("{}@{manifest}", tagged.name);
         let name = Reference {
             repository: repository.clone(),
@@ -1671,22 +1728,25 @@ impl Store {
         let result = (|| {
             let mut access = self.download(target.origin, credentials)?;
             access.deadline = Instant::now() + Duration::from_secs(15);
-            if matches!(target.origin, Origin::Public) {
-                access.token = Some(public_registry::Token::acquire_scoped(
-                    &target.repository,
-                    access.hub,
-                    access.deadline,
-                )?);
-            }
             let mut fetch = |kind, reference, bound| {
                 let mut bytes = Vec::new();
-                if let Some(token) = &access.token {
-                    token.download(
+                if matches!(target.origin, Origin::Public) {
+                    let deadline = access.deadline;
+                    if access.hub.is_none() {
+                        return self.anonymous.read(
+                            &target.repository,
+                            kind,
+                            reference,
+                            bound,
+                            deadline,
+                        );
+                    }
+                    access.public_token(&target.repository)?.download(
                         &target.repository,
                         kind,
                         reference,
                         bound,
-                        access.deadline,
+                        deadline,
                         &mut bytes,
                     )?;
                 } else {
@@ -2664,6 +2724,58 @@ mod tests {
     }
 
     #[test]
+    fn staged_seed_is_independent_private_and_digest_checked() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let seed = root.join("layer");
+        fs::write(&seed, b"original").unwrap();
+        let file = File::open(&seed).unwrap();
+        let blob = archive::Blob::Extent {
+            file: &file,
+            bytes: 0..8,
+        };
+        let expected = archive::digest(b"original");
+        let stage = || {
+            stage_blob(
+                &root,
+                &blob,
+                oci_stage::ImageUse::Native,
+                suffix(&expected).unwrap(),
+            )
+        };
+        let pending = stage().unwrap();
+        pending.as_file().sync_all().unwrap();
+        assert_eq!(pending.as_file().metadata().unwrap().mode() & 0o777, 0o600);
+        fs::write(&seed, b"replaced").unwrap();
+        assert_eq!(fs::read(pending.path()).unwrap(), b"original");
+        drop(pending);
+        assert!(stage().is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn archive_staging_copies_only_the_requested_extent() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let source = root.join("archive");
+        fs::write(&source, b"header-content-tail").unwrap();
+        let file = File::open(&source).unwrap();
+        let blob = archive::Blob::Extent {
+            file: &file,
+            bytes: 7..14,
+        };
+        let expected = archive::digest(b"content");
+        let pending = stage_blob(
+            &root,
+            &blob,
+            oci_stage::ImageUse::Archive,
+            suffix(&expected).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(pending.path()).unwrap(), b"content");
+    }
+
+    #[test]
     fn pinned_buildkit_pull_rejects_a_corrupt_packaged_manifest() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -2943,6 +3055,9 @@ mod tests {
                 .is_err()
         );
         assert!(store.download(Origin::Public, Some(&wrong)).is_err());
+        assert!(store.inspect_distribution("alpine", Some(&wrong)).is_err());
+        let mut anonymous = store.download(Origin::Public, None).unwrap();
+        assert!(anonymous.public_token("library/alpine").is_err());
         drop(store);
         let disabled = Store::open(
             root.clone(),
@@ -2956,6 +3071,10 @@ mod tests {
             disabled
                 .authenticate_using(&credentials, |_| panic!("disabled Hub exchange"))
                 .is_err()
+        );
+        assert_eq!(
+            disabled.inspect_distribution("alpine", None).unwrap_err().0,
+            400
         );
     }
 
@@ -3221,6 +3340,12 @@ mod tests {
         assert_eq!(
             result.unwrap_err().to_string(),
             "registry blob digest mismatch"
+        );
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
+        let truncated = fetch_blobs(&jobs[..1], |_, _| Ok(1));
+        assert_eq!(
+            truncated.unwrap_err().to_string(),
+            "registry blob size mismatch"
         );
         assert_eq!(root.path().read_dir().unwrap().count(), 0);
     }

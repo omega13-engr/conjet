@@ -2,7 +2,7 @@
 //! for a content key and pin parent chains for the complete preparation lifetime.
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -224,6 +224,12 @@ pub struct Binding {
     pub manifest: String,
 }
 
+impl Binding {
+    pub(crate) fn read(reader: impl Read) -> serde_json::Result<Self> {
+        serde_json::from_reader(BufReader::new(reader))
+    }
+}
+
 #[derive(Default, Clone, Copy, Serialize)]
 pub struct Timings {
     pub validation_ns: u64,
@@ -261,6 +267,12 @@ impl<R: Read> Read for Tee<'_, R> {
         operation.success(count as u64);
         Ok(count)
     }
+}
+
+#[derive(Default)]
+struct InheritedFiles {
+    paths: BTreeMap<(usize, u64, u64), PathBuf>,
+    lower_count: usize,
 }
 
 pub struct Store {
@@ -522,7 +534,7 @@ impl Store {
                 item.file_name().to_str().context("invalid image name")?
             );
             suffix(&config)?;
-            let binding: Binding = serde_json::from_reader(File::open(item.path())?)?;
+            let binding = Binding::read(File::open(item.path())?)?;
             suffix(&binding.manifest)?;
             ensure!(
                 self.contains(&binding.chain, &config)?,
@@ -565,13 +577,10 @@ impl Store {
         ensure!(images.len() < 16, "layer image limit exceeded");
         let mut charge = self.charge();
         let mut pending = tempfile::NamedTempFile::new_in(self.root.join("staging"))?;
-        serde_json::to_writer(
-            &mut pending,
-            &Binding {
-                chain: chain.to_owned(),
-                manifest: manifest.to_owned(),
-            },
-        )?;
+        pending.write_all(&serde_json::to_vec(&Binding {
+            chain: chain.to_owned(),
+            manifest: manifest.to_owned(),
+        })?)?;
         charge.reserve(pending.as_file().metadata()?.len())?;
         pending.as_file().sync_all()?;
         pending
@@ -684,8 +693,9 @@ impl Store {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)?;
+        let metadata = file.metadata()?;
         ensure!(
-            file.metadata()?.is_file() && file.metadata()?.len() <= RECEIPT_LIMIT,
+            metadata.is_file() && metadata.len() <= RECEIPT_LIMIT,
             "snapshot receipt exceeds bound"
         );
         let read = ProfileOperation::new("receipt_read_parse");
@@ -705,22 +715,25 @@ impl Store {
         Ok(receipt)
     }
 
+    #[cfg(test)]
     fn tree(&self, chain: &str, config: &str) -> anyhow::Result<Tree> {
         self.tree_with_budget(chain, config, ANCESTRY_CACHE_BYTES)
     }
 
+    #[cfg(test)]
     fn tree_with_budget(
         &self,
         chain: &str,
         config: &str,
         cache_left: usize,
     ) -> anyhow::Result<Tree> {
-        self.reconstruct(chain, config, cache_left, None)
+        self.reconstruct(chain, self.receipt(chain)?, config, cache_left, None)
     }
 
     fn reconstruct(
         &self,
         chain: &str,
+        mut receipt: Receipt,
         config: &str,
         mut cache_left: usize,
         mut proof: Option<&mut Vec<Proof>>,
@@ -732,8 +745,6 @@ impl Store {
         let mut expected_depth = None;
         let mut tree;
         loop {
-            ensure!(pending.len() < 64, "snapshot ancestry exceeds bound");
-            let receipt = self.receipt(&current)?;
             if let Some(proof) = proof.as_deref_mut() {
                 proof.push(Proof::new(&current, &receipt)?);
             }
@@ -762,10 +773,13 @@ impl Store {
                 Some(receipt)
             } else {
                 ProfileOperation::new("ancestry_receipt_uncached").success(0);
+                drop(receipt);
                 None
             };
             pending.push((current, cached));
+            ensure!(pending.len() < 64, "snapshot ancestry exceeds bound");
             current = parent;
+            receipt = self.receipt(&current)?;
         }
         if let Some(proof) = proof.as_deref_mut() {
             proof.reverse();
@@ -845,45 +859,49 @@ impl Store {
     /// Newest first; a version-one checkpoint terminates the lower chain.
     pub fn lower_roots(&self, chain: &str) -> anyhow::Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
+        self.visit_lowers(chain, |path, _| {
+            paths.push(path);
+            Ok(())
+        })?;
+        Ok(paths)
+    }
+
+    // Callers pin the immutable ancestry throughout preparation. Visit each
+    // receipt once to obtain both the lower count and its physical extents.
+    fn visit_lowers(
+        &self,
+        chain: &str,
+        mut visit: impl FnMut(PathBuf, BTreeMap<String, Extent>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<usize> {
         let mut current = chain.to_owned();
-        loop {
-            ensure!(
-                paths.len() < LOWER_LIMIT,
-                "snapshot lower chain exceeds bound"
-            );
+        for count in 1..=LOWER_LIMIT {
             let receipt = self.receipt(&current)?;
             let path = self.snapshot(&current)?.join("root");
             ensure!(
                 path.symlink_metadata()?.is_dir(),
                 "snapshot lower is not a directory"
             );
-            paths.push(path);
+            visit(path, receipt.extents)?;
             if receipt.version == VERSION {
-                return Ok(paths);
+                return Ok(count);
             }
             current = receipt.parent.context("missing lower parent")?;
         }
+        anyhow::bail!("snapshot lower chain exceeds bound")
     }
 
-    fn physical_files(&self, chain: &str) -> anyhow::Result<BTreeMap<(usize, u64, u64), PathBuf>> {
-        let mut files = BTreeMap::new();
-        for root in self.lower_roots(chain)? {
-            let identity = format!(
-                "sha256:{}",
-                root.parent()
-                    .and_then(Path::file_name)
-                    .and_then(|p| p.to_str())
-                    .context("invalid lower identity")?
-            );
-            let receipt = self.receipt(&identity)?;
-            for (path, extent) in receipt.extents {
+    fn physical_files(&self, chain: &str) -> anyhow::Result<InheritedFiles> {
+        let mut paths = BTreeMap::new();
+        let lower_count = self.visit_lowers(chain, |root, extents| {
+            for (path, extent) in extents {
                 ensure!(crate::oci::root_path(&path), "invalid physical extent path");
-                files
+                paths
                     .entry((extent.layer, extent.start, extent.end))
                     .or_insert_with(|| root.join(path));
             }
-        }
-        Ok(files)
+            Ok(())
+        })?;
+        Ok(InheritedFiles { paths, lower_count })
     }
 
     fn owned_snapshot(&self, chain: &str) -> anyhow::Result<bool> {
@@ -900,32 +918,34 @@ impl Store {
         Ok(true)
     }
 
-    fn checked_snapshot(&self, chain: &str) -> anyhow::Result<bool> {
+    // Both format markers and the consuming validation must use the same
+    // receipt. A later request always reads and validates it afresh.
+    fn checked_receipt(&self, chain: &str) -> anyhow::Result<Option<Receipt>> {
         if !self.owned_snapshot(chain)? {
-            return Ok(false);
+            return Ok(None);
         }
+        let receipt = self.receipt(chain)?;
+        let snapshot = self.snapshot(chain)?;
         ensure!(
-            self.snapshot(chain)?.join("layer-local-v2").try_exists()?
-                == (self.receipt(chain)?.version == DELTA_VERSION)
-                && self.snapshot(chain)?.join("layer-local-v3").try_exists()?
-                    == (self.receipt(chain)?.version == SEMANTIC_VERSION),
+            snapshot.join("layer-local-v2").try_exists()? == (receipt.version == DELTA_VERSION)
+                && snapshot.join("layer-local-v3").try_exists()?
+                    == (receipt.version == SEMANTIC_VERSION),
             "snapshot format marker mismatch"
         );
         ensure!(
-            self.snapshot(chain)?
-                .join("root")
-                .symlink_metadata()?
-                .is_dir(),
+            snapshot.join("root").symlink_metadata()?.is_dir(),
             "committed snapshot root is missing"
         );
-        Ok(true)
+        Ok(Some(receipt))
     }
 
-    fn checked_tree(&self, chain: &str, config: &str) -> anyhow::Result<Option<Tree>> {
-        if !self.checked_snapshot(chain)? {
+    fn checked_tree(&self, chain: &str, config: &str) -> anyhow::Result<Option<(Tree, usize)>> {
+        let Some(receipt) = self.checked_receipt(chain)? else {
             return Ok(None);
-        }
-        Ok(Some(self.tree(chain, config)?))
+        };
+        let depth = receipt.depth;
+        let tree = self.reconstruct(chain, receipt, config, ANCESTRY_CACHE_BYTES, None)?;
+        Ok(Some((tree, depth)))
     }
 
     /// Validate each logical history segment once, while retaining every
@@ -956,27 +976,26 @@ impl Store {
             check()?;
             count += 1;
             ensure!(count <= 64, "snapshot ancestry exceeds bound");
-            ensure!(
-                self.checked_snapshot(&identity)?,
-                "missing history ancestor"
-            );
-            let receipt = self.receipt(&identity)?;
+            let receipt = self
+                .checked_receipt(&identity)?
+                .context("missing history ancestor")?;
             ensure!(
                 expected_depth.is_none_or(|depth| depth == receipt.depth),
                 "history depth mismatch"
             );
             expected_depth = Some(receipt.depth - 1);
+            current = receipt.parent.clone();
+            let checkpoint = receipt.version == VERSION;
             if validate_segment {
                 let reused = match ancestry.as_deref_mut() {
                     Some(cache) => cache.contains(self, &identity, config, check)?,
                     None => false,
                 };
                 if !reused {
-                    self.tree(&identity, config)?;
+                    self.reconstruct(&identity, receipt, config, ANCESTRY_CACHE_BYTES, None)?;
                 }
             }
-            validate_segment = receipt.version == VERSION;
-            current = receipt.parent;
+            validate_segment = checkpoint;
         }
         ensure!(expected_depth == Some(0), "incomplete snapshot ancestry");
         profile.items_success(count);
@@ -984,11 +1003,17 @@ impl Store {
     }
 
     fn verified_tree(&self, chain: &str, config: &str) -> anyhow::Result<Option<Verified>> {
-        if !self.checked_snapshot(chain)? {
+        let Some(receipt) = self.checked_receipt(chain)? else {
             return Ok(None);
-        }
+        };
         let mut proof = Vec::new();
-        let tree = self.reconstruct(chain, config, ANCESTRY_CACHE_BYTES, Some(&mut proof))?;
+        let tree = self.reconstruct(
+            chain,
+            receipt,
+            config,
+            ANCESTRY_CACHE_BYTES,
+            Some(&mut proof),
+        )?;
         Ok(Some(Verified { tree, proof }))
     }
 
@@ -1118,25 +1143,13 @@ impl Store {
                 proof = verified.proof;
                 (verified.tree, depth)
             } else if let Some(parent) = parent {
-                let tree = self
-                    .checked_tree(parent, config)?
-                    .context("missing parent snapshot")?;
-                let depth = self.receipt(parent)?.depth;
-                (tree, depth)
+                self.checked_tree(parent, config)?
+                    .context("missing parent snapshot")?
             } else {
                 (Tree::new(), 0)
             };
         parent_profile.items_success(tree.len() as u64);
         ensure!(depth < 64, "snapshot history exceeds bound");
-        let inherited_profile = ProfileSpan::new("inherited_index", &chain, false);
-        // Locate immutable inherited payloads. Ordinary unchanged files stay
-        // in their lower; affected aliases/checkpoints copy one inode per group.
-        let inherited = if let Some(parent) = parent {
-            self.physical_files(parent)?
-        } else {
-            BTreeMap::new()
-        };
-        inherited_profile.items_success(inherited.len() as u64);
         let transaction = tempfile::tempdir_in(self.root.join("staging"))?;
         let payloads = transaction.path().join("payloads");
         fs::create_dir(&payloads)?;
@@ -1204,9 +1217,17 @@ impl Store {
         })?;
         streaming.success(size);
         check()?;
+        let inherited_profile = ProfileSpan::new("inherited_index", &chain, false);
+        // Locate immutable inherited payloads. Ordinary unchanged files stay
+        // in their lower; affected aliases/checkpoints copy one inode per group.
+        let inherited = if let Some(parent) = parent {
+            self.physical_files(parent)?
+        } else {
+            InheritedFiles::default()
+        };
+        inherited_profile.items_success(inherited.paths.len() as u64);
         let apply_profile = ProfileSpan::new("history_apply", &chain, false);
-        let local_allowed =
-            parent.is_some() && self.lower_roots(parent.unwrap())?.len() < LOWER_LIMIT;
+        let local_allowed = parent.is_some() && inherited.lower_count < LOWER_LIMIT;
         let semantic = cfg!(target_os = "linux") && local_allowed;
         let delta = if local_allowed && (semantic || delta_supported(&tree, &entries)) {
             Some(entries.clone())
@@ -1231,7 +1252,7 @@ impl Store {
         drop(previous);
         apply_profile.items_success(tree.len() as u64);
         let metadata_profile = ProfileSpan::new("root_metadata_validation", &chain, false);
-        let root = Root {
+        let mut root = Root {
             config_digest: config.to_owned(),
             records: layer_format::records(&tree)
                 .map(|(record, _)| record)
@@ -1244,26 +1265,23 @@ impl Store {
         let extraction = Instant::now();
         let image = transaction.path().join("root");
         fs::create_dir(&image)?;
-        let local = plan
+        // Checkpoints materialize the validated root verbatim. Only a local
+        // delta needs a separate record order and hard-link target selection.
+        let local_records = plan
             .as_ref()
             .map(|plan| local_paths(&tree, plan.paths.iter().map(String::as_str)))
-            .or_else(|| delta.as_ref().map(|entries| local_tree(&tree, entries)));
-        let extraction_records: Vec<_> = local
-            .as_ref()
-            .map(|tree| {
-                layer_format::records(tree)
+            .or_else(|| delta.as_ref().map(|entries| local_tree(&tree, entries)))
+            .map(|local| {
+                layer_format::records(&local)
                     .map(|(record, _)| record)
-                    .collect()
-            })
-            .unwrap_or_else(|| {
-                layer_format::records(&tree)
-                    .map(|(record, _)| record)
-                    .collect()
+                    .collect::<Vec<_>>()
             });
+        let extraction_records = local_records.as_deref().unwrap_or(&root.records);
+        let extraction_count = extraction_records.len();
         #[cfg(target_os = "linux")]
         let mut cold_payloads = Vec::new();
         let mut extents = BTreeMap::new();
-        for record in &extraction_records {
+        for record in extraction_records {
             check()?;
             let target = image.join(&record.path);
             let operation = ProfileOperation::new(if crate::startup_profile::enabled() {
@@ -1295,10 +1313,10 @@ impl Store {
                         },
                     );
                     if entry.layer < depth {
-                        let original = inherited
+                        let source = inherited
+                            .paths
                             .get(&(entry.layer, entry.data.start, entry.data.end))
                             .context("missing inherited file")?;
-                        let source = original;
                         ensure!(
                             source.symlink_metadata()?.is_file(),
                             "invalid inherited file"
@@ -1359,6 +1377,7 @@ impl Store {
                 },
             );
         }
+        drop(inherited);
         #[cfg(target_os = "linux")]
         if let Some(plan) = &plan {
             crate::layer_delta::markers(plan, &image)?;
@@ -1375,6 +1394,7 @@ impl Store {
             #[cfg(not(target_os = "linux"))]
             File::open(image.join(&record.path))?.sync_all()?;
         }
+        drop(local_records);
         fs::set_permissions(&image, fs::Permissions::from_mode(0o755))?;
         #[cfg(not(target_os = "linux"))]
         File::open(&image)?.sync_all()?;
@@ -1390,6 +1410,10 @@ impl Store {
             &transaction.path().join("hardlinks.json"),
             &root.link_groups(),
         )?;
+        if delta.is_some() {
+            // The validated full namespace is no longer needed by a delta.
+            root.records = Vec::new();
+        }
         let receipt = Receipt {
             version: if semantic {
                 SEMANTIC_VERSION
@@ -1402,14 +1426,7 @@ impl Store {
             diff_id: diff_id.to_owned(),
             blob: blob.to_owned(),
             depth: depth + 1,
-            root: if delta.is_some() {
-                Root {
-                    config_digest: config.to_owned(),
-                    records: Vec::new(),
-                }
-            } else {
-                root
-            },
+            root,
             extents,
             delta,
         };
@@ -1428,7 +1445,7 @@ impl Store {
         // Discard private payload names; published root entries retain their
         // inodes. Nothing from the transaction is visible before publication.
         fs::remove_dir_all(&payloads)?;
-        extraction_profile.items_success(extraction_records.len() as u64);
+        extraction_profile.items_success(extraction_count as u64);
         timings.extraction_ns = extraction.elapsed().as_nanos() as u64;
         if let Some(file) = retained {
             check()?;
@@ -1550,8 +1567,12 @@ fn local_tree(tree: &Tree, entries: &BTreeMap<String, Entry>) -> Tree {
 
 fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
     let profile = ProfileOperation::new("receipt_serialize_sync");
-    let mut file = File::create_new(path)?;
-    serde_json::to_writer(&mut file, value)?;
+    let file = File::create_new(path)?;
+    // Coalesce serde's small writes and propagate the final flush error before
+    // checking size or making the receipt durable.
+    let mut writer = BufWriter::new(&file);
+    serde_json::to_writer(&mut writer, value)?;
+    writer.flush()?;
     ensure!(
         file.metadata()?.len() <= RECEIPT_LIMIT,
         "snapshot metadata exceeds bound"
@@ -1637,7 +1658,86 @@ mod tests {
         let tree = store.tree(chain, CONFIG).unwrap();
         let entry = &tree[path];
         let files = store.physical_files(chain).unwrap();
-        fs::read(&files[&(entry.layer, entry.data.start, entry.data.end)]).unwrap()
+        fs::read(&files.paths[&(entry.layer, entry.data.start, entry.data.end)]).unwrap()
+    }
+
+    #[test]
+    fn binding_reads_are_buffered_and_reject_trailing_data() {
+        struct Reads<'a> {
+            bytes: &'a [u8],
+            calls: usize,
+        }
+        impl Read for Reads<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.calls += 1;
+                self.bytes.read(buf)
+            }
+        }
+        let mut bytes = serde_json::to_vec(&Binding {
+            chain: CONFIG.into(),
+            manifest: CONFIG.into(),
+        })
+        .unwrap();
+        let mut input = Reads {
+            bytes: &bytes,
+            calls: 0,
+        };
+        assert_eq!(Binding::read(&mut input).unwrap().chain, CONFIG);
+        assert_eq!(input.calls, 2); // one read for the binding and one for EOF
+        bytes.extend_from_slice(b"{}");
+        assert!(Binding::read(bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn buffered_snapshot_metadata_persists_the_final_partial_buffer() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("hardlinks.json");
+        let groups: BTreeMap<_, _> = (0..1024)
+            .map(|i| (format!("dir/file-{i}"), vec![format!("dir/link-{i}")]))
+            .collect();
+        write_json(&path, &groups).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            serde_json::to_vec(&groups).unwrap()
+        );
+        assert!(write_json(&path, &groups).is_err());
+    }
+
+    #[test]
+    fn preparation_reuses_receipts_within_each_walk_and_rechecks_on_next_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let base = put(&store, &archive(&[("base", b'0', "data")]));
+        let parent = store
+            .prepare(None, &base, &base, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let patch = put(&store, &archive(&[("next", b'0', "next")]));
+        let reads = |scope: crate::startup_profile::Scope| {
+            scope
+                .finish(true)
+                .unwrap()
+                .rows
+                .iter()
+                .filter(|r| r.stage == "receipt_read_parse")
+                .map(|r| r.count)
+                .sum::<u64>()
+        };
+
+        let scope = crate::startup_profile::Scope::start(true, "prepare".into());
+        let child = store
+            .prepare(Some(&parent), &patch, &patch, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        // One reconstruction and one physical extent walk.
+        assert_eq!(reads(scope), 2);
+
+        let scope = crate::startup_profile::Scope::start(true, "history".into());
+        assert!(store.contains_history(&child, CONFIG).unwrap());
+        // Both marker checks plus the checkpoint read during delta replay.
+        assert_eq!(reads(scope), 3);
+
+        let path = store.snapshot(&parent).unwrap().join("receipt.json");
+        fs::write(path, b"{}").unwrap();
+        assert!(store.contains_history(&child, CONFIG).is_err());
     }
 
     #[test]

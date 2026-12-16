@@ -17,6 +17,7 @@ import (
 
 	"github.com/distribution/reference"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
@@ -50,6 +51,16 @@ func (o EndpointOptions) validate() error {
 	return nil
 }
 
+// A newly launched local worker may close the first dial-stdio preface.
+// Reconnect promptly on this private transport and back off on repeated
+// failures. Discovery retains its deadline and Solve is never replayed.
+func workerConnectParams() grpc.ConnectParams {
+	retry := backoff.DefaultConfig
+	retry.BaseDelay = 100 * time.Millisecond
+	retry.Multiplier = 2
+	return grpc.ConnectParams{Backoff: retry, MinConnectTimeout: 20 * time.Second}
+}
+
 func RunEndpoint(ctx context.Context, listener net.Listener, opts EndpointOptions) error {
 	if listener.Addr().Network() != "unix" {
 		return errors.New("the default BuildKit endpoint requires a private Unix listener")
@@ -64,6 +75,7 @@ func RunEndpoint(ctx context.Context, listener net.Listener, opts EndpointOption
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return w.dial(profile) }),
 		grpc.WithIdleTimeout(10*time.Second),
+		grpc.WithConnectParams(workerConnectParams()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(grpcLimit), grpc.MaxCallSendMsgSize(grpcLimit)))
 	if err != nil {
 		return err

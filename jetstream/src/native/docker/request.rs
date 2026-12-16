@@ -8,6 +8,7 @@ use conjet_launch_service::spec::{
 };
 use conjet_launch_service::spec::{DeniedSyscall, SyscallDenial, MAX_SYSCALL_DENIALS};
 use conjet_launch_service::spec::{DeviceAlias, StandardDevice, TmpfsMount};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::Rejected;
@@ -212,7 +213,7 @@ fn identity(
 }
 
 impl Image {
-    pub(super) fn new(reference: String, metadata: Value) -> anyhow::Result<Self> {
+    pub(super) fn new(reference: String, metadata: &Value) -> anyhow::Result<Self> {
         let (name, pinned) = reference
             .rsplit_once('@')
             .context("image reference must be pinned")?;
@@ -231,7 +232,7 @@ impl Image {
             .to_owned();
         let defaults = metadata["process"].clone();
         ensure!(defaults.is_object(), "missing OCI process defaults");
-        let diff_ids = serde_json::from_value::<Option<Vec<String>>>(metadata["diff_ids"].clone())
+        let diff_ids = Option::<Vec<String>>::deserialize(&metadata["diff_ids"])
             .context("invalid staged rootfs diff IDs")?;
         ensure!(
             diff_ids.as_ref().is_none_or(|ids| {
@@ -919,11 +920,27 @@ mod tests {
     }
 
     #[test]
+    fn image_reads_layer_ids_from_the_shared_receipt() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let read = |receipt: &Value| Image::new(format!("boot@{digest}"), receipt);
+        let mut receipt = json!({"config_digest":digest, "process":{}});
+        assert_eq!(read(&receipt).unwrap().diff_ids, None);
+        receipt["diff_ids"] = json!([digest]);
+        let image = read(&receipt).unwrap();
+        assert_eq!(receipt["diff_ids"][0], digest);
+        assert_eq!(image.diff_ids, Some(vec![digest.clone()]));
+        for invalid in [json!([42]), json!(["bad"]), json!(digest)] {
+            receipt["diff_ids"] = invalid;
+            assert!(read(&receipt).is_err());
+        }
+    }
+
+    #[test]
     fn docker_default_capabilities_respect_drop_all_and_no_new_privileges() {
         let reference = format!("docker.io/library/alpine@sha256:{}", "a".repeat(64));
         let image = Image::new(
             reference.clone(),
-            json!({"config_digest":format!("sha256:{}", "b".repeat(64)),
+            &json!({"config_digest":format!("sha256:{}", "b".repeat(64)),
             "process":{"Cmd":["/bin/true"],"Entrypoint":[],"Env":[],"WorkingDir":"/","User":""}}),
         )
         .unwrap();

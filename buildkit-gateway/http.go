@@ -6,13 +6,19 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	control "github.com/moby/buildkit/api/services/control"
 	"github.com/moby/buildkit/session"
+	"github.com/moby/buildkit/session/filesync"
 	"github.com/moby/buildkit/session/grpchijack"
 	"golang.org/x/net/http2"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -24,14 +30,54 @@ const (
 	// Keep pending transports bounded independently of active Solve work.
 	maxConcurrentTargets = 17
 	maxClientConnections = 2 * maxConcurrentTargets
-	// Status streams wait for jobs registered by Solve; frontend control may
-	// also remain open. Do not let waiting status streams starve registration.
-	maxControlStreams = 3 * maxConcurrentTargets
+	// Status and a shared source can stay open throughout a Solve.
+	// Reserve space for the frontend control RPCs that let each Solve finish.
+	maxControlStreams = 4 * maxConcurrentTargets
 )
 
 type sessionSlot struct {
-	ready   chan struct{}
-	session *reverseSession
+	sourceOnly bool
+	ready      chan struct{}
+	session    *reverseSession
+}
+
+// Both transports share a single ID namespace. A shared local input can
+// never be acquired as a Solve's exporter, even while it is opening.
+func (b *controlBridge) reserveSession(id string, sourceOnly bool) (*sessionSlot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sessions[id] != nil {
+		return nil, status.Error(codes.AlreadyExists, "BuildKit session is already open")
+	}
+	slot := &sessionSlot{sourceOnly: sourceOnly}
+	if sourceOnly {
+		if b.sourceCount >= maxConcurrentTargets {
+			return nil, status.Error(codes.ResourceExhausted, "all shared BuildKit sources are in use")
+		}
+		b.sourceCount++
+	} else {
+		slot.ready = make(chan struct{})
+	}
+	if b.sessions == nil {
+		b.sessions = make(map[string]*sessionSlot)
+	}
+	b.sessions[id] = slot
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
+	return slot, nil
+}
+
+func (b *controlBridge) releaseSession(id string, slot *sessionSlot) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.sessions, id)
+	if slot.sourceOnly {
+		b.sourceCount--
+	} else if slot.session == nil {
+		close(slot.ready)
+	}
 }
 
 func (b *controlBridge) handler() (http.Handler, error) {
@@ -72,86 +118,136 @@ func (b *controlBridge) handler() (http.Handler, error) {
 			return
 		}
 
-		id := request.Header.Get(sessionUUID)
-		if !validSessionID(id) || len(request.Header.Values(sessionUUID)) != 1 ||
-			len(request.Header.Get(sessionSharedKey)) > 256 || len(request.Header.Values(sessionMethod)) > 64 {
+		incoming := sessionHeaders(request.Header.Values)
+		id := incoming.Get(sessionUUID)
+		if !validSessionHeaders(incoming) {
 			http.Error(response, "invalid BuildKit session headers", http.StatusBadRequest)
 			return
 		}
-		slot := &sessionSlot{ready: make(chan struct{})}
-		b.mu.Lock()
-		duplicate := b.sessions[id] != nil
-		if !duplicate {
-			if b.sessions == nil {
-				b.sessions = make(map[string]*sessionSlot)
-			}
-			b.sessions[id] = slot
-			if b.changed != nil {
-				close(b.changed)
-				b.changed = nil
-			}
-		}
-		b.mu.Unlock()
-		if duplicate {
+		slot, err := b.reserveSession(id, false)
+		if err != nil {
 			http.Error(response, "BuildKit session is already open", http.StatusConflict)
 			return
 		}
-		defer func() {
-			b.mu.Lock()
-			delete(b.sessions, id)
-			b.mu.Unlock()
-			if slot.session == nil {
-				close(slot.ready)
-			}
-		}()
+		defer b.releaseSession(id, slot)
 		connection, err := upgrade(response)
 		if err != nil {
 			return
 		}
 		defer connection.Close()
-		incoming := http.Header{}
-		for _, name := range []string{sessionUUID, sessionSharedKey, sessionEncodedKey, sessionMethod} {
-			incoming[name] = request.Header.Values(name)
-		}
-		ctx, cancel := context.WithCancel(request.Context())
-		defer cancel()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer cancel()
-			_ = original.HandleConn(ctx, connection, incoming)
-		}()
-		defer func() {
-			cancel()
-			connection.Close()
-			<-done
-		}()
-
-		wait, stop := context.WithTimeout(ctx, 5*time.Second)
-		caller, err := original.Get(wait, id, false)
-		stop()
-		if err != nil {
-			return
-		}
-		ctx = caller.Context(ctx)
-		worker, err := session.NewSession(ctx, caller.SharedKey())
-		if err != nil {
-			return
-		}
-		reverse := &reverseSession{original: caller}
-		reverse.attach(worker)
-		dial := grpchijack.Dialer(control.NewControlClient(b.peer))
-		_ = worker.Run(ctx, func(ctx context.Context, protocol string, headers map[string][]string) (net.Conn, error) {
-			// The Solve and its local context refer to this exact client ID.
-			headers[sessionUUID] = []string{id}
-			connection, err := dial(ctx, protocol, headers)
-			if err == nil {
-				slot.session = reverse
-				close(slot.ready)
-			}
-			return connection, err
-		})
+		_ = b.serveSession(request.Context(), original, connection, incoming, slot)
 	}), nil
+}
+
+func sessionHeaders(values func(string) []string) http.Header {
+	incoming := http.Header{}
+	for _, name := range []string{sessionUUID, sessionSharedKey, sessionEncodedKey, sessionMethod} {
+		incoming[name] = values(name)
+	}
+	return incoming
+}
+
+func validSessionHeaders(h http.Header) bool {
+	return len(h.Values(sessionUUID)) == 1 && validSessionID(h.Get(sessionUUID)) &&
+		len(h.Values(sessionSharedKey)) <= 1 && len(h.Get(sessionSharedKey)) <= 256 &&
+		len(h.Values(sessionEncodedKey)) <= 1 && len(h.Get(sessionEncodedKey)) <= 5 &&
+		len(h.Values(sessionMethod)) <= 64
+}
+
+// Compose and Bake can name a separate Control.Session in local-sessionid:*.
+// Register it under the original ID before BuildKit falls back to the per-Solve
+// session. Only forward local inputs, never the client's other capabilities.
+func (b *controlBridge) sharedSource(stream grpc.ServerStream) error {
+	md, _ := metadata.FromIncomingContext(stream.Context())
+	incoming := sessionHeaders(md.Get)
+	if !validSessionHeaders(incoming) {
+		return status.Error(codes.InvalidArgument, "invalid shared BuildKit session headers")
+	}
+	if !slices.ContainsFunc(incoming.Values(sessionMethod), func(method string) bool {
+		return strings.EqualFold(method, filesync.FileSync_DiffCopy_FullMethodName)
+	}) {
+		return status.Error(codes.Unimplemented, "shared BuildKit session requires a local diff source")
+	}
+	id := incoming.Get(sessionUUID)
+	slot, err := b.reserveSession(id, true)
+	if err != nil {
+		return err
+	}
+	defer b.releaseSession(id, slot)
+	original, err := session.NewManager()
+	if err != nil {
+		return err
+	}
+	conn, _, _ := grpchijack.Hijack(&grpc.GenericServerStream[control.BytesMessage, control.BytesMessage]{ServerStream: stream})
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	return b.serveSession(ctx, original, &sourceConn{Conn: conn, cancel: cancel}, incoming, slot)
+}
+
+// The handler owns the incoming gRPC stream. On a client half-close, end
+// both session directions promptly. grpchijack.Close would drain the stream
+// until EOF, blocking handler return when the worker disconnects first.
+type sourceConn struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (c *sourceConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		c.cancel()
+	}
+	return n, err
+}
+
+func (c *sourceConn) Close() error {
+	c.cancel()
+	return nil
+}
+
+func (b *controlBridge) serveSession(parent context.Context, original *session.Manager, connection net.Conn, incoming http.Header, slot *sessionSlot) error {
+	id := incoming.Get(sessionUUID)
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		_ = original.HandleConn(ctx, connection, incoming)
+	}()
+	defer func() {
+		cancel()
+		connection.Close()
+		<-done
+	}()
+
+	wait, stop := context.WithTimeout(ctx, 5*time.Second)
+	caller, err := original.Get(wait, id, false)
+	stop()
+	if err != nil {
+		return err
+	}
+	workerCtx := caller.Context(ctx)
+	worker, err := session.NewSession(workerCtx, caller.SharedKey())
+	if err != nil {
+		return err
+	}
+	reverse := &reverseSession{original: caller}
+	if !slot.sourceOnly {
+		reverse.attach(worker)
+	} else {
+		worker.Allow(&contextSource{original: caller})
+	}
+	dial := grpchijack.Dialer(control.NewControlClient(b.peer))
+	return worker.Run(workerCtx, func(ctx context.Context, protocol string, headers map[string][]string) (net.Conn, error) {
+		// Solve and its local inputs refer to these exact client IDs.
+		headers[sessionUUID] = []string{id}
+		connection, err := dial(ctx, protocol, headers)
+		if err == nil && !slot.sourceOnly {
+			slot.session = reverse
+			close(slot.ready)
+		}
+		return connection, err
+	})
 }
 
 func hasHeaderToken(headers []string, expected string) bool {

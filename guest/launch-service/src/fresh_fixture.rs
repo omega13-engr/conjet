@@ -1134,6 +1134,7 @@ struct BuildRegistry {
     owner: String,
     address: std::net::Ipv4Addr,
     listener: std::net::TcpListener,
+    stop: Arc<crate::socket::Shutdown>,
 }
 
 pub(crate) struct ConnectionLease<'a> {
@@ -1999,6 +2000,17 @@ impl FreshFixture {
     }
 
     fn drain_worker_builds(&self, owner: &str) -> io::Result<()> {
+        // An idle accept holds a shared lease on the listener. Wake it before
+        // waiting for the exclusive lease that closes the old worker's port.
+        {
+            let current = self.build_registry.read().expect("build registry");
+            if let Some(registry) = current.as_ref().filter(|entry| entry.owner == owner)
+                && let Err(error) = registry.stop.request()
+            {
+                // The bounded poll still expires if notification fails.
+                eprintln!("cannot interrupt build registry accept: {error}");
+            }
+        }
         let mut registry = self.build_registry.write().expect("build registry");
         if registry
             .as_ref()
@@ -2337,7 +2349,10 @@ impl FreshFixture {
                             let build_uplink =
                                 buildkit_registry && crate::bridge_fixture::build_uplink_enabled()?;
                             let listener = buildkit_registry
-                                .then(|| private.build_registry_listener())
+                                .then(|| {
+                                    let listener = private.build_registry_listener()?;
+                                    crate::socket::Shutdown::new().map(|stop| (listener, stop))
+                                })
                                 .transpose()?;
                             let address = private.attach(
                                 id,
@@ -2361,12 +2376,13 @@ impl FreshFixture {
                                     address.address,
                                 )?;
                             }
-                            if let Some(listener) = listener {
+                            if let Some((listener, stop)) = listener {
                                 *self.build_registry.write().expect("build registry") =
                                     Some(BuildRegistry {
                                         owner: workload.clone(),
                                         address: address.address,
                                         listener,
+                                        stop,
                                     });
                             }
                         }
@@ -4658,7 +4674,7 @@ impl FreshFixture {
             .read()
             .expect("build registry")
             .as_ref()
-            .is_some_and(|registry| registry.owner == owner);
+            .is_some_and(|registry| registry.owner == owner && !registry.stop.requested());
         current
             && self
                 .ledger
@@ -4680,7 +4696,7 @@ impl FreshFixture {
             crate::socket::wait(
                 registry.listener.as_raw_fd(),
                 libc::POLLIN,
-                None,
+                Some(&registry.stop),
                 Some(Instant::now() + Duration::from_millis(150)),
             )?;
             let (stream, peer) = registry.listener.accept()?;

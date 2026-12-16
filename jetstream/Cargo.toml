@@ -25,7 +25,7 @@ thiserror = "2.0"
 base64 = "0.22"
 curl = { version = "0.4", default-features = false }
 conjet-launch-service = { path = "../guest/launch-service" }
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 sha2 = { version = "0.10", features = ["asm"] }
 tar = { version = "0.4", default-features = false }
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }

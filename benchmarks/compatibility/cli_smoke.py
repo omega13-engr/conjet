@@ -17,6 +17,7 @@ from .workloads import ALPINE
 
 SMOKE_CASES = ('native-run', 'container-lifecycle', 'volume-network', 'compose-amd64')
 CLI_CASES = (*SMOKE_CASES, 'container-ops', 'image-ops', 'compose-project', 'buildx-bake', 'context-ops',
+             'compose-shared-context',
              *METADATA_CASES, 'stop-timeout', *cleanup_cli.CASES)
 
 
@@ -33,6 +34,21 @@ def metadata_seconds(progress: str, base: str) -> float | None:
             if done:
                 return float(done[1])
     return None
+
+
+def definition_times(progress):
+    """Match each Dockerfile to its own completion, even when steps interleave."""
+    files = {}
+    durations = {}
+    for line in progress.splitlines():
+        step, _, detail = line.strip().partition(' ')
+        if not re.fullmatch(r'#\d+', step):
+            continue
+        if match := re.fullmatch(r'\[.+?\] load build definition from (.+)', detail):
+            files[step] = match[1]
+        elif step in files and (done := re.fullmatch(r'DONE (\d+(?:\.\d+)?)s', detail)):
+            durations[step] = float(done[1])
+    return [(name, durations.get(step)) for step, name in files.items()]
 
 
 def run(app, clients):
@@ -63,12 +79,12 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
 
     commands = []
 
-    def command(*args):
+    def command(*args, progress=None):
         commands.append([str(arg) for arg in args])
         connection.connect()
         connection.close()
         try:
-            result = session.run_host(args, env=env, text=True, cwd=context,
+            result = session.run_host(args, env=env, text=True, cwd=context, progress=progress,
                                       timeout=work_deadline - time.monotonic())
         except subprocess.TimeoutExpired as error:
             if profile not in METADATA_CASES:
@@ -83,7 +99,8 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
         except TimeoutError as error:
             raise TimeoutError(f'CLI deadline during {args[:6]}') from error
         if result.returncode:
-            raise RuntimeError(f'{args[:6]} exited {result.returncode}: {result.stderr[-1500:]}')
+            diagnostic = result.stderr if progress is None else result.stdout
+            raise RuntimeError(f'{args[:6]} exited {result.returncode}: {diagnostic[-1500:]}')
         return result
 
     if profile in cleanup_cli.CASES:
@@ -158,6 +175,38 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
         command(*compose, 'down', '--volumes', '--timeout=1')
         passed = (services.stdout.strip() == running.stdout.strip() == 'probe'
                   and output.stdout.strip() == 'compose-ok')
+    elif profile == 'compose-shared-context':
+        # Compose opens a shared Control.Session for local inputs, separate
+        # from each service's HTTP image export session. No registry needed.
+        services = {}
+        (context / 'marker').write_text('shared source')
+        contents = 'FROM scratch\nARG SERVICE\nCOPY marker /marker\nLABEL probe=$SERVICE\n'
+        (context / 'Dockerfile').write_text(contents)
+        (context / 'Dockerfile.worker').write_text(contents)
+        for name in ('web', 'api', 'worker'):
+            filename = 'Dockerfile' if name == 'web' else 'Dockerfile.worker'
+            services[name] = {'image': f'compose-{name}:local',
+                              'build': {'context': '.', 'dockerfile': filename, 'args': {'SERVICE': name}}}
+        (context / 'compose.yaml').write_text(json.dumps({'services': services}))
+        first = web = None
+
+        def observe(output):
+            nonlocal first, web
+            elapsed = time.monotonic() - before
+            if first is None and b'] load build definition from ' in output:
+                first = elapsed
+            if web is None and b'[web internal] load build definition from Dockerfile' in output:
+                web = elapsed
+
+        before = time.monotonic()
+        result = command('docker', 'compose', '--progress=plain', 'build', progress=observe)
+        build_seconds = time.monotonic() - before
+        definitions = definition_times(result.stdout)
+        images = [service['image'] for service in services.values()]
+        labels = command('docker', 'image', 'inspect', '--format', '{{index .Config.Labels "probe"}}', *images)
+        passed = (labels.stdout.splitlines() == list(services) and first is not None and web is not None
+                  and {name for name, _ in definitions} == {'Dockerfile', 'Dockerfile.worker'}
+                  and all(seconds is not None for _, seconds in definitions))
     elif profile == 'buildx-bake':
         (context / 'Dockerfile').write_text('FROM scratch\nCOPY marker /marker\n')
         (context / 'marker').write_text('export-ok')
@@ -217,6 +266,9 @@ def fixture(profile, connection, core, identity, *, work_deadline, **options):
     connection.connect()
     connection.close()
     row = {'elapsed_seconds': time.monotonic() - started, 'passed': passed, 'commands': commands}
+    if profile == 'compose-shared-context':
+        row.update(first_definition_seconds=first, web_definition_seconds=web,
+                   definition_seconds=definitions, build_seconds=build_seconds)
     if profile in METADATA_CASES:
         row['buildkit_metadata_seconds'] = metadata_seconds(output.stdout + '\n' + output.stderr, base)
     return {'endpoint_verified_after': True, 'cases': {profile: row}}

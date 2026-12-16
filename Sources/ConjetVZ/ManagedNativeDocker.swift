@@ -106,7 +106,6 @@ final class ManagedNativeDocker {
         }
         let images = state.appendingPathComponent("images", isDirectory: true)
         try makePrivateDirectory(images)
-        let buildClient = configureBuildClient()
         let swarmTool = assets.deletingLastPathComponent().appendingPathComponent("conjet-swarm-companion")
         var swarm: [String] = []
         if manager.isExecutableFile(atPath: swarmTool.path) {
@@ -138,6 +137,9 @@ final class ManagedNativeDocker {
         self.boot = boot
         do {
             try boot.start()
+            // Client verification and staging use separate profile files. Let the
+            // guest boot while we prepare them, before launching the Docker API.
+            let buildClient = configureBuildClient()
             let deadline = Date().addingTimeInterval(25)
             while Date() < deadline, boot.isRunning {
                 if let data = try? Data(contentsOf: readyLog), data.count < 64 * 1024,
