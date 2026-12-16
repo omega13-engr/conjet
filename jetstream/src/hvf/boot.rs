@@ -50,6 +50,13 @@ const MAX_RETAINED_CONSOLE_BYTES: usize = 256 * 1024;
 // Bulk Docker work restores configured capacity; populated services converge
 // on a guarded working-set target without changing the stopped-idle floor.
 const DEFAULT_CORE_IDLE_TARGET_MIB: u64 = 448;
+// Leave Linux enough immediately available memory to process the balloon
+// interrupt and admit the next workload, in addition to its resident pages.
+const CORE_IDLE_AVAILABLE_RESERVE_MIB: u64 = 256;
+// Native admission waits for every ballooned page to return before launch.
+// At ~1 GiB/s deflation on an 8-vCPU guest, keep this part of wake-up near
+// two seconds. Free-page reporting can still release backing across all RAM.
+const NATIVE_BALLOON_WAKE_BUDGET_MIB: u64 = 2048;
 const DEFAULT_CORE_IDLE_QUIET_DWELL: Duration = Duration::from_secs(8);
 const DEFAULT_CORE_IDLE_RECLAIM_SETTLE_DWELL: Duration = Duration::from_secs(2);
 const DEFAULT_CORE_IDLE_BACKING_COMPACTION_DWELL: Duration = Duration::from_secs(2);
@@ -316,6 +323,12 @@ struct CoreMemoryPolicy {
 }
 
 impl CoreMemoryPolicy {
+    fn limit_native_balloon(&mut self, configured_mib: u64) {
+        let floor = configured_mib.saturating_sub(NATIVE_BALLOON_WAKE_BUDGET_MIB);
+        self.target_mib = self.target_mib.max(floor);
+        self.service_min_target_mib = self.service_min_target_mib.max(floor);
+    }
+
     fn from_environment(configured_memory_mib: u64) -> Self {
         let minimum_target_mib = 256.min(configured_memory_mib);
         let target_mib = environment_u64("CONJET_MEM_CORE_IDLE_TARGET_MIB")
@@ -370,6 +383,7 @@ struct CoreMemoryController {
     policy: CoreMemoryPolicy,
     configured_memory_mib: u64,
     requested_target_mib: u64,
+    idle_target_mib: u64,
     runtime_ready: bool,
     idle_deadline: Option<Instant>,
     idle_probe: Option<GuestMemoryProbe>,
@@ -480,6 +494,7 @@ enum CoreMemoryTargetTransition {
 impl CoreMemoryController {
     fn new(policy: CoreMemoryPolicy, configured_memory_mib: u64, initial_target_mib: u64) -> Self {
         Self {
+            idle_target_mib: policy.target_mib,
             policy,
             configured_memory_mib,
             requested_target_mib: initial_target_mib.min(configured_memory_mib),
@@ -510,7 +525,7 @@ impl CoreMemoryController {
             service_stabilization_dwell_ms: self.policy.service_stabilization_dwell.as_millis()
                 as u64,
             enabled: self.policy.enabled,
-            idle_target_mib: self.policy.target_mib,
+            idle_target_mib: self.idle_target_mib,
             current_target_mib: self.requested_target_mib,
             quiet_dwell_ms: self.policy.quiet_dwell.as_millis() as u64,
             service_min_target_mib: self.policy.service_min_target_mib,
@@ -600,10 +615,7 @@ impl CoreMemoryController {
             self.docker_transport_tracks_bytes = false;
             self.last_docker_transport_activity = None;
         }
-        if !self.policy.enabled
-            || !self.runtime_ready
-            || self.requested_target_mib <= self.policy.target_mib
-        {
+        if !self.policy.enabled || !self.runtime_ready || self.idle_target_reached() {
             return;
         }
         self.idle_deadline = Some(now + self.policy.quiet_dwell);
@@ -679,7 +691,7 @@ impl CoreMemoryController {
         self.docker_transport_active = false;
         self.docker_transport_tracks_bytes = false;
         self.last_docker_transport_activity = None;
-        if !self.runtime_ready || self.requested_target_mib <= self.policy.target_mib {
+        if !self.runtime_ready || self.idle_target_reached() {
             return false;
         }
         // Give the guest reclaimer a short head start. A stop request can finish
@@ -1019,19 +1031,31 @@ impl CoreMemoryController {
                     metrics.pending_idle_probe = false;
                     metrics.service_learning = false;
                     metrics.service_cooldown = false;
-                    metrics.service_desired_target_mib = self.policy.target_mib;
                     metrics.service_learned_headroom_mib = 0;
-                    metrics.last_reason = Some(format!(
-                        "guest idle; reducing target to {} MiB",
-                        self.policy.target_mib
-                    ));
                     metrics.last_error = None;
-                    if self.requested_target_mib == self.policy.target_mib {
+                    // The sentinel may run while the balloon is still inflating.
+                    // Do not subtract the same free pages a second time.
+                    if self.idle_target_reached() {
                         self.idle_deadline = Some(now + CORE_IDLE_SENTINEL_DWELL);
                         metrics.last_reason =
                             Some("idle sentinel confirmed empty services".to_string());
                         return None;
                     }
+                    let target =
+                        snapshot.idle_target_mib(self.requested_target_mib, self.policy.target_mib);
+                    if target >= self.requested_target_mib {
+                        self.idle_deadline = Some(now + self.policy.retry_dwell);
+                        metrics.pending_idle_probe = true;
+                        metrics.idle_deferrals = metrics.idle_deferrals.saturating_add(1);
+                        metrics.last_reason =
+                            Some("guest idle; retaining available memory reserve".to_string());
+                        return None;
+                    }
+                    self.idle_target_mib = target;
+                    metrics.idle_target_mib = target;
+                    metrics.service_desired_target_mib = target;
+                    metrics.last_reason =
+                        Some(format!("guest idle; reducing target to {target} MiB"));
                     self.idle_deadline = None;
                     return Some(CoreMemoryTargetTransition::ReduceToIdle);
                 }
@@ -1348,12 +1372,12 @@ impl CoreMemoryController {
                 self.policy.service_min_target_mib,
                 self.configured_memory_mib,
             ),
-            CoreMemoryTargetTransition::ReduceToIdle => self.policy.target_mib,
+            CoreMemoryTargetTransition::ReduceToIdle => self.idle_target_mib,
         }
     }
 
     fn idle_target_reached(&self) -> bool {
-        self.requested_target_mib <= self.policy.target_mib
+        self.requested_target_mib <= self.idle_target_mib
     }
 
     fn record_target_applied(
@@ -1374,6 +1398,10 @@ impl CoreMemoryController {
             .lock()
             .expect("core memory controller mutex poisoned");
         metrics.current_target_mib = target_mib;
+        if transition != CoreMemoryTargetTransition::ReduceToIdle {
+            self.idle_target_mib = self.policy.target_mib;
+            metrics.idle_target_mib = self.idle_target_mib;
+        }
         metrics.idle_probe_inflight = false;
         metrics.last_error = None;
         match transition {
@@ -1439,10 +1467,8 @@ impl CoreMemoryController {
                 self.idle_deadline = Some(now + CORE_IDLE_SENTINEL_DWELL);
                 metrics.pending_idle_probe = false;
                 metrics.idle_shrinks = metrics.idle_shrinks.saturating_add(1);
-                metrics.last_reason = Some(format!(
-                    "guest idle; reduced target to {} MiB",
-                    self.policy.target_mib
-                ));
+                metrics.last_reason =
+                    Some(format!("guest idle; reduced target to {} MiB", target_mib));
                 // Keep reusable backing while Docker is active for fast capacity
                 // restoration. Once the guest itself has confirmed idle and the
                 // balloon reaches its target, convert it to zero backing so
@@ -1454,7 +1480,7 @@ impl CoreMemoryController {
     }
 
     fn poll_idle_backing_compaction(&mut self, now: Instant) -> bool {
-        if self.requested_target_mib > self.policy.target_mib
+        if !self.idle_target_reached()
             || self.docker_transport_active
             || !self
                 .idle_backing_compaction_deadline
@@ -1752,6 +1778,18 @@ impl GuestMemorySnapshot {
             return self.stopped_service_pinned_bytes();
         }
         self.service_cgroup_memory_current
+    }
+
+    fn idle_target_mib(&self, current_mib: u64, floor_mib: u64) -> u64 {
+        // The balloon operates on configured RAM, including memory Linux
+        // cannot give back (notably the page metadata of large guests).
+        // MemAvailable already excludes those pages and kernel watermarks.
+        let spare =
+            (self.mem_available / MIB_BYTES).saturating_sub(CORE_IDLE_AVAILABLE_RESERVE_MIB);
+        current_mib
+            .saturating_sub(spare)
+            .max(floor_mib)
+            .min(current_mib)
     }
 
     fn allows_idle_target(&self) -> bool {
@@ -2323,6 +2361,9 @@ impl HvfBootRunner {
         let mut exit_count = 0u64;
         let mut console_output = String::new();
         let mut core_memory_policy = CoreMemoryPolicy::from_environment(self.config.memory_mib);
+        if self.options.native_memory_admission.is_some() {
+            core_memory_policy.limit_native_balloon(self.config.memory_mib);
+        }
         if self.options.native_memory_admission.is_some()
             && (!self.options.enable_native_launch
                 || !self.options.native_airgap
@@ -5877,6 +5918,63 @@ mod tests {
             ..quiet
         };
         assert!(!stalled.allows_idle_target());
+    }
+
+    #[test]
+    fn native_wake_budget_limits_balloon_debt_without_changing_launch_capacity() {
+        for (configured, idle) in [(2048, 448), (8192, 6144), (32768, 30720), (98304, 96256)] {
+            let mut policy = test_core_memory_policy(448);
+            policy.limit_native_balloon(configured);
+            let controller = CoreMemoryController::new(policy, configured, configured);
+            assert_eq!(
+                controller.target_mib(CoreMemoryTargetTransition::ReduceToIdle),
+                idle
+            );
+            assert!(controller.target_mib(CoreMemoryTargetTransition::AdjustService(512)) >= idle);
+            assert_eq!(
+                controller.target_mib(CoreMemoryTargetTransition::RestoreConfigured),
+                configured
+            );
+        }
+    }
+
+    #[test]
+    fn idle_balloon_only_takes_pages_linux_can_spare() {
+        for (current, available, expected) in [
+            (2048, 1953, 448),
+            (16384, 15855, 785),
+            (32768, 31744, 1280),
+            (32768, 256, 32768),
+            (8192, 0, 8192),
+            (512, 400, 448),
+        ] {
+            let snapshot = GuestMemorySnapshot {
+                mem_available: available * MIB_BYTES,
+                ..complete_global_memory_snapshot()
+            };
+            let target = snapshot.idle_target_mib(current, 448);
+            assert_eq!(target, expected);
+            let donated = current - target;
+            assert!(donated <= available.saturating_sub(CORE_IDLE_AVAILABLE_RESERVE_MIB));
+        }
+    }
+
+    #[test]
+    fn idle_sentinel_and_compaction_use_the_guarded_target() {
+        let mut controller = CoreMemoryController::new(test_core_memory_policy(448), 32768, 32768);
+        controller.idle_target_mib = 1280;
+        let idle = controller.target_mib(CoreMemoryTargetTransition::ReduceToIdle);
+        assert_eq!(idle, 1280);
+        controller.requested_target_mib = idle;
+        assert!(controller.idle_target_reached());
+        assert_eq!(controller.metrics().idle_target_mib, idle);
+        let now = Instant::now();
+        controller.idle_backing_compaction_deadline = Some(now);
+        assert!(controller.poll_idle_backing_compaction(now));
+        assert_eq!(
+            controller.target_mib(CoreMemoryTargetTransition::RestoreConfigured),
+            32768
+        );
     }
 
     #[test]

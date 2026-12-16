@@ -84,6 +84,11 @@ Conjet checks CPU count and physical RAM against the current Mac and its
 hypervisor before saving changes. Memory is a ceiling. Core grows and
 reclaims memory with demand. Leave headroom for macOS and other apps.
 
+Native Docker checks how much memory Linux can spare at idle and limits
+the memory balloon to 2 GiB. This bounds how much RAM Conjet must return
+to Linux before starting a build. Linux also reports free pages across the
+entire VM so macOS can reclaim memory beyond that limit.
+
 Native Docker starts with a 16 GiB sparse disk. Use `--disk 32G` to grow
 it. The maximum is the total size of the volume holding the profile.
 Actual writes still need free space. Conjet preserves existing data and
