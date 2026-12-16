@@ -82,8 +82,9 @@ Existing profile settings and Docker appliance disks stay in place. To
 change an engine, first stop that profile. `conjet start --runtime docker`
 selects the appliance. To select Native Docker for an existing profile,
 use `conjet start --runtime native-docker --cpus 2 --memory 2G --disk 16G`
-with packaged boot assets on a fresh native disk. For an existing larger
-native disk, specify its current size or a larger value. The VMM grows
+with packaged boot assets on a fresh native disk. Omit `--disk` when
+switching to Native Docker to preserve its existing size or use the
+16 GiB template on first boot. The VMM grows
 the sparse image under an exclusive lock and the bundled Linux guest
 expands ext4 at boot. The maximum is the backing volume's total capacity
 in whole GiB. A profile with a larger disk or higher CPU or RAM settings

@@ -203,6 +203,13 @@ final class ConfigTests: XCTestCase {
             XCTAssertTrue(String(describing: $0).contains("32 GiB"))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.config.path))
+
+        let partial = "[vm]\nruntime = \"native-docker\"\n"
+        XCTAssertEqual(try ConjetConfig.parseTOML(partial).diskGiB, 16)
+        try partial.write(to: paths.config, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try ConjetConfig.loadOrCreate(paths: paths).diskGiB, 32)
+        try (partial + "disk_gib = 48\n").write(to: paths.config, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try ConjetConfig.loadOrCreate(paths: paths).diskGiB, 48)
     }
 
     func testEnergyModeIsValidated() throws {

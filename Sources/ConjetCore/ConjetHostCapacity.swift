@@ -49,7 +49,7 @@ public struct ConjetHostCapacity: Equatable, Sendable {
     }
 
     // Read metadata only. Never follow a replacement symlink to choose a disk size.
-    static func nativeDiskMinimum(paths: ConjetPaths) -> Int {
+    public static func nativeDiskMinimum(paths: ConjetPaths) -> Int {
         let base = ConjetConfig.nativeDiskTemplateGiB
         let image = paths.runDirectory.appendingPathComponent("native-data/volume.raw")
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: image.path),

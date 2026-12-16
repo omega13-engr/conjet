@@ -756,7 +756,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             } catch {
                 throw configurationAccessError(path: paths.config, operation: "read Conjet config", underlying: error)
             }
-            return try parseTOML(text)
+            return try parseTOML(text, paths: paths)
         }
         let config = freshProfileConfig(paths: paths, packagedNativeDocker: bundledNativeDockerAvailable())
         do {
@@ -911,7 +911,12 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
     }
 
     public static func parseTOML(_ text: String) throws -> ConjetConfig {
+        try parseTOML(text, paths: nil)
+    }
+
+    private static func parseTOML(_ text: String, paths: ConjetPaths?) throws -> ConjetConfig {
         var config = ConjetConfig.default
+        var hasDiskSize = false
         var section = ""
 
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -970,6 +975,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             case "vm.architecture":
                 config.architecture = parseString(value)
             case "vm.disk_gib":
+                hasDiskSize = true
                 config.diskGiB = try parseInt(value, key: key)
             case "vm.disk_image_path":
                 let parsed = parseString(value)
@@ -1074,6 +1080,10 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             }
         }
 
+        // A missing size must never expand a native disk to the appliance default.
+        if !hasDiskSize, config.containerRuntime == .nativeDocker {
+            config.diskGiB = paths.map { ConjetHostCapacity.nativeDiskMinimum(paths: $0) } ?? nativeDiskTemplateGiB
+        }
         guard config.sharedDirectories.allSatisfy({ !$0.path.isEmpty }),
               Set(config.sharedDirectories.map(\.path)).count == config.sharedDirectories.count else {
             throw ConjetError.decoding("Shared folders require unique absolute paths")

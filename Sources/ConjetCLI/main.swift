@@ -1984,6 +1984,7 @@ struct ConjetCLI {
             config.memoryProfile = try parseMemoryProfile(envMemoryProfile)
         }
         let original = config
+        var hasDiskOverride = false
         var remaining = args
 
         while !remaining.isEmpty {
@@ -1994,6 +1995,7 @@ struct ConjetCLI {
             case "--memory":
                 config.memoryMiB = try parseMemoryMiB(consumeValue(flag, from: &remaining), flag: flag)
             case "--disk":
+                hasDiskOverride = true
                 let value = try consumeValue(flag, from: &remaining)
                 if let diskGiB = try parseOptionalGiB(value, flag: flag) {
                     config.diskGiB = diskGiB
@@ -2030,6 +2032,9 @@ struct ConjetCLI {
             }
         }
 
+        if !hasDiskOverride, original.containerRuntime != .nativeDocker, config.containerRuntime == .nativeDocker {
+            config.diskGiB = ConjetHostCapacity.nativeDiskMinimum(paths: paths)
+        }
         return (original, config)
     }
 

@@ -576,10 +576,17 @@ final class ConjetAppState: ObservableObject {
         guard let draft = profileConfigDraft, draft.profileName == profile.name, !profile.rootHomePath.isEmpty else { return }
         let paths = ConjetPaths(home: URL(fileURLWithPath: profile.rootHomePath, isDirectory: true), profileName: profile.name)
         do {
-            profileHostCapacity = try ConjetHostCapacity.current(
-                paths: paths,
-                nativeDocker: ConjetContainerRuntimeKind.parse(draft.runtime) == .nativeDocker
-            )
+            let native = ConjetContainerRuntimeKind.parse(draft.runtime) == .nativeDocker
+            let capacity = try ConjetHostCapacity.current(paths: paths, nativeDocker: native)
+            // Switching engines must not turn the saved appliance size into a resize request.
+            if let saved = savedProfileConfig, saved.containerRuntime != .nativeDocker {
+                if native, draft.diskGiB == saved.diskGiB {
+                    profileConfigDraft?.diskGiB = capacity.minimumDiskGiB
+                } else if !native, draft.diskGiB == profileHostCapacity?.minimumDiskGiB {
+                    profileConfigDraft?.diskGiB = saved.diskGiB
+                }
+            }
+            profileHostCapacity = capacity
         } catch {
             profileHostCapacity = nil
             profileConfigError = String(describing: error)

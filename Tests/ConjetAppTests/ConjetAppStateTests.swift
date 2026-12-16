@@ -980,6 +980,13 @@ final class ConjetAppStateTests: XCTestCase {
 
         app.loadProfileConfig(profile)
         let capacity = try XCTUnwrap(app.profileHostCapacity)
+        let applianceDisk = try XCTUnwrap(app.profileConfigDraft?.diskGiB)
+        app.profileConfigDraft?.runtime = "native-docker"
+        app.refreshProfileHostCapacity(for: profile)
+        XCTAssertEqual(app.profileConfigDraft?.diskGiB, 16)
+        app.profileConfigDraft?.runtime = "docker"
+        app.refreshProfileHostCapacity(for: profile)
+        XCTAssertEqual(app.profileConfigDraft?.diskGiB, applianceDisk)
         let requestedCPUs = min(6, capacity.cpuCount)
         let requestedMiB = min(12_288, capacity.memoryMiB)
         app.profileConfigDraft?.vmCPUs = requestedCPUs
