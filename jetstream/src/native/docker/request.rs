@@ -19,6 +19,35 @@ pub(super) struct Image {
     pub(super) diff_ids: Option<Vec<String>>,
 }
 
+// Compose labels select an accounting group only. Never interpolate them
+// into a cgroup path or replace a user-specified parent.
+pub(super) fn default_service_parent(config: &mut Value) {
+    let labels = &config["Labels"];
+    let service = ["com.docker.compose.project", "com.docker.compose.service"]
+        .iter()
+        .all(|key| labels[*key].as_str().is_some_and(|s| !s.trim().is_empty()));
+    let regular = match &labels["com.docker.compose.oneoff"] {
+        Value::Null => true,
+        Value::String(value) => value.eq_ignore_ascii_case("false"),
+        _ => false,
+    };
+    if !service || !regular {
+        return;
+    }
+    let Some(host) = config["HostConfig"].as_object() else {
+        return;
+    };
+    if host.get("Privileged") == Some(&Value::Bool(true))
+        || host.get("AutoRemove") == Some(&Value::Bool(true))
+        || host
+            .get("CgroupParent")
+            .is_some_and(|v| !v.is_null() && v != "")
+    {
+        return;
+    }
+    config["HostConfig"]["CgroupParent"] = json!(conjet_launch_service::spec::SERVICE_CGROUP);
+}
+
 pub(super) fn stop_grace(config: &Value, timeout: Option<&str>) -> Result<u64, Rejected> {
     let seconds = match timeout {
         Some(value) => value.parse::<u64>().ok(),
@@ -857,6 +886,36 @@ mod tests {
         let cpu = json!({"CpusetCpus":"3"});
         assert!(resource_limits(&cpu, 2).is_err());
         assert_eq!(resource_limits(&cpu, 4).unwrap().cpu_affinity, Some(1 << 3));
+    }
+
+    #[test]
+    fn compose_services_use_core_accounting_without_reclassifying_jobs() {
+        let base = json!({"HostConfig":{}, "Labels":{"com.docker.compose.project":"qa",
+            "com.docker.compose.service":"web", "com.docker.compose.oneoff":"False"}});
+        for parent in [Value::Null, json!("")] {
+            let mut config = base.clone();
+            config["HostConfig"]["CgroupParent"] = parent;
+            default_service_parent(&mut config);
+            assert_eq!(
+                config["HostConfig"]["CgroupParent"],
+                "conjet-services.slice"
+            );
+        }
+        for (field, key, value) in [
+            ("Labels", "com.docker.compose.oneoff", json!("True")),
+            ("Labels", "com.docker.compose.service", json!("")),
+            ("Labels", "com.docker.compose.project", Value::Null),
+            ("HostConfig", "AutoRemove", json!(true)),
+            ("HostConfig", "Privileged", json!(true)),
+            ("HostConfig", "CgroupParent", json!("custom")),
+            ("HostConfig", "CgroupParent", json!(1)),
+        ] {
+            let mut config = base.clone();
+            config[field][key] = value;
+            let expected = config.clone();
+            default_service_parent(&mut config);
+            assert_eq!(config, expected);
+        }
     }
 
     #[test]

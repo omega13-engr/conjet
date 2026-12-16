@@ -40,6 +40,8 @@ pub enum GuestMemoryError {
 pub struct GuestMemory {
     ptr: NonNull<libc::c_void>,
     len: usize,
+    #[cfg(target_os = "macos")]
+    translations: super::macos_memory::HostTranslations,
 }
 
 unsafe impl Send for GuestMemory {}
@@ -65,6 +67,8 @@ impl GuestMemory {
         Ok(Self {
             ptr: NonNull::new(ptr).expect("mmap returned null"),
             len,
+            #[cfg(target_os = "macos")]
+            translations: super::macos_memory::HostTranslations::new(len, page_size()),
         })
     }
 
@@ -74,6 +78,34 @@ impl GuestMemory {
 
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// Darwin charges a second translation when the host touches a page
+    /// already mapped by HVF. Invalidate only the host PTEs. The guest IPA
+    /// mapping and backing stay intact, including live and ballooned pages.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn trim_host_translations(&mut self, now: std::time::Instant) {
+        if !self.translations.take_batch(now) {
+            return;
+        }
+        // SAFETY: vm_state excludes all host device access for both calls.
+        // The complete anonymous range is page aligned and normally RW.
+        let result = unsafe { libc::mprotect(self.as_ptr(), self.len, libc::PROT_NONE) };
+        let error = (result != 0).then(std::io::Error::last_os_error);
+        // Restore even after partial failure. Never resume host I/O with
+        // inaccessible RAM or use discard advice on guest-owned data.
+        if unsafe { libc::mprotect(self.as_ptr(), self.len, libc::PROT_READ | libc::PROT_WRITE) }
+            != 0
+        {
+            eprintln!(
+                "fatal host RAM protection restore failure: {}",
+                std::io::Error::last_os_error()
+            );
+            std::process::abort();
+        }
+        if let Some(error) = error {
+            eprintln!("host translation trim failed: {error}");
+        }
     }
 
     pub fn host_page_size(&self) -> usize {
@@ -98,6 +130,8 @@ impl GuestMemory {
         size: usize,
     ) -> Result<Vec<u8>, GuestMemoryError> {
         let offset = self.offset_of(guest_base, guest_address, size)?;
+        #[cfg(target_os = "macos")]
+        self.translations.record(offset, size);
         let mut out = vec![0u8; size];
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -116,6 +150,8 @@ impl GuestMemory {
         bytes: &[u8],
     ) -> Result<(), GuestMemoryError> {
         let offset = self.offset_of(guest_base, guest_address, bytes.len())?;
+        #[cfg(target_os = "macos")]
+        self.translations.record(offset, bytes.len());
         self.write(offset, bytes);
         Ok(())
     }

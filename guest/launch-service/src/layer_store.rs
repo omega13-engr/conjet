@@ -29,6 +29,21 @@ pub(crate) use ancestry::Ancestry;
 pub(crate) use ancestry::Budget as AncestryBudget;
 use ancestry::{Proof, Verified};
 
+// The installer streams both a compressed blob and its expanded payload to
+// disk. Retaining both in the daemon's page cache pins guest RAM even after
+// the service exits. Advice is optional and only applies after durable sync.
+#[cfg(target_os = "linux")]
+fn release_install_cache(file: &File) {
+    use std::os::fd::AsRawFd;
+    let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    if rc != 0 {
+        eprintln!(
+            "layer cache advice failed: {}",
+            io::Error::from_raw_os_error(rc)
+        );
+    }
+}
+
 pub const CAPABILITY: &str = "native_oci_layer_store_v1";
 const RECEIPT_LIMIT: u64 = 64 * 1024 * 1024;
 const ANCESTRY_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -1245,6 +1260,8 @@ impl Store {
                     .map(|(record, _)| record)
                     .collect()
             });
+        #[cfg(target_os = "linux")]
+        let mut cold_payloads = Vec::new();
         let mut extents = BTreeMap::new();
         for record in &extraction_records {
             check()?;
@@ -1314,6 +1331,20 @@ impl Store {
                         // digests were verified. Link that private inode into the
                         // validated namespace without another payload pass.
                         fs::hard_link(payloads.join(entry.data.start.to_string()), &target)?;
+                        // Only new, private inodes. Keep small files hot and
+                        // bound the extra descriptors even for very large layers.
+                        #[cfg(target_os = "linux")]
+                        if entry.data.end - entry.data.start >= 1024 * 1024
+                            && cold_payloads.len() < 32
+                        {
+                            if let Ok(file) = OpenOptions::new()
+                                .read(true)
+                                .custom_flags(libc::O_NOFOLLOW)
+                                .open(&target)
+                            {
+                                cold_payloads.push(file);
+                            }
+                        }
                         owner(self, &target, record)?;
                         #[cfg(not(target_os = "linux"))]
                         File::open(&target)?.sync_all()?;
@@ -1403,6 +1434,8 @@ impl Store {
             check()?;
             let publish = ProfileSpan::new("stream_blob_sync_publish", blob, true);
             file.sync_all()?;
+            #[cfg(target_os = "linux")]
+            release_install_cache(&file);
             let staged = transaction.path().join("stream-blob");
             match fs::hard_link(&staged, self.blob(blob)?) {
                 Ok(()) => blob_charge.commit(),
@@ -1453,6 +1486,10 @@ impl Store {
         }
         #[cfg(not(target_os = "linux"))]
         directory.sync_all()?;
+        #[cfg(target_os = "linux")]
+        for file in cold_payloads {
+            release_install_cache(&file);
+        }
         sync_profile.success(0);
         timings.sync_ns = synchronization.elapsed().as_nanos() as u64;
         check()?;
@@ -2078,6 +2115,32 @@ mod tests {
         assert!(store.contains_history(&chain, CONFIG).is_err());
         fs::write(receipt_path, original).unwrap();
         assert!(store.contains_history(&chain, CONFIG).unwrap());
+    }
+
+    #[test]
+    fn synced_layer_remains_readable_after_cache_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let payload = "cache-test".repeat(128 * 1024);
+        let bytes = archive(&[("large", b'0', &payload), ("alias", b'1', "large")]);
+        let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        let chain = store
+            .prepare_stream(
+                Preparation {
+                    parent: None,
+                    diff_id: &digest,
+                    blob: &digest,
+                    media_type: TAR,
+                    config: CONFIG,
+                },
+                &mut bytes.as_slice(),
+                bytes.len() as u64,
+                &|| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(fs::read(store.blob(&digest).unwrap()).unwrap(), bytes);
+        assert_eq!(logical_file(&store, &chain, "large"), payload.as_bytes());
+        assert_eq!(logical_file(&store, &chain, "alias"), payload.as_bytes());
     }
 
     #[test]
