@@ -92,7 +92,7 @@ pub fn archive(
     let mut tar = tar::Archive::new(source);
     let (entries, mut end) = members(
         tar.entries_with_seek()?,
-        length,
+        TarBound::Exact(length),
         layer,
         limit,
         disk_image,
@@ -117,9 +117,16 @@ pub fn archive(
     Ok(entries)
 }
 
+// A seekable layer has a known length. A streaming import only knows
+// how much of the image's decoded byte budget is still available.
+enum TarBound {
+    Exact(u64),
+    Budget(u64),
+}
+
 fn members<R: Read>(
     source: tar::Entries<'_, R>,
-    length: u64,
+    bound: TarBound,
     layer: usize,
     limit: usize,
     disk_image: &str,
@@ -134,12 +141,24 @@ fn members<R: Read>(
         let mut entry = entry?;
         let header = entry.header();
         let file_type = header.entry_type();
-        ensure!(
-            entry.raw_file_position() <= length && entry.size() <= length,
-            "OCI tar member exceeds layer size"
-        );
-        end = entry.raw_file_position() + entry.size().div_ceil(512) * 512;
-        ensure!(end <= length, "truncated OCI tar padding");
+        let payload_end = entry
+            .raw_file_position()
+            .checked_add(entry.size())
+            .context("OCI tar member size overflow")?;
+        end = payload_end
+            .checked_next_multiple_of(512)
+            .context("OCI tar padding overflow")?;
+        match bound {
+            TarBound::Exact(length) => {
+                ensure!(payload_end <= length, "truncated OCI tar payload");
+                ensure!(end <= length, "truncated OCI tar padding");
+            }
+            TarBound::Budget(remaining) => ensure!(
+                end <= remaining,
+                "decoded OCI image byte budget exceeded in layer {} (member ends at {end} bytes, {remaining} available)",
+                layer + 1
+            ),
+        }
         if file_type == tar::EntryType::XHeader {
             ensure!(
                 extended.is_none() && entry.size() <= 4096,
@@ -183,20 +202,22 @@ fn members<R: Read>(
             continue;
         }
         let path = text_path(&raw, kind == Kind::Directory)?;
-        // Unprivileged images may contain distribution helpers installed set-ID.
-        // Keep the executable and its normal permissions, without granting that
-        // privilege in the staged root. Preserve the verified worker exception.
-        let mode = if matches!(kind, Kind::File | Kind::Hardlink)
-            && !oci::allowed_mode(kind, &path, mode, uid, gid, disk_image)
-        {
-            mode & !0o6000
-        } else {
-            mode
+        let staged_mode = match kind {
+            // Drop directory setuid at import. Keep setgid for group
+            // inheritance and the sticky bit for shared directories.
+            Kind::Directory => mode & !0o4000,
+            // Strip set-ID from distribution helpers except the pinned worker.
+            Kind::File | Kind::Hardlink
+                if !oci::allowed_mode(kind, &path, mode, uid, gid, disk_image) =>
+            {
+                mode & !0o6000
+            }
+            _ => mode,
         };
         ensure!(
-            oci::allowed_mode(kind, &path, mode, uid, gid, disk_image)
-                && uid <= 65535
-                && gid <= 65535,
+            oci::allowed_mode(kind, &path, staged_mode, uid, gid, disk_image)
+                && uid < crate::spec::ID_MAP_WIDTH
+                && gid < crate::spec::ID_MAP_WIDTH,
             "unsafe OCI mode or ownership for {path:?} (mode {mode:o}, uid {uid}, gid {gid})"
         );
         let link = extended
@@ -224,7 +245,7 @@ fn members<R: Read>(
         };
         let data = if kind == Kind::File {
             let start = entry.raw_file_position();
-            start..start + entry.size()
+            start..payload_end
         } else {
             ensure!(entry.size() == 0, "unexpected OCI tar payload");
             0..0
@@ -257,7 +278,7 @@ fn members<R: Read>(
                 )
             })?;
         let node = Entry {
-            mode,
+            mode: staged_mode,
             uid,
             gid,
             kind,
@@ -298,7 +319,7 @@ pub fn archive_stream(
     let mut tar = tar::Archive::new(Counted { source, bytes: 0 });
     let (entries, end) = members(
         tar.entries()?,
-        byte_limit,
+        TarBound::Budget(byte_limit),
         layer,
         limit,
         disk_image,
@@ -526,6 +547,101 @@ mod tests {
                 .unwrap();
         }
         tar.into_inner().unwrap()
+    }
+
+    fn directory_layer(mode: u32, uid: u64, gid: u64) -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_mode(mode);
+        header.set_uid(uid);
+        header.set_gid(gid);
+        header.set_size(0);
+        tar.append_data(&mut header, "var/cache/data/", std::io::empty())
+            .unwrap();
+        tar.into_inner().unwrap()
+    }
+
+    #[test]
+    fn decoded_budget_exhaustion_is_distinct_from_missing_payload_or_padding() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_size(1);
+        tar.append_data(&mut header, "payload", &b"x"[..]).unwrap();
+        let bytes = tar.into_inner().unwrap();
+        for (length, expected) in [
+            (512, "truncated OCI tar payload"),
+            (513, "truncated OCI tar padding"),
+        ] {
+            let mut input = std::io::Cursor::new(&bytes[..length]);
+            let error = archive(&mut input, length as u64, 2, 1, "").err().unwrap();
+            assert_eq!(error.to_string(), expected);
+            assert!(
+                archive_stream(
+                    &mut &bytes[..length],
+                    bytes.len() as u64,
+                    2,
+                    1,
+                    "",
+                    |_, _| Ok(())
+                )
+                .is_err()
+            );
+        }
+        let error = archive_stream(&mut bytes.as_slice(), 513, 2, 1, "", |_, _| {
+            panic!("an over-budget payload must never be extracted")
+        })
+        .err()
+        .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("decoded OCI image byte budget exceeded in layer 3")
+        );
+    }
+
+    #[test]
+    fn directory_import_drops_only_setuid() {
+        for (mode, expected, uid, gid) in [
+            (0o7777, 0o3777, 0, 0),
+            (0o4750, 0o750, 1000, 42),
+            (0o2750, 0o2750, 1000, 42),
+            (0o1777, 0o1777, 0, 0),
+        ] {
+            let bytes = directory_layer(mode, uid, gid);
+            let len = bytes.len() as u64;
+            let indexed = archive(&mut std::io::Cursor::new(&bytes), len, 0, 1, "").unwrap();
+            let (streamed, _) = archive_stream(&mut bytes.as_slice(), len, 0, 1, "", |_, _| {
+                panic!("directory must not deliver a payload")
+            })
+            .unwrap();
+            for entries in [indexed, streamed] {
+                let dir = &entries["var/cache/data"];
+                assert!(dir.kind == Kind::Directory);
+                assert_eq!(dir.mode, expected);
+                assert_eq!((u64::from(dir.uid), u64::from(dir.gid)), (uid, gid));
+            }
+        }
+    }
+
+    #[test]
+    fn directory_import_still_rejects_unknown_bits_and_unmapped_owners() {
+        for (mode, uid, gid) in [(0o17777, 0, 0), (0o7777, 65536, 0), (0o7777, 0, 65536)] {
+            let bytes = directory_layer(mode, uid, gid);
+            let len = bytes.len() as u64;
+            let error = archive(&mut std::io::Cursor::new(&bytes), len, 0, 1, "")
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "unsafe OCI mode or ownership for \"var/cache/data\" (mode {mode:o}, uid {uid}, gid {gid})"
+                )
+            );
+        }
     }
 
     #[test]

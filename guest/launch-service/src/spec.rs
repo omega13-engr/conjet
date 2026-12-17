@@ -155,6 +155,9 @@ pub struct LaunchSpec {
     pub additional_networks: Vec<BridgeAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<VolumeMount>,
+    // Preserve the original wire format for the first mount.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<VolumeMount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bind: Option<BindMount>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -328,6 +331,10 @@ pub struct VolumeMount {
         skip_serializing_if = "is_data_target"
     )]
     pub target: String,
+}
+
+impl VolumeMount {
+    pub const MAX_MOUNTS: usize = 8;
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -793,9 +800,8 @@ impl LaunchRequest {
                         .any(|bind| mount_paths_overlap(&bind.target, &file.target))
                         || self
                             .spec
-                            .volume
-                            .as_ref()
-                            .is_some_and(|volume| mount_paths_overlap(&volume.target, &file.target))
+                            .volume_mounts()
+                            .any(|volume| mount_paths_overlap(&volume.target, &file.target))
                         || self
                             .spec
                             .tmpfs
@@ -827,12 +833,16 @@ impl LaunchSpec {
             && !self.service_cgroup
             && !self.open_stdin
             && !self.tty
-            && self.volume.is_none()
+            && self.volume_mounts().next().is_none()
             && self.retained_layer.is_none()
             && self.host_binds().next().is_none()
             && self.tmpfs.is_empty()
             && self.device_aliases.is_empty()
             && self.build_snapshot.is_none()
+    }
+
+    pub fn volume_mounts(&self) -> impl Iterator<Item = &VolumeMount> {
+        self.volume.iter().chain(&self.volumes)
     }
 
     pub fn host_binds(&self) -> impl Iterator<Item = &BindMount> {
@@ -856,6 +866,7 @@ impl LaunchSpec {
             && (self.bind.is_none() && self.binds.is_empty())
             && !self.open_stdin
             && !self.redis_bootstrap
+            && self.volumes.is_empty()
             && self
                 .volume
                 .as_ref()
@@ -906,6 +917,7 @@ impl LaunchSpec {
             && !self.docker_net_admin
             && self.build_snapshot.is_none()
             && (self.bind.is_none() && self.binds.is_empty())
+            && self.volumes.is_empty()
             && self
                 .volume
                 .as_ref()
@@ -1004,6 +1016,20 @@ impl LaunchSpec {
         {
             return Err(SpecError::Device);
         }
+        if spec.volumes.len() >= VolumeMount::MAX_MOUNTS
+            || (!spec.volumes.is_empty() && (!search_path || spec.volume.is_none()))
+            || spec.volume_mounts().enumerate().any(|(index, volume)| {
+                volume.inode == 0
+                    || !crate::volume_disk::valid_name(&volume.name)
+                    || !valid_volume_target(&volume.target)
+                    || spec
+                        .volume_mounts()
+                        .take(index)
+                        .any(|other| mount_paths_overlap(&volume.target, &other.target))
+            })
+        {
+            return Err(SpecError::Volume);
+        }
         if spec.tmpfs.len() > TmpfsMount::MAX_MOUNTS
             || (!spec.tmpfs.is_empty()
                 && (!search_path || spec.build_snapshot.is_some() || spec.buildkit_worker))
@@ -1013,9 +1039,8 @@ impl LaunchSpec {
                         .iter()
                         .any(|other| mount_paths_overlap(&mount.target, &other.target))
                     || spec
-                        .volume
-                        .as_ref()
-                        .is_some_and(|other| mount_paths_overlap(&mount.target, &other.target))
+                        .volume_mounts()
+                        .any(|other| mount_paths_overlap(&mount.target, &other.target))
                     || spec
                         .host_binds()
                         .any(|other| mount_paths_overlap(&mount.target, &other.target))
@@ -1041,7 +1066,7 @@ impl LaunchSpec {
                 || snapshot.inode == 0
                 || snapshot.device == 0
                 || (snapshot.live_worker && !snapshot.bundle_policy)
-                || spec.volume.is_some()
+                || spec.volume_mounts().next().is_some()
                 || (spec.bind.is_some() || !spec.binds.is_empty())
                 || spec.network != "none"
                 || (spec.open_stdin && !snapshot.live_worker)
@@ -1062,13 +1087,6 @@ impl LaunchSpec {
         {
             return Err(SpecError::Resources);
         }
-        if spec.volume.as_ref().is_some_and(|volume| {
-            volume.inode == 0
-                || !crate::volume_disk::valid_name(&volume.name)
-                || !valid_volume_target(&volume.target)
-        }) {
-            return Err(SpecError::Volume);
-        }
         let mounts: Vec<_> = spec.host_binds().collect();
         if mounts.len() > 8
             || mounts.iter().enumerate().any(|(index, bind)| {
@@ -1082,9 +1100,8 @@ impl LaunchSpec {
             || mounts.iter().any(|bind| {
                 !search_path
                     || spec
-                        .volume
-                        .as_ref()
-                        .is_some_and(|volume| mount_paths_overlap(&volume.target, &bind.target))
+                        .volume_mounts()
+                        .any(|volume| mount_paths_overlap(&volume.target, &bind.target))
                     || !valid_bind_target(&bind.target)
                     || (bind.file && (!bind.read_only || spec.uid != 0 || spec.gid != 0))
                     || handshake::unhex::<16>(&bind.lease).is_err()
@@ -1207,6 +1224,7 @@ impl LaunchSpec {
             || (spec.redis_bootstrap && (!search_path || !spec.can_bootstrap_redis()))
             || (spec.buildkit_worker
                 && (!search_path
+                    || !spec.volumes.is_empty()
                     || (!spec.can_start_buildkit()
                         && !buildkit_control_exec(&spec.image_digest, &spec.argv))))
         {
@@ -1382,6 +1400,7 @@ mod tests {
                 bridge_ipam: None,
                 additional_networks: Vec::new(),
                 volume: None,
+                volumes: Vec::new(),
                 bind: None,
                 binds: Vec::new(),
                 tmpfs: Vec::new(),
@@ -1462,6 +1481,109 @@ mod tests {
         ] {
             assert!(!valid_volume_target(path));
         }
+    }
+
+    fn volume(target: &str) -> VolumeMount {
+        VolumeMount {
+            name: "fixture-data".into(),
+            inode: 23,
+            target: target.into(),
+            read_only: false,
+            docker_copy_up: Some(true),
+        }
+    }
+
+    #[test]
+    fn additional_volume_mounts_preserve_single_mount_wire_format_and_access() {
+        let mut spec = valid().spec;
+        spec.volume = Some(volume("/data"));
+        let legacy = serde_json::to_value(&spec).unwrap();
+        assert!(legacy.get("volumes").is_none());
+        assert!(legacy["volume"].get("target").is_none());
+        let mut spec: LaunchSpec = serde_json::from_value(legacy).unwrap();
+        assert_eq!(spec.volume_mounts().count(), 1);
+
+        // One volume may be mounted at multiple distinct paths with separate flags.
+        spec.volumes.push(VolumeMount {
+            read_only: true,
+            docker_copy_up: Some(false),
+            ..volume("/archive")
+        });
+        let spec: LaunchSpec = serde_json::from_slice(&serde_json::to_vec(&spec).unwrap()).unwrap();
+        assert!(spec.validate_exec().is_ok());
+        assert_eq!(spec.validate().err(), Some(SpecError::Volume));
+        assert_eq!(
+            spec.volume_mounts()
+                .map(|v| (v.target.as_str(), v.read_only, v.docker_copy_up))
+                .collect::<Vec<_>>(),
+            [
+                ("/data", false, Some(true)),
+                ("/archive", true, Some(false))
+            ]
+        );
+    }
+
+    #[test]
+    fn volume_limits_and_identity_checks_apply_to_every_mount() {
+        let mut spec = valid().spec;
+        spec.volumes = (1..VolumeMount::MAX_MOUNTS)
+            .map(|i| volume(&format!("/dir/{i}")))
+            .collect();
+        assert_eq!(spec.validate_exec().err(), Some(SpecError::Volume));
+        spec.volume = Some(volume("/dir/0"));
+        assert!(spec.validate_exec().is_ok());
+        spec.volumes.push(volume("/extra"));
+        assert_eq!(spec.validate_exec().err(), Some(SpecError::Volume));
+        spec.volumes.pop();
+        for target in ["/dir/0", "/dir", "/dir/1/nested", "/etc/config", "/proc"] {
+            spec.volumes[1].target = target.into();
+            assert_eq!(spec.validate_exec().err(), Some(SpecError::Volume));
+        }
+        spec.volumes[1] = volume("/dir/2");
+        spec.volumes[1].inode = 0;
+        assert_eq!(spec.validate_exec().err(), Some(SpecError::Volume));
+        spec.volumes[1] = volume("/dir/2");
+        spec.volumes[1].name = "../invalid".into();
+        assert_eq!(spec.validate_exec().err(), Some(SpecError::Volume));
+    }
+
+    #[test]
+    fn additional_volume_targets_cannot_shadow_other_mounts_or_initial_files() {
+        let mut request = valid();
+        let spec = &mut request.spec;
+        spec.volume = Some(volume("/data"));
+        spec.volumes.push(volume("/store"));
+        spec.bind = Some(BindMount {
+            target: "/store/bind".into(),
+            lease: "42".repeat(16),
+            read_only: false,
+            file: false,
+        });
+        assert_eq!(spec.validate_exec().err(), Some(SpecError::Volume));
+        spec.bind = None;
+        spec.tmpfs.push(TmpfsMount {
+            target: "/store/tmp".into(),
+            size_bytes: None,
+            mode: 0o700,
+            uid: 0,
+            gid: 0,
+            read_only: false,
+        });
+        assert_eq!(spec.validate_exec().err(), Some(SpecError::Volume));
+        spec.tmpfs.clear();
+        assert!(spec.validate_exec().is_ok());
+        request
+            .initial_files
+            .push(crate::initial_files::InitialFile {
+                target: "/store/file".into(),
+                mode: 0o600,
+                uid: 0,
+                gid: 0,
+                data: String::new(),
+                read_only_task_data: false,
+            });
+        assert!(crate::initial_files::valid(&request.initial_files));
+        assert_eq!(request.validate_oci().err(), Some(SpecError::Volume));
     }
 
     #[test]
@@ -1673,6 +1795,9 @@ mod tests {
         });
         request.spec.redis_bootstrap = true;
         assert!(request.spec.validate_exec().is_ok());
+        let mut extra = request.spec.clone();
+        extra.volumes.push(volume("/extra"));
+        assert_eq!(extra.validate_exec().err(), Some(SpecError::Identity));
 
         let mut different_entrypoint = request.spec.clone();
         different_entrypoint.argv[0] = "/bin/sh".into();
@@ -1714,6 +1839,10 @@ mod tests {
         });
         let validate = |spec| LaunchRequest { spec, ..valid() }.validate_oci();
         assert!(validate(spec.clone()).is_ok());
+        let mut extra = spec.clone();
+        extra.volumes.push(volume("/extra"));
+        assert!(!extra.can_start_buildkit());
+        assert_eq!(validate(extra).err(), Some(SpecError::Identity));
         let mut overlay = spec.clone();
         overlay.argv[BUILDKIT_SNAPSHOTTER_ARG] = Snapshotter::Overlay.worker_arg().into();
         assert!(validate(overlay.clone()).is_ok());
@@ -1724,6 +1853,8 @@ mod tests {
         control.set_exec_argv(["buildctl", "debug", "workers"].map(String::from).to_vec());
         assert!(control.buildkit_worker);
         assert!(control.validate_exec().is_ok());
+        control.volumes.push(volume("/extra"));
+        assert_eq!(control.validate_exec().err(), Some(SpecError::Identity));
 
         let mut observer = spec.clone();
         observer.set_exec_argv(

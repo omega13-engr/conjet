@@ -564,7 +564,7 @@ struct Record {
     slot_expires: Option<Instant>,
     slot_expired: bool,
     memory_limit_bytes: u64,
-    volume: Option<crate::spec::VolumeMount>,
+    volumes: Vec<crate::spec::VolumeMount>,
     bind_leases: Vec<String>,
     build_snapshot: Option<crate::build_snapshot::Snapshot>,
     build_runtime_owned: bool,
@@ -588,6 +588,13 @@ struct Trace {
 }
 
 impl Record {
+    fn worker_cache(&self) -> Option<&crate::spec::VolumeMount> {
+        match self.volumes.as_slice() {
+            [cache] if self.buildkit_worker => Some(cache),
+            _ => None,
+        }
+    }
+
     fn cgroup_path(&self, oci: bool) -> std::path::PathBuf {
         let id = &self.handle.workload_id;
         if let Some(owner) = &self.build_parent {
@@ -1572,10 +1579,13 @@ impl FreshFixture {
                     .transpose()?
             },
         };
-        if let Some(volume) = &spec.volume {
-            if !self.oci || !crate::volume_disk::guest::available() {
-                return Err(("unsupported_option", "native volume disk is not configured"));
-            }
+        if spec.volume_mounts().next().is_some()
+            && (!self.oci || !crate::volume_disk::guest::available())
+        {
+            return Err(("unsupported_option", "native volume disk is not configured"));
+        }
+        // Validate the entire set under the admission lock before any copy-up.
+        for volume in spec.volume_mounts() {
             let info = crate::volume_disk::guest::inspect(&volume.name)
                 .map_err(|_| ("not_found", "native volume is unavailable"))?;
             if info.inode != volume.inode {
@@ -1618,11 +1628,10 @@ impl FreshFixture {
             }
             if let Some(live) = &live {
                 if !ledger.record(&live.owner).is_some_and(|worker| {
-                    worker.buildkit_worker
-                        && worker.phase == Phase::Running
+                    worker.phase == Phase::Running
                         && !worker.cancelled
                         && worker.terminate_requested.is_none()
-                        && worker.volume.as_ref().is_some_and(|volume| {
+                        && worker.worker_cache().is_some_and(|volume| {
                             volume.name == live.volume.name && volume.inode == live.volume.inode
                         })
                 }) {
@@ -1746,7 +1755,7 @@ impl FreshFixture {
             ));
         }
         let id: [u8; 16] = random().map_err(|_| ("busy", "secure workload ID unavailable"))?;
-        if let Some(volume) = &spec.volume {
+        for volume in spec.volume_mounts() {
             crate::volume_disk::guest::initialize_mount(
                 volume,
                 &spec.image_digest,
@@ -1758,6 +1767,12 @@ impl FreshFixture {
                     "cannot initialize native volume ownership",
                 )
             })?;
+            if Instant::now() >= deadline {
+                return Err((
+                    "deadline_exceeded",
+                    "native volume initialization timed out",
+                ));
+            }
         }
         let record = Record {
             handle: Handle {
@@ -1801,10 +1816,11 @@ impl FreshFixture {
             slot_expires: prepared.then(|| Instant::now() + SLOT_TTL),
             slot_expired: false,
             memory_limit_bytes: spec.limits.memory_bytes,
-            volume: spec
-                .volume
-                .clone()
-                .or_else(|| live.as_ref().map(|build| build.volume.clone())),
+            volumes: spec
+                .volume_mounts()
+                .chain(live.as_ref().map(|build| &build.volume))
+                .cloned()
+                .collect(),
             bind_leases: spec.host_binds().map(|bind| bind.lease.clone()).collect(),
             build_snapshot: spec.build_snapshot.clone(),
             build_runtime_owned: build,
@@ -3826,12 +3842,9 @@ impl FreshFixture {
                     return Err(("busy", "native volume registry is draining"));
                 }
                 if let VolumeOperation::Remove { name, .. } = &request.operation
-                    && guard.active().any(|record| {
-                        record
-                            .volume
-                            .as_ref()
-                            .is_some_and(|volume| &volume.name == name)
-                    })
+                    && guard
+                        .active()
+                        .any(|record| record.volumes.iter().any(|volume| &volume.name == name))
                 {
                     return Err(("in_use", "native volume is owned by a workload"));
                 }
@@ -4746,8 +4759,8 @@ impl FreshFixture {
                 .buildkit_snapshotter()
                 .ok_or(("stale_generation", "missing BuildKit snapshotter identity"))?;
             let volume = record
-                .volume
-                .clone()
+                .worker_cache()
+                .cloned()
                 .ok_or(("stale_generation", "missing BuildKit worker cache lease"))?;
             (
                 pidfd

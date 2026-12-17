@@ -222,10 +222,7 @@ mod tests {
         let (binds, volumes) = super::split_requests(&host).unwrap();
         assert_eq!(binds["HostConfig"]["Mounts"], host["Mounts"]);
         assert_eq!(
-            super::super::volume::requested(&volumes)
-                .unwrap()
-                .unwrap()
-                .name,
+            super::super::volume::requested(&volumes).unwrap()[0].name,
             Some("postgres_data")
         );
     }

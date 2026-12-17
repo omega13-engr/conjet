@@ -559,7 +559,7 @@ fn mount_tmpfs(root: &CStr, mount: &crate::spec::TmpfsMount) -> io::Result<()> {
 impl FileBinding {
     fn prepare(spec: &LaunchSpec, root: &Path) -> io::Result<Vec<Self>> {
         let mut sources = Vec::new();
-        if let Some(volume) = &spec.volume {
+        for volume in spec.volume_mounts() {
             if !valid_volume_target(&volume.target) {
                 return Err(io::Error::other("unsupported native named volume target"));
             }
@@ -1353,4 +1353,38 @@ fn copy_owner_mode(path: &Path, metadata: &Metadata) -> io::Result<()> {
         path,
         fs::Permissions::from_mode(metadata.mode() & crate::oci::mode_mask(kind)),
     )
+}
+
+#[test]
+fn file_bindings_preserve_each_volume_identity_target_and_access() {
+    let spec: LaunchSpec = serde_json::from_value(serde_json::json!({
+        "image_digest": format!("sha256:{}", "42".repeat(32)),
+        "argv": ["/bin/probe"], "env": [], "cwd": "/", "uid": 0, "gid": 0,
+        "network": "none", "limits": crate::spec::NATIVE_LIMITS,
+        "volume":{"name":"data","inode":11,"read_only":false,"docker_copy_up":true},
+        "volumes":[
+            {"name":"config","inode":12,"target":"/app/config","read_only":true,"docker_copy_up":false},
+            {"name":"logs","inode":13,"target":"/app/logs","read_only":false,"docker_copy_up":true}
+        ],
+        "bind":{"lease":"ab".repeat(16),"target":"/input","read_only":true}
+    }))
+    .unwrap();
+    let bindings = FileBinding::prepare(&spec, Path::new("/rootfs")).unwrap();
+    assert_eq!(bindings.len(), 4);
+    for (binding, expected) in bindings.iter().zip(spec.volume_mounts()) {
+        let BindingSource::Volume(source) = &binding.source else {
+            panic!("ordinary volume expected");
+        };
+        assert_eq!(source.name, expected.name);
+        assert_eq!(source.inode, expected.inode);
+        assert_eq!(source.docker_copy_up, expected.docker_copy_up);
+        assert_eq!(binding.read_only, expected.read_only);
+        assert_eq!(binding.destination, expected.target);
+        assert_eq!(
+            binding.target.to_bytes(),
+            format!("/rootfs{}", expected.target).as_bytes()
+        );
+    }
+    assert!(matches!(&bindings[3].source, BindingSource::Bind(_)));
+    assert_eq!(bindings[3].destination, "/input");
 }

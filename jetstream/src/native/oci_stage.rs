@@ -462,7 +462,7 @@ pub(super) fn publish_layer_receipt(
     let (manifest, mut receipt) = verify_metadata(layout, manifest_digest, usage)?;
     metadata.success(0);
     let mut compressed = DISK_COMPRESSED_BUDGET;
-    let mut budget = packed::BYTE_LIMIT;
+    let mut budget = layer_stream::DECODED_IMAGE_LIMIT;
     let mut tree = Tree::new();
     for (index, descriptor) in manifest.layers.iter().enumerate() {
         compressed = compressed

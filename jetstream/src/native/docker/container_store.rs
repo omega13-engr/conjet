@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use conjet_launch_service::initial_files::{self, InitialFile};
-use conjet_launch_service::spec::valid_retained_layer_id;
+use conjet_launch_service::spec::{mount_paths_overlap, valid_retained_layer_id, VolumeMount};
 
 use super::{request, volume, CONTAINERS};
 
@@ -28,7 +28,9 @@ pub(super) struct Record {
     pub(super) created_nanos: u32,
     pub(super) config: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) inherited_volume: Option<volume::InheritedVolume>,
+    pub(super) inherited_volume: Option<volume::Mounted>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) additional_inherited_volumes: Vec<volume::Mounted>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) initial_files: Vec<InitialFile>,
     pub(super) image: String,
@@ -44,6 +46,33 @@ pub(super) struct Record {
 }
 
 pub(super) type Records = BTreeMap<String, Record>;
+
+impl Record {
+    pub(super) fn inherited_volumes(&self) -> impl Iterator<Item = &volume::Mounted> {
+        self.inherited_volume
+            .iter()
+            .chain(&self.additional_inherited_volumes)
+    }
+
+    fn valid_inheritance(&self) -> bool {
+        if self.inherited_volume.is_none() {
+            return self.additional_inherited_volumes.is_empty();
+        }
+        let Ok(Some((_, read_only))) = volume::source(&self.config["HostConfig"]["VolumesFrom"])
+        else {
+            return false;
+        };
+        self.additional_inherited_volumes.len() < VolumeMount::MAX_MOUNTS
+            && self.inherited_volumes().enumerate().all(|(index, volume)| {
+                volume.valid_inherited()
+                    && (!read_only || volume.mount.read_only)
+                    && !self
+                        .inherited_volumes()
+                        .take(index)
+                        .any(|other| mount_paths_overlap(&volume.mount.target, &other.mount.target))
+            })
+    }
+}
 
 pub(super) fn load(root: &Path) -> anyhow::Result<Records> {
     let path = root.join(FILE);
@@ -84,14 +113,7 @@ pub(super) fn load(root: &Path) -> anyhow::Result<Records> {
                 && record.image.len() <= 512,
             "invalid saved container configuration"
         );
-        ensure!(
-            record.inherited_volume.as_ref().is_none_or(|volume| {
-                volume.valid()
-                    && super::volume::source(&record.config["HostConfig"]["VolumesFrom"])
-                        .is_ok_and(|source| source.is_some())
-            }),
-            "invalid saved inherited volume"
-        );
+        ensure!(record.valid_inheritance(), "invalid saved inherited volume");
         ensure!(
             initial_files::valid(&record.initial_files),
             "invalid saved initial files"
@@ -150,6 +172,7 @@ mod tests {
             created_nanos: 123_456_789,
             config: json!({"Image":"tag:local"}),
             inherited_volume: None,
+            additional_inherited_volumes: Vec::new(),
             initial_files: Vec::new(),
             image: format!("docker.io/library/alpine@sha256:{}", "a".repeat(64)),
             generation: 2,
@@ -208,7 +231,7 @@ mod tests {
                 created: 17,
                 created_nanos: 0,
                 config: json!({"Image":"tag:local","HostConfig":{"VolumesFrom":["removed:ro"]}}),
-                inherited_volume: Some(volume::InheritedVolume {
+                inherited_volume: Some(volume::Mounted {
                     mount: conjet_launch_service::spec::VolumeMount {
                         name: "shared".into(),
                         inode: 42,
@@ -218,6 +241,7 @@ mod tests {
                     },
                     anonymous: false,
                 }),
+                additional_inherited_volumes: Vec::new(),
                 initial_files: Vec::new(),
                 image: "tag:local".into(),
                 generation: 0,
@@ -240,6 +264,32 @@ mod tests {
             ("shared", 42)
         );
         assert!(inherited.mount.read_only);
+
+        let mut second = inherited;
+        second.mount.target = "/archive".into();
+        second.mount.name = "archived".into();
+        second.mount.inode = 77;
+        records
+            .get_mut(&id)
+            .unwrap()
+            .additional_inherited_volumes
+            .push(second);
+        save(&root, &records).unwrap();
+        let restored = load(&root).unwrap();
+        let mounts = restored[&id].inherited_volumes().collect::<Vec<_>>();
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[1].mount.inode, 77);
+        assert_eq!(mounts[1].mount.target, "/archive");
+        records.get_mut(&id).unwrap().additional_inherited_volumes[0]
+            .mount
+            .target = "/data/b".into();
+        save(&root, &records).unwrap();
+        assert!(load(&root).is_err());
+        records
+            .get_mut(&id)
+            .unwrap()
+            .additional_inherited_volumes
+            .clear();
 
         records
             .get_mut(&id)

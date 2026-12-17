@@ -13,6 +13,10 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 
+// Streamed layers are hashed in bounded chunks. Their decoded history can
+// exceed both the compressed transfer size and the legacy packed file limit.
+pub const DECODED_IMAGE_LIMIT: u64 = 16 * 1024 * 1024 * 1024;
+
 struct Verified<'a, R, F> {
     source: R,
     hash: Sha256,
@@ -56,7 +60,15 @@ impl<R: Read, F: Fn() -> anyhow::Result<()>> Read for Verified<'_, R, F> {
         reading.success(n as u64);
         self.count += n as u64;
         if self.count > self.limit {
-            return Err(io::Error::other("stream exceeds byte limit"));
+            let kind = if self.stage == "compressed_sha256" {
+                "compressed OCI layer"
+            } else {
+                "decoded OCI image"
+            };
+            return Err(io::Error::other(format!(
+                "{kind} byte budget exceeded ({} bytes available)",
+                self.limit
+            )));
         }
         let hash = Operation::new(self.stage);
         self.hash.update(&output[..n]);
@@ -109,10 +121,11 @@ pub(crate) fn extract(
     check: &impl Fn() -> anyhow::Result<()>,
     reserve: &mut impl FnMut(u64) -> anyhow::Result<()>,
 ) -> anyhow::Result<(BTreeMap<String, Entry>, u64)> {
+    let mut buffer = [0; 64 * 1024];
     verify(
         source,
         descriptor,
-        packed::BYTE_LIMIT,
+        DECODED_IMAGE_LIMIT,
         check,
         |entry, reader| {
             check()?;
@@ -121,7 +134,6 @@ pub(crate) fn extract(
             let mut file = File::create_new(payloads.join(entry.data.start.to_string()))?;
             let operation = Operation::new("stream_payload_file");
             let mut remaining = length;
-            let mut buffer = [0; 64 * 1024];
             while remaining > 0 {
                 check()?;
                 let chunk = remaining.min(buffer.len() as u64) as usize;
@@ -157,7 +169,7 @@ fn verify(
     payload: impl FnMut(&Entry, &mut dyn Read) -> anyhow::Result<()>,
 ) -> anyhow::Result<(BTreeMap<String, Entry>, u64)> {
     ensure!(
-        budget <= packed::BYTE_LIMIT,
+        budget <= DECODED_IMAGE_LIMIT,
         "invalid decoded stream budget"
     );
     ensure!(
@@ -238,7 +250,24 @@ mod tests {
         assert_eq!(size, budget);
         assert_eq!(entries["large"].data, 512..512 + 128 * 1024);
         assert_eq!(entries["large"].layer, 3);
-        assert!(inspect(bytes.as_slice(), descriptor(), budget - 1).is_err());
+        let error = inspect(bytes.as_slice(), descriptor(), budget - 1)
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("decoded OCI image byte budget exceeded")
+        );
+        assert!(inspect(bytes.as_slice(), descriptor(), DECODED_IMAGE_LIMIT).is_ok());
+        assert!(inspect(bytes.as_slice(), descriptor(), DECODED_IMAGE_LIMIT + 1).is_err());
+        let oversized = Descriptor {
+            size: packed::BYTE_LIMIT + 1,
+            ..descriptor()
+        };
+        let error = inspect(bytes.as_slice(), oversized, DECODED_IMAGE_LIMIT)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "invalid compressed stream length");
         for invalid in [
             Descriptor {
                 blob: &diff,

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use conjet_launch_service::handshake::{hex, random};
-use conjet_launch_service::spec::{valid_volume_target, VolumeMount};
+use conjet_launch_service::spec::{mount_paths_overlap, valid_volume_target, VolumeMount};
 use conjet_launch_service::volume_disk::{encode_labels, valid_name, VolumeLabels};
 use conjet_launch_service::wire::{Kind, WireError};
 use serde::{Deserialize, Serialize};
@@ -13,14 +13,15 @@ const ANONYMOUS_LABEL: &str = "com.docker.volume.anonymous";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct InheritedVolume {
+pub(super) struct Mounted {
     pub mount: VolumeMount,
     pub anonymous: bool,
 }
 
-impl InheritedVolume {
-    pub(super) fn valid(&self) -> bool {
+impl Mounted {
+    pub(super) fn valid_inherited(&self) -> bool {
         valid_name(&self.mount.name)
+            && !super::build_api::private_cache_name(&self.mount.name)
             && self.mount.inode != 0
             && valid_volume_target(&self.mount.target)
             && self.mount.docker_copy_up == Some(false)
@@ -50,7 +51,7 @@ pub(super) fn source(value: &Value) -> Result<Option<(&str, bool)>, Rejected> {
 pub(super) fn inherit(
     ledger: &Ledger,
     (reference, read_only): (&str, bool),
-) -> Result<Option<InheritedVolume>, Rejected> {
+) -> Result<Vec<Mounted>, Rejected> {
     let source = ledger
         .active
         .iter()
@@ -69,17 +70,24 @@ pub(super) fn inherit(
             .is_some_and(|mounts| !mounts.is_empty())
     {
         return Err(Rejected::bad(
-            "VolumesFrom supports an ordinary native volume",
+            "VolumesFrom supports ordinary native volumes only",
         ));
     }
-    Ok(source.volume.clone().map(|mut mount| {
-        mount.read_only |= read_only;
-        mount.docker_copy_up = Some(false);
-        InheritedVolume {
-            mount,
-            anonymous: source.anonymous_volume,
+    let mut volumes = source.volumes.clone();
+    for volume in &mut volumes {
+        volume.mount.read_only |= read_only;
+        volume.mount.docker_copy_up = Some(false);
+    }
+    Ok(volumes)
+}
+
+pub(super) fn set_spec(spec: &mut Value, volumes: &[Mounted]) {
+    if let Some((first, remaining)) = volumes.split_first() {
+        spec["volume"] = json!(first.mount);
+        if !remaining.is_empty() {
+            spec["volumes"] = remaining.iter().map(|v| json!(v.mount)).collect();
         }
-    }))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -90,23 +98,44 @@ pub(super) struct Mount<'a> {
     pub copy_up: bool,
 }
 
-pub(super) fn requested(config: &Value) -> Result<Option<Mount<'_>>, Rejected> {
-    let value = &config["HostConfig"]["Mounts"];
-    let binds = &config["HostConfig"]["Binds"];
-    let has_binds = !binds.is_null() && !binds.as_array().is_some_and(Vec::is_empty);
-    if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
-        return if has_binds {
-            named_bind(binds).map(Some)
-        } else {
-            Ok(None)
-        };
-    }
-    if has_binds {
-        return Err(Rejected::bad("only one native named volume is supported"));
-    }
-    let Some([mount]) = value.as_array().map(Vec::as_slice) else {
-        return Err(Rejected::bad("only one native named volume is supported"));
+pub(super) fn requested(config: &Value) -> Result<Vec<Mount<'_>>, Rejected> {
+    let host = &config["HostConfig"];
+    let entries = |key: &str| match &host[key] {
+        Value::Null => Ok(&[][..]),
+        Value::Array(items) => Ok(items.as_slice()),
+        _ => Err(Rejected::bad(format!("{key} must be an array"))),
     };
+    let binds = entries("Binds")?;
+    let mounts = entries("Mounts")?;
+    if binds.len() + mounts.len() > VolumeMount::MAX_MOUNTS {
+        return Err(Rejected::bad(format!(
+            "at most {} native volumes are supported",
+            VolumeMount::MAX_MOUNTS
+        )));
+    }
+    let mut result: Vec<Mount<'_>> = Vec::with_capacity(binds.len() + mounts.len());
+    for mount in binds
+        .iter()
+        .map(named_bind)
+        .chain(mounts.iter().map(long_mount))
+    {
+        let mount = mount?;
+        if result
+            .iter()
+            .any(|prior| mount_paths_overlap(prior.target, mount.target))
+        {
+            return Err(Rejected::bad("native volume mount targets overlap"));
+        }
+        // The anonymous volume's persisted identity is the container ID.
+        if mount.name.is_none() && result.iter().any(|prior| prior.name.is_none()) {
+            return Err(Rejected::bad("only one anonymous volume is supported"));
+        }
+        result.push(mount);
+    }
+    Ok(result)
+}
+
+fn long_mount(mount: &Value) -> Result<Mount<'_>, Rejected> {
     let mount = request::object(mount, "Docker mount")?
         .ok_or_else(|| Rejected::bad("invalid Docker mount"))?;
     for key in mount.keys() {
@@ -145,18 +174,15 @@ pub(super) fn requested(config: &Value) -> Result<Option<Mount<'_>>, Rejected> {
             copy_up = options.get("NoCopy").and_then(Value::as_bool) != Some(true);
         }
     }
-    Ok(Some(Mount {
+    Ok(Mount {
         name,
         target,
         read_only,
         copy_up,
-    }))
+    })
 }
 
-fn named_bind(value: &Value) -> Result<Mount<'_>, Rejected> {
-    let Some([binding]) = value.as_array().map(Vec::as_slice) else {
-        return Err(Rejected::bad("only one native named volume is supported"));
-    };
+fn named_bind(binding: &Value) -> Result<Mount<'_>, Rejected> {
     let invalid = || Rejected::bad("HostConfig Binds requires a named volume and supported target");
     let mut parts = binding.as_str().ok_or_else(invalid)?.split(':');
     let name = parts
@@ -210,7 +236,7 @@ mod tests {
     #[test]
     fn short_mount_syntax_keeps_host_paths_and_flags_out() {
         assert_eq!(
-            named_bind(&json!(["owned:/data:ro"])).unwrap(),
+            named_bind(&json!("owned:/data:ro")).unwrap(),
             Mount {
                 name: Some("owned"),
                 target: "/data",
@@ -225,7 +251,58 @@ mod tests {
             "owned:/data:rw,z",
             "owned:/data:ro:rw",
         ] {
-            assert!(named_bind(&json!([input])).is_err(), "{input}");
+            assert!(named_bind(&json!(input)).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn mixed_volume_encodings_keep_target_mode_and_copy_policy_per_mount() {
+        let config = json!({"HostConfig": {
+            "Binds": ["first:/app/first:rw", "second:/app/second:ro"],
+            "Mounts": [
+                {"Type":"volume","Source":"third","Target":"/app/third",
+                 "ReadOnly":true,"VolumeOptions":{"NoCopy":true}},
+                {"Type":"volume","Source":"first","Target":"/mirror"}
+            ]
+        }});
+        let mounts = requested(&config).unwrap();
+        assert_eq!(
+            mounts
+                .iter()
+                .map(|m| (m.name, m.target, m.read_only, m.copy_up))
+                .collect::<Vec<_>>(),
+            [
+                (Some("first"), "/app/first", false, true),
+                (Some("second"), "/app/second", true, true),
+                (Some("third"), "/app/third", true, false),
+                (Some("first"), "/mirror", false, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn volume_requests_check_all_entries_before_resolving_any_mounts() {
+        let mounts = (0..VolumeMount::MAX_MOUNTS)
+            .map(|i| format!("v{i}:/root/dir{i}"))
+            .collect::<Vec<_>>();
+        let mut config = json!({"HostConfig":{"Binds":mounts}});
+        assert_eq!(requested(&config).unwrap().len(), VolumeMount::MAX_MOUNTS);
+        config["HostConfig"]["Mounts"] = json!([{"Type":"volume","Target":"/other"}]);
+        assert!(requested(&config).is_err());
+        for target in ["/app/data", "/app/data/child", "/app", "/etc/hosts"] {
+            let config = json!({"HostConfig":{
+                "Binds":["first:/app/data"],
+                "Mounts":[{"Type":"volume","Source":"second","Target":target}]
+            }});
+            assert!(requested(&config).is_err(), "{target}");
+        }
+        for bad in [
+            json!({"Binds":["first:/a","second:/b:invalid"]}),
+            json!({"Binds":["first:/a"],"Mounts":{}}),
+            json!({"Mounts":[{"Type":"volume","Target":"/a"},{"Type":"volume","Target":"/b"}]}),
+            json!({"Binds":["first:/a"],"Mounts":[{"Type":"volume","Source":"../bad","Target":"/b"}]}),
+        ] {
+            assert!(requested(&json!({"HostConfig":bad})).is_err(), "{bad}");
         }
     }
 

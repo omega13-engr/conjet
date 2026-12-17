@@ -64,11 +64,18 @@ pub(super) fn relay(
     let handle = {
         let mut state = item.state();
         loop {
-            if !active_generation(&state) || Instant::now() >= deadline {
+            if state.removed || state.error.is_some() || Instant::now() >= deadline {
                 return Ok(false);
             }
-            if let Some(handle) = &state.native_handle {
-                break handle.clone();
+            // A live attachment may precede the restart. Do not send its
+            // input to an old handle, or to a later generation.
+            if state.generation >= generation {
+                if !active_generation(&state) {
+                    return Ok(false);
+                }
+                if let Some(handle) = &state.native_handle {
+                    break handle.clone();
+                }
             }
             let (next, _) = item
                 .changed

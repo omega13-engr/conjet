@@ -1,5 +1,5 @@
 //! Validated transport representation of one immutable OCI root.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -170,7 +170,9 @@ impl Root {
             !self.records.is_empty() && self.records.len() <= max_records,
             "invalid OCI rootfs entry count"
         );
-        let mut types = BTreeMap::new();
+        // Merged roots can be verified once per layer during reconstruction.
+        // This index is only for identity and parent lookups, never ordering.
+        let mut types = HashMap::with_capacity(self.records.len());
         // The merged image can contain paths inherited from many small layers.
         let mut names_left = packed::NAME_BYTES_LIMIT;
         let disk_image = if disk {
@@ -214,15 +216,13 @@ impl Root {
                 );
             }
         }
-        for path in types.keys() {
-            if let Some((parent, _)) = path.rsplit_once('/') {
+        for record in &self.records {
+            if let Some((parent, _)) = record.path.rsplit_once('/') {
                 ensure!(
                     types.get(parent) == Some(&Kind::Directory),
                     "OCI rootfs entry has a missing or non-directory parent"
                 );
             }
-        }
-        for record in &self.records {
             if record.kind == Kind::Hardlink {
                 ensure!(
                     types.get(record.target.as_str()) == Some(&Kind::File),

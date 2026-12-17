@@ -57,7 +57,12 @@ impl Proof {
             }
         }
         let mut hash = Hash(Sha256::new());
-        serde_json::to_writer(&mut hash, receipt)?;
+        // Feed the exact canonical encoding to SHA-256 in blocks instead of
+        // dispatching a hash update for every individual JSON token.
+        let mut writer = BufWriter::new(&mut hash);
+        serde_json::to_writer(&mut writer, receipt)?;
+        writer.flush()?;
+        drop(writer);
         Ok(Self {
             chain: chain.to_owned(),
             digest: hash.0.finalize().into(),

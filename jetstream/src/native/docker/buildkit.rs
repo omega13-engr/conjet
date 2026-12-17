@@ -30,7 +30,7 @@ pub(super) fn requested(
     name: &str,
     config: &Value,
     reference: &str,
-    mount: Option<&volume::Mount<'_>>,
+    mounts: &[volume::Mount<'_>],
 ) -> Result<Option<&'static str>, Rejected> {
     let host = &config["HostConfig"];
     if host["Privileged"] != true {
@@ -99,11 +99,9 @@ pub(super) fn requested(
         ]
         .iter()
         .any(|key| !request::falsey(&config[*key]))
-        || !mount.is_some_and(|mount| {
-            mount.name == Some(cache.as_str())
+        || !matches!(mounts, [mount] if mount.name == Some(cache.as_str())
                 && mount.target == "/var/lib/buildkit"
-                && !mount.read_only
-        })
+                && !mount.read_only)
     {
         return Err(Rejected::bad(
             "unsupported pinned BuildKit worker configuration",
@@ -150,7 +148,7 @@ mod tests {
         };
         let resolved = format!("index.docker.io/moby/buildkit@{DEFAULT_MANIFEST}");
         assert_eq!(
-            requested(name, &config, &resolved, Some(&cache)).unwrap(),
+            requested(name, &config, &resolved, std::slice::from_ref(&cache)).unwrap(),
             Some(conjet_launch_service::spec::BUILDKIT_DEFAULT_CONFIG)
         );
         for reference in [
@@ -158,11 +156,17 @@ mod tests {
             "docker.io/moby/buildkit@sha256:0000",
             &format!("docker.io/library/alpine@{DEFAULT_MANIFEST}"),
         ] {
-            assert!(requested(name, &config, reference, Some(&cache)).is_err());
+            assert!(requested(name, &config, reference, std::slice::from_ref(&cache)).is_err());
         }
-        assert!(requested(name, &config, &resolved, None).is_err());
-        let mut with_bypass = config;
+        assert!(requested(name, &config, &resolved, &[]).is_err());
+        let extra = volume::Mount {
+            name: Some("another"),
+            target: "/extra",
+            ..cache
+        };
+        let mut with_bypass = config.clone();
         with_bypass["HostConfig"]["PidMode"] = "host".into();
-        assert!(requested(name, &with_bypass, &resolved, Some(&cache)).is_err());
+        assert!(requested(name, &with_bypass, &resolved, std::slice::from_ref(&cache)).is_err());
+        assert!(requested(name, &config, &resolved, &[cache, extra]).is_err());
     }
 }
