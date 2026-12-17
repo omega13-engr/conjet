@@ -81,7 +81,8 @@ def api_true(api, image, name=None):
                        'NanoCpus': 500000000, 'PidsLimit': 4}})
     path = '/v1.44/containers/' + response['Id']
     TOOLS['api'](api, 'POST', path + '/start', (204,))
-    result = TOOLS['api'](api, 'POST', path + '/wait?condition=next-exit', (200,))
+    # /bin/true may already have exited by the time Start returns.
+    result = TOOLS['api'](api, 'POST', path + '/wait?condition=not-running', (200,))
     if result['StatusCode'] != 0 or result.get('Error'):
         raise RuntimeError('native Docker API workload failed')
     TOOLS['api'](api, 'DELETE', path, (204,))
@@ -203,16 +204,20 @@ def verify_docker(args, session, report):
                     name = 'oci-disconnect'
                     identifier = run(['create', '--name', name, *limits, image, '/bin/true'])
                     request = f'POST /v1.44/containers/{identifier}/start HTTP/1.1\r\n'
-                    with socket.socket(socket.AF_UNIX) as dropped:
-                        dropped.settimeout(2)
-                        dropped.connect(str(endpoint))
-                        if dropped.getsockopt(0, 2) != bridge.pid:
-                            raise RuntimeError('wrong Docker peer for disconnect test')
-                        dropped.sendall((request + 'Host: localhost\r\nContent-Length: 0\r\n'
-                                         'Connection: close\r\n\r\n').encode())
-                    reply = TOOLS['api'](api, 'POST',
-                        f'/v1.44/containers/{identifier}/wait?condition=next-exit', (200,))
-                    if reply['StatusCode'] != 0:
+                    # Subscribe before sending Start so even an immediate exit is observed.
+                    api.request('POST', f'/v1.44/containers/{identifier}/wait?condition=next-exit')
+                    with api.getresponse() as response:
+                        if response.status != 200:
+                            raise RuntimeError('next-exit subscription failed before start')
+                        with socket.socket(socket.AF_UNIX) as dropped:
+                            dropped.settimeout(2)
+                            dropped.connect(str(endpoint))
+                            if dropped.getsockopt(0, 2) != bridge.pid:
+                                raise RuntimeError('wrong Docker peer for disconnect test')
+                            dropped.sendall((request + 'Host: localhost\r\nContent-Length: 0\r\n'
+                                             'Connection: close\r\n\r\n').encode())
+                        reply = json.loads(response.read(16384))
+                    if reply != {'StatusCode': 0, 'Error': None}:
                         raise RuntimeError('disconnected start did not complete')
                     run(['start', name], 1)
                     run(['rm', name])

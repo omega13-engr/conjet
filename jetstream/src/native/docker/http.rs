@@ -76,6 +76,18 @@ fn image_reference(path: &str, suffix: &str) -> Result<String> {
     decode(name)
 }
 
+// Darwin rejects SO_RCVTIMEO and SO_SNDTIMEO after a peer closes, even
+// when a complete request is queued. Drain only bytes already available.
+fn handle_timeout_error(stream: &UnixStream, error: io::Error) -> io::Result<()> {
+    if cfg!(target_os = "macos")
+        && error.raw_os_error() == Some(libc::EINVAL)
+        && client_disconnected(stream)
+    {
+        return stream.set_nonblocking(true);
+    }
+    Err(error)
+}
+
 fn line(
     reader: &mut BufReader<UnixStream>,
     left: &mut usize,
@@ -91,6 +103,7 @@ fn line(
         reader
             .get_ref()
             .set_read_timeout(Some(remaining))
+            .or_else(|error| handle_timeout_error(reader.get_ref(), error))
             .map_err(|_| Rejected::internal("cannot set read deadline"))?;
         let available = reader
             .fill_buf()
@@ -136,6 +149,7 @@ fn copy_body(
         reader
             .get_ref()
             .set_read_timeout(Some(remaining))
+            .or_else(|error| handle_timeout_error(reader.get_ref(), error))
             .map_err(|_| Rejected::internal("cannot set read deadline"))?;
         let next = count.min(buffer.len());
         let read = reader.read(&mut buffer[..next]).map_err(|error| {
@@ -162,6 +176,35 @@ fn copy_body(
 #[cfg(test)]
 mod framing_tests {
     use super::*;
+
+    #[test]
+    fn next_exit_skips_a_prior_result_but_keeps_a_subscribed_run() {
+        let mut state = super::super::Lifecycle::default();
+        let first = subscription_generation(&state, true).unwrap();
+        assert!(!wait_ready(&state, "next-exit", first));
+        assert!(wait_ready(&state, "not-running", first));
+        state.started = true;
+        state.terminal = Some(Arc::new(super::super::Terminal {
+            code: 7,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            witness: Value::Null,
+            delivery_error: None,
+        }));
+        let next = subscription_generation(&state, true).unwrap();
+        assert_eq!(next, first + 1);
+        assert_eq!(subscription_generation(&state, false).unwrap(), first);
+        assert!(wait_ready(&state, "not-running", first));
+        assert!(!wait_ready(&state, "next-exit", next));
+        let previous = state.terminal.take().unwrap();
+        state.previous.push_back((first, previous));
+        state.generation = next;
+        assert!(wait_ready(&state, "next-exit", first));
+        assert_eq!(state.terminal_for(first).unwrap().code, 7);
+        assert!(!wait_ready(&state, "next-exit", next));
+        state.removed = true;
+        assert!(wait_ready(&state, "next-exit", next));
+    }
 
     #[test]
     fn live_attachment_before_restart_waits_for_exactly_the_next_run() {
@@ -213,6 +256,29 @@ mod framing_tests {
         send_log_chunk(&mut wire, false, 2, b"err\n").unwrap();
         send_log_chunk(&mut wire, true, 1, b"raw\n").unwrap();
         assert_eq!(wire, b"c\r\n\x02\0\0\0\0\0\0\x04err\n\r\n4\r\nraw\n\r\n");
+    }
+
+    #[test]
+    fn closed_peer_preserves_a_queued_request_but_not_a_truncated_body() {
+        for (body, complete) in [("{}", true), ("{", false)] {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            write!(
+                client,
+                "POST /v1.44/containers/demo/start HTTP/1.1\r\nContent-Length: 2\r\n\r\n{body}"
+            )
+            .unwrap();
+            drop(client);
+            server
+                .set_write_timeout(Some(WRITE_TIMEOUT))
+                .or_else(|error| handle_timeout_error(&server, error))
+                .unwrap();
+            let result = parse(&mut BufReader::new(server), None);
+            if complete {
+                assert_eq!(result.unwrap().unwrap().body, b"{}");
+            } else {
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[test]
@@ -1839,7 +1905,7 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             if !matches!(condition, "next-exit" | "not-running" | "removed") {
                 return Err(Rejected::bad("unsupported wait condition"));
             }
-            let generation = item.state().generation;
+            let generation = subscription_generation(&item.state(), condition == "next-exit")?;
             return Ok(Action::Wait(item, condition.to_owned(), generation));
         }
         ("POST", "attach") | ("GET", "attach/ws") => {
@@ -2029,6 +2095,31 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
     Ok(Action::Reply(reply))
 }
 
+// Docker subscribes to both live output and the next exit before restarting a
+// stopped container. Pin both subscriptions before acknowledging either one.
+fn subscription_generation(state: &super::Lifecycle, next: bool) -> Result<u64> {
+    if next && state.terminal.is_some() && !state.removed {
+        return state
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| Rejected::internal("container generation exhausted"));
+    }
+    Ok(state.generation)
+}
+
+fn wait_ready(state: &super::Lifecycle, condition: &str, generation: u64) -> bool {
+    state.error.is_some()
+        || state.removed
+        || match condition {
+            "removed" => false,
+            "not-running" if !state.started => true,
+            _ => {
+                state.generation > generation
+                    || (state.generation == generation && state.terminal.is_some())
+            }
+        }
+}
+
 fn wait(item: &Item, condition: &str, generation: u64, writer: &mut UnixStream) -> io::Result<()> {
     header(
         writer,
@@ -2036,18 +2127,11 @@ fn wait(item: &Item, condition: &str, generation: u64, writer: &mut UnixStream) 
         "Content-Type: application/json\r\nConnection: close\r\n",
     )?;
     let outcome = item
-        .wait_for(
-            |state| {
-                state.error.is_some()
-                    || match condition {
-                        "removed" => state.removed,
-                        "not-running" if !state.started => true,
-                        _ => state.generation != generation || state.terminal.is_some(),
-                    }
-            },
-            35,
-        )
+        .wait_for(|state| wait_ready(state, condition, generation), 35)
         .and_then(|state| {
+            if state.removed && generation > state.generation {
+                return Err(Rejected(404, "container removed before restart".into()));
+            }
             let selected = if condition == "removed" {
                 state.generation
             } else {
@@ -2085,12 +2169,9 @@ fn attach_position(
     stream: bool,
     logs: bool,
 ) -> Result<(u64, [usize; 2])> {
-    if stream && !logs && state.terminal.is_some() && !state.removed {
-        let next = state
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| Rejected::internal("container generation exhausted"))?;
-        return Ok((next, [0; 2]));
+    let generation = subscription_generation(state, stream && !logs)?;
+    if generation != state.generation {
+        return Ok((generation, [0; 2]));
     }
     let cursors = if logs {
         [0; 2]
@@ -2334,7 +2415,9 @@ pub(super) fn serve(
     trace_requests: bool,
 ) -> io::Result<()> {
     stream.set_nonblocking(false)?;
-    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    stream
+        .set_write_timeout(Some(WRITE_TIMEOUT))
+        .or_else(|error| handle_timeout_error(&stream, error))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     while await_request(&reader)? {
         let request = match parse(&mut reader, owner.archive_root.as_deref()) {
