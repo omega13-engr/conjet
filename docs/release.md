@@ -107,9 +107,14 @@ build API uses private copies of Docker 29.10.1 and Buildx 0.39.1 when
 their installed checksums match the packaged pins.
 Create named volumes before mounting them. Conjet 3.2.9 supports up to eight
 native volumes per container, including at most one anonymous volume. Mount
-targets must be distinct and cannot overlap. Before downgrading to an older
-version, remove containers that use multiple volumes and keep their named
-volumes. Older versions cannot restore those containers.
+targets must be distinct and cannot overlap.
+
+If you may need to roll back, keep a backup of the stopped profile before
+upgrading or test the upgrade in a separate profile. Conjet 3.2.8 cannot
+restore containers with multiple volumes. It can also fail to open a native
+layer store larger than 4 GiB, even after those containers are removed.
+Conjet 3.2.9 sets the layer store limit to half the VM disk capacity, with a
+minimum of 4 GiB and a maximum of 32 GiB.
 
 Image pulls require an idle native guest.
 Use Buildx with the pinned BuildKit worker for Native Docker CLI builds.
