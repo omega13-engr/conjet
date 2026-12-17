@@ -95,6 +95,13 @@ Actual writes still need free space. Conjet preserves existing data and
 rejects requests to shrink the disk. For an active profile, use
 `conjet restart` with the same options to apply changes.
 
+On APFS volumes with 4 KiB blocks, Native Docker keeps full blocks of
+zeroes sparse. When an idle BuildKit worker exits and no other workloads
+are active, Linux reports large free ranges so macOS can reclaim their
+storage. Conjet also checks for free space during a clean shutdown.
+Reclamation preserves the disk capacity, named volumes, images, and build
+cache. It cannot free space occupied by files still in use inside the VM.
+
 Check status:
 
 ```sh

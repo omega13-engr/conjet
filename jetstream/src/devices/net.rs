@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 
-use crate::devices::host_net::{HostNetworkSession, MAX_PENDING};
+use crate::devices::host_net::{BuildUplink, HostNetworkSession, MAX_PENDING};
 use crate::devices::virtio::{VirtioMmioDevice, VirtioQueueState};
 use crate::devices::virtqueue::{
     read_descriptors, write_descriptors, QueueError, SplitQueueExecutor, UsedElement,
@@ -41,7 +41,7 @@ pub enum NetQueue {
 
 #[derive(Debug)]
 enum PacketBackend {
-    BuildHttps(Option<HostNetworkSession>),
+    BuildHttps(BuildUplink),
     Vmnet(VmnetSession),
     Host(HostNetworkSession),
 }
@@ -56,7 +56,7 @@ impl NetworkPacketBridge {
     pub fn start(build_https: bool) -> Result<Self, NetError> {
         if build_https {
             return Ok(Self {
-                session: PacketBackend::BuildHttps(None),
+                session: PacketBackend::BuildHttps(BuildUplink::default()),
                 ingress: VecDeque::new(),
             });
         }
@@ -81,8 +81,7 @@ impl NetworkPacketBridge {
 
     fn transmit_capacity(&mut self) -> Result<usize, NetError> {
         Ok(match &mut self.session {
-            PacketBackend::BuildHttps(None) => TX_BATCH_LIMIT,
-            PacketBackend::BuildHttps(Some(session)) => session.transmit_capacity()?,
+            PacketBackend::BuildHttps(link) => link.transmit_capacity()?,
             PacketBackend::Vmnet(_) => TX_BATCH_LIMIT,
             PacketBackend::Host(session) => session.transmit_capacity()?,
         })
@@ -90,26 +89,7 @@ impl NetworkPacketBridge {
 
     fn submit(&mut self, packets: &[Vec<u8>]) -> Result<usize, NetError> {
         Ok(match &mut self.session {
-            PacketBackend::BuildHttps(slot) => {
-                let mut consumed = 0;
-                for packet in packets {
-                    if super::build_egress::permitted(packet) {
-                        if slot.is_none() {
-                            *slot = Some(HostNetworkSession::start()?);
-                        }
-                        if slot
-                            .as_mut()
-                            .unwrap()
-                            .write_packets(std::slice::from_ref(packet))?
-                            == 0
-                        {
-                            break;
-                        }
-                    }
-                    consumed += 1;
-                }
-                consumed
-            }
+            PacketBackend::BuildHttps(link) => link.submit(packets)?,
             PacketBackend::Vmnet(session) => session.write_packets(packets)?,
             PacketBackend::Host(session) => session.write_packets(packets)?,
         })
@@ -121,8 +101,7 @@ impl NetworkPacketBridge {
             return Ok(0);
         }
         let packets = match &mut self.session {
-            PacketBackend::BuildHttps(None) => return Ok(0),
-            PacketBackend::BuildHttps(Some(session)) => session.read_packets(capacity)?,
+            PacketBackend::BuildHttps(link) => link.receive(capacity)?,
             PacketBackend::Vmnet(session) => session
                 .read_packets(capacity)?
                 .into_iter()

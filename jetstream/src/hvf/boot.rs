@@ -2626,17 +2626,13 @@ impl HvfBootRunner {
             }
         }
 
-        let mut block_transport_index = 0usize;
         for device in &self.virtio_devices {
             let transport = make_transport(
                 &self.config,
                 device,
-                block_transport_index,
+                &vm_state,
                 self.options.balloon_target_mib,
             );
-            if device.kind == VirtioDeviceKind::Block {
-                block_transport_index += 1;
-            }
             if let Err(error) = vm_state.mmio_bus.register(transport) {
                 stage(&mut stages, "virtio-mmio", false, error.to_string());
                 let _ = vm.unmap_memory(self.plan.ram_base, vm_state.memory.len());
@@ -4025,6 +4021,7 @@ fn configure_virtio_runtime(
                     (1, Some(disk)) if config.boot_source.data_disk_path.is_some() => {
                         let file = disk.try_clone().map_err(|error| error.to_string())?;
                         RawBlockDevice::from_file(file, path.clone(), identifier, false)
+                            .map(RawBlockDevice::with_sparse_storage)
                     }
                     _ => RawBlockDevice::open(path, identifier, false),
                 }
@@ -4913,20 +4910,13 @@ fn stable_digest_hex(value: &str) -> String {
 fn make_transport(
     config: &JetstreamConfig,
     plan: &VirtioMmioDevicePlan,
-    block_index: usize,
+    vm_state: &VmState,
     balloon_target_mib: Option<u64>,
 ) -> VirtioMmioDevice {
     match plan.kind {
-        VirtioDeviceKind::Block => {
-            let path = block_backing_paths(config)
-                .get(block_index)
-                .cloned()
-                .unwrap_or_else(|| config.boot_source.root_disk_path.clone());
-            let config = std::fs::metadata(path)
-                .map(|metadata| (metadata.len() / 512).to_le_bytes().to_vec())
-                .unwrap_or_default();
-            VirtioMmioDevice::new(plan.clone(), config)
-        }
+        VirtioDeviceKind::Block => vm_state.devices.block[&plan.mmio_base]
+            .device
+            .transport(plan.clone()),
         VirtioDeviceKind::Vsock => {
             VirtioMmioDevice::new(plan.clone(), vsock::configuration(DEFAULT_GUEST_CID))
         }
@@ -4945,17 +4935,6 @@ fn make_transport(
         }
         VirtioDeviceKind::Rng => VirtioMmioDevice::new(plan.clone(), Vec::new()),
     }
-}
-
-fn block_backing_paths(config: &JetstreamConfig) -> Vec<std::path::PathBuf> {
-    let mut paths = vec![config.boot_source.root_disk_path.clone()];
-    if let Some(path) = config.boot_source.data_disk_path.clone() {
-        paths.push(path);
-    }
-    if let Some(path) = config.boot_source.swap_disk_path.clone() {
-        paths.push(path);
-    }
-    paths
 }
 
 fn execute_virtio_notification(

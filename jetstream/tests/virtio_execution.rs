@@ -80,6 +80,36 @@ fn block_queue_executes_write_flush_and_readback() {
     image.as_file_mut().seek(SeekFrom::Start(512)).unwrap();
     image.as_file_mut().read_exact(&mut persisted).unwrap();
     assert_eq!(persisted, payload);
+
+    // Read back into two separate guest buffers and check the used length.
+    let base = aarch64::RAM_BASE;
+    memory
+        .write_at(base, header_addr, &blk_header(0, 1))
+        .unwrap();
+    memory.write_at(base, status_addr, &[255]).unwrap();
+    write_desc_table(
+        &memory,
+        &[
+            desc(header_addr, 16, 1, 1),
+            desc(payload_addr + 128, 5, 3, 2),
+            desc(payload_addr + 256, 6, 3, 3),
+            desc(status_addr, 1, 2, 0),
+        ],
+    );
+    write_avail_with_index(&memory, &[0, 0, 0], 3);
+    let read = handler
+        .handle_available(queue, &mut transport, &memory, base)
+        .unwrap();
+    assert_eq!(read, vec![UsedElement { id: 0, length: 12 }]);
+    assert_eq!(memory.read_at(base, status_addr, 1).unwrap(), [0]);
+    assert_eq!(
+        memory.read_at(base, payload_addr + 128, 5).unwrap(),
+        b"hello"
+    );
+    assert_eq!(
+        memory.read_at(base, payload_addr + 256, 6).unwrap(),
+        b" block"
+    );
 }
 
 #[test]
