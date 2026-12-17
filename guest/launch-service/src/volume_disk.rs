@@ -151,6 +151,10 @@ pub(crate) mod guest {
     use crate::spec::{GID_BASE, UID_BASE, VolumeMount, WORKLOAD_GID, WORKLOAD_UID};
 
     const DEVICES: &CStr = c"/run/conjet/volume-devices";
+    const SOURCES: [&CStr; 2] = [
+        c"/run/conjet/volume-devices/vda",
+        c"/run/conjet/volume-devices/vdb",
+    ];
     const ROOT: &CStr = c"/run/conjet/volume-disk";
     const BUILD_WORKSPACE: &CStr = c"/run/conjet/volume-disk/buildkit";
     const VOLUMES: &str = "/run/conjet/volume-disk/volumes";
@@ -243,6 +247,66 @@ pub(crate) mod guest {
         Ok(())
     }
 
+    // Ask ext4 for whole free extents only after the worker and containers
+    // have drained. Never infer free blocks from a live image on the host.
+    pub(crate) fn trim_idle() {
+        if let Err(error) = trim_free_space() {
+            eprintln!("native disk trim skipped: {error}");
+        }
+    }
+
+    fn trim_free_space() -> io::Result<()> {
+        #[repr(C)]
+        struct TrimRange {
+            start: u64,
+            len: u64,
+            minlen: u64,
+        }
+        const FITRIM: libc::Ioctl = libc::_IOWR::<TrimRange>(b'X' as u32, 121);
+        const CHUNK: u64 = 1 << 30;
+        // A retiring worker must never wait for a previous trim. Resume at
+        // the next GiB on large disks instead of rescanning only the prefix.
+        static CURSOR: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+        let Ok(mut cursor) = CURSOR.try_lock() else {
+            return Ok(());
+        };
+        let root = File::open(path(ROOT))?;
+        let dev = root.metadata()?.dev();
+        let source = SOURCES
+            .into_iter()
+            .find(|candidate| fs::metadata(path(candidate)).is_ok_and(|meta| meta.rdev() == dev))
+            .ok_or_else(|| io::Error::other("native ext4 backing device unavailable"))?;
+        let bytes = File::open(path(source))?.seek(SeekFrom::End(0))?;
+        checked(unsafe { libc::syncfs(root.as_raw_fd()) })?;
+        // Keep shutdown responsive even for multi-terabyte sparse disks.
+        // FITRIM overwrites len with the number of bytes actually trimmed.
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while *cursor < bytes {
+            if Instant::now() >= deadline {
+                return Ok(());
+            }
+            let start = *cursor;
+            let len = CHUNK.min(bytes - start);
+            let mut range = TrimRange {
+                start,
+                len,
+                minlen: 1 << 20,
+            };
+            // SAFETY: the kernel reads and updates this Linux fstrim_range.
+            if let Err(error) =
+                checked(unsafe { libc::ioctl(root.as_raw_fd(), FITRIM, &mut range) })
+            {
+                if error.raw_os_error() == Some(libc::EOPNOTSUPP) {
+                    break;
+                }
+                return Err(error);
+            }
+            *cursor += len;
+        }
+        *cursor = 0;
+        Ok(())
+    }
+
     pub(crate) struct Store {
         build_volumes: Option<Mount>,
         workspace: Option<Mount>,
@@ -270,12 +334,8 @@ pub(crate) mod guest {
             let base_flags = libc::MS_NOSUID | libc::MS_NOEXEC;
             let devices = Mount::open(c"devtmpfs", DEVICES, c"devtmpfs", base_flags)?;
             let deadline = Instant::now() + Duration::from_secs(3);
-            let candidates = [
-                c"/run/conjet/volume-devices/vda",
-                c"/run/conjet/volume-devices/vdb",
-            ];
             let source = loop {
-                let mut matching = candidates.iter().filter(|device| {
+                let mut matching = SOURCES.iter().filter(|device| {
                     File::open(path(device))
                         .and_then(|file| filesystem_uuid(&file))
                         .ok()
@@ -375,6 +435,7 @@ pub(crate) mod guest {
             }
             if let Some(workspace) = &mut self.workspace {
                 workspace.close()?;
+                trim_idle();
             }
             self.disk.close()?;
             self.devices.close()

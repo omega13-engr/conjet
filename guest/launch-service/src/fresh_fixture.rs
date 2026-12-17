@@ -1997,6 +1997,20 @@ impl FreshFixture {
                 record.change(Phase::CleanupFailed);
             }
         });
+        // The default worker drains after an idle interval. Publish its
+        // terminal state first and never hold the workload lock over I/O.
+        if is_worker && crate::image_store::disk_store_enabled() {
+            let idle = self
+                .ledger
+                .lock()
+                .expect("fresh ledger")
+                .active()
+                .next()
+                .is_none();
+            if idle {
+                crate::volume_disk::guest::trim_idle();
+            }
+        }
     }
 
     fn drain_worker_builds(&self, owner: &str) -> io::Result<()> {
