@@ -700,6 +700,7 @@ fn process_spec(
         bridge_ipam: None,
         additional_networks: Vec::new(),
         volume: None,
+        volumes: Vec::new(),
         bind: None,
         binds: Vec::new(),
         tmpfs: Vec::new(),

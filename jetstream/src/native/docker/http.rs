@@ -164,6 +164,28 @@ mod framing_tests {
     use super::*;
 
     #[test]
+    fn live_attachment_before_restart_waits_for_exactly_the_next_run() {
+        let mut state = super::super::Lifecycle::default();
+        assert_eq!(attach_position(&state, true, false).unwrap(), (0, [0, 0]));
+        state.started = true;
+        state.generation = 3;
+        state.live = [b"old".to_vec(), Vec::new()];
+        assert_eq!(attach_position(&state, true, false).unwrap(), (3, [3, 0]));
+        state.terminal = Some(Arc::new(super::super::Terminal {
+            code: 0,
+            stdout: b"finished".to_vec(),
+            stderr: Vec::new(),
+            witness: Value::Null,
+            delivery_error: None,
+        }));
+        assert_eq!(attach_position(&state, true, false).unwrap(), (4, [0, 0]));
+        assert_eq!(attach_position(&state, true, true).unwrap(), (3, [0, 0]));
+        assert_eq!(attach_position(&state, false, false).unwrap(), (3, [8, 0]));
+        state.generation = u64::MAX;
+        assert!(attach_position(&state, true, false).is_err());
+    }
+
+    #[test]
     fn tail_counts_retained_lines_and_preserves_a_partial_last_line() {
         let streams = [&b"one\ntwo\n"[..], &b"warning\nlast"[..]];
         assert_eq!(tail_offsets(streams, [true, true], 0), [8, 12]);
@@ -1842,17 +1864,11 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             let streams = ["stdout", "stderr"]
                 .map(|name| query.get(name).is_none() || !disabled(query.get(name)));
             let state = item.state();
-            let generation = state.generation;
-            // Snapshot the output positions before the upgrade and before this
-            // attachment can supply stdin.
-            let cursors = if disabled(query.get("logs")) {
-                state.terminal_for(generation).map_or_else(
-                    || state.live.each_ref().map(Vec::len),
-                    |terminal| [terminal.stdout.len(), terminal.stderr.len()],
-                )
-            } else {
-                [0; 2]
-            };
+            let (generation, cursors) = attach_position(
+                &state,
+                !disabled(query.get("stream")),
+                !disabled(query.get("logs")),
+            )?;
             drop(state);
             return Ok(Action::Attach {
                 item,
@@ -1995,11 +2011,12 @@ fn container(owner: &Arc<Owner>, path: &str, request: &Request) -> Result<Action
             }
             let volumes = parse_boolean(query.get("v"))?;
             owner.remove(&item, parse_boolean(query.get("force"))?)?;
-            if volumes && item.container.anonymous_volume {
-                let volume = item.container.volume.as_ref().expect("anonymous volume");
-                match owner.remove_volume(&volume.name) {
-                    Ok(()) | Err(Rejected(404 | 409, _)) => {}
-                    Err(error) => return Err(error),
+            if volumes {
+                for volume in item.container.volumes.iter().filter(|v| v.anonymous) {
+                    match owner.remove_volume(&volume.mount.name) {
+                        Ok(()) | Err(Rejected(404 | 409, _)) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
             }
             Reply::empty(204)
@@ -2059,6 +2076,31 @@ fn wait(item: &Item, condition: &str, generation: u64, writer: &mut UnixStream) 
         Err(Rejected(_, message)) => json!({"StatusCode":125,"Error":{"Message":message}}),
     };
     writer.write_all(reply.to_string().as_bytes())
+}
+
+// Compose and docker start -a open a live stream before submitting the start.
+// Subscribe to exactly that run, without replaying the previous exit or logs.
+fn attach_position(
+    state: &super::Lifecycle,
+    stream: bool,
+    logs: bool,
+) -> Result<(u64, [usize; 2])> {
+    if stream && !logs && state.terminal.is_some() && !state.removed {
+        let next = state
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| Rejected::internal("container generation exhausted"))?;
+        return Ok((next, [0; 2]));
+    }
+    let cursors = if logs {
+        [0; 2]
+    } else {
+        state.terminal.as_ref().map_or_else(
+            || state.live.each_ref().map(Vec::len),
+            |terminal| [terminal.stdout.len(), terminal.stderr.len()],
+        )
+    };
+    Ok((state.generation, cursors))
 }
 
 fn attach(
@@ -2172,8 +2214,10 @@ fn output_frames(
             if let Some(lines) = tail.take() {
                 cursors = tail_offsets(streams, enabled, lines);
             }
-            let complete =
-                !same_generation || terminal.is_some() || state.removed || state.error.is_some();
+            let complete = state.generation > generation
+                || terminal.is_some()
+                || state.removed
+                || state.error.is_some();
             let chunks: [Vec<u8>; 2] = std::array::from_fn(|index| {
                 if !enabled[index] {
                     return Vec::new();

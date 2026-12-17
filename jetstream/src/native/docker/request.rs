@@ -463,6 +463,7 @@ impl Image {
             bridge_ipam: None,
             additional_networks: Vec::new(),
             volume: None,
+            volumes: Vec::new(),
             bind: None,
             binds: Vec::new(),
             tmpfs: tmpfs_mounts(&host["Tmpfs"])?,

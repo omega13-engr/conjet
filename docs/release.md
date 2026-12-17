@@ -105,8 +105,13 @@ enabled. SSH, privileged containers, arbitrary registries, removable host
 binds, and AMD64 images use the Docker appliance profile. The native Docker
 build API uses private copies of Docker 29.10.1 and Buildx 0.39.1 when
 their installed checksums match the packaged pins.
-Create a named volume explicitly before mounting it. Image pulls require
-an idle native guest.
+Create named volumes before mounting them. Conjet 3.2.9 supports up to eight
+native volumes per container, including at most one anonymous volume. Mount
+targets must be distinct and cannot overlap. Before downgrading to an older
+version, remove containers that use multiple volumes and keep their named
+volumes. Older versions cannot restore those containers.
+
+Image pulls require an idle native guest.
 Use Buildx with the pinned BuildKit worker for Native Docker CLI builds.
 The desktop Dockerfile editor is available in Docker appliance profiles.
 

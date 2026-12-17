@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,7 +35,6 @@ use ancestry::{Proof, Verified};
 // the service exits. Advice is optional and only applies after durable sync.
 #[cfg(target_os = "linux")]
 fn release_install_cache(file: &File) {
-    use std::os::fd::AsRawFd;
     let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
     if rc != 0 {
         eprintln!(
@@ -53,9 +53,28 @@ const VERSION: u32 = 1;
 const DELTA_VERSION: u32 = 2;
 const SEMANTIC_VERSION: u32 = 3;
 const LOWER_LIMIT: usize = 16;
-// Includes original blobs, extracted payloads and transactional disk spools.
-// The legacy 2 GiB limit counted whole-image packages, not these combined bytes.
-const DISK_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+// Count original blobs, extracted payloads and in-flight transactions together.
+// Base this on total capacity, not current free space: an existing store must
+// still reopen when other users of the VM disk have consumed free space.
+fn disk_quota(capacity: u64) -> u64 {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    (capacity / 2).clamp(4 * GIB, 32 * GIB)
+}
+
+fn disk_capacity(directory: &File) -> io::Result<u64> {
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // The descriptor stays open and fstatvfs initializes the record on success.
+    if unsafe { libc::fstatvfs(directory.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stats = unsafe { stats.assume_init() };
+    #[cfg(target_os = "macos")]
+    let blocks = u64::from(stats.f_blocks);
+    #[cfg(not(target_os = "macos"))]
+    let blocks = stats.f_blocks;
+    Ok(blocks.saturating_mul(stats.f_frsize))
+}
 
 fn suffix(digest: &str) -> anyhow::Result<&str> {
     let value = digest
@@ -185,7 +204,7 @@ impl Receipt {
                 ensure!(
                     extent.layer < self.depth
                         && extent.start <= extent.end
-                        && extent.end <= packed::BYTE_LIMIT,
+                        && extent.end <= crate::layer_stream::DECODED_IMAGE_LIMIT,
                     "invalid snapshot extent"
                 );
                 files += 1;
@@ -280,6 +299,7 @@ struct InheritedFiles {
 pub struct Store {
     root: PathBuf,
     used: Arc<AtomicU64>,
+    quota: u64,
     timings: Mutex<BTreeMap<String, Timings>>,
     #[cfg(all(test, target_os = "linux"))]
     test_owner_base: Option<(u32, u32)>,
@@ -287,6 +307,7 @@ pub struct Store {
 
 pub(crate) struct Charge {
     used: Arc<AtomicU64>,
+    quota: u64,
     bytes: u64,
 }
 impl Charge {
@@ -295,7 +316,7 @@ impl Charge {
         loop {
             let next = used
                 .checked_add(bytes)
-                .filter(|next| *next <= DISK_LIMIT)
+                .filter(|next| *next <= self.quota)
                 .context("layer store disk quota exceeded")?;
             match self
                 .used
@@ -433,13 +454,16 @@ impl Store {
                 fs::remove_file(entry.path())?;
             }
         }
-        File::open(&root)?.sync_all()?;
+        let directory = File::open(&root)?;
+        directory.sync_all()?;
         File::open(root.parent().context("missing store parent")?)?.sync_all()?;
+        let quota = disk_quota(disk_capacity(&directory)?);
         let used = allocated(&root)?;
-        ensure!(used <= DISK_LIMIT, "layer store disk quota exceeded");
+        ensure!(used <= quota, "layer store disk quota exceeded");
         Ok(Self {
             root,
             used: Arc::new(AtomicU64::new(used)),
+            quota,
             timings: Mutex::default(),
             #[cfg(all(test, target_os = "linux"))]
             test_owner_base: None,
@@ -461,6 +485,7 @@ impl Store {
     fn charge(&self) -> Charge {
         Charge {
             used: self.used.clone(),
+            quota: self.quota,
             bytes: 0,
         }
     }
@@ -701,7 +726,19 @@ impl Store {
             "snapshot receipt exceeds bound"
         );
         let read = ProfileOperation::new("receipt_read_parse");
-        let receipt: Receipt = serde_json::from_reader(BufReader::new(file))?;
+        // Slice parsing avoids per-byte reader overhead when revisiting the
+        // same parents. Stream large receipts to bound temporary memory.
+        let receipt: Receipt = if metadata.len() <= ANCESTRY_CACHE_BYTES as u64 {
+            let mut bytes = Vec::with_capacity(metadata.len() as usize);
+            file.take(metadata.len() + 1).read_to_end(&mut bytes)?;
+            ensure!(
+                bytes.len() as u64 == metadata.len(),
+                "snapshot receipt size changed"
+            );
+            serde_json::from_slice(&bytes)?
+        } else {
+            serde_json::from_reader(BufReader::new(file))?
+        };
         read.success(0);
         ensure!(
             matches!(receipt.version, VERSION | DELTA_VERSION | SEMANTIC_VERSION)
@@ -817,11 +854,12 @@ impl Store {
                     crate::oci::root_path(path)
                         && entry.layer.checked_add(1) == Some(receipt.depth)
                         && entry.data.start <= entry.data.end
-                        && entry.data.end <= packed::BYTE_LIMIT,
+                        && entry.data.end <= crate::layer_stream::DECODED_IMAGE_LIMIT,
                     "invalid snapshot delta extent"
                 );
             }
-            let previous = (receipt.version == SEMANTIC_VERSION).then(|| tree.clone());
+            let previous =
+                (receipt.version == SEMANTIC_VERSION).then(|| parent_for_plan(&tree, &delta));
             layer_format::apply(&mut tree, delta.clone(), packed::RECORD_LIMIT)?;
             let selected: Vec<_> = if let Some(previous) = previous {
                 crate::layer_delta::plan(&previous, &tree, &delta)
@@ -1244,7 +1282,10 @@ impl Store {
             .success(0);
             None
         };
-        let previous = (semantic && delta.is_some()).then(|| tree.clone());
+        let previous = delta
+            .as_ref()
+            .filter(|_| semantic)
+            .map(|entries| parent_for_plan(&tree, entries));
         layer_format::apply(&mut tree, entries, packed::RECORD_LIMIT)?;
         let plan = previous.as_ref().and_then(|previous| {
             delta
@@ -1498,7 +1539,6 @@ impl Store {
         let directory = File::open(transaction.path())?;
         #[cfg(target_os = "linux")]
         {
-            use std::os::fd::AsRawFd;
             if unsafe { libc::syncfs(directory.as_raw_fd()) } != 0 {
                 return Err(io::Error::last_os_error().into());
             }
@@ -1546,6 +1586,25 @@ fn delta_supported(parent: &Tree, entries: &BTreeMap<String, Entry>) -> bool {
                     .get(&entry.target)
                     .is_some_and(|target| target.kind == Kind::File))
     })
+}
+
+// For a small additive layer the overlay planner only needs prior kinds at
+// touched paths and ancestors. A whiteout or directory replacement can remove
+// descendants anywhere below it, so retain the full parent in those cases.
+fn parent_for_plan(tree: &Tree, entries: &BTreeMap<String, Entry>) -> Tree {
+    if entries.len() >= tree.len()
+        || entries.iter().any(|(path, entry)| {
+            path.rsplit('/').next().unwrap_or("").starts_with(".wh.")
+                || entry.kind == Kind::Hardlink
+                || (entry.kind != Kind::Directory
+                    && tree
+                        .get(path)
+                        .is_some_and(|old| old.kind == Kind::Directory))
+        })
+    {
+        return tree.clone();
+    }
+    local_tree(tree, entries)
 }
 
 fn local_paths<'a>(tree: &Tree, paths: impl Iterator<Item = &'a str>) -> Tree {
@@ -1740,6 +1799,47 @@ mod tests {
         let path = store.snapshot(&parent).unwrap().join("receipt.json");
         fs::write(path, b"{}").unwrap();
         assert!(store.contains_history(&child, CONFIG).is_err());
+    }
+
+    #[test]
+    fn small_layer_plans_match_full_parent_overlay_semantics() {
+        let parse = |items: &[(&str, u8, &str)], depth| {
+            let bytes = archive(items);
+            let size = bytes.len() as u64;
+            layer_format::archive(&mut io::Cursor::new(bytes), size, depth, 32, CONFIG).unwrap()
+        };
+        let mut base = Tree::new();
+        let entries = parse(
+            &[
+                ("dir/old", b'0', "original"),
+                ("dir/alias", b'1', "dir/old"),
+                ("sibling", b'0', "unchanged"),
+                ("deep/dir/leaf", b'0', "untouched"),
+            ],
+            0,
+        );
+        layer_format::apply(&mut base, entries, 32).unwrap();
+        for (change, reduced) in [
+            (("dir/new", b'0', "added"), true),
+            (("dir/old", b'0', "replacement"), true),
+            (("new/branch/file", b'0', "fresh"), true),
+            (("sibling", b'5', ""), true),
+            (("alias", b'1', "dir/old"), false),
+            (("dir", b'0', "file"), false),
+            (("dir/.wh.old", b'0', ""), false),
+            (("dir/.wh..wh..opq", b'0', ""), false),
+        ] {
+            let delta = parse(&[change], 1);
+            let parent = parent_for_plan(&base, &delta);
+            assert_eq!(parent.len() < base.len(), reduced);
+            let mut merged = base.clone();
+            layer_format::apply(&mut merged, delta.clone(), 32).unwrap();
+            let expected = crate::layer_delta::plan(&base, &merged, &delta);
+            let actual = crate::layer_delta::plan(&parent, &merged, &delta);
+            assert_eq!(actual.paths, expected.paths);
+            assert_eq!(actual.whiteouts, expected.whiteouts);
+            assert_eq!(actual.opaque, expected.opaque);
+        }
     }
 
     #[test]
@@ -2318,7 +2418,7 @@ mod tests {
                 Ok(())
             };
             if fault == 4 {
-                store.used.store(DISK_LIMIT - 1, Ordering::Release);
+                store.used.store(store.quota - 1, Ordering::Release);
             }
             assert!(
                 store
@@ -2341,7 +2441,7 @@ mod tests {
             assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
             assert_eq!(
                 store.used.load(Ordering::Acquire),
-                if fault == 4 { DISK_LIMIT - 1 } else { 0 }
+                if fault == 4 { store.quota - 1 } else { 0 }
             );
         }
     }
@@ -2894,17 +2994,36 @@ mod tests {
     }
 
     #[test]
+    fn store_quota_scales_with_volume_and_large_reservations_roll_back() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(disk_quota(8 * GIB), 4 * GIB);
+        assert_eq!(disk_quota(16 * GIB), 8 * GIB);
+        assert_eq!(disk_quota(64 * GIB), 32 * GIB);
+        assert_eq!(disk_quota(u64::MAX), 32 * GIB);
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("store")).unwrap();
+        store.quota = disk_quota(64 * GIB);
+        let mut charge = store.charge();
+        charge.reserve(5 * GIB).unwrap();
+        assert!(charge.reserve(27 * GIB + 1).is_err());
+        assert_eq!(store.used.load(Ordering::Acquire), 5 * GIB);
+        drop(charge);
+        assert_eq!(store.used.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
     fn quota_exhaustion_releases_transactions_without_publishing() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path().join("store")).unwrap();
-        store.used.store(DISK_LIMIT, Ordering::Release);
+        store.used.store(store.quota, Ordering::Release);
         let error = store
             .put_blob(CONFIG, 1, &mut b"x".as_slice(), &|| Ok(()))
             .unwrap_err();
         assert!(error.to_string().contains("quota"));
         assert!(!store.blob(CONFIG).unwrap().exists());
         assert_eq!(store.root.join("staging").read_dir().unwrap().count(), 0);
-        assert_eq!(store.used.load(Ordering::Acquire), DISK_LIMIT);
+        assert_eq!(store.used.load(Ordering::Acquire), store.quota);
     }
 
     #[test]

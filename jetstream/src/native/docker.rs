@@ -1186,8 +1186,7 @@ struct Container {
     config: Value,
     spec: Value,
     image: ContainerImage,
-    volume: Option<conjet_launch_service::spec::VolumeMount>,
-    anonymous_volume: bool,
+    volumes: Vec<volume::Mounted>,
     bind: Option<bind::Binding>,
     created: Duration,
     healthcheck: Option<health::Config>,
@@ -1207,9 +1206,9 @@ impl Container {
     }
 
     fn mounts(&self) -> Vec<Value> {
-        self.volume
+        self.volumes
             .iter()
-            .map(volume::mount_metadata)
+            .map(|v| volume::mount_metadata(&v.mount))
             .chain(self.bind.iter().flat_map(bind::Binding::metadata))
             .collect()
     }
@@ -1219,10 +1218,8 @@ impl Container {
             && self.spec["argv"] == json!(["/entrypoint.sh", "/etc/docker/registry/config.yml"])
             && self.spec["env"]
                 == json!(["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"])
-            && self
-                .volume
-                .as_ref()
-                .is_some_and(|mount| !mount.read_only && mount.target == "/var/lib/registry")
+            && matches!(self.volumes.as_slice(), [v] if !v.mount.read_only
+                && v.mount.target == "/var/lib/registry")
     }
 }
 
@@ -1403,9 +1400,9 @@ impl Ledger {
     fn references_volume(&self, name: &str) -> bool {
         self.active.iter().any(|item| {
             item.container
-                .volume
-                .as_ref()
-                .is_some_and(|volume| volume.name == name)
+                .volumes
+                .iter()
+                .any(|volume| volume.mount.name == name)
         })
     }
 }
@@ -4622,18 +4619,13 @@ impl Owner {
                 .as_ref()
                 .and_then(|client| client.gateway.as_ref())
             {
-                let mount = volume::requested(&config)?;
+                let mounts = volume::requested(&config)?;
                 {
                     let ledger = self.ledger.lock().unwrap();
                     let reference = ledger
                         .tags
                         .resolve(config["Image"].as_str().unwrap_or_default());
-                    buildkit::requested(
-                        name.unwrap_or_default(),
-                        &config,
-                        reference,
-                        mount.as_ref(),
-                    )?;
+                    buildkit::requested(name.unwrap_or_default(), &config, reference, &mounts)?;
                 }
                 gateway.release_idle(self, Duration::ZERO)?;
             }
@@ -4785,10 +4777,55 @@ impl Owner {
                 .map_err(|_| Rejected::internal("cannot allocate container identity"))?),
         };
         let _create = timing::Span::new(&id, 0, "create_total");
-        let reference = restored
-            .map(|(_, record)| record.image.as_str())
-            .or_else(|| config["Image"].as_str())
-            .unwrap_or_default();
+        let requested_image = config["Image"].clone();
+        if let Some((_, record)) = restored {
+            config["Image"] = json!(record.image);
+        }
+        request::default_service_parent(&mut config);
+        if let Some(host) = config.get_mut("HostConfig") {
+            request::default_memory_swap(host);
+        }
+        // Reject invalid mount requests before cold image transfer or extraction.
+        // Volume identity lookups still run under the ledger after preparation.
+        let preflight = timing::Span::new(&id, 0, "mount_validation");
+        let host = &config["HostConfig"];
+        let volume_config;
+        let (bind, mounts) = if host["Binds"].is_null() && host["Mounts"].is_null() {
+            (None, Vec::new())
+        } else {
+            let bind_config;
+            (bind_config, volume_config) = bind::split_requests(host)?;
+            (
+                bind::Binding::requested(&bind_config, self.bind_root.as_ref())?,
+                volume::requested(&volume_config)?,
+            )
+        };
+        for mount in &mounts {
+            if bind
+                .as_ref()
+                .is_some_and(|binding| binding.overlaps(mount.target))
+            {
+                return Err(Rejected::bad("volume and bind mount targets overlap"));
+            }
+            if host["Tmpfs"].as_object().is_some_and(|tmpfs| {
+                tmpfs.keys().any(|target| {
+                    conjet_launch_service::spec::mount_paths_overlap(mount.target, target)
+                })
+            }) {
+                return Err(Rejected::bad("volume and tmpfs mount targets overlap"));
+            }
+            if host["Privileged"] != true && mount.name.is_some_and(build_api::private_cache_name) {
+                return Err(Rejected::bad("the default BuildKit cache is private"));
+            }
+        }
+        let source = volume::source(&host["VolumesFrom"])?;
+        if source.is_some() && (bind.is_some() || !mounts.is_empty()) {
+            return Err(Rejected::bad(
+                "VolumesFrom cannot be combined with another native mount",
+            ));
+        }
+        drop(preflight);
+        let reference = config["Image"].as_str().unwrap_or_default();
         let (mut ledger, installed) =
             self.prepare_create_image(&id, reference, restored.is_some(), client)?;
         if ledger.active.len() >= CONTAINERS || ledger.poisoned || ledger.closing {
@@ -4810,42 +4847,11 @@ impl Owner {
             }
         }
         let name = name.unwrap_or(&id[..12]).to_owned();
-        let requested_image = config["Image"].clone();
-        if let Some((_, record)) = restored {
-            config["Image"] = json!(record.image);
-        }
-        request::default_service_parent(&mut config);
-        if let Some(host) = config.get_mut("HostConfig") {
-            request::default_memory_swap(host);
-        }
-        let mounts = timing::Span::new(&id, 0, "mount_preparation");
-        let host = &config["HostConfig"];
-        let volume_config;
-        let (bind, mount) = if host["Binds"].is_null() && host["Mounts"].is_null() {
-            (None, None)
-        } else {
-            let bind_config;
-            (bind_config, volume_config) = bind::split_requests(host)?;
-            (
-                bind::Binding::requested(&bind_config, self.bind_root.as_ref())?,
-                volume::requested(&volume_config)?,
-            )
-        };
-        if let (Some(binding), Some(volume)) = (&bind, &mount) {
-            if binding.overlaps(volume.target) {
-                return Err(Rejected::bad("volume and bind mount targets overlap"));
-            }
-        }
-        let source = volume::source(&config["HostConfig"]["VolumesFrom"])?;
-        if source.is_some() && (bind.is_some() || mount.is_some()) {
-            return Err(Rejected::bad(
-                "VolumesFrom cannot be combined with another native mount",
-            ));
-        }
-        let inherited_volume = match (restored, source) {
-            (Some((_, record)), _) => record.inherited_volume.clone(),
+        let preparation = timing::Span::new(&id, 0, "mount_preparation");
+        let mut volumes = match (restored, source) {
+            (Some((_, record)), _) => record.inherited_volumes().cloned().collect(),
             (None, Some(source)) => volume::inherit(&ledger, source)?,
-            (None, None) => None,
+            (None, None) => Vec::new(),
         };
         let worker_config = buildkit::requested(
             &name,
@@ -4853,7 +4859,7 @@ impl Owner {
             ledger
                 .tags
                 .resolve(config["Image"].as_str().unwrap_or_default()),
-            mount.as_ref(),
+            &mounts,
         )?;
         let buildkit_worker = worker_config.is_some();
         if buildkit_worker
@@ -4867,22 +4873,22 @@ impl Owner {
                 "the native BuildKit worker slot is occupied".into(),
             ));
         }
-        let anonymous_mount = mount.as_ref().is_some_and(|mount| mount.name.is_none());
-        let anonymous_volume = anonymous_mount
-            || inherited_volume
-                .as_ref()
-                .is_some_and(|volume| volume.anonymous);
-        let allocate_anonymous = anonymous_mount && restored.is_none();
-        let volume = if let Some(inherited) = &inherited_volume {
-            Some(inherited.mount.clone())
-        } else {
-            mount
-                .as_ref()
-                .filter(|_| !buildkit_worker && !allocate_anonymous)
-                .map(|mount| self.volume_mount(mount, &id, false, false))
-                .transpose()?
-        };
-        drop(mounts);
+        let anonymous = mounts.iter().find(|mount| mount.name.is_none());
+        if !buildkit_worker {
+            for mount in mounts.iter().filter(|mount| mount.name.is_some()) {
+                volumes.push(volume::Mounted {
+                    mount: self.volume_mount(mount, &id, false, false)?,
+                    anonymous: false,
+                });
+            }
+            if let Some(mount) = anonymous.filter(|_| restored.is_some()) {
+                volumes.push(volume::Mounted {
+                    mount: self.volume_mount(mount, &id, false, false)?,
+                    anonymous: true,
+                });
+            }
+        }
+        drop(preparation);
         let networks = network::configured(
             &config,
             &self.built_in_bridge,
@@ -4917,13 +4923,13 @@ impl Owner {
         }
         let image = timing::Span::new(&id, 0, "image_preparation");
         let (mut spec, container_image) =
-            if !networks.is_empty() || mount.is_some() || bind.is_some() || source.is_some() {
+            if !networks.is_empty() || !mounts.is_empty() || bind.is_some() || source.is_some() {
                 let mut process = config.clone();
                 if !networks.is_empty() {
                     process["HostConfig"]["NetworkMode"] = json!("none");
                     process["NetworkingConfig"] = Value::Null;
                 }
-                if mount.is_some() || bind.is_some() {
+                if !mounts.is_empty() || bind.is_some() {
                     let host = process["HostConfig"]
                         .as_object_mut()
                         .expect("Docker host config");
@@ -4959,24 +4965,18 @@ impl Owner {
                 self.process(&ledger, &config, restored.is_some(), installed)?
             };
         drop(image);
-        let volume = if let Some(expected) = worker_config {
+        if let Some(expected) = worker_config {
             if spec["image_digest"] != expected || spec["uid"] != 0 || spec["gid"] != 0 {
                 return Err(Rejected::bad(
                     "BuildKit worker image has a different verified identity",
                 ));
             }
-            Some(self.volume_mount(
-                mount.as_ref().expect("approved BuildKit cache"),
-                &id,
-                true,
-                true,
-            )?)
-        } else {
-            volume
-        };
-        if let Some(volume) = &volume {
-            spec["volume"] = json!(volume);
+            volumes.push(volume::Mounted {
+                mount: self.volume_mount(&mounts[0], &id, true, true)?,
+                anonymous: false,
+            });
         }
+        volume::set_spec(&mut spec, &volumes);
         if buildkit_worker {
             use conjet_launch_service::spec::{
                 BUILDKIT_NATIVE_ARGS, BUILDKIT_PATH, BUILDKIT_REGISTRY_CONFIG,
@@ -4997,6 +4997,7 @@ impl Owner {
             spec["docker_default_capabilities"] = json!(false);
         }
         if spec["image_digest"] == conjet_launch_service::spec::REDIS_CONFIG
+            && anonymous.is_none()
             && config["HostConfig"]["CapDrop"] != json!(["ALL"])
             && serde_json::from_value::<conjet_launch_service::spec::LaunchSpec>(spec.clone())
                 .is_ok_and(|spec| spec.can_bootstrap_redis())
@@ -5058,23 +5059,14 @@ impl Owner {
         if retained {
             spec["retained_layer"] = json!(id);
         }
-        let volume = if allocate_anonymous {
-            let mount = mount.as_ref().expect("anonymous volume requested");
-            if spec["tmpfs"].as_array().is_some_and(|mounts| {
-                mounts.iter().any(|tmpfs| {
-                    tmpfs["target"].as_str().is_some_and(|target| {
-                        conjet_launch_service::spec::mount_paths_overlap(mount.target, target)
-                    })
-                })
-            }) {
-                return Err(Rejected::bad("anonymous volume overlaps a tmpfs mount"));
-            }
-            let volume = self.volume_mount(mount, &id, true, false)?;
-            spec["volume"] = json!(volume);
-            Some(volume)
-        } else {
-            volume
-        };
+        // Defer anonymous allocation until all other admission checks pass.
+        if let Some(mount) = anonymous.filter(|_| restored.is_none()) {
+            volumes.push(volume::Mounted {
+                mount: self.volume_mount(mount, &id, true, false)?,
+                anonymous: true,
+            });
+            volume::set_spec(&mut spec, &volumes);
+        }
         let created = restored.map_or_else(
             || {
                 SystemTime::now()
@@ -5091,6 +5083,7 @@ impl Owner {
             let mut saved_config = config.clone();
             // Built-in bridge IDs are derived from the guest boot.
             network::record_attachments(&mut saved_config, &networks);
+            let mut inherited = source.iter().flat_map(|_| volumes.iter().cloned());
             records.insert(
                 id.clone(),
                 container_store::Record {
@@ -5099,7 +5092,8 @@ impl Owner {
                     created: created.as_secs(),
                     created_nanos: created.subsec_nanos(),
                     config: saved_config,
-                    inherited_volume,
+                    inherited_volume: inherited.next(),
+                    additional_inherited_volumes: inherited.collect(),
                     initial_files: Vec::new(),
                     image,
                     generation: 0,
@@ -5113,7 +5107,7 @@ impl Owner {
             if let Err(error) = self.publish_containers(&mut ledger, records) {
                 // A failed directory sync can follow a successful rename.
                 // Retain the anonymous volume for either metadata version.
-                if allocate_anonymous {
+                if anonymous.is_some() {
                     ledger.poisoned = true;
                 }
                 return Err(error);
@@ -5149,8 +5143,7 @@ impl Owner {
                 config,
                 spec,
                 image: container_image,
-                volume,
-                anonymous_volume,
+                volumes,
                 bind,
                 created,
                 healthcheck,
