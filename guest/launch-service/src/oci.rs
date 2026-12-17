@@ -171,6 +171,8 @@ impl Root {
             "invalid OCI rootfs entry count"
         );
         let mut types = BTreeMap::new();
+        // The merged image can contain paths inherited from many small layers.
+        let mut names_left = packed::NAME_BYTES_LIMIT;
         let disk_image = if disk {
             self.config_digest.as_str()
         } else {
@@ -178,6 +180,11 @@ impl Root {
         };
         for record in &self.records {
             ensure!(root_path(&record.path), "invalid OCI rootfs path");
+            names_left = names_left
+                .checked_sub(record.path.len() + record.target.len())
+                .ok_or_else(|| {
+                    std::io::Error::other("OCI rootfs path and link names exceed byte limit")
+                })?;
             ensure!(
                 allowed_mode(
                     record.kind,

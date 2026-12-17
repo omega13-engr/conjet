@@ -46,6 +46,8 @@ fn release_install_cache(file: &File) {
 
 pub const CAPABILITY: &str = "native_oci_layer_store_v1";
 const RECEIPT_LIMIT: u64 = 64 * 1024 * 1024;
+// Inventory spans the entire store, independent of the per-image entry limit.
+const INVENTORY_INODE_LIMIT: usize = 2_097_152;
 const ANCESTRY_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const VERSION: u32 = 1;
 const DELTA_VERSION: u32 = 2;
@@ -379,7 +381,7 @@ fn allocated(root: &Path) -> anyhow::Result<u64> {
             let item = item?;
             let meta = item.path().symlink_metadata()?;
             ensure!(
-                inodes.len() <= 64 * packed::RECORD_LIMIT,
+                inodes.len() <= INVENTORY_INODE_LIMIT,
                 "layer store inventory exceeds bound"
             );
             if meta.is_dir() {
