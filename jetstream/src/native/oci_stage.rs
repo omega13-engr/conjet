@@ -494,13 +494,17 @@ pub(super) fn publish_layer_receipt(
         apply_profile.items_success(tree.len() as u64);
     }
     let metadata = ProfileSpan::new("root_metadata_validation", manifest_digest, false);
-    let unpacked: u64 = records(&tree)
-        .filter_map(|(_, entry)| entry)
-        .map(|entry| entry.data.end - entry.data.start)
-        .sum();
+    let mut unpacked = 0u64;
     Root {
         config_digest: manifest.config.digest,
-        records: records(&tree).map(|(record, _)| record).collect(),
+        records: records(&tree)
+            .map(|(record, entry)| {
+                if let Some(file) = entry {
+                    unpacked += file.data.end - file.data.start;
+                }
+                record
+            })
+            .collect(),
     }
     .validate_disk_metadata()?;
     metadata.items_success(tree.len() as u64);

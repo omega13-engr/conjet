@@ -9,7 +9,11 @@ use super::{Kind, Record, Root};
 
 const MAGIC: &[u8; 8] = b"CJOCI\x02\0\0";
 const METADATA_LIMIT: usize = 8192;
-pub const RECORD_LIMIT: usize = 32_768;
+// Disk images keep payloads out of the metadata index. Allow many short
+// names without increasing the previous worst-case path + link allocation
+// (32,768 pairs of 1 KiB names). Inline JSON packages have their own limit.
+pub const RECORD_LIMIT: usize = 262_144;
+pub(crate) const NAME_BYTES_LIMIT: usize = 64 * 1024 * 1024;
 pub const BYTE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
 pub fn write_header(target: &mut impl Write, config_digest: &str, count: usize) -> io::Result<()> {
@@ -73,7 +77,15 @@ impl Index {
             (1..=RECORD_LIMIT).contains(&count),
             "invalid disk OCI entry count"
         );
+        // Each record needs a u32 length, nonempty metadata and a u64 size.
+        // Reject impossible counts before allocating the index.
+        const MIN_RECORD_BYTES: u64 = 4 + 1 + 8;
+        ensure!(
+            count as u64 <= size.saturating_sub(source.stream_position()?) / MIN_RECORD_BYTES,
+            "disk OCI entry count exceeds package size"
+        );
         let mut records = Vec::with_capacity(count);
+        let mut names_left = NAME_BYTES_LIMIT;
         let mut extents = BTreeMap::new();
         let mut metadata = Vec::new();
         for _ in 0..count {
@@ -86,6 +98,11 @@ impl Index {
             source.read_exact(&mut metadata)?;
             let record: Record = serde_json::from_slice(&metadata)?;
             ensure!(record.data.is_empty(), "disk OCI entry embeds file bytes");
+            names_left = names_left
+                .checked_sub(record.path.len() + record.target.len())
+                .ok_or_else(|| {
+                    io::Error::other("disk OCI path and link names exceed byte limit")
+                })?;
             let mut bytes = [0; 8];
             source.read_exact(&mut bytes)?;
             let length = u64::from_le_bytes(bytes);
@@ -172,6 +189,18 @@ mod tests {
 
     fn read(bytes: &[u8]) -> io::Result<Index> {
         Index::read(&mut Cursor::new(bytes), bytes.len() as u64)
+    }
+
+    #[test]
+    fn large_counts_must_fit_the_package_before_index_allocation() {
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let mut bytes = Vec::new();
+        write_header(&mut bytes, &digest, RECORD_LIMIT).unwrap();
+        assert_eq!(
+            read(&bytes).err().unwrap().to_string(),
+            "disk OCI entry count exceeds package size"
+        );
+        assert!(write_header(&mut Vec::new(), &digest, RECORD_LIMIT + 1).is_err());
     }
 
     #[test]

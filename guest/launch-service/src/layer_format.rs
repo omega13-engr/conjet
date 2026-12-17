@@ -126,6 +126,7 @@ fn members<R: Read>(
     mut payload: impl FnMut(&Entry, &mut dyn Read) -> anyhow::Result<()>,
 ) -> anyhow::Result<(BTreeMap<String, Entry>, u64)> {
     let mut entries = BTreeMap::new();
+    let mut names_left = oci::packed::NAME_BYTES_LIMIT;
     let mut end = 0;
     let mut root_seen = false;
     let mut extended = None;
@@ -228,10 +229,33 @@ fn members<R: Read>(
             ensure!(entry.size() == 0, "unexpected OCI tar payload");
             0..0
         };
+        // Validate the normalized name before handing the payload to the guest.
+        // A repeated path in a later layer is a legal replacement.
+        let count = entries.len();
+        let slot = match entries.entry(path) {
+            std::collections::btree_map::Entry::Occupied(slot) => {
+                anyhow::bail!(
+                    "duplicate OCI tar path {:?} in layer {}",
+                    slot.key(),
+                    layer + 1
+                )
+            }
+            std::collections::btree_map::Entry::Vacant(slot) => slot,
+        };
         ensure!(
-            entries.len() < limit && !entries.contains_key(&path),
-            "duplicate or too many OCI tar entries"
+            count < limit,
+            "OCI tar entry limit of {limit} exceeded in layer {} at entry {}",
+            layer + 1,
+            count + 1
         );
+        names_left = names_left
+            .checked_sub(slot.key().len() + target.len())
+            .with_context(|| {
+                format!(
+                    "OCI path and link names exceed byte limit in layer {}",
+                    layer + 1
+                )
+            })?;
         let node = Entry {
             mode,
             uid,
@@ -244,7 +268,7 @@ fn members<R: Read>(
         if node.kind == Kind::File {
             payload(&node, &mut entry)?;
         }
-        entries.insert(path, node);
+        slot.insert(node);
     }
     ensure!(extended.is_none(), "unattached OCI PAX header");
     Ok((entries, end))
@@ -306,31 +330,49 @@ fn parent(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
-fn is_under(path: &str, directory: &str) -> bool {
-    directory.is_empty()
-        || path
-            .strip_prefix(directory)
-            .is_some_and(|suffix| suffix.starts_with('/'))
+fn remove_descendants(tree: &mut Tree, directory: &str) {
+    use std::ops::Bound::{Included, Unbounded};
+
+    if directory.is_empty() {
+        tree.clear();
+        return;
+    }
+    // Descendants are contiguous. A whole-tree scan per whiteout is
+    // quadratic when a package manager removes thousands of files.
+    let prefix = format!("{directory}/");
+    while let Some((path, _)) = tree
+        .range::<str, _>((Included(prefix.as_str()), Unbounded))
+        .next()
+    {
+        if !path.starts_with(&prefix) {
+            break;
+        }
+        tree.remove(&path.clone());
+    }
 }
 
 fn parents(tree: &mut Tree, path: &str) -> anyhow::Result<()> {
     for (index, _) in path.match_indices('/') {
         let prefix = &path[..index];
-        let entry = tree.entry(prefix.to_owned()).or_insert_with(|| {
-            Arc::new(Entry {
-                mode: 0o755,
-                uid: 0,
-                gid: 0,
-                kind: Kind::Directory,
-                layer: 0,
-                data: 0..0,
-                target: String::new(),
-            })
-        });
-        ensure!(
-            entry.kind == Kind::Directory,
-            "OCI entry traverses a non-directory"
-        );
+        if let Some(entry) = tree.get(prefix) {
+            ensure!(
+                entry.kind == Kind::Directory,
+                "OCI entry traverses a non-directory"
+            );
+        } else {
+            tree.insert(
+                prefix.to_owned(),
+                Arc::new(Entry {
+                    mode: 0o755,
+                    uid: 0,
+                    gid: 0,
+                    kind: Kind::Directory,
+                    layer: 0,
+                    data: 0..0,
+                    target: String::new(),
+                }),
+            );
+        }
     }
     Ok(())
 }
@@ -363,7 +405,7 @@ pub fn apply(
             }
         }
         if whiteout == ".wh..opq" {
-            tree.retain(|existing, _| !is_under(existing, directory));
+            remove_descendants(tree, directory);
         } else {
             ensure!(
                 oci::root_path(whiteout) && !whiteout.starts_with(".wh."),
@@ -374,59 +416,49 @@ pub fn apply(
             } else {
                 format!("{directory}/{whiteout}")
             };
-            tree.retain(|existing, _| existing != &target && !is_under(existing, &target));
+            tree.remove(&target);
+            remove_descendants(tree, &target);
         }
     }
     layer.retain(|path, _| !parent(path).1.starts_with(".wh."));
-    let mut links = Vec::new();
+    let mut links = BTreeMap::new();
     for (path, entry) in layer {
         parents(tree, &path)?;
-        if entry.kind != Kind::Directory {
-            // BTreeMap orders each descendant subtree contiguously. Visiting
-            // only that range preserves replacement semantics without scanning
-            // every inherited path for every new regular file during replay.
-            let prefix = format!("{path}/");
-            loop {
-                let descendant = tree
-                    .range(prefix.clone()..)
-                    .next()
-                    .filter(|(key, _)| key.starts_with(&prefix))
-                    .map(|(key, _)| key.clone());
-                let Some(descendant) = descendant else { break };
-                tree.remove(&descendant);
-            }
+        if entry.kind != Kind::Directory
+            && tree
+                .get(&path)
+                .is_some_and(|old| old.kind == Kind::Directory)
+        {
+            remove_descendants(tree, &path);
         }
         if entry.kind == Kind::Hardlink {
             tree.remove(&path);
-            links.push((path, entry.target));
+            links.insert(path, entry.target);
         } else {
             tree.insert(path, Arc::new(entry));
         }
         ensure!(
             tree.len() + links.len() <= limit,
-            "OCI rootfs exceeds its entry bound"
+            "merged OCI rootfs exceeds the entry limit of {limit} (including implicit directories)"
         );
     }
-    // This subset accepts direct hard links to a regular entry and aliases
-    // to already-resolved links. It rejects dangling links and cycles.
-    while !links.is_empty() {
-        let before = links.len();
-        links.retain(|(path, target)| {
-            if let Some(entry) = tree
-                .get(target)
-                .filter(|entry| entry.kind == Kind::File)
-                .cloned()
-            {
-                tree.insert(path.clone(), entry);
-                false
-            } else {
-                true
-            }
-        });
-        ensure!(
-            links.len() < before,
-            "OCI hard link does not resolve to a regular file"
-        );
+    // Consume each pending link once, even for a long forward chain. A cycle
+    // returns to an already removed name without reaching a regular file.
+    let mut chain = Vec::new();
+    while let Some((path, mut target)) = links.pop_first() {
+        chain.push(path);
+        while let Some((path, next)) = links.remove_entry(&target) {
+            chain.push(path);
+            target = next;
+        }
+        let file = tree
+            .get(&target)
+            .filter(|entry| entry.kind == Kind::File)
+            .cloned()
+            .context("OCI hard link does not resolve to a regular file")?;
+        for path in chain.drain(..) {
+            tree.insert(path, file.clone());
+        }
     }
     Ok(())
 }
@@ -437,7 +469,10 @@ pub fn records(tree: &Tree) -> impl Iterator<Item = (Record, Option<&Entry>)> {
         let mut kind = node.kind;
         let mut target = node.target.clone();
         let mut data = None;
-        if kind == Kind::File {
+        if kind == Kind::File && Arc::strong_count(node) == 1 {
+            // A unique node cannot have an alias in this tree.
+            data = Some(node.as_ref());
+        } else if kind == Kind::File {
             match targets.entry(Arc::as_ptr(node)) {
                 std::collections::btree_map::Entry::Occupied(entry) => {
                     kind = Kind::Hardlink;
@@ -478,6 +513,137 @@ mod tests {
             target: target.into(),
         }
     }
+
+    fn files(names: impl IntoIterator<Item = String>) -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        for name in names {
+            let mut header = tar::Header::new_ustar();
+            header.set_mode(0o644);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_size(0);
+            tar.append_data(&mut header, name, std::io::empty())
+                .unwrap();
+        }
+        tar.into_inner().unwrap()
+    }
+
+    #[test]
+    fn disk_layers_and_merged_root_can_exceed_32k_entries() {
+        let count = 32_769;
+        let bytes = files((0..count).map(|i| format!("share/doc/{i}")));
+        let mut input = bytes.as_slice();
+        let (entries, length) = archive_stream(
+            &mut input,
+            bytes.len() as u64,
+            0,
+            oci::packed::RECORD_LIMIT,
+            "",
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(length, bytes.len() as u64);
+        assert_eq!(entries.len(), count);
+        let mut tree = Tree::new();
+        apply(&mut tree, entries, oci::packed::RECORD_LIMIT).unwrap();
+        assert_eq!(tree.len(), count + 2);
+        oci::Root {
+            config_digest: format!("sha256:{}", "ab".repeat(32)),
+            records: records(&tree).map(|(record, _)| record).collect(),
+        }
+        .validate_disk_metadata()
+        .unwrap();
+    }
+
+    #[test]
+    fn duplicate_and_count_failures_are_distinct_and_precede_payload_delivery() {
+        for (last, expected) in [
+            ("./first", "duplicate OCI tar path \"first\" in layer 3"),
+            (
+                "third",
+                "OCI tar entry limit of 2 exceeded in layer 3 at entry 3",
+            ),
+        ] {
+            let bytes = files(["first", "second", last].map(str::to_owned));
+            let len = bytes.len() as u64;
+            let error = archive(&mut std::io::Cursor::new(&bytes), len, 2, 2, "")
+                .err()
+                .unwrap();
+            assert_eq!(error.to_string(), expected);
+            let mut delivered = 0;
+            let error = archive_stream(&mut bytes.as_slice(), len, 2, 2, "", |_, _| {
+                delivered += 1;
+                Ok(())
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(delivered, 2);
+        }
+    }
+
+    #[test]
+    fn merged_limit_includes_implicit_parents_but_allows_replacements() {
+        let mut tree = Tree::new();
+        let layer = || BTreeMap::from([("a/file".into(), entry(Kind::File, ""))]);
+        apply(&mut tree, layer(), 2).unwrap();
+        apply(&mut tree, layer(), 2).unwrap();
+        assert_eq!(tree.len(), 2);
+        let extra = BTreeMap::from([("b/file".into(), entry(Kind::File, ""))]);
+        assert!(
+            apply(&mut tree, extra, 3)
+                .unwrap_err()
+                .to_string()
+                .contains("merged OCI rootfs")
+        );
+    }
+
+    #[test]
+    fn forward_link_chains_preserve_one_payload_and_reject_cycles() {
+        let mut tree = Tree::new();
+        let mut layer = BTreeMap::from([("f1024".into(), entry(Kind::File, ""))]);
+        for i in 0..1024 {
+            layer.insert(
+                format!("f{i:04}"),
+                entry(Kind::Hardlink, &format!("f{:04}", i + 1)),
+            );
+        }
+        apply(&mut tree, layer, 1025).unwrap();
+        assert_eq!(tree.len(), 1025);
+        assert_eq!(records(&tree).filter(|(_, file)| file.is_some()).count(), 1);
+        assert!(Arc::ptr_eq(&tree["f0000"], &tree["f1024"]));
+        let cycle = BTreeMap::from([
+            ("x".into(), entry(Kind::Hardlink, "y")),
+            ("y".into(), entry(Kind::Hardlink, "x")),
+        ]);
+        assert!(apply(&mut Tree::new(), cycle, 2).is_err());
+    }
+
+    #[test]
+    fn whiteouts_remove_only_inherited_subtrees() {
+        let mut tree = Tree::new();
+        let mut base = BTreeMap::new();
+        for path in ["a/old", "a.b/keep", "b/sub/old", "b/sub2/keep"] {
+            base.insert(path.to_owned(), entry(Kind::File, ""));
+        }
+        apply(&mut tree, base, 20).unwrap();
+        let layer = BTreeMap::from([
+            ("a/.wh..wh..opq".into(), entry(Kind::File, "")),
+            ("a/new".into(), entry(Kind::File, "")),
+            ("b/.wh.sub".into(), entry(Kind::File, "")),
+        ]);
+        apply(&mut tree, layer, 20).unwrap();
+        for path in ["a", "a/new", "a.b/keep", "b/sub2/keep"] {
+            assert!(tree.contains_key(path));
+        }
+        assert!(!tree.contains_key("a/old"));
+        assert!(!tree.contains_key("b/sub"));
+        assert!(!tree.contains_key("b/sub/old"));
+        let clear = BTreeMap::from([(".wh..wh..opq".into(), entry(Kind::File, ""))]);
+        apply(&mut tree, clear, 20).unwrap();
+        assert!(tree.is_empty());
+    }
+
     #[test]
     fn replacement_removes_only_slash_bounded_descendants() {
         for replacement in [Kind::File, Kind::Symlink, Kind::Hardlink] {
