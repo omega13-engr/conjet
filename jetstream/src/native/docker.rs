@@ -504,6 +504,12 @@ fn serve_endpoint(
 ) -> anyhow::Result<()> {
     let boot = &native.boot;
     let supervisor_pid = native.supervisor_pid;
+    // The VM and the Docker listener can outlive one another even while
+    // their common supervisor is alive. Connection::open verified this PID.
+    let vm_pid = native.identity.pid;
+    let vm_exit = build_api::ExitWatch::for_pid(vm_pid).ok();
+    let mut vm_exited = false;
+    let mut check_vm_at = Instant::now();
     signal_handlers()?;
     let listener = UnixListener::bind(&socket)?;
     let _socket = OwnedSocket(socket);
@@ -543,6 +549,9 @@ fn serve_endpoint(
                         .expect("owned BuildKit gateway");
                     while !STOP.load(Ordering::Acquire) {
                         thread::sleep(Duration::from_millis(250));
+                        if STOP.load(Ordering::Acquire) {
+                            break;
+                        }
                         if let Err(Rejected(_, error)) = gateway.expire(&owner) {
                             eprintln!("default BuildKit idle cleanup: {error}");
                         }
@@ -562,6 +571,24 @@ fn serve_endpoint(
         {
             STOP.store(true, Ordering::Release);
             break Ok(());
+        }
+        if Instant::now() >= check_vm_at {
+            check_vm_at = Instant::now() + Duration::from_millis(100);
+            vm_exited = vm_exit
+                .as_ref()
+                .and_then(|watch| watch.wait(Duration::ZERO).ok())
+                .unwrap_or_else(|| {
+                    // Signal zero only checks existence. Permission errors
+                    // or interruptions do not establish that the VM exited.
+                    (unsafe { libc::kill(vm_pid, 0) }) == -1
+                        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                });
+            if vm_exited {
+                break Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "native VM exited",
+                ));
+            }
         }
         match listener.accept() {
             Ok((stream, _)) if handlers.len() < CONNECTIONS => {
@@ -596,7 +623,7 @@ fn serve_endpoint(
         .build_client
         .as_ref()
         .and_then(|client| client.gateway.as_ref())
-        .map(|gateway| gateway.stop(&owner))
+        .map(|gateway| gateway.stop((!vm_exited).then_some(owner.as_ref())))
         .transpose();
     if let Some(swarm) = &owner.swarm {
         swarm.stop();

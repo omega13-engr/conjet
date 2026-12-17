@@ -5,11 +5,12 @@ use std::io::{self, Read, Write};
 use std::os::unix::{net::UnixStream, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const MAX_FRAME: usize = 1514;
 pub const MAX_PENDING: usize = 256;
 const READY: &[u8; 7] = b"CJNET1\n";
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub struct HostNetworkSession {
@@ -19,12 +20,24 @@ pub struct HostNetworkSession {
 
 impl HostNetworkSession {
     pub fn start() -> io::Result<Self> {
+        let mut session = Self::spawn()?;
+        let stream = &mut session.io.stream;
+        stream.set_read_timeout(Some(START_TIMEOUT))?;
+        let mut ready = [0u8; READY.len()];
+        stream.read_exact(&mut ready)?;
+        verify_ready(&ready)?;
+        stream.set_read_timeout(None)?;
+        stream.set_nonblocking(true)?;
+        Ok(session)
+    }
+
+    fn spawn() -> io::Result<Self> {
         let executable = match std::env::var_os("CONJET_NETWORK_HELPER_PATH") {
             Some(path) => PathBuf::from(path),
             None => std::env::current_exe()?.with_file_name("conjet-network"),
         };
-        let (mut stream, child_stream) = UnixStream::pair()?;
-        let mut child = Command::new(&executable)
+        let (stream, child_stream) = UnixStream::pair()?;
+        let child = Command::new(&executable)
             .process_group(0) // The VMM owns shutdown via the socketpair and Drop.
             .stdin(Stdio::from(std::os::fd::OwnedFd::from(child_stream)))
             .stdout(Stdio::null())
@@ -36,24 +49,6 @@ impl HostNetworkSession {
                 "cannot start network helper {}: {error}; build/bundle conjet-network or explicitly select CONJET_NETWORK_EGRESS=vmnet",
                 executable.display()
             )))?;
-        let mut initialize = || -> io::Result<()> {
-            stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-            let mut ready = [0u8; READY.len()];
-            stream.read_exact(&mut ready)?;
-            if &ready != READY {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "network helper protocol mismatch",
-                ));
-            }
-            stream.set_read_timeout(None)?;
-            stream.set_nonblocking(true)
-        };
-        if let Err(error) = initialize() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
         Ok(Self {
             io: FrameStream::new(stream),
             child,
@@ -84,6 +79,166 @@ impl Drop for HostNetworkSession {
         // when the VM exits, including initialization/runtime errors.
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+fn verify_ready(prefix: &[u8]) -> io::Result<()> {
+    if !READY.starts_with(prefix) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "network helper protocol mismatch",
+        ));
+    }
+    Ok(())
+}
+
+// Native build traffic starts the helper lazily inside virtio dispatch. Never
+// wait for the child's greeting while the vCPUs share the VM state lock.
+#[derive(Debug, Default)]
+pub(super) enum BuildUplink {
+    #[default]
+    Dormant,
+    Starting {
+        session: HostNetworkSession,
+        greeting: [u8; READY.len()],
+        received: usize,
+        deadline: Instant,
+    },
+    Connected(HostNetworkSession),
+    RetryAt(Instant),
+}
+
+impl BuildUplink {
+    fn starting(session: HostNetworkSession) -> io::Result<Self> {
+        session.io.stream.set_nonblocking(true)?;
+        Ok(Self::Starting {
+            session,
+            greeting: [0; READY.len()],
+            received: 0,
+            deadline: Instant::now() + START_TIMEOUT,
+        })
+    }
+
+    fn retry(&mut self, error: io::Error) {
+        // Drop reaps the exact child. Only a pending TX descriptor can start
+        // another attempt, and a broken installation must not cause a spin.
+        eprintln!("native network helper failed: {error}; retrying in 2s");
+        *self = Self::RetryAt(Instant::now() + Duration::from_secs(2));
+    }
+
+    // A broken helper socket means link loss. Never replay frames from the
+    // previous connection. Leave retransmission to the guest network stack.
+    fn connected<T: Default>(
+        &mut self,
+        operation: impl FnOnce(&mut HostNetworkSession) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let Self::Connected(session) = self else {
+            return Ok(T::default());
+        };
+        match operation(session) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::NotConnected
+                        | io::ErrorKind::WriteZero
+                ) =>
+            {
+                self.retry(error);
+                Ok(T::default())
+            }
+            result => result,
+        }
+    }
+
+    fn check_ready(&mut self) -> io::Result<()> {
+        let Self::Starting {
+            session,
+            greeting,
+            received,
+            deadline,
+        } = self
+        else {
+            return Ok(());
+        };
+        match session.io.stream.read(&mut greeting[*received..]) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "network helper closed before ready",
+                ))
+            }
+            Ok(n) => {
+                *received += n;
+                verify_ready(&greeting[..*received])?;
+                if *received == READY.len() {
+                    if let Self::Starting { session, .. } = std::mem::take(self) {
+                        *self = Self::Connected(session);
+                    }
+                    return Ok(());
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(e),
+        }
+        if Instant::now() >= *deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "network helper readiness timed out",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn transmit_capacity(&mut self) -> io::Result<usize> {
+        if let Err(error) = self.check_ready() {
+            self.retry(error);
+        }
+        match self {
+            Self::Connected(_) => self.connected(HostNetworkSession::transmit_capacity),
+            Self::RetryAt(at) if Instant::now() >= *at => {
+                *self = Self::Dormant;
+                Ok(MAX_PENDING)
+            }
+            Self::Dormant => Ok(MAX_PENDING),
+            _ => Ok(0),
+        }
+    }
+
+    pub(super) fn submit(&mut self, packets: &[Vec<u8>]) -> io::Result<usize> {
+        let mut consumed = 0;
+        for packet in packets {
+            if super::build_egress::permitted(packet) {
+                if matches!(self, Self::Dormant) {
+                    match HostNetworkSession::spawn().and_then(Self::starting) {
+                        Ok(starting) => *self = starting,
+                        Err(error) => self.retry(error),
+                    }
+                }
+                // Leave this descriptor pending. The existing host tick
+                // retries TX even if the guest sends no further notification.
+                let Self::Connected(session) = self else {
+                    break;
+                };
+                if session.io.enqueue(std::slice::from_ref(packet))? == 0 {
+                    break;
+                }
+            }
+            consumed += 1;
+        }
+        self.connected(|session| session.io.flush())?;
+        Ok(consumed)
+    }
+
+    pub(super) fn receive(&mut self, capacity: usize) -> io::Result<Vec<Vec<u8>>> {
+        self.connected(|session| session.read_packets(capacity))
     }
 }
 
@@ -219,6 +374,110 @@ mod tests {
         let (local, remote) = UnixStream::pair().unwrap();
         local.set_nonblocking(true).unwrap();
         (FrameStream::new(local), remote)
+    }
+
+    fn starting() -> (BuildUplink, UnixStream) {
+        let (io, peer) = pair();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        // Drive the other socket end directly. The session owns child cleanup.
+        let child = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+        let link = BuildUplink::starting(HostNetworkSession { io, child }).unwrap();
+        (link, peer)
+    }
+
+    fn gateway_arp() -> Vec<u8> {
+        let mut arp = vec![0; 42];
+        arp[12..14].copy_from_slice(&[8, 6]);
+        arp[38..42].copy_from_slice(&[172, 31, 64, 1]);
+        arp
+    }
+
+    #[test]
+    fn build_uplink_holds_tx_until_complete_greeting_and_preserves_first_frame() {
+        let (mut link, mut peer) = starting();
+        let packets = [vec![0; 42], gateway_arp()];
+        // Only the filtered descriptor can be completed before readiness.
+        assert_eq!(link.submit(&packets).unwrap(), 1);
+        assert_eq!(link.transmit_capacity().unwrap(), 0);
+        peer.write_all(&READY[..2]).unwrap();
+        assert!(link.receive(1).unwrap().is_empty());
+        assert_eq!(link.transmit_capacity().unwrap(), 0);
+        assert_eq!(link.submit(&packets[1..]).unwrap(), 0);
+        peer.write_all(&READY[2..]).unwrap();
+        peer.write_all(&14u32.to_be_bytes()).unwrap();
+        peer.write_all(&[7; 14]).unwrap();
+        assert_eq!(link.transmit_capacity().unwrap(), MAX_PENDING);
+        assert_eq!(link.receive(1).unwrap(), vec![vec![7; 14]]);
+        assert_eq!(link.submit(&packets[1..]).unwrap(), 1);
+        let mut frame = [0; 46];
+        peer.read_exact(&mut frame).unwrap();
+        assert_eq!(&frame[..4], &42u32.to_be_bytes());
+        assert_eq!(&frame[4..], packets[1].as_slice());
+        peer.set_nonblocking(true).unwrap();
+        assert_eq!(
+            peer.read(&mut frame).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn build_uplink_rejects_invalid_frames() {
+        let (mut link, mut peer) = starting();
+        peer.write_all(READY).unwrap();
+        assert_eq!(link.transmit_capacity().unwrap(), MAX_PENDING);
+        peer.write_all(&13u32.to_be_bytes()).unwrap();
+        assert_eq!(
+            link.receive(1).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn build_uplink_recovers_read_and_write_disconnects_without_replaying_tx() {
+        let (mut link, mut peer) = starting();
+        peer.write_all(READY).unwrap();
+        assert_eq!(link.transmit_capacity().unwrap(), MAX_PENDING);
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(peer);
+        assert!(link.receive(1).unwrap().is_empty());
+        assert!(matches!(link, BuildUplink::RetryAt(_)));
+        assert_eq!(link.transmit_capacity().unwrap(), 0);
+
+        let (mut link, mut peer) = starting();
+        peer.write_all(READY).unwrap();
+        assert_eq!(link.transmit_capacity().unwrap(), MAX_PENDING);
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(peer);
+        assert_eq!(link.submit(&[gateway_arp()]).unwrap(), 1);
+        assert!(matches!(link, BuildUplink::RetryAt(_)));
+        assert_eq!(link.transmit_capacity().unwrap(), 0);
+    }
+
+    #[test]
+    fn build_uplink_backs_off_after_timeout_eof_or_invalid_greeting() {
+        for fault in ["timeout", "eof", "mismatch"] {
+            let (mut link, mut peer) = starting();
+            match fault {
+                "timeout" => {
+                    let BuildUplink::Starting { deadline, .. } = &mut link else {
+                        unreachable!()
+                    };
+                    *deadline = Instant::now();
+                }
+                "eof" => peer.shutdown(std::net::Shutdown::Write).unwrap(),
+                _ => peer.write_all(b"CJNET0\n").unwrap(),
+            }
+            assert_eq!(link.transmit_capacity().unwrap(), 0);
+            assert!(link.receive(1).unwrap().is_empty());
+            assert_eq!(link.transmit_capacity().unwrap(), 0);
+            let BuildUplink::RetryAt(at) = &mut link else {
+                panic!("missing backoff after {fault}")
+            };
+            *at = Instant::now();
+            assert_eq!(link.transmit_capacity().unwrap(), MAX_PENDING);
+            assert_eq!(link.submit(&[vec![0; 42]]).unwrap(), 1);
+            assert!(matches!(link, BuildUplink::Dormant));
+        }
     }
 
     #[test]

@@ -251,9 +251,11 @@ impl Gateway {
         Ok(())
     }
 
-    pub(super) fn stop(&self, owner: &Owner) -> Result<(), Rejected> {
-        let mut state = self.worker.lock().unwrap();
-        if let Some(worker) = state.as_mut() {
+    pub(super) fn stop(&self, live_owner: Option<&Owner>) -> Result<(), Rejected> {
+        // The companion must always be reaped. Only a live VM can remove
+        // its worker, and reconnecting after exit hides the listener error.
+        let worker = self.worker.lock().unwrap().take();
+        if let (Some(mut worker), Some(owner)) = (worker, live_owner) {
             worker.remove(owner)?;
         }
         Ok(())
@@ -334,10 +336,14 @@ impl Options {
 // Keep try_wait as the sole owner of the exit status. A one-shot notification
 // lets short Buildx commands finish between cancellation checks. A child that
 // already exited or a failed registration falls back to the same bounded poll.
-struct ExitWatch(OwnedFd);
+pub(super) struct ExitWatch(OwnedFd);
 
 impl ExitWatch {
     fn register(child: &Child) -> io::Result<Self> {
+        Self::for_pid(child.id() as libc::pid_t)
+    }
+
+    pub(super) fn for_pid(pid: libc::pid_t) -> io::Result<Self> {
         let fd = unsafe { libc::kqueue() };
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -347,7 +353,7 @@ impl ExitWatch {
             return Err(io::Error::last_os_error());
         }
         let change = libc::kevent {
-            ident: child.id() as libc::uintptr_t,
+            ident: pid as libc::uintptr_t,
             filter: libc::EVFILT_PROC,
             flags: libc::EV_ADD | libc::EV_ONESHOT,
             fflags: libc::NOTE_EXIT,
@@ -360,13 +366,13 @@ impl ExitWatch {
         Ok(queue)
     }
 
-    fn wait(&self, timeout: Duration) -> io::Result<bool> {
+    pub(super) fn wait(&self, timeout: Duration) -> io::Result<bool> {
         let timeout = libc::timespec {
             tv_sec: timeout.as_secs() as libc::time_t,
             tv_nsec: timeout.subsec_nanos().into(),
         };
         let mut event = std::mem::MaybeUninit::uninit();
-        // The queue contains only this child's NOTE_EXIT registration.
+        // The queue contains only the tracked process's NOTE_EXIT registration.
         let count = unsafe {
             libc::kevent(
                 self.0.as_raw_fd(),
