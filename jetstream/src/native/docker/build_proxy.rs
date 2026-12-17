@@ -18,8 +18,13 @@ struct Request<'a> {
 
 fn parse(line: &str) -> anyhow::Result<Request<'_>> {
     let words: Vec<_> = line.split_ascii_whitespace().collect();
+    // Python before 3.12 opens HTTPS tunnels with HTTP/1.0, often without
+    // Host. CONNECT takes its destination from the authority in the line.
     ensure!(
-        words.len() == 3 && words[2] == "HTTP/1.1",
+        matches!(
+            words.as_slice(),
+            [_, _, "HTTP/1.1"] | ["CONNECT", _, "HTTP/1.0"]
+        ),
         "invalid proxy request"
     );
     let (method, target) = (words[0], words[1]);
@@ -66,7 +71,9 @@ fn parse(line: &str) -> anyhow::Result<Request<'_>> {
     })
 }
 
-fn headers(header: &str) -> anyhow::Result<Vec<(&str, &str)>> {
+type Headers<'a> = Vec<(&'a str, &'a str)>;
+
+fn headers(header: &str) -> anyhow::Result<Headers<'_>> {
     let mut fields = Vec::new();
     for line in header.split("\r\n").skip(1).filter(|s| !s.is_empty()) {
         let (name, value) = line.split_once(':').context("invalid proxy header")?;
@@ -137,7 +144,22 @@ fn connect(request: &Request<'_>) -> anyhow::Result<TcpStream> {
     }
     let remote = connected.context("public web connection failed")?;
     remote.set_write_timeout(Some(Duration::from_secs(10)))?;
+    remote.set_nodelay(true)?;
     Ok(remote)
+}
+
+fn parse_request<'a>(
+    stream: &mut impl Write,
+    header: &'a str,
+) -> anyhow::Result<(Request<'a>, Headers<'a>)> {
+    let line = header.split("\r\n").next().unwrap_or_default();
+    let result = parse(line).and_then(|request| Ok((request, headers(header)?)));
+    if result.is_err() {
+        stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
+    }
+    result
 }
 
 fn upstream(
@@ -158,23 +180,24 @@ pub(super) fn serve(
     header: &str,
     prefix: &[u8],
 ) -> anyhow::Result<()> {
-    let mut lines = header.split("\r\n");
-    let request = parse(lines.next().context("missing proxy request")?)?;
-    let fields = headers(header)?;
+    let (request, fields) = parse_request(stream, header)?;
     let mut remote = upstream(stream, connect(&request))?;
     if request.method == "CONNECT" {
         stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
         remote.write_all(prefix)?;
     } else {
+        // Avoid sending a separate TCP segment for each small header field.
+        let mut head = Vec::with_capacity(header.len() + 32);
         write!(
-            remote,
+            head,
             "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
             request.method, request.path, request.host
         )?;
         for (name, value) in fields {
-            write!(remote, "{name}:{value}\r\n")?;
+            write!(head, "{name}:{value}\r\n")?;
         }
-        remote.write_all(b"\r\n")?;
+        head.extend_from_slice(b"\r\n");
+        remote.write_all(&head)?;
     }
     conjet_launch_service::relay::pump(stream, &remote, Duration::from_secs(30), || {
         STOP.load(Ordering::Acquire) || !owner.has_build_registry_worker()
@@ -185,6 +208,39 @@ pub(super) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn python_connect_tunnels_use_the_request_authority_with_or_without_host() {
+        for header in [
+            "CONNECT pypi.org:443 HTTP/1.0\r\n\r\n",
+            "CONNECT pypi.org:443 HTTP/1.1\r\nHost: pypi.org:443\r\n\r\n",
+        ] {
+            let mut reply = Vec::new();
+            let (request, fields) = parse_request(&mut reply, header).unwrap();
+            assert_eq!(request.host, "pypi.org");
+            assert_eq!(request.port, 443);
+            assert!(fields.is_empty());
+            assert!(reply.is_empty());
+        }
+    }
+
+    #[test]
+    fn invalid_proxy_requests_receive_a_response_before_disconnect() {
+        for header in [
+            "GET http://example.org/ HTTP/1.0\r\n\r\n",
+            "CONNECT example.org:443 HTTP/2.0\r\n\r\n",
+            "CONNECT example.org:80 HTTP/1.0\r\n\r\n",
+            "CONNECT example.org:443 HTTP/1.0\r\nContent-Length: 1\r\n\r\n",
+        ] {
+            let mut reply = Vec::new();
+            assert!(parse_request(&mut reply, header).is_err());
+            assert_eq!(
+                reply,
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    }
+
     #[test]
     fn failed_upstream_connection_sends_http_error_before_close() {
         let mut reply = Vec::new();

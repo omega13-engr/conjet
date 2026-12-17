@@ -171,7 +171,13 @@ fn pump_sockets(
             let activity = if flow.buffered() && write_ready {
                 flow.write(fds[1 - source])?
             } else if !flow.buffered() && !flow.eof && read_ready {
-                flow.read(fds[source])?
+                let read = flow.read(fds[source])?;
+                // MSG_DONTWAIT lets us forward a ready chunk in the same poll
+                // cycle. Partial writes stay buffered until POLLOUT.
+                if flow.buffered() {
+                    flow.write(fds[1 - source])?;
+                }
+                read
             } else {
                 false
             };
