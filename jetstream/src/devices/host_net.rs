@@ -446,11 +446,20 @@ mod tests {
         let (mut link, mut peer) = starting();
         peer.write_all(READY).unwrap();
         assert_eq!(link.transmit_capacity().unwrap(), MAX_PENDING);
-        peer.shutdown(std::net::Shutdown::Both).unwrap();
-        drop(peer);
+        // A peer close can race with a successful buffered write. Shut down
+        // the local write half to force EPIPE on this exact submission.
+        let BuildUplink::Connected(session) = &link else {
+            panic!("expected a connected helper");
+        };
+        session
+            .io
+            .stream
+            .shutdown(std::net::Shutdown::Write)
+            .unwrap();
         assert_eq!(link.submit(&[gateway_arp()]).unwrap(), 1);
         assert!(matches!(link, BuildUplink::RetryAt(_)));
         assert_eq!(link.transmit_capacity().unwrap(), 0);
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]
