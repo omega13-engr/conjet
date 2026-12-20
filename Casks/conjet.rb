@@ -1,6 +1,6 @@
 cask "conjet" do
-  version "3.2.9"
-  sha256 "5f5994d84483eac676e814cd5ad3379dd6eaeaa72befaeffddf44a0a2fc99e88"
+  version "3.2.10"
+  sha256 "e96d40f53da6b17754c0680f3fbc9dfd55786c47c15b501dafae88b4d4fc33ad"
 
   url "https://github.com/omega13-engr/conjet/releases/download/conjet-v#{version}/conjet-#{version}-macos-arm64.dmg"
   name "Conjet"
@@ -16,8 +16,8 @@ cask "conjet" do
   depends_on arch: :arm64
 
   app "Conjet.app"
-  binary "bin/conjet"
-  binary "bin/conjetd"
+  binary "#{appdir}/Conjet.app/Contents/Resources/ConjetTools/conjet"
+  binary "#{appdir}/Conjet.app/Contents/Resources/ConjetTools/conjetd"
 
   uninstall quit: [
     "dev.conjet.app",
