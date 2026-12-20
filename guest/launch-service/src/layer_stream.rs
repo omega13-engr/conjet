@@ -87,10 +87,53 @@ pub struct Descriptor<'a> {
 }
 
 #[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
-pub(crate) fn storage_full(error: &anyhow::Error) -> bool {
+pub(crate) fn storage_error(error: &anyhow::Error) -> Option<(&'static str, &'static str)> {
+    if error.is::<crate::layer_store::QuotaExceeded>() {
+        return Some((
+            crate::wire::LAYER_STORE_FULL,
+            "layer store disk quota exceeded",
+        ));
+    }
     error
-        .downcast_ref::<std::io::Error>()
+        .downcast_ref::<io::Error>()
         .is_some_and(|e| e.kind() == io::ErrorKind::StorageFull)
+        .then_some((crate::wire::IMAGE_STORAGE_FULL, "no space left on device"))
+}
+
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+pub(crate) fn reject(
+    stream: &mut crate::socket::Stream,
+    id: crate::wire::RequestId,
+    error: &anyhow::Error,
+    expired: bool,
+) -> Result<(), crate::wire::WireError> {
+    use std::time::{Duration, Instant};
+    // Report only fixed categories. Archive paths and payloads are untrusted.
+    let io_kind = error.downcast_ref::<io::Error>().map(io::Error::kind);
+    let (code, message) = storage_error(error).unwrap_or_else(|| {
+        if expired || io_kind == Some(io::ErrorKind::TimedOut) {
+            (
+                "layer_prepare_deadline",
+                "layer preparation deadline elapsed",
+            )
+        } else if error.is::<crate::layer_store::MetadataLimit>() {
+            (
+                "layer_metadata_limit",
+                "snapshot metadata exceeds the size limit",
+            )
+        } else if io_kind.is_some() {
+            ("layer_prepare_io", "layer preparation I/O failed")
+        } else {
+            (
+                "layer_prepare_failed",
+                "could not verify or prepare the layer",
+            )
+        }
+    });
+    // The operation deadline may already have expired. Only the small error
+    // frame gets a fresh write deadline. The server then closes this session.
+    stream.deadline(Some(Instant::now() + Duration::from_millis(500)));
+    crate::wire::write_error(stream, id, code, message)
 }
 
 #[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
@@ -105,9 +148,12 @@ pub(crate) fn receive<T>(
     );
     let mut body = stream.take(size);
     let result = prepare(&mut body);
-    if result.as_ref().is_err_and(storage_full) {
+    if result
+        .as_ref()
+        .is_err_and(|error| storage_error(error).is_some())
+    {
         // Finish only this declared body under the existing socket deadline.
-        // Closing mid-write would hide ENOSPC behind a host-side EPIPE.
+        // Closing mid-write would hide quota failures or ENOSPC behind EPIPE.
         io::copy(&mut body, &mut io::sink())?;
         ensure!(body.limit() == 0, "truncated layer after storage failure");
     }
@@ -287,6 +333,61 @@ mod tests {
     }
 
     #[test]
+    fn rejected_completion_arrives_even_after_the_guest_deadline() {
+        use crate::wire::{Frame, Kind, WireError};
+        use std::{
+            os::unix::net::UnixStream,
+            time::{Duration, Instant},
+        };
+        for (error, expired, expected) in [
+            (
+                anyhow::anyhow!("private path"),
+                true,
+                "layer_prepare_deadline",
+            ),
+            (
+                anyhow::anyhow!("private path"),
+                false,
+                "layer_prepare_failed",
+            ),
+            (
+                crate::layer_store::MetadataLimit.into(),
+                false,
+                "layer_metadata_limit",
+            ),
+            (
+                crate::layer_store::QuotaExceeded.into(),
+                true,
+                crate::wire::LAYER_STORE_FULL,
+            ),
+            (
+                io::Error::from_raw_os_error(libc::EIO).into(),
+                false,
+                "layer_prepare_io",
+            ),
+        ] {
+            let (guest, host) = UnixStream::pair().unwrap();
+            let mut guest = crate::socket::Stream::unix(guest, None).unwrap();
+            guest.deadline(Some(Instant::now()));
+            host.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            reject(&mut guest, [7; 16], &error, expired).unwrap();
+            drop(guest);
+            let frame = Frame::read(host).unwrap();
+            assert!(
+                !frame
+                    .decode::<crate::wire::ErrorReply>()
+                    .unwrap()
+                    .message
+                    .contains("private")
+            );
+            assert!(
+                matches!(frame.expect::<serde_json::Value>(Kind::LayerPrepare, [7;16]),
+                Err(WireError::PeerError(code)) if code == expected)
+            );
+        }
+    }
+
+    #[test]
     fn path_wrapped_storage_error_preserves_the_reply() {
         // tempfile adds path context with io::Error::new, losing raw_os_error().
         let cause = io::Error::from_raw_os_error(libc::ENOSPC);
@@ -294,7 +395,10 @@ mod tests {
         assert_eq!(wrapped.raw_os_error(), None);
         let mut stream = &b"layernext"[..];
         let result = receive::<()>(&mut stream, 5, |_| Err(wrapped.into()));
-        assert!(storage_full(&result.unwrap_err()));
+        assert_eq!(
+            storage_error(&result.unwrap_err()).unwrap().0,
+            crate::wire::IMAGE_STORAGE_FULL
+        );
         assert_eq!(stream, b"next");
     }
 
@@ -305,12 +409,12 @@ mod tests {
             Err(io::Error::from_raw_os_error(libc::ENOSPC)).context("writing layer")
         };
         let mut stream = &b"abcdefnext"[..];
-        assert!(storage_full(&receive(&mut stream, 6, fail).unwrap_err()));
+        assert!(storage_error(&receive(&mut stream, 6, fail).unwrap_err()).is_some());
         assert_eq!(stream, b"next");
         let truncated = receive(&mut &b"abc"[..], 6, fail).unwrap_err();
         assert!(truncated.to_string().contains("truncated layer"));
         let error = receive::<()>(&mut stream, 4, |_| anyhow::bail!("invalid layer")).unwrap_err();
-        assert!(!storage_full(&error));
+        assert!(storage_error(&error).is_none());
         assert_eq!(stream, b"next");
     }
 

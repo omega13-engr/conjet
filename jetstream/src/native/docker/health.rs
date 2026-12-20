@@ -239,6 +239,9 @@ pub(super) fn probe(owner: &Owner, item: &Item, generation: u64, handle: &Value)
         exec::Budget::Healthcheck(config.timeout.as_nanos().div_ceil(1_000_000) as u64),
     );
     let ended = Instant::now();
+    let idle_cache = execution
+        .as_ref()
+        .is_ok_and(|(_, result)| result.idle_service_cache);
     let (exit_code, output) = match execution {
         Ok((code, result)) => {
             let output = probe_output(result.output.into_iter().flatten(), result.error.is_some());
@@ -274,6 +277,9 @@ pub(super) fn probe(owner: &Owner, item: &Item, generation: u64, handle: &Value)
             );
             if let Some(action) = action {
                 owner.event(&mut ledger, action, item, None);
+            }
+            if idle_cache {
+                owner.service_idle(item, &mut state);
             }
             item.changed.notify_all();
         }

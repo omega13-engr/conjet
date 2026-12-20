@@ -72,8 +72,10 @@ impl Server {
                     crate::wire::IMAGE_CHUNK_CAPABILITY,
                     crate::wire::IMAGE_UPLOAD_CAPABILITY,
                     crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+                    crate::wire::SERVICE_CACHE_CAPABILITY,
                     crate::layer_store::CAPABILITY,
                     crate::wire::LAYER_PREPARE_CAPABILITY,
+                    crate::wire::LAYER_IMAGE_BUDGET_CAPABILITY,
                 ];
             }
             if fresh.has_layers() && fresh.is_oci() {
@@ -88,8 +90,10 @@ impl Server {
                     crate::wire::IMAGE_CHUNK_CAPABILITY,
                     crate::wire::IMAGE_UPLOAD_CAPABILITY,
                     crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+                    crate::wire::SERVICE_CACHE_CAPABILITY,
                     crate::layer_store::CAPABILITY,
                     crate::wire::LAYER_PREPARE_CAPABILITY,
+                    crate::wire::LAYER_IMAGE_BUDGET_CAPABILITY,
                 ];
             }
             if fresh.has_core_admission() {
@@ -105,6 +109,7 @@ impl Server {
                     crate::wire::IMAGE_CHUNK_CAPABILITY,
                     crate::wire::IMAGE_UPLOAD_CAPABILITY,
                     crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+                    crate::wire::SERVICE_CACHE_CAPABILITY,
                 ];
             }
             if fresh.is_oci() {
@@ -119,6 +124,7 @@ impl Server {
                     crate::wire::IMAGE_CHUNK_CAPABILITY,
                     crate::wire::IMAGE_UPLOAD_CAPABILITY,
                     crate::wire::HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+                    crate::wire::SERVICE_CACHE_CAPABILITY,
                 ];
             }
             if fresh.is_native() {
@@ -495,7 +501,7 @@ impl Server {
                     continue;
                 };
                 match fresh.dial(&frame, &boot_id) {
-                    Ok(target) => {
+                    Ok((target, _activity)) => {
                         Frame::write(
                             &mut stream,
                             Kind::Dial,

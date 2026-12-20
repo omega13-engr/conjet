@@ -95,10 +95,10 @@ impl NetworkPacketBridge {
         })
     }
 
-    fn poll(&mut self) -> Result<usize, NetError> {
+    fn poll(&mut self) -> Result<(), NetError> {
         let capacity = RX_BATCH_LIMIT.min(MAX_PENDING.saturating_sub(self.ingress.len()));
         if capacity == 0 {
-            return Ok(0);
+            return Ok(());
         }
         let packets = match &mut self.session {
             PacketBackend::BuildHttps(link) => link.receive(capacity)?,
@@ -109,9 +109,8 @@ impl NetworkPacketBridge {
                 .collect(),
             PacketBackend::Host(session) => session.read_packets(capacity)?,
         };
-        let count = packets.len();
         self.ingress.extend(packets);
-        Ok(count)
+        Ok(())
     }
 
     fn pop(&mut self) -> Option<Vec<u8>> {
@@ -236,25 +235,21 @@ impl NetQueueHandler {
         memory: &GuestMemory,
         guest_base: u64,
     ) -> Result<Vec<UsedElement>, NetError> {
-        if let Some(bridge) = self.bridge.as_ref() {
-            bridge
-                .lock()
-                .expect("network bridge mutex poisoned")
-                .poll()?;
+        let Some(bridge) = self.bridge.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let mut bridge = bridge.lock().expect("network bridge mutex poisoned");
+        bridge.poll()?;
+        // A previous poll may have queued packets before guest buffers were ready.
+        if bridge.ingress.is_empty() {
+            return Ok(Vec::new());
         }
         let chains = self.receive_executor.peek_available_chains(
             queue,
             memory,
             guest_base,
-            Some(RX_BATCH_LIMIT),
+            Some(RX_BATCH_LIMIT.min(bridge.ingress.len())),
         )?;
-        if chains.is_empty() {
-            return Ok(Vec::new());
-        }
-        let Some(bridge) = self.bridge.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let mut bridge = bridge.lock().expect("network bridge mutex poisoned");
         let mut prepared = Vec::new();
         for chain in chains {
             let Some(payload) = bridge.pop() else {
@@ -368,4 +363,68 @@ fn looks_like_virtio_net_header(header: &[u8]) -> bool {
         && num_buffers <= 1024
         && (header_len == 0 || header_len >= 14)
         && (gso_size != 0 || checksum_start == 0 || checksum_offset <= 64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::virtio::{VirtioDeviceKind, VirtioMmioDevicePlan};
+
+    #[test]
+    fn idle_receive_skips_descriptors_and_retries_queued_packets() {
+        // The dormant build uplink never supplies new packets on receive.
+        let bridge = Arc::new(Mutex::new(NetworkPacketBridge::start(true).unwrap()));
+        let mut handler = NetQueueHandler::with_bridge(bridge.clone());
+        let plan = VirtioMmioDevicePlan::new(VirtioDeviceKind::Net, 0);
+        let mut transport = VirtioMmioDevice::new(plan, Vec::new());
+        let memory = GuestMemory::anonymous(0x1_0000).unwrap();
+        let queue = VirtioQueueState {
+            size: 1,
+            ready: true,
+            descriptor_address: 0x1000,
+            driver_address: 0x2000,
+            device_address: 0x3000,
+        };
+        let mut receive = || handler.handle_receive(queue, &mut transport, &memory, 0);
+
+        // The invalid head is only inspected once a packet needs a buffer.
+        memory.write_le_u16(0, queue.driver_address + 2, 1).unwrap();
+        memory.write_le_u16(0, queue.driver_address + 4, 1).unwrap();
+        assert!(receive().unwrap().is_empty());
+        let packet = [0x42; 64];
+        bridge.lock().unwrap().ingress.push_back(packet.to_vec());
+        assert!(matches!(
+            receive(),
+            Err(NetError::Queue(QueueError::DescriptorOutOfBounds(1)))
+        ));
+
+        // A short buffer must leave both the packet and the descriptor pending.
+        memory.write_le_u16(0, queue.driver_address + 4, 0).unwrap();
+        memory
+            .write_at(0, queue.descriptor_address, &0x4000u64.to_le_bytes())
+            .unwrap();
+        memory
+            .write_le_u16(0, queue.descriptor_address + 12, 2)
+            .unwrap();
+        memory
+            .write_le_u32(0, queue.descriptor_address + 8, 16)
+            .unwrap();
+        assert!(receive().unwrap().is_empty());
+        memory
+            .write_le_u32(0, queue.descriptor_address + 8, 128)
+            .unwrap();
+        let used = receive().unwrap();
+        assert_eq!(used.len(), 1);
+        assert_eq!(
+            used[0].length as usize,
+            VIRTIO_NET_HEADER_LEN + packet.len()
+        );
+        assert_eq!(
+            memory
+                .read_at(0, 0x4000 + VIRTIO_NET_HEADER_LEN as u64, packet.len())
+                .unwrap(),
+            packet
+        );
+        assert!(bridge.lock().unwrap().ingress.is_empty());
+    }
 }

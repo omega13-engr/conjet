@@ -224,7 +224,11 @@ final class GuestKernelConfigTests: XCTestCase {
         XCTAssertTrue(syntax.succeeded, syntax.stderr)
         XCTAssertTrue(dmgScript.contains(#"/usr/bin/ditto "$APP_BUNDLE/Contents/Resources/ConjetTools/ConjetCoreVMM" "$STAGING_ROOT/bin/ConjetCoreVMM""#))
         XCTAssertTrue(dmgScript.contains(#"/usr/bin/codesign --verify --strict "$STAGING_ROOT/bin/ConjetCoreVMM/Conjet Core""#))
-        XCTAssertTrue(caskTemplate.contains(#"binary "bin/conjetd""#))
+        for tool in ["conjet", "conjetd"] {
+            XCTAssertTrue(caskTemplate.contains("binary \"#{appdir}/Conjet.app/Contents/Resources/ConjetTools/\(tool)\""))
+            XCTAssertFalse(caskTemplate.contains("binary \"bin/\(tool)\""))
+        }
+        XCTAssertTrue(ciWorkflow.contains(#""$tools/ConjetCoreVMM/conjet-buildkit-bridge" --help"#))
         XCTAssertFalse(caskTemplate.contains("/usr/bin/xattr"))
         XCTAssertTrue(ciWorkflow.contains(#"test -x "${mount_dir}/bin/ConjetCoreVMM/Conjet Core""#))
         XCTAssertTrue(releaseWorkflow.contains("build-support/verify-release-dmg.sh"))

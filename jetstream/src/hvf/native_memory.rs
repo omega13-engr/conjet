@@ -11,6 +11,7 @@ const MAX_AGE: Duration = Duration::from_millis(250);
 struct Sample {
     seen: Instant,
     active: usize,
+    idle_services: usize,
     pending: Vec<Admission>,
     approved_at: Option<Instant>,
     first_evaluated_at: Option<Instant>,
@@ -114,6 +115,7 @@ impl NativeMemoryAdmission {
         *sample = valid.then_some(Sample {
             seen: now,
             active: active.unwrap_or_default(),
+            idle_services: report.idle_services,
             pending: report.pending,
             approved_at: None,
             first_evaluated_at: None,
@@ -137,7 +139,11 @@ impl NativeMemoryAdmission {
         *self.sample.lock().expect("native memory admission") = None;
     }
 
-    pub(super) fn observe(&self, now: Instant) -> Option<(Instant, usize, bool)> {
+    pub(super) fn observe(
+        &self,
+        now: Instant,
+        reports_free_pages: bool,
+    ) -> Option<(Instant, usize, bool)> {
         let mut sample = self.sample.lock().expect("native memory admission");
         let sample = sample
             .as_mut()
@@ -146,7 +152,16 @@ impl NativeMemoryAdmission {
         if self.trace && pending {
             sample.first_evaluated_at.get_or_insert_with(Instant::now);
         }
-        Some((sample.seen, sample.active, pending))
+        // With working free-page reporting, live services return backing
+        // directly. Keep capacity available for their next allocation instead
+        // of starting a timed balloon shrink. Without reporting, preserve
+        // the guarded service feedback controller.
+        let active = if reports_free_pages {
+            sample.active + sample.idle_services
+        } else {
+            sample.active
+        };
+        Some((sample.seen, active, pending))
     }
 
     pub(super) fn note_capacity_hold(&self, seen: Instant) {
@@ -231,7 +246,7 @@ mod tests {
         let now = Instant::now();
         let later = now + Duration::from_millis(1);
         let gate = NativeMemoryAdmission::default();
-        assert!(gate.observe(now).is_none());
+        assert!(gate.observe(now, false).is_none());
         assert!(gate.publish(pending(1), now));
         assert!(gate.take_grants(now).is_empty());
         assert!(gate.publish(pending(2), later));
@@ -241,8 +256,8 @@ mod tests {
         gate.allow(later);
         assert_eq!(gate.take_grants(later)[0].admission.sequence, 2);
         assert!(gate.take_grants(later).is_empty());
-        assert_eq!(gate.observe(later), Some((later, 1, false)));
-        assert!(gate.observe(later + MAX_AGE).is_none());
+        assert_eq!(gate.observe(later, false), Some((later, 1, false)));
+        assert!(gate.observe(later + MAX_AGE, false).is_none());
     }
 
     #[test]
@@ -255,13 +270,13 @@ mod tests {
         let mut invalid = pending(2);
         invalid.owned = 0;
         assert!(!gate.publish(invalid, next));
-        assert!(gate.observe(next).is_none());
+        assert!(gate.observe(next, false).is_none());
         assert!(gate.take_grants(next).is_empty());
         assert!(gate.publish(pending(2), next));
         gate.allow(next);
         gate.invalidate();
         assert!(gate.take_grants(next).is_empty());
-        assert!(gate.observe(next).is_none());
+        assert!(gate.observe(next, false).is_none());
     }
 
     #[test]
@@ -275,19 +290,21 @@ mod tests {
             pending: vec![],
         };
         assert!(gate.publish(idle, now));
-        assert_eq!(gate.observe(now), Some((now, 0, false)));
+        assert_eq!(gate.observe(now, false), Some((now, 0, false)));
+        assert_eq!(gate.observe(now, true), Some((now, 1, false)));
 
         let mut mixed = pending(1);
         mixed.owned = 2;
         mixed.idle_services = 1;
         assert!(gate.publish(mixed, at(1)));
-        assert_eq!(gate.observe(at(1)), Some((at(1), 1, true)));
+        assert_eq!(gate.observe(at(1), false), Some((at(1), 1, true)));
+        assert_eq!(gate.observe(at(1), true), Some((at(1), 2, true)));
         assert!(gate.take_grants(at(1)).is_empty());
 
         let mut overlapping = pending(2);
         overlapping.idle_services = 1;
         assert!(!gate.publish(overlapping, at(2)));
-        assert_eq!(gate.observe(at(2)), None);
+        assert_eq!(gate.observe(at(2), false), None);
     }
 
     #[test]
@@ -295,7 +312,7 @@ mod tests {
         let gate = NativeMemoryAdmission::new(true, false);
         let seen = Instant::now();
         assert!(gate.publish(pending(1), seen));
-        assert_eq!(gate.observe(Instant::now()), Some((seen, 1, true)));
+        assert_eq!(gate.observe(Instant::now(), false), Some((seen, 1, true)));
         gate.note_capacity_hold(seen);
         gate.allow(seen);
         let grant = gate.take_grants(Instant::now()).pop().unwrap();

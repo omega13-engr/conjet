@@ -15,6 +15,7 @@ const MEMD: &str = "/etc/conjet/conjet-memd";
 const RECLAIMD: &str = "/etc/conjet/conjet-reclaimd";
 
 fn core_cgroups() -> io::Result<kernel_fixture::CgroupMount> {
+    crate::namespace_mount::install_report_trigger()?;
     std::fs::create_dir("/sys/fs")?;
     let root = Path::new(kernel_fixture::CORE_CGROUP_MOUNT);
     let mount = kernel_fixture::CgroupMount::new(root)?;

@@ -14,6 +14,8 @@ pub enum QueueError {
     NotReady,
     #[error("virtio queue addresses are incomplete")]
     IncompleteAddresses,
+    #[error("virtio ring is unaligned or its address range overflows")]
+    InvalidRingLayout,
     #[error("virtio queue size is invalid")]
     InvalidSize,
     #[error("virtio available ring advanced by {0}, larger than queue size")]
@@ -115,17 +117,25 @@ impl SplitQueueExecutor {
         guest_base: u64,
         used: &[UsedElement],
     ) -> Result<(), QueueError> {
-        validate(queue)?;
-        let old_used_index = self.used_index;
+        validate(queue, guest_base)?;
+        if used.is_empty() {
+            return Ok(());
+        }
+        let mut next = self.used_index;
         for element in used {
-            let ring_slot = self.used_index % queue.size as u16;
+            let ring_slot = next % queue.size as u16;
             let offset = queue.device_address + 4 + u64::from(ring_slot) * 8;
             memory.write_le_u32(guest_base, offset, element.id)?;
             memory.write_le_u32(guest_base, offset + 4, element.length)?;
-            self.used_index = self.used_index.wrapping_add(1);
+            next = next.wrapping_add(1);
         }
-        memory.write_le_u16(guest_base, queue.device_address + 2, self.used_index)?;
-        if old_used_index != self.used_index && should_notify_used(queue, memory, guest_base)? {
+        // The driver can poll on a different CPU before we inject an IRQ.
+        // Publish payload, status and all used entries before the new index.
+        memory.store_ring_index(guest_base, queue.device_address + 2, next)?;
+        self.used_index = next;
+        // Pair with the driver's enable-callback barrier to avoid lost kicks.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        if should_notify_used(queue, memory, guest_base)? {
             transport.mark_queue_used();
         }
         Ok(())
@@ -159,8 +169,9 @@ impl SplitQueueExecutor {
         guest_base: u64,
         max_chains: Option<usize>,
     ) -> Result<Vec<DescriptorChain>, QueueError> {
-        validate(queue)?;
-        let available_index = memory.read_le_u16(guest_base, queue.driver_address + 2)?;
+        validate(queue, guest_base)?;
+        // Acquire the driver's publication before touching descriptors or heads.
+        let available_index = memory.load_ring_index(guest_base, queue.driver_address + 2)?;
         let available_count = available_index.wrapping_sub(self.last_available_index);
         if u32::from(available_count) > queue.size {
             return Err(QueueError::AvailableIndexJump(available_count));
@@ -226,7 +237,7 @@ pub fn write_descriptors(
     Ok(offset)
 }
 
-fn validate(queue: VirtioQueueState) -> Result<(), QueueError> {
+fn validate(queue: VirtioQueueState, guest_base: u64) -> Result<(), QueueError> {
     if !queue.ready {
         return Err(QueueError::NotReady);
     }
@@ -235,6 +246,16 @@ fn validate(queue: VirtioQueueState) -> Result<(), QueueError> {
     }
     if queue.descriptor_address == 0 || queue.driver_address == 0 || queue.device_address == 0 {
         return Err(QueueError::IncompleteAddresses);
+    }
+    // Validate before touching a slot, including the last byte at ring wrap.
+    for (start, stride) in [(queue.driver_address, 2), (queue.device_address, 8)] {
+        if (start ^ guest_base) & 1 != 0
+            || start
+                .checked_add(3 + stride * u64::from(queue.size))
+                .is_none()
+        {
+            return Err(QueueError::InvalidRingLayout);
+        }
     }
     Ok(())
 }
@@ -342,6 +363,6 @@ fn should_notify_used(
     memory: &GuestMemory,
     guest_base: u64,
 ) -> Result<bool, QueueError> {
-    let available_flags = memory.read_le_u16(guest_base, queue.driver_address)?;
+    let available_flags = memory.load_ring_index(guest_base, queue.driver_address)?;
     Ok(available_flags & 0x1 == 0)
 }

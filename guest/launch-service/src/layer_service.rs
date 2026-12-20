@@ -51,7 +51,7 @@ enum Action {
     #[serde(rename = "layer_profile_read")]
     ProfileRead { page: usize },
     #[serde(rename = "layer_prune")]
-    Prune,
+    Prune { retain_chain: Option<String> },
     #[serde(rename = "layer_query")]
     Query { blobs: Vec<Blob> },
     #[serde(rename = "layer_begin")]
@@ -67,7 +67,10 @@ enum Action {
     #[serde(rename = "layer_install")]
     Install { manifest: String },
     #[serde(rename = "layer_remove")]
-    Remove { config_digest: String },
+    Remove {
+        config_digest: String,
+        retain_chain: Option<String>,
+    },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -308,6 +311,9 @@ impl Service {
                         return Ok(chain.clone());
                     }
                     let local = self.store.has_blob(blob, size)?;
+                    if !local {
+                        self.store.check_blob_capacity(size)?;
+                    }
                     let ready = json!({
                         "state": if local { "local" } else { "ready" },
                         "size": if local { 0 } else { size },
@@ -422,16 +428,9 @@ impl Service {
             }
             return Ok(value);
         }
-        if matches!(&request.operation, Action::Prune) {
-            let _exclusive = checked_lock(|| self.maintenance.try_write(), &check)?;
-            ensure!(
-                self.state.lock().unwrap().leases.is_empty(),
-                "layer preparations are pinned"
-            );
-            self.store.prune()?;
-            return Ok(json!({"state":"pruned"}));
-        }
-        if let Action::Remove { config_digest } = request.operation {
+        if let Action::Prune { retain_chain } | Action::Remove { retain_chain, .. } =
+            &request.operation
+        {
             let _exclusive = checked_lock(|| self.maintenance.try_write(), &check)?;
             ensure!(
                 self.state.lock().unwrap().leases.is_empty(),
@@ -439,9 +438,13 @@ impl Service {
             );
             // The callback checks active containers and removes ledger visibility
             // before deletion, while new preparations are excluded.
-            withdraw(&config_digest)?;
-            self.store.remove(&config_digest)?;
-            return Ok(json!({"state":"removed"}));
+            let remove = match &request.operation {
+                Action::Remove { config_digest, .. } => Some(config_digest.as_str()),
+                _ => None,
+            };
+            self.store
+                .reclaim(remove, retain_chain.as_deref(), withdraw)?;
+            return Ok(json!({"state":if remove.is_some() { "removed" } else { "pruned" }}));
         }
         let _pin = checked_lock(|| self.maintenance.try_read(), &check)?;
         match request.operation {
@@ -518,6 +521,7 @@ impl Service {
                     reservation.finish(Ok(digest)).map_err(anyhow::Error::msg)?;
                     return Ok(json!({"offset":size}));
                 }
+                self.store.check_blob_capacity(size)?;
                 let upload = self.store.begin_blob(&digest, size)?;
                 let mut state = self.state.lock().unwrap();
                 ensure!(
@@ -696,7 +700,9 @@ impl Service {
                     json!({"state":"installed","config_digest":config,"chain":chain,"timings":timings}),
                 )
             }
-            Action::Remove { .. } | Action::Prune | Action::ProfileRead { .. } => unreachable!(),
+            Action::Remove { .. } | Action::Prune { .. } | Action::ProfileRead { .. } => {
+                unreachable!()
+            }
         }
     }
     fn metadata(&self, digest: &str) -> anyhow::Result<Vec<u8>> {

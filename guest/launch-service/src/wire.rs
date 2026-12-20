@@ -32,6 +32,9 @@ impl ImageUpload {
     }
 }
 pub const LAYER_PREPARE_CAPABILITY: &str = "native_verified_layer_stream_v1";
+pub const LAYER_IMAGE_BUDGET_CAPABILITY: &str = "native_layer_image_budget_v1";
+pub const LAYER_BUDGET_MS: u64 = 30_000;
+pub const IMAGE_BUDGET_MS: u64 = 180_000;
 pub const LAYER_STREAM_BUFFER: usize = 64 * 1024;
 // Includes decoder history, bounded gzip optional headers, and payload scratch.
 pub const LAYER_STREAM_RESERVATION: usize = 512 * 1024;
@@ -42,12 +45,20 @@ pub struct LayerPrepare {
     pub manifest: String,
     pub index: usize,
     pub budget_ms: u64,
+    // Omit the extension entirely for peers that only understand v1.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_budget: bool,
     pub profile: bool,
 }
 impl LayerPrepare {
     pub fn valid(&self) -> bool {
+        let limit = if self.image_budget {
+            IMAGE_BUDGET_MS
+        } else {
+            LAYER_BUDGET_MS
+        };
         self.index < 64
-            && (1..=30_000).contains(&self.budget_ms)
+            && (1..=limit).contains(&self.budget_ms)
             && self
                 .manifest
                 .strip_prefix("sha256:")
@@ -105,6 +116,9 @@ pub struct CgroupUsage {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkloadControl {
+    ReclaimBuildCache,
+    ReclaimServiceCache,
+    ReclaimIdleServiceCache,
     Freeze {
         frozen: bool,
     },
@@ -115,9 +129,11 @@ pub enum WorkloadControl {
 }
 
 pub const IMAGE_STORAGE_FULL: &str = "image_storage_full";
+pub const LAYER_STORE_FULL: &str = "layer_store_full";
 pub const COPY_LIMIT: u64 = 16 * 1024 * 1024;
 pub const COPY_DOWNLOAD_CAPABILITY: &str = "native_copy_download_v1";
 pub const COPY_UPLOAD_CAPABILITY: &str = "native_copy_upload_v1";
+pub const SERVICE_CACHE_CAPABILITY: &str = "native_service_cache_observation_v1";
 pub const HEALTH_TIMEOUT_OUTPUT_CAPABILITY: &str = "native_health_timeout_output_v1";
 const HEADER_SIZE: usize = 28;
 const MAGIC: [u8; 4] = *b"CJLS";
@@ -753,6 +769,7 @@ mod image_upload_bounds_tests {
             manifest: format!("sha256:{}", "a".repeat(64)),
             index: 63,
             budget_ms: 30_000,
+            image_budget: false,
             profile: false,
         };
         assert!(request.valid());
@@ -760,6 +777,19 @@ mod image_upload_bounds_tests {
         assert!(!request.valid());
         request.index = 0;
         request.budget_ms = 30_001;
+        assert!(!request.valid());
+        let legacy = serde_json::to_value(&request).unwrap();
+        assert!(legacy.get("image_budget").is_none());
+        assert!(
+            !serde_json::from_value::<LayerPrepare>(legacy)
+                .unwrap()
+                .valid()
+        );
+        request.image_budget = true;
+        assert!(request.valid());
+        request.budget_ms = IMAGE_BUDGET_MS;
+        assert!(request.valid());
+        request.budget_ms += 1;
         assert!(!request.valid());
         request.budget_ms = 0;
         assert!(!request.valid());

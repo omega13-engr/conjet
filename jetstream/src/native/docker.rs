@@ -4,6 +4,7 @@ mod bind;
 mod bind_fuse;
 mod build_api;
 mod build_mirror;
+mod build_pressure;
 mod build_proxy;
 mod build_registry;
 mod buildkit;
@@ -41,7 +42,7 @@ mod websocket;
 mod workload_copy;
 mod workload_input;
 
-pub(super) use image::{InstallOptions, install};
+pub(super) use image::{install, InstallOptions};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -57,13 +58,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use base64::Engine;
 use clap::Args;
-use conjet_launch_service::handshake::{Key, hex, random};
-use conjet_launch_service::spec::{BridgeScope, REGISTRY_CONFIG, workload_output_limit};
-use conjet_launch_service::wire::{Kind, WireError};
-use serde_json::{Value, json};
+use conjet_launch_service::handshake::{hex, random, Key};
+use conjet_launch_service::spec::{workload_output_limit, BridgeScope, REGISTRY_CONFIG};
+use conjet_launch_service::wire::{Kind, WireError, IMAGE_STORAGE_FULL, LAYER_STORE_FULL};
+use serde_json::{json, Value};
 
 use super::{client, session};
 
@@ -186,7 +187,7 @@ fn private_directory(directory: &Path, root: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 #[test]
 fn managed_paths_require_the_same_canonical_private_profile_root() {
-    use std::os::unix::fs::{DirBuilderExt, symlink};
+    use std::os::unix::fs::{symlink, DirBuilderExt};
 
     let workspace = tempfile::tempdir().unwrap();
     let directory = workspace.path().canonicalize().unwrap();
@@ -533,32 +534,29 @@ fn serve_endpoint(
     let _host_gateway = host_gateway::Relay::start(&owner)?;
     owner.resume_restart_policies();
     println!("{ready}");
-    let gateway_cleanup = owner
-        .build_client
-        .as_ref()
-        .and_then(|client| client.gateway.as_ref())
-        .map(|_| {
-            let owner = owner.clone();
-            thread::Builder::new()
-                .name("native-buildkit-cleanup".into())
-                .spawn(move || {
-                    let gateway = owner
-                        .build_client
-                        .as_ref()
-                        .and_then(|client| client.gateway.as_ref())
-                        .expect("owned BuildKit gateway");
-                    while !STOP.load(Ordering::Acquire) {
-                        thread::sleep(Duration::from_millis(250));
-                        if STOP.load(Ordering::Acquire) {
-                            break;
-                        }
-                        if let Err(Rejected(_, error)) = gateway.expire(&owner) {
-                            eprintln!("default BuildKit idle cleanup: {error}");
+    let memory_cleanup = {
+        let owner = owner.clone();
+        thread::Builder::new()
+            .name("native-memory-events".into())
+            .spawn(move || {
+                let _pressure = build_pressure::Monitor::start(owner.memory_events.clone());
+                while let Some(work) = owner.memory_events.wait() {
+                    if work.build {
+                        if let Some(gateway) =
+                            owner.build_client.as_ref().and_then(|c| c.gateway.as_ref())
+                        {
+                            if let Err(Rejected(_, error)) = gateway.reclaim(&owner, work.critical)
+                            {
+                                eprintln!("default BuildKit idle cleanup: {error}");
+                            }
                         }
                     }
-                })
-        })
-        .transpose()?;
+                    if work.services {
+                        owner.reclaim_services(work.pressure);
+                    }
+                }
+            })?
+    };
     let mut handlers: Vec<JoinHandle<()>> = Vec::with_capacity(CONNECTIONS);
     let result = loop {
         for i in (0..handlers.len()).rev() {
@@ -616,9 +614,8 @@ fn serve_endpoint(
     };
     STOP.store(true, Ordering::Release);
     drop(listener);
-    if let Some(cleanup) = gateway_cleanup {
-        let _ = cleanup.join();
-    }
+    owner.memory_events.stop();
+    let _ = memory_cleanup.join();
     let gateway_cleanup = owner
         .build_client
         .as_ref()
@@ -967,6 +964,12 @@ fn wait_for_native(
             item.changed.notify_all();
             observed_running = true;
         }
+        if state["idle_service_cache"] == true && state["phase"] == "running" {
+            let mut lifecycle = item.state();
+            if lifecycle.generation == generation && !lifecycle.paused && lifecycle.is_live() {
+                owner.service_idle(item, &mut lifecycle);
+            }
+        }
         if let Some(live) = state.get("live_output") {
             item.publish_output(generation, live)?;
         }
@@ -1123,6 +1126,11 @@ fn worker_observation_recovers_transport_loss_without_accepting_invalid_replies(
 
 const INSUFFICIENT_STORAGE: u16 = 507;
 
+fn image_capacity(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<WireError>(), Some(WireError::PeerError(code))
+        if matches!(code.as_str(), "capacity" | LAYER_STORE_FULL))
+}
+
 #[derive(Debug)]
 struct Rejected(u16, String);
 
@@ -1135,13 +1143,16 @@ impl Rejected {
     }
 
     fn guest(error: anyhow::Error) -> Self {
-        if matches!(error.downcast_ref::<WireError>(),
-            Some(WireError::PeerError(code))
-                if code == conjet_launch_service::wire::IMAGE_STORAGE_FULL)
-        {
-            Self(INSUFFICIENT_STORAGE, "no space left on device".into())
-        } else {
-            Self::internal(format!("{error:#}"))
+        match error.downcast_ref::<WireError>() {
+            Some(WireError::PeerError(code)) if code == IMAGE_STORAGE_FULL => {
+                Self(INSUFFICIENT_STORAGE, "no space left on device".into())
+            }
+            Some(WireError::PeerError(code)) if code == LAYER_STORE_FULL => Self(
+                INSUFFICIENT_STORAGE,
+                "Conjet image layer store quota exceeded. Remove unused images to free space."
+                    .into(),
+            ),
+            _ => Self::internal(format!("{error:#}")),
         }
     }
 }
@@ -1256,6 +1267,7 @@ struct Lifecycle {
     replacement_name: Option<String>,
     initial_files: Vec<conjet_launch_service::initial_files::InitialFile>,
     retain_swarm_result: bool,
+    reclaim_pending: bool,
 }
 
 impl Lifecycle {
@@ -1500,6 +1512,7 @@ struct Owner {
     built_in_bridge: network::Network,
     exec_peer: Mutex<Option<client::Connection>>,
     event_changed: Condvar,
+    memory_events: Arc<build_pressure::Events>,
 }
 
 impl Owner {
@@ -1542,6 +1555,11 @@ impl Owner {
             retain_containers,
             bind_root,
             pinned_build_registry,
+            memory_events: build_client
+                .as_ref()
+                .and_then(|client| client.gateway.as_ref())
+                .map(|gateway| gateway.events.clone())
+                .unwrap_or_default(),
             build_client,
             swarm,
             built_in_bridge: network::Network::built_in(&native.boot),
@@ -1822,24 +1840,23 @@ impl Owner {
                 // another authenticated channel without touching live roots.
                 let mut peer = self.scoped_peer()?;
                 let install = store.ensure_guest(&mut peer, &image);
-                let archive_capacity = image::Tags::local_digest(&image.metadata.reference)
-                    .is_some()
-                    && install.as_ref().is_err_and(|error| {
-                        matches!(error.downcast_ref::<WireError>(),
-                            Some(WireError::PeerError(code)) if code == "capacity")
-                    });
-                if archive_capacity {
+                if let Some(error) = install.as_ref().err().filter(|error| {
+                    image_capacity(error)
+                        && image::Tags::local_digest(&image.metadata.reference).is_some()
+                }) {
+                    drop(peer);
+                    let mut peer = self.scoped_peer()?;
                     let active = ledger
                         .active
                         .iter()
                         .filter_map(|item| item.container.spec["image_digest"].as_str())
                         .collect();
                     store
-                        .evict_idle_guest_roots(&mut peer, &active)
+                        .evict_idle_guest_roots(&mut peer, &active, error)
                         .and_then(|()| store.ensure_guest(&mut peer, &image))
-                        .map_err(|error| Rejected::internal(format!("{error:#}")))?;
+                        .map_err(Rejected::guest)?;
                 } else {
-                    install.map_err(|error| Rejected::internal(format!("{error:#}")))?;
+                    install.map_err(Rejected::guest)?;
                 }
             } else {
                 self.with_guest(|peer| store.ensure_guest(peer, &image))?;
@@ -2198,17 +2215,11 @@ impl Owner {
 
     fn list_networks(&self, filters: &discovery::Filters) -> Value {
         let ledger = self.ledger.lock().unwrap();
-        json!(
-            std::iter::once(&self.built_in_bridge)
-                .chain(&ledger.networks)
-                .filter(|network| filters.matches_network(
-                    &network.name,
-                    &network.id,
-                    &network.labels
-                ))
-                .map(|network| network.inspect(json!({})))
-                .collect::<Vec<_>>()
-        )
+        json!(std::iter::once(&self.built_in_bridge)
+            .chain(&ledger.networks)
+            .filter(|network| filters.matches_network(&network.name, &network.id, &network.labels))
+            .map(|network| network.inspect(json!({})))
+            .collect::<Vec<_>>())
     }
 
     fn list_containers(&self, filters: &discovery::Filters, all: bool) -> Value {
@@ -3465,19 +3476,35 @@ impl Owner {
             return Err(Rejected(409, "native state is unresolved".into()));
         }
         let mut store = self.image_store(&ledger)?;
-        if !owned && self.image_preparations.load(Ordering::Acquire) == 1
-            && layered.as_ref().is_some_and(|result| result.as_ref().is_err_and(|error|
-                matches!(error.downcast_ref::<WireError>(), Some(WireError::PeerError(code)) if code == "capacity"))) {
+        if let Some(error) = layered
+            .as_ref()
+            .and_then(|result| result.as_ref().err())
+            .filter(|error| {
+                !owned
+                    && self.image_preparations.load(Ordering::Acquire) == 1
+                    && image_capacity(error)
+            })
+        {
             connected()?;
-            let active = ledger.active.iter().filter_map(|item| item.container.spec["image_digest"].as_str()).collect();
+            let active = ledger
+                .active
+                .iter()
+                .filter_map(|item| item.container.spec["image_digest"].as_str())
+                .collect();
             let mut peer = self.scoped_peer()?;
-            store.evict_idle_guest_roots(&mut peer, &active).map_err(Rejected::guest)?;
+            store
+                .evict_idle_guest_roots(&mut peer, &active, error)
+                .map_err(Rejected::guest)?;
             drop(peer);
             drop(store);
             drop(ledger);
-            layered = Some(self.install_layer_plan(plan.as_ref().expect("layered preparation"), &cancelled));
+            layered = Some(
+                self.install_layer_plan(plan.as_ref().expect("layered preparation"), &cancelled),
+            );
             ledger = self.ledger.lock().unwrap();
-            if ledger.closing || ledger.poisoned { return Err(Rejected(409, "native state is unresolved".into())); }
+            if ledger.closing || ledger.poisoned {
+                return Err(Rejected(409, "native state is unresolved".into()));
+            }
             store = self.image_store(&ledger)?;
         }
         if let Some(plan) = plan
@@ -3502,14 +3529,15 @@ impl Owner {
         } else {
             self.scoped_peer().and_then(|mut peer| {
                 let install = store.ensure_guest(&mut peer, &image);
-                if !owned
-                    && install.as_ref().is_err_and(|error| {
-                        matches!(error.downcast_ref::<WireError>(),
-                    Some(WireError::PeerError(code)) if code == "capacity")
-                    })
+                if let Some(error) = install
+                    .as_ref()
+                    .err()
+                    .filter(|e| !owned && image_capacity(e))
                 {
+                    drop(peer);
+                    let mut peer = self.scoped_peer()?;
                     store
-                        .evict_idle_guest_roots(&mut peer, &active)
+                        .evict_idle_guest_roots(&mut peer, &active, error)
                         .map_err(Rejected::guest)?;
                     return store
                         .ensure_guest(&mut peer, &image)
@@ -4627,7 +4655,7 @@ impl Owner {
                         .resolve(config["Image"].as_str().unwrap_or_default());
                     buildkit::requested(name.unwrap_or_default(), &config, reference, &mounts)?;
                 }
-                gateway.release_idle(self, Duration::ZERO)?;
+                gateway.release_idle(self)?;
             }
         }
         self.create_item_cancellable(name, config, None, Some(client))
@@ -4646,8 +4674,8 @@ impl Owner {
         struct StopWatch(Arc<(Mutex<bool>, Condvar)>);
         impl Drop for StopWatch {
             fn drop(&mut self) {
-                *self.0.0.lock().unwrap() = true;
-                self.0.1.notify_all();
+                *self.0 .0.lock().unwrap() = true;
+                self.0 .1.notify_all();
             }
         }
         thread::scope(|scope| {
@@ -4716,14 +4744,11 @@ impl Owner {
         drop(ledger);
         let cancelled = || client.is_some_and(http::client_disconnected);
         let mut installed = self.install_layer_plan(&plan, &cancelled);
-        if image::Tags::local_digest(&image.metadata.reference).is_some()
-            && installed.as_ref().is_err_and(|error| {
-                matches!(error.downcast_ref::<WireError>(),
-                    Some(WireError::PeerError(code)) if code == "capacity")
-            })
-        {
+        if let Some(error) = installed.as_ref().err().filter(|error| {
+            image_capacity(error) && image::Tags::local_digest(&image.metadata.reference).is_some()
+        }) {
             let ledger = self.ledger.lock().unwrap();
-            if self.image_preparations.load(Ordering::Acquire) == 1 {
+            if self.image_preparations.load(Ordering::Acquire) == 1 && !cancelled() {
                 let mut store = self.image_store(&ledger)?;
                 let active = ledger
                     .active
@@ -4731,7 +4756,7 @@ impl Owner {
                     .filter_map(|item| item.container.spec["image_digest"].as_str())
                     .collect();
                 store
-                    .evict_idle_guest_roots(&mut self.scoped_peer()?, &active)
+                    .evict_idle_guest_roots(&mut self.scoped_peer()?, &active, error)
                     .map_err(Rejected::guest)?;
                 drop(store);
                 drop(ledger);
@@ -5371,12 +5396,75 @@ impl Owner {
         Ok(())
     }
 
+    fn service_idle(&self, item: &Item, state: &mut Lifecycle) {
+        if item.container.spec["service_cgroup"] == true && !state.reclaim_pending {
+            state.reclaim_pending = true;
+            self.memory_events.service_ready();
+        }
+    }
+
+    fn reclaim_services(&self, pressure: bool) {
+        // Snapshot authenticated generation handles. A restart invalidates
+        // the old handle, and no ledger or container lock spans a guest RPC.
+        let handles = {
+            let ledger = self.ledger.lock().unwrap();
+            ledger
+                .active
+                .iter()
+                .filter_map(|item| {
+                    if item.container.spec["service_cgroup"] != true {
+                        return None;
+                    }
+                    let mut state = item.state();
+                    let pending = std::mem::take(&mut state.reclaim_pending);
+                    if !state.is_live() || state.paused || state.exec_startup != ExecStartup::Ready
+                    {
+                        return None;
+                    }
+                    if !pending && !pressure {
+                        return None;
+                    }
+                    Some((state.native_handle.clone()?, pending))
+                })
+                .collect::<Vec<_>>()
+        };
+        for (handle, pending) in handles {
+            if STOP.load(Ordering::Acquire) {
+                break;
+            }
+            // A previous RPC may have outlasted the pressure event. Retain
+            // only independently observed idle work after recovery.
+            use conjet_launch_service::wire::WorkloadControl;
+            let action = if pressure && self.memory_events.under_pressure() {
+                WorkloadControl::ReclaimServiceCache
+            } else if pending {
+                WorkloadControl::ReclaimIdleServiceCache
+            } else {
+                continue;
+            };
+            if let Err(Rejected(status, message)) = self.workload_control(&handle, action) {
+                if status != 409 {
+                    eprintln!("service cache reclaim: {message}");
+                }
+            }
+        }
+    }
+
     fn workload_control(
         &self,
         handle: &Value,
         operation: conjet_launch_service::wire::WorkloadControl,
     ) -> Result<(), Rejected> {
         let mut peer = self.scoped_peer()?;
+        use conjet_launch_service::wire::WorkloadControl;
+        if matches!(
+            operation,
+            WorkloadControl::ReclaimServiceCache | WorkloadControl::ReclaimIdleServiceCache
+        ) && !peer.service_cache_observation
+        {
+            // Cache reclamation is optional on older boot assets.
+            return Ok(());
+        }
         let response = peer
             .exchange(
                 Kind::WorkloadControl,
@@ -5397,6 +5485,14 @@ impl Owner {
             return Err(Rejected::internal(
                 "native cgroup operation lost its workload identity",
             ));
+        }
+        if std::env::var_os("CONJET_TRACE_RECLAIM").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            if let Some(stats) = response.get("build_reclaim") {
+                eprintln!("BuildKit cache reclaim {stats}");
+            }
+            if let Some(stats) = response.get("service_reclaim") {
+                eprintln!("Service cache reclaim {stats}");
+            }
         }
         Ok(())
     }
@@ -5829,12 +5925,10 @@ impl Owner {
                 spec["bridge_ipam"] = json!(ipam);
             }
             if !additional.is_empty() {
-                spec["additional_networks"] = json!(
-                    additional
-                        .iter()
-                        .map(network::Attachment::guest)
-                        .collect::<Vec<_>>()
-                );
+                spec["additional_networks"] = json!(additional
+                    .iter()
+                    .map(network::Attachment::guest)
+                    .collect::<Vec<_>>());
             }
         } else {
             spec["network"] = json!("none");
@@ -5923,6 +6017,7 @@ impl Owner {
         state.restarting = false;
         state.paused = false;
         state.live = Default::default();
+        state.reclaim_pending = false;
         state.native_handle = None;
         state.pid = 0;
         state.exec_startup = ExecStartup::Unobserved;
@@ -6037,6 +6132,7 @@ impl Owner {
         };
         let mut ledger = self.ledger.lock().unwrap();
         let mut state = item.state();
+        state.reclaim_pending = false;
         state.native_handle = None;
         state.pid = 0;
         state.network_addresses.clear();
@@ -6340,6 +6436,23 @@ impl Owner {
 mod create_tests {
     use super::*;
 
+    #[test]
+    fn only_recoverable_image_pressure_retries_idle_roots() {
+        for (code, retry, status) in [
+            (LAYER_STORE_FULL, true, 507),
+            (IMAGE_STORAGE_FULL, false, 507),
+            ("capacity", true, 500),
+            ("layer_preparation_failed", false, 500),
+        ] {
+            let error = anyhow::Error::new(WireError::PeerError(code.into())).context("layer");
+            assert_eq!(image_capacity(&error), retry);
+            let reply = Rejected::guest(error);
+            assert_eq!(reply.0, status);
+            assert_eq!(reply.1.contains("quota"), code == LAYER_STORE_FULL);
+        }
+        assert!(!image_capacity(&anyhow::anyhow!("capacity")));
+    }
+
     fn installed_owner(root: &Path) -> Owner {
         fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
         let diff = format!("sha256:{}", "d".repeat(64));
@@ -6465,18 +6578,14 @@ mod create_tests {
         let mut records = ledger.saved_containers.clone();
         records.get_mut(id).unwrap().started_at = Some(events::daemon_time().unwrap());
         let previous = owner.publish_containers(&mut ledger, records).unwrap();
-        assert!(
-            container_store::load(&root).unwrap()[id]
-                .started_at
-                .is_some()
-        );
+        assert!(container_store::load(&root).unwrap()[id]
+            .started_at
+            .is_some());
         assert!(previous[id].started_at.is_none());
         owner.publish_containers(&mut ledger, previous).unwrap();
-        assert!(
-            container_store::load(&root).unwrap()[id]
-                .started_at
-                .is_none()
-        );
+        assert!(container_store::load(&root).unwrap()[id]
+            .started_at
+            .is_none());
         assert!(ledger.saved_containers[id].started_at.is_none());
     }
 

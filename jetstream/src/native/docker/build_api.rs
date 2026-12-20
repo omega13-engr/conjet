@@ -39,6 +39,7 @@ pub(super) struct Gateway {
     native_socket: PathBuf,
     pub(super) seed: PathBuf,
     worker: Mutex<Option<Worker>>,
+    pub(super) events: std::sync::Arc<super::build_pressure::Events>,
 }
 
 const PRIVATE_WORKER_PREFIX: &str = "buildx_buildkit_conjet-cache-";
@@ -59,7 +60,6 @@ struct Worker {
     identity: Option<String>,
     companion: Option<Companion>,
     connections: usize,
-    idle_since: Instant,
 }
 
 pub(super) struct GatewayLease<'a>(&'a Gateway);
@@ -69,7 +69,9 @@ impl Drop for GatewayLease<'_> {
         let mut state = self.0.worker.lock().unwrap();
         if let Some(worker) = state.as_mut() {
             worker.connections -= 1;
-            worker.idle_since = Instant::now();
+            if worker.idle() {
+                self.0.events.idle();
+            }
         }
     }
 }
@@ -135,7 +137,6 @@ impl Gateway {
             identity: None,
             companion: None,
             connections: 0,
-            idle_since: Instant::now(),
         });
         let worker = state.as_mut().expect("default worker reserved");
         // This private builder owns a pinned image and volume. Use the same
@@ -228,23 +229,46 @@ impl Gateway {
         result.map_err(|error| Rejected::internal(format!("default BuildKit cache: {error}")))
     }
 
-    pub(super) fn expire(&self, owner: &Owner) -> Result<(), Rejected> {
-        self.release_idle(owner, Duration::from_secs(3))
+    pub(super) fn reclaim(&self, owner: &Owner, critical: bool) -> Result<(), Rejected> {
+        if critical {
+            // Pressure may have subsided while waiting for a builder lease.
+            return self.release_idle_if(owner, || self.events.still_critical());
+        }
+        // Do not hold the gateway across a guest RPC. A new connection
+        // arriving before this lock invalidates the idle notification.
+        let id = {
+            let state = self.worker.lock().unwrap();
+            let Some(id) = state
+                .as_ref()
+                .filter(|w| w.idle())
+                .and_then(|w| w.identity.clone())
+            else {
+                return Ok(());
+            };
+            id
+        };
+        let item = owner.lookup(&id)?;
+        let handle = item.state().native_handle.clone();
+        if let Some(handle) = handle {
+            owner.workload_control(
+                &handle,
+                conjet_launch_service::wire::WorkloadControl::ReclaimBuildCache,
+            )?;
+        }
+        Ok(())
     }
 
-    pub(super) fn release_idle(
+    pub(super) fn release_idle(&self, owner: &Owner) -> Result<(), Rejected> {
+        self.release_idle_if(owner, || true)
+    }
+
+    fn release_idle_if(
         &self,
         owner: &Owner,
-        minimum_idle: Duration,
+        should_release: impl FnOnce() -> bool,
     ) -> Result<(), Rejected> {
-        let Ok(mut state) = self.worker.try_lock() else {
-            return Ok(());
-        };
-        let Some(worker) = state.as_mut() else {
-            return Ok(());
-        };
-        if worker.can_release(minimum_idle) {
-            worker.idle_since = Instant::now();
+        let mut state = self.worker.lock().unwrap();
+        if let Some(worker) = state.as_mut().filter(|w| w.idle() && should_release()) {
             worker.remove(owner)?;
             *state = None;
         }
@@ -263,8 +287,8 @@ impl Gateway {
 }
 
 impl Worker {
-    fn can_release(&self, minimum_idle: Duration) -> bool {
-        self.connections == 0 && self.idle_since.elapsed() >= minimum_idle
+    fn idle(&self) -> bool {
+        self.connections == 0
     }
 
     fn remove(&mut self, owner: &Owner) -> Result<(), Rejected> {
@@ -420,6 +444,7 @@ impl Client {
                 native_socket: PathBuf::from(socket),
                 seed,
                 worker: Mutex::new(None),
+                events: Default::default(),
             }),
         })
     }
@@ -746,15 +771,15 @@ fi
     #[test]
     fn explicit_worker_can_reclaim_only_an_idle_default_slot() {
         let mut worker = Worker {
-            identity: None,
+            identity: Some("worker".into()),
             companion: None,
             connections: 1,
-            idle_since: Instant::now(),
         };
-        assert!(!worker.can_release(Duration::ZERO));
+        assert!(!worker.idle());
         worker.connections = 0;
-        assert!(!worker.can_release(Duration::from_secs(3)));
-        assert!(worker.can_release(Duration::ZERO));
+        assert!(worker.idle());
+        worker.connections = 1;
+        assert!(!worker.idle());
     }
 
     #[test]

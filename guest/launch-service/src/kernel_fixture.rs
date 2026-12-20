@@ -96,11 +96,115 @@ impl BuildAggregate {
     }
 
     pub(crate) fn close(self) -> io::Result<()> {
+        // Once the aggregate is removed its cache can no longer be targeted
+        // independently of other workloads. Never reclaim a live build.
+        reclaim_file_cache(
+            self.0.path(),
+            crate::memory::build_cache_bytes,
+            |populated| !populated,
+        );
         self.0.remove_empty()?;
         scope_ancestors(self.0.path().parent().expect("aggregate scope"))
             .into_iter()
             .try_for_each(std::fs::remove_dir)
     }
+}
+
+pub(crate) fn reclaim_file_cache(
+    path: &Path,
+    budget: impl Fn(&str) -> Option<u64>,
+    allowed: impl Fn(bool) -> bool,
+) {
+    reclaim_cache(path, budget, allowed, false);
+}
+
+#[derive(Default, serde::Serialize)]
+pub(crate) struct CacheReclaim {
+    budget_bytes: u64,
+    requested_bytes: u64,
+    completed_batches: u64,
+    first_report_us: Option<u64>,
+    final_report_us: Option<u64>,
+    report_errno: Option<i32>,
+    elapsed_us: u64,
+}
+
+impl CacheReclaim {
+    // An accepted write schedules a pass. Only host measurements establish
+    // when the pages have actually been returned to macOS.
+    fn request_report(&mut self, start: Instant) -> Option<u64> {
+        let trigger = crate::namespace_mount::REPORT_TRIGGER;
+        let result = std::fs::OpenOptions::new()
+            .write(true)
+            .open(std::ffi::OsStr::from_bytes(trigger.to_bytes()))
+            .and_then(|mut control| control.write_all(b"1\n"));
+        match result {
+            Ok(()) => Some(start.elapsed().as_micros() as u64),
+            Err(error) => {
+                self.report_errno = Some(error.raw_os_error().unwrap_or(libc::EIO));
+                None
+            }
+        }
+    }
+}
+
+pub(crate) fn reclaim_cache(
+    path: &Path,
+    mut budget: impl FnMut(&str) -> Option<u64>,
+    allowed: impl Fn(bool) -> bool,
+    pipeline: bool,
+) -> CacheReclaim {
+    let start = Instant::now();
+    // Snapshot the budget once. Never chase newly allocated pages. Split
+    // the work across the guest's CPU count to recheck activity as we go.
+    let mut cache = || {
+        let stat = std::fs::read_to_string(path.join("memory.stat")).ok()?;
+        budget(&stat)
+    };
+    let mut remaining = cache().unwrap_or_default();
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+    let mut stats = CacheReclaim {
+        budget_bytes: remaining,
+        ..Default::default()
+    };
+    let mut batches = crate::memory::ReclaimBatches::new(remaining, cpus, pipeline);
+    let mut previous = u64::MAX;
+    while remaining != 0 {
+        let Ok((current, populated)) = crate::cgroups::observation(path) else {
+            break;
+        };
+        if current >= previous || !allowed(populated) {
+            break;
+        }
+        previous = current;
+        let bytes = batches.request(remaining, cache().unwrap_or_default());
+        if bytes == 0 {
+            break;
+        }
+        stats.requested_bytes += bytes;
+        let request = format!("{bytes} swappiness=0");
+        // EAGAIN means partial progress. Report any pages already freed.
+        if let Err(error) = write_control(path, "memory.reclaim", &request) {
+            if error.kind() != io::ErrorKind::WouldBlock {
+                eprintln!("workload file cache reclaim failed: {error}");
+            }
+            break;
+        }
+        remaining -= bytes;
+        stats.completed_batches += 1;
+        // Each explicit kick drains per-CPU page lists globally. Kick only
+        // once early, then let the ordinary reporter work until completion.
+        if pipeline && remaining != 0 && stats.completed_batches == 1 {
+            stats.first_report_us = stats.request_report(start);
+        }
+    }
+    // Also flush a partial EAGAIN or the final batch. Older guest kernels
+    // without the optional trigger still report freed pages asynchronously.
+    if stats.requested_bytes != 0 {
+        stats.final_report_us = stats.request_report(start);
+    }
+    stats.elapsed_us = start.elapsed().as_micros() as u64;
+    stats
 }
 
 fn scope_ancestors(scope: &Path) -> [&Path; 3] {
@@ -453,7 +557,7 @@ fn run(
         notify_control(b'B', &[])?;
     }
     if process.is_some() {
-        cgroup.drain()?;
+        cgroup.drain(process.is_some_and(|spec| spec.service_cgroup))?;
     } else {
         cgroup.remove_empty()?;
     }

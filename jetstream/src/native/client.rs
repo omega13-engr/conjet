@@ -16,7 +16,8 @@ use conjet_launch_service::spec::{
 };
 use conjet_launch_service::wire::{
     ExecConsole, Frame, Kind, RequestId, WireError, COPY_DOWNLOAD_CAPABILITY, COPY_LIMIT,
-    COPY_UPLOAD_CAPABILITY, HEALTH_TIMEOUT_OUTPUT_CAPABILITY,
+    COPY_UPLOAD_CAPABILITY, HEALTH_TIMEOUT_OUTPUT_CAPABILITY, IMAGE_BUDGET_MS, LAYER_BUDGET_MS,
+    LAYER_IMAGE_BUDGET_CAPABILITY,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -82,7 +83,9 @@ pub(super) struct Connection {
     pub(super) binary_image_upload: bool,
     pub(super) layer_store: bool,
     pub(super) streamed_layers: bool,
+    layer_image_budget: bool,
     pub(super) health_timeout_output: bool,
+    pub(super) service_cache_observation: bool,
     stream: Stream,
 }
 
@@ -140,6 +143,20 @@ fn transfer_image_chunk(
         "invalid image upload completion acknowledgement"
     );
     Ok(reply)
+}
+
+// A checkpoint may copy a whole parent tree even if this layer is tiny.
+// Share the existing absolute image deadline instead of multiplying it by depth.
+fn layer_budget(remaining: Duration, extended: bool) -> anyhow::Result<u64> {
+    let limit = if extended {
+        IMAGE_BUDGET_MS
+    } else {
+        LAYER_BUDGET_MS
+    };
+    let available = remaining.as_millis().min(IMAGE_BUDGET_MS as u128) as u64;
+    ensure!(available > 0, "layer stream deadline elapsed");
+    // Leave room for a correlated rejection even when the guest runs out of time.
+    Ok((available - (available / 10).min(1000)).min(limit))
 }
 
 fn transfer_layer_stream(
@@ -304,6 +321,19 @@ mod image_upload_tests {
     }
 
     #[test]
+    fn negotiated_layer_budget_shares_one_deadline_and_reserves_reply_time() {
+        let remaining = Duration::from_secs(70);
+        assert_eq!(layer_budget(remaining, false).unwrap(), 30_000);
+        assert_eq!(layer_budget(remaining, true).unwrap(), 69_000);
+        assert_eq!(
+            layer_budget(Duration::from_secs(600), true).unwrap(),
+            179_000
+        );
+        assert_eq!(layer_budget(Duration::from_millis(10), true).unwrap(), 9);
+        assert!(layer_budget(Duration::ZERO, true).is_err());
+    }
+
+    #[test]
     fn streamed_layer_requires_correlated_staging_and_verified_completion() {
         let chain = format!("sha256:{}", "b".repeat(64));
         let request = conjet_launch_service::wire::LayerPrepare {
@@ -311,6 +341,7 @@ mod image_upload_tests {
             manifest: format!("sha256:{}", "a".repeat(64)),
             index: 0,
             budget_ms: 1000,
+            image_budget: false,
             profile: false,
         };
         for fault in 0..10 {
@@ -556,6 +587,10 @@ impl Connection {
                 .capabilities
                 .iter()
                 .any(|value| value == conjet_launch_service::wire::LAYER_PREPARE_CAPABILITY),
+            layer_image_budget: hello
+                .capabilities
+                .iter()
+                .any(|value| value == LAYER_IMAGE_BUDGET_CAPABILITY),
             layer_store: hello
                 .capabilities
                 .iter()
@@ -572,6 +607,10 @@ impl Connection {
                 .capabilities
                 .iter()
                 .any(|value| value == COPY_UPLOAD_CAPABILITY),
+            service_cache_observation: hello
+                .capabilities
+                .iter()
+                .any(|v| v == conjet_launch_service::wire::SERVICE_CACHE_CAPABILITY),
             health_timeout_output: hello
                 .capabilities
                 .iter()
@@ -607,20 +646,21 @@ impl Connection {
             "peer has no verified layer stream capability"
         );
         let now = Instant::now();
-        let budget_ms = deadline
-            .saturating_duration_since(now)
-            .as_millis()
-            .min(30_000) as u64;
-        ensure!(budget_ms > 0, "layer stream deadline elapsed");
+        let budget_ms = layer_budget(
+            deadline.saturating_duration_since(now),
+            self.layer_image_budget,
+        )?;
         let request = conjet_launch_service::wire::LayerPrepare {
             boot_id: self.boot.clone(),
             manifest: manifest.to_owned(),
             index,
             budget_ms,
+            image_budget: budget_ms > LAYER_BUDGET_MS,
             profile: super::docker::timing::profiling(),
         };
-        self.stream
-            .deadline(Some(deadline.min(now + Duration::from_secs(31))));
+        self.stream.deadline(Some(
+            deadline.min(now + Duration::from_millis(budget_ms + 1000)),
+        ));
         let result = transfer_layer_stream(
             &mut self.stream,
             random()?,
@@ -632,7 +672,15 @@ impl Connection {
         if result.is_err() {
             self.disconnect();
         }
-        result
+        result.with_context(|| {
+            format!(
+                "layer {} ({} bytes, {} ms elapsed, {} ms budget)",
+                index + 1,
+                size,
+                now.elapsed().as_millis(),
+                budget_ms
+            )
+        })
     }
 
     pub(super) fn upload_image_chunk(

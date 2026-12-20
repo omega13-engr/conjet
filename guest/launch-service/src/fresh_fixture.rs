@@ -118,6 +118,8 @@ struct Exec {
     budget_ms: u64,
     #[serde(default)]
     retain_timeout_output: bool,
+    #[serde(default)]
+    observe_service_cache: bool,
     argv: Vec<String>,
     #[serde(default)]
     overrides: crate::spec::ExecOverrides,
@@ -572,6 +574,7 @@ struct Record {
     buildkit_worker: bool,
     buildkit_registry: bool,
     service_cgroup: bool,
+    cache: crate::memory::ServiceCache,
     core_admission_deadline: Option<Instant>,
     cancelled: bool,
     terminate_requested: Option<u8>,
@@ -1142,6 +1145,26 @@ struct BuildRegistry {
     address: std::net::Ipv4Addr,
     listener: std::net::TcpListener,
     stop: Arc<crate::socket::Shutdown>,
+}
+
+// A published TCP stream can outlive its originating connection handler.
+// Tie activity to the authenticated workload generation, including early I/O
+// failures and cancellation, without holding the ledger while relaying data.
+pub(crate) struct ServiceRelay<'a> {
+    fresh: &'a FreshFixture,
+    handle: Handle,
+}
+
+impl Drop for ServiceRelay<'_> {
+    fn drop(&mut self) {
+        let mut ledger = self.fresh.ledger.lock().expect("fresh ledger");
+        if let Some(record) = ledger
+            .record_mut(&self.handle.workload_id)
+            .filter(|r| r.handle == self.handle)
+        {
+            record.cache.end();
+        }
+    }
 }
 
 pub(crate) struct ConnectionLease<'a> {
@@ -1828,6 +1851,7 @@ impl FreshFixture {
             buildkit_worker: spec.buildkit_worker,
             buildkit_registry: spec.buildkit_registry(),
             service_cgroup: spec.service_cgroup,
+            cache: Default::default(),
             core_admission_deadline: self.core_admission.then_some(deadline),
             cancelled: false,
             terminate_requested: None,
@@ -2479,6 +2503,9 @@ impl FreshFixture {
                             record.exec = "confirmed";
                             record.mark("exec_confirmed");
                             if !record.cancelled {
+                                if record.service_cgroup {
+                                    record.cache.schedule();
+                                }
                                 record.change(Phase::Running);
                             }
                         });
@@ -3011,7 +3038,11 @@ impl FreshFixture {
         Some((stream, family, port))
     }
 
-    pub(crate) fn dial(&self, frame: &Frame, boot: &str) -> Result<std::net::TcpStream, Failure> {
+    pub(crate) fn dial(
+        &self,
+        frame: &Frame,
+        boot: &str,
+    ) -> Result<(std::net::TcpStream, Option<ServiceRelay<'_>>), Failure> {
         let arrival = Instant::now();
         let request: Dial = frame
             .decode()
@@ -3044,7 +3075,7 @@ impl FreshFixture {
         }
         let id = crate::handshake::unhex::<16>(&request.handle.workload_id)
             .map_err(|_| ("malformed", "invalid native workload ID"))?;
-        networks[scope.subnet() as usize]
+        let target = networks[scope.subnet() as usize]
             .as_ref()
             .ok_or(("not_running", "private bridge is absent"))?
             .dial(id, request.port, budget)
@@ -3059,7 +3090,20 @@ impl FreshFixture {
                     "connection_failed",
                     "native TCP target could not be reached",
                 ),
-            })
+            })?;
+        let mut ledger = self.ledger.lock().expect("fresh ledger");
+        let record = ledger
+            .record_mut(&request.handle.workload_id)
+            .filter(|r| r.handle == request.handle && r.phase == Phase::Running)
+            .ok_or(("not_running", "native TCP target exited during connect"))?;
+        let activity = record.service_cgroup.then(|| {
+            record.cache.begin();
+            ServiceRelay {
+                fresh: self,
+                handle: request.handle,
+            }
+        });
+        Ok((target, activity))
     }
 
     pub(crate) fn serve_datagram(
@@ -3783,6 +3827,10 @@ impl FreshFixture {
             Kind::WorkloadControl if self.oci => {
                 use crate::wire::WorkloadControl;
                 let request: CgroupControl = parse(frame)?;
+                let service_cache = matches!(
+                    request.operation,
+                    WorkloadControl::ReclaimServiceCache | WorkloadControl::ReclaimIdleServiceCache
+                );
                 let expires = deadline(request.budget_ms)?;
                 check(&guard, &request.handle)?;
                 guard = self.wait_for_workload_start(guard, &request.handle, expires);
@@ -3794,7 +3842,9 @@ impl FreshFixture {
                     .record_mut(&request.handle.workload_id)
                     .filter(|record| {
                         record.phase == Phase::Running
-                            && !record.buildkit_worker
+                            && (!service_cache || record.service_cgroup)
+                            && record.buildkit_worker
+                                == matches!(request.operation, WorkloadControl::ReclaimBuildCache)
                             && record.build_parent.is_none()
                     })
                     .ok_or(("not_running", "control requires a running workload"))?;
@@ -3808,7 +3858,55 @@ impl FreshFixture {
                         "native cgroup control could not be confirmed",
                     )
                 };
+                let mut reply = json!({"handle": request.handle, "confirmed": true});
                 match request.operation {
+                    WorkloadControl::ReclaimBuildCache
+                    | WorkloadControl::ReclaimServiceCache
+                    | WorkloadControl::ReclaimIdleServiceCache => {
+                        let idle =
+                            matches!(request.operation, WorkloadControl::ReclaimIdleServiceCache);
+                        let mut pending = record.cache.take();
+                        let epoch = record.cache.epoch();
+                        // Never hold the ledger across a kernel reclaim. A new RUN
+                        // or a worker shutdown stops the next chunk.
+                        drop(guard);
+                        let budget = |stat: &str| {
+                            if idle {
+                                pending.as_mut()?.budget(stat)
+                            } else if service_cache {
+                                crate::memory::service_cache_bytes(stat)
+                            } else {
+                                crate::memory::build_cache_bytes(stat)
+                            }
+                        };
+                        let stats = crate::kernel_fixture::reclaim_cache(
+                            &path,
+                            budget,
+                            |_| {
+                                let ledger = self.ledger.lock().expect("fresh ledger");
+                                let id = request.handle.workload_id.as_str();
+                                !ledger.closing
+                                    && Instant::now() < expires
+                                    && ledger.record(id).is_some_and(|record| {
+                                        record.handle == request.handle
+                                            && record.phase == Phase::Running
+                                            && !record.cancelled
+                                            && record.terminate_requested.is_none()
+                                            && (!idle || record.cache.quiet(epoch))
+                                    })
+                                    && !ledger
+                                        .active()
+                                        .any(|r| r.build_parent.as_deref() == Some(id))
+                            },
+                            !service_cache,
+                        );
+                        let key = if service_cache {
+                            "service_reclaim"
+                        } else {
+                            "build_reclaim"
+                        };
+                        reply[key] = json!(stats);
+                    }
                     WorkloadControl::Freeze { frozen } => {
                         crate::cgroups::freeze(&path, frozen, expires).map_err(error)?;
                     }
@@ -3827,10 +3925,7 @@ impl FreshFixture {
                         record.memory_limit_bytes = limits.memory_bytes;
                     }
                 }
-                Ok((
-                    Kind::WorkloadControl,
-                    json!({"handle": request.handle, "confirmed": true}),
-                ))
+                Ok((Kind::WorkloadControl, reply))
             }
             Kind::Volume if self.oci => {
                 let request: VolumeRequest = parse(frame)?;
@@ -3925,6 +4020,16 @@ impl FreshFixture {
                 }
                 let (spec, target, id) =
                     guard.exec_target(&request.handle, request.argv, &request.overrides)?;
+                let service = guard
+                    .record_mut(&request.handle.workload_id)
+                    .filter(|r| r.service_cgroup)
+                    .map(|record| {
+                        let epoch = record.cache.begin();
+                        let path = request
+                            .observe_service_cache
+                            .then(|| record.cgroup_path(true));
+                        (epoch, path)
+                    });
                 guard.exec_active = true;
                 drop(guard);
                 let publish = |master: &crate::pty::Master| {
@@ -3947,17 +4052,44 @@ impl FreshFixture {
                     expires,
                     publish,
                 );
+                let sample = service
+                    .as_ref()
+                    .and_then(|(_, path)| path.as_ref())
+                    .map(|path| {
+                        if result.as_ref().is_ok_and(|r| r.code == Some(0)) {
+                            std::fs::read_to_string(path.join("memory.stat")).unwrap_or_default()
+                        } else {
+                            String::new()
+                        }
+                    });
                 let mut guard = self.ledger.lock().expect("fresh ledger");
                 if let Some(console_id) = &request.console_id {
                     guard
                         .exec_terminals
                         .retain(|(handle, id, _)| *handle != request.handle || id != console_id);
                 }
+                let idle_cache = service.is_some_and(|(epoch, _)| {
+                    guard
+                        .record_mut(&request.handle.workload_id)
+                        .filter(|record| record.handle == request.handle)
+                        .is_some_and(|record| {
+                            record.cache.finish_exec(epoch, sample.as_deref())
+                                && record.phase == Phase::Running
+                        })
+                });
                 guard.exec_active = false;
                 self.changed.notify_all();
                 match result {
                     Ok(result) => {
-                        guard.complete_exec(result, connection, request.retain_timeout_output)
+                        let (kind, mut reply) = guard.complete_exec(
+                            result,
+                            connection,
+                            request.retain_timeout_output,
+                        )?;
+                        if idle_cache {
+                            reply["idle_service_cache"] = json!(true);
+                        }
+                        Ok((kind, reply))
                     }
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => {
                         Err(("deadline_exceeded", "native exec exceeded its deadline"))
@@ -4214,6 +4346,7 @@ impl FreshFixture {
                     return Err(("busy", "one connection is reserved for cancellation"));
                 }
                 guard.waiting += 1;
+                let mut sampled = false;
                 let reply = loop {
                     if let Err(error) = check(&guard, &request.handle) {
                         break Err(error);
@@ -4227,6 +4360,36 @@ impl FreshFixture {
                             || cursors.stderr > record.stderr.bytes.len()
                     }) {
                         break Err(("malformed", "live output cursor exceeds captured data"));
+                    }
+                    // Piggyback on an existing host observation. Read at most
+                    // once per Wait, outside the ledger. Recheck the generation
+                    // and activity token before committing the sample.
+                    if !sampled
+                        && cursors.is_some()
+                        && record.phase == Phase::Running
+                        && record.service_cgroup
+                        && record.cache.sample_due()
+                        && Instant::now() < expires
+                    {
+                        sampled = true;
+                        let epoch = record.cache.epoch();
+                        let path = record.cgroup_path(true);
+                        drop(guard);
+                        let stat = fs::read_to_string(path.join("memory.stat")).unwrap_or_default();
+                        guard = self.ledger.lock().expect("fresh ledger");
+                        if !guard.closing
+                            && let Some(record) = guard.record_mut(&request.handle.workload_id)
+                            && record.handle == request.handle
+                            && record.phase == Phase::Running
+                            && record.cache.quiet(epoch)
+                            && record.cache.sample_due()
+                            && record.cache.observe(&stat)
+                        {
+                            let mut state = record.state();
+                            state["idle_service_cache"] = json!(true);
+                            break Ok((Kind::State, state));
+                        }
+                        continue;
                     }
                     if record.revision > request.after_revision || record.phase.terminal() {
                         let mut state = record.state();
@@ -4391,24 +4554,15 @@ impl FreshFixture {
                     error.at_request("verified layer completion write", frame.kind, frame.id)
                 })
             }
-            Err(error) if crate::layer_stream::storage_full(&error) => write_error(
-                stream,
-                frame.id,
-                crate::wire::IMAGE_STORAGE_FULL,
-                "no space left on device",
-            ),
             Err(error) => {
-                // No attempt to parse another frame after an incomplete body.
-                // Diagnostics contain identities/counts, never archive payload.
-                eprintln!(
+                // Never parse another frame after a possibly incomplete body.
+                // Return the correlated rejection before dropping the socket.
+                crate::layer_stream::reject(stream, frame.id, &error, Instant::now() >= end)?;
+                Err(io::Error::other(format!(
                     "layer_stream_failed request={correlation} index={} error={error:#}",
                     request.index
-                );
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-                Err(
-                    io::Error::other(format!("streamed layer preparation failed: {error:#}"))
-                        .into(),
-                )
+                ))
+                .into())
             }
         }
     }
@@ -4475,8 +4629,8 @@ impl FreshFixture {
                     layers
                         .write(&request.transfer, connection, request.offset, bytes)
                         .map_err(|error| {
-                            if crate::layer_stream::storage_full(&error) {
-                                (crate::wire::IMAGE_STORAGE_FULL, "no space left on device")
+                            if let Some(reply) = crate::layer_stream::storage_error(&error) {
+                                reply
                             } else if error.to_string().contains("quota")
                                 || error.to_string().contains("image limit exceeded")
                             {
@@ -4604,8 +4758,8 @@ impl FreshFixture {
         match outcome {
             Ok(value) => Frame::write(stream, Kind::Image, frame.id, &value),
             Err(error) => {
-                let code = if crate::layer_stream::storage_full(&error) {
-                    crate::wire::IMAGE_STORAGE_FULL
+                let code = if let Some((code, _)) = crate::layer_stream::storage_error(&error) {
+                    code
                 } else if error.to_string().contains("quota")
                     || error.to_string().contains("image limit exceeded")
                 {
