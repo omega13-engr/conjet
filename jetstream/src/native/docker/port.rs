@@ -58,7 +58,10 @@ impl Listener {
     }
 }
 
-const MAX_PEERS: usize = 2;
+// Allow a burst of keep-alive requests without queuing behind idle peers.
+// One listener must never consume more than the non-build relay budget.
+const MAX_PEERS: usize = conjet_launch_service::handshake::MAX_RELAY_CONNECTIONS
+    - conjet_launch_service::handshake::BUILD_RELAY_CONNECTIONS;
 
 struct RequestedMapping {
     guest: u16,

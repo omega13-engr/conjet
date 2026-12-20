@@ -92,6 +92,31 @@ caches. Ordinary allocator reports do not drain CPU caches. Neither a short dela
 of an end-to-end RSS deadline. Older guest kernels still work with their
 normal reporter, and older reclaim workers need not use the optional trigger.
 
+Native init normally creates only the cgroup mount under `/sys`. Before
+starting helpers, PID 1 temporarily mounts sysfs, clones the kernel's
+`/sys/module/page_reporting/parameters/report_trigger` file and unmounts
+sysfs. Only that file is mounted back for the supervisor and
+`conjet-reclaimd`. The container mount policy stays unchanged. A kernel
+without the file uses ordinary free-page reporting.
+
+After the last BuildKit connection closes, the guest requests a reporting
+pass after the first successful cache batch if more work remains. It also
+requests a final pass after attempted reclaim, including partial progress.
+Jetstream serializes overlapping VM reclaim submissions and keeps only the
+latest pending reason. It submits that follow-up when the prior request
+returns. The guest keeps its own worker queue bounded.
+
+For a native Compose check, run the Docker adapter with
+`CONJET_TRACE_RECLAIM=1`. Inspect its `BuildKit cache reclaim` records.
+For a multi-batch build on the pinned kernel, verify that `first_report_us`
+and `final_report_us` are populated and `report_errno` is null. The times
+measure successful requests since the start of guest reclaim. Compare
+`balloon.reported_free_reclaimed_bytes`, `balloon.reported_free_reclaim_ns`
+and VM process RSS separately at Compose return and during recovery. Verify
+that a second build retains the same worker and no reclaim failures occur.
+The kernel fixture below mounts sysfs directly, so it cannot check native
+init's access to the trigger.
+
 Patch validation is available through `tests/test-memory-patch.sh SOURCE_DIR`.
 The ignored Rust integration test in `jetstream/tests/linux_memory_release.rs`
 boots the resulting kernel with `tests/memory-release-init.c` as a static ARM64

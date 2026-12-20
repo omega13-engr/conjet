@@ -431,12 +431,13 @@ impl VsockQueueHandler {
         memory: &GuestMemory,
         guest_base: u64,
     ) -> Result<Vec<UsedElement>, VsockError> {
+        if self.pending_host_packets.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A single packet can span multiple guest receive buffers.
         let chains =
             self.receive_executor
                 .peek_available_chains(queue, memory, guest_base, Some(64))?;
-        if chains.is_empty() || self.pending_host_packets.is_empty() {
-            return Ok(Vec::new());
-        }
         let mut prepared = Vec::new();
         let mut trace_deliveries = Vec::new();
         for chain in chains {
@@ -929,6 +930,7 @@ pub struct HostUnixVsockBridgeState {
     docker_request_bytes: u64,
     docker_response_bytes: u64,
     streams: BTreeMap<u32, HostUnixVsockStream>,
+    host_read_buffer: Vec<u8>,
     pub pending_guest_packets: VecDeque<VsockPacket>,
 }
 
@@ -952,6 +954,7 @@ impl HostUnixVsockBridgeState {
             docker_request_bytes: 0,
             docker_response_bytes: 0,
             streams: BTreeMap::new(),
+            host_read_buffer: Vec::new(),
             pending_guest_packets: VecDeque::new(),
         }
     }
@@ -1080,8 +1083,15 @@ impl HostUnixVsockBridgeState {
             let Some(reservation) = stream.reserve_guest_credit(MAX_HOST_PAYLOAD) else {
                 break;
             };
-            let mut buf = vec![0u8; reservation];
-            match stream.socket.read(&mut buf) {
+            // Keep one buffer across idle streams. Only a successful read
+            // transfers its allocation to the packet being forwarded.
+            if self.host_read_buffer.len() < reservation {
+                self.host_read_buffer.resize(reservation, 0);
+            }
+            match stream
+                .socket
+                .read(&mut self.host_read_buffer[..reservation])
+            {
                 Ok(0) => {
                     if !stream.host_shutdown_sent {
                         stream.host_shutdown_sent = true;
@@ -1096,6 +1106,7 @@ impl HostUnixVsockBridgeState {
                     break;
                 }
                 Ok(count) => {
+                    let mut buf = std::mem::take(&mut self.host_read_buffer);
                     buf.truncate(count);
                     stream.observe_host_protocol(&buf);
                     let Some(buf) = stream.take_host_payload_after_protocol_detection(buf) else {
@@ -2427,6 +2438,102 @@ mod tests {
         frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
         frame.extend_from_slice(payload);
         frame
+    }
+
+    #[test]
+    fn idle_bridge_reuses_read_buffer_without_exceeding_stream_credit() {
+        let (mut client, socket) = UnixStream::pair().unwrap();
+        let mut bridge = HostUnixVsockBridgeState::new(NATIVE_LAUNCH_PORT, 55_000, false);
+        bridge.accept_stream(socket);
+        bridge.pending_guest_packets.clear();
+        let buffer = bridge.host_read_buffer.as_ptr();
+        assert_eq!(bridge.host_read_buffer.len(), MAX_HOST_PAYLOAD);
+        bridge.poll_host_streams();
+        assert_eq!(bridge.host_read_buffer.as_ptr(), buffer);
+
+        bridge
+            .streams
+            .get_mut(&55_000)
+            .unwrap()
+            .guest_buffer_allocation = 2;
+        client.write_all(b"abcd").unwrap();
+        bridge.poll_host_streams();
+        assert_eq!(
+            bridge.pending_guest_packets.pop_front().unwrap().payload,
+            b"ab"
+        );
+        assert!(bridge.pending_guest_packets.is_empty());
+        bridge.streams.get_mut(&55_000).unwrap().guest_forward_count = 2;
+        bridge.poll_host_streams();
+        assert_eq!(
+            bridge.pending_guest_packets.pop_front().unwrap().payload,
+            b"cd"
+        );
+    }
+
+    #[test]
+    fn idle_receive_skips_descriptors_and_retries_split_packets() {
+        use crate::devices::virtio::{VirtioDeviceKind, VirtioMmioDevicePlan};
+
+        let bridge = Arc::new(Mutex::new(HostUnixVsockBridgeState::default()));
+        let mut handler = VsockQueueHandler::with_bridge(bridge.clone());
+        let plan = VirtioMmioDevicePlan::new(VirtioDeviceKind::Vsock, 0);
+        let mut transport = VirtioMmioDevice::new(plan, configuration(DEFAULT_GUEST_CID));
+        let memory = GuestMemory::anonymous(0x1_0000).unwrap();
+        let queue = VirtioQueueState {
+            size: 2,
+            ready: true,
+            descriptor_address: 0x1000,
+            driver_address: 0x2000,
+            device_address: 0x3000,
+        };
+        let mut receive = || {
+            handler.handle_available(
+                queue,
+                VsockQueue::Receive as u32,
+                &mut transport,
+                &memory,
+                0,
+            )
+        };
+
+        memory.write_le_u16(0, queue.driver_address + 2, 2).unwrap();
+        memory.write_le_u16(0, queue.driver_address + 4, 2).unwrap();
+        assert!(receive().unwrap().is_empty());
+        let packet = VsockPacket::rw(55_000, NATIVE_LAUNCH_PORT, b"abcd".to_vec());
+        bridge
+            .lock()
+            .unwrap()
+            .pending_guest_packets
+            .push_back(packet);
+        assert!(matches!(
+            receive(),
+            Err(VsockError::Queue(QueueError::DescriptorOutOfBounds(2)))
+        ));
+
+        // With no writable capacity the packet remains in the handler even
+        // though the bridge has no additional input on the next poll.
+        memory.write_le_u16(0, queue.driver_address + 4, 0).unwrap();
+        memory.write_le_u16(0, queue.driver_address + 6, 1).unwrap();
+        assert!(receive().unwrap().is_empty());
+        assert!(bridge.lock().unwrap().pending_guest_packets.is_empty());
+        for (index, address) in [0x4000u64, 0x5000].into_iter().enumerate() {
+            let descriptor = queue.descriptor_address + index as u64 * 16;
+            memory
+                .write_at(0, descriptor, &address.to_le_bytes())
+                .unwrap();
+            memory
+                .write_le_u32(0, descriptor + 8, (HEADER_LEN + 2) as u32)
+                .unwrap();
+            memory.write_le_u16(0, descriptor + 12, 2).unwrap();
+        }
+        let used = receive().unwrap();
+        assert_eq!(used.len(), 2);
+        for (address, payload) in [(0x4000, b"ab"), (0x5000, b"cd")] {
+            let bytes = memory.read_at(0, address, HEADER_LEN + 2).unwrap();
+            assert_eq!(VsockPacket::decode(&bytes).unwrap().payload, payload);
+        }
+        assert!(handler.pending_host_packets.is_empty());
     }
 
     #[test]

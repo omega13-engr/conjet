@@ -121,6 +121,8 @@ pub struct BalloonMetrics {
     pub report_inflight_reclaimed_bytes: u64,
     pub reclaimed_bytes: u64,
     pub reported_free_reclaimed_bytes: u64,
+    /// Cumulative synchronous release time while Linux owns the descriptors.
+    pub reported_free_reclaim_ns: u64,
     pub current_balloon_owned_bytes: u64,
     pub current_fully_owned_host_granules: u64,
     pub current_partially_owned_host_granules: u64,
@@ -280,6 +282,10 @@ struct MemoryLedger {
     guest_size: u64,
     host_page_size: u64,
     entries: Vec<HostPageLedgerEntry>,
+    // Index by LedgerAuthority and BackingState. Track both partitions
+    // independently so a snapshot can verify the totals without scanning RAM.
+    authority_pages: [u64; 4],
+    backing_pages: [u64; 3],
     cumulative_soft_discarded_bytes: u64,
     cumulative_hard_decommitted_bytes: u64,
     cumulative_balloon_authorized_bytes: u64,
@@ -302,54 +308,67 @@ impl MemoryLedger {
             return;
         }
         let entry_count = guest_size.div_ceil(host_page_size) as usize;
-        self.guest_base = guest_base;
-        self.guest_size = guest_size;
-        self.host_page_size = host_page_size;
-        self.entries = vec![HostPageLedgerEntry::default(); entry_count];
-        self.cumulative_soft_discarded_bytes = 0;
-        self.cumulative_hard_decommitted_bytes = 0;
-        self.cumulative_balloon_authorized_bytes = 0;
-        self.cumulative_report_authorized_bytes = 0;
-        self.guest_owned_reclaimed_bytes = 0;
-        self.pinned_reclaimed_bytes = 0;
-        self.reclaim_without_authority_bytes = 0;
-        self.report_acked_before_reclaim_bytes = 0;
+        *self = Self {
+            guest_base,
+            guest_size,
+            host_page_size,
+            entries: vec![HostPageLedgerEntry::default(); entry_count],
+            ..Self::default()
+        };
+        self.authority_pages[LedgerAuthority::GuestOwned as usize] = entry_count as u64;
+        self.backing_pages[BackingState::Resident as usize] = entry_count as u64;
+    }
+
+    fn set_authority(&mut self, index: usize, next: LedgerAuthority) {
+        let current = &mut self.entries[index].authority;
+        if *current != next {
+            self.authority_pages[*current as usize] -= 1;
+            self.authority_pages[next as usize] += 1;
+            *current = next;
+        }
+    }
+
+    fn set_backing(&mut self, index: usize, next: BackingState) {
+        let current = &mut self.entries[index].backing;
+        if *current != next {
+            self.backing_pages[*current as usize] -= 1;
+            self.backing_pages[next as usize] += 1;
+            *current = next;
+        }
     }
 
     fn mark_authority(&mut self, ranges: &[PageRange], authority: LedgerAuthority) {
         for index in self.indices_for_ranges(ranges) {
-            self.entries[index].authority = authority;
+            self.set_authority(index, authority);
         }
     }
 
     fn clear_report_inflight(&mut self, ranges: &[PageRange]) {
         for index in self.indices_for_ranges(ranges) {
-            let entry = &mut self.entries[index];
+            let entry = &self.entries[index];
             if entry.authority == LedgerAuthority::ReportInFlight {
                 if entry.backing == BackingState::Resident {
                     self.report_acked_before_reclaim_bytes = self
                         .report_acked_before_reclaim_bytes
                         .saturating_add(self.host_page_size);
                 }
-                entry.authority = LedgerAuthority::GuestOwned;
+                self.set_authority(index, LedgerAuthority::GuestOwned);
                 // After ACK Linux may reuse a reported page without notifying
                 // us. Count it conservatively as guest-accessible backing;
                 // cumulative release counters retain the completed operation.
-                entry.backing = BackingState::Resident;
+                self.set_backing(index, BackingState::Resident);
             }
         }
     }
 
     fn mark_guest_owned(&mut self, ranges: &[PageRange]) {
-        for index in self.indices_for_ranges(ranges) {
-            self.entries[index].authority = LedgerAuthority::GuestOwned;
-        }
+        self.mark_authority(ranges, LedgerAuthority::GuestOwned);
     }
 
     fn mark_guest_owned_restored(&mut self, ranges: &[PageRange]) {
         for index in self.indices_for_ranges(ranges) {
-            self.entries[index].authority = LedgerAuthority::GuestOwned;
-            self.entries[index].backing = BackingState::Resident;
+            self.set_authority(index, LedgerAuthority::GuestOwned);
+            self.set_backing(index, BackingState::Resident);
         }
     }
 
@@ -385,9 +404,9 @@ impl MemoryLedger {
                     LedgerAuthority::BalloonOwned | LedgerAuthority::ReportInFlight => {}
                 }
             }
+            entry.last_reclaim_authority = ledger_authority;
             if hard_remaining >= self.host_page_size {
-                entry.backing = BackingState::HardDecommittedZero;
-                entry.last_reclaim_authority = ledger_authority;
+                self.set_backing(index, BackingState::HardDecommittedZero);
                 self.cumulative_hard_decommitted_bytes = self
                     .cumulative_hard_decommitted_bytes
                     .saturating_add(self.host_page_size);
@@ -405,8 +424,7 @@ impl MemoryLedger {
                 }
                 hard_remaining -= self.host_page_size;
             } else if soft_remaining >= self.host_page_size {
-                entry.backing = BackingState::SoftDiscarded;
-                entry.last_reclaim_authority = ledger_authority;
+                self.set_backing(index, BackingState::SoftDiscarded);
                 self.cumulative_soft_discarded_bytes = self
                     .cumulative_soft_discarded_bytes
                     .saturating_add(self.host_page_size);
@@ -430,11 +448,10 @@ impl MemoryLedger {
     fn promote_soft_discarded_to_hard(&mut self, ranges: &[PageRange]) -> u64 {
         let mut promoted = 0u64;
         for index in self.indices_for_ranges(ranges) {
-            let entry = &mut self.entries[index];
-            if entry.backing != BackingState::SoftDiscarded {
+            if self.entries[index].backing != BackingState::SoftDiscarded {
                 continue;
             }
-            entry.backing = BackingState::HardDecommittedZero;
+            self.set_backing(index, BackingState::HardDecommittedZero);
             self.cumulative_hard_decommitted_bytes = self
                 .cumulative_hard_decommitted_bytes
                 .saturating_add(self.host_page_size);
@@ -466,10 +483,20 @@ impl MemoryLedger {
             .with_ok();
         }
 
+        let authority =
+            |state: LedgerAuthority| self.authority_pages[state as usize] * host_granule_bytes;
+        let backing = |state: BackingState| self.backing_pages[state as usize] * host_granule_bytes;
         let mut summary = MemoryLedgerSummary {
             guest_visible_bytes,
             host_granule_bytes,
             host_granules: self.entries.len() as u64,
+            guest_owned_bytes: authority(LedgerAuthority::GuestOwned),
+            pinned_bytes: authority(LedgerAuthority::Pinned),
+            balloon_owned_bytes: authority(LedgerAuthority::BalloonOwned),
+            report_inflight_bytes: authority(LedgerAuthority::ReportInFlight),
+            resident_bytes: backing(BackingState::Resident),
+            discarded_soft_bytes: backing(BackingState::SoftDiscarded),
+            discarded_hard_zero_bytes: backing(BackingState::HardDecommittedZero),
             cumulative_soft_discarded_bytes: self.cumulative_soft_discarded_bytes,
             cumulative_hard_decommitted_bytes: self.cumulative_hard_decommitted_bytes,
             cumulative_balloon_authorized_bytes: self.cumulative_balloon_authorized_bytes,
@@ -480,61 +507,50 @@ impl MemoryLedger {
             report_acked_before_reclaim_bytes: self.report_acked_before_reclaim_bytes,
             ..MemoryLedgerSummary::default()
         };
-        for entry in &self.entries {
-            match entry.authority {
-                LedgerAuthority::GuestOwned => summary.guest_owned_bytes += host_granule_bytes,
-                LedgerAuthority::Pinned => summary.pinned_bytes += host_granule_bytes,
-                LedgerAuthority::BalloonOwned => summary.balloon_owned_bytes += host_granule_bytes,
-                LedgerAuthority::ReportInFlight => {
-                    summary.report_inflight_bytes += host_granule_bytes;
-                }
-            }
-            match entry.backing {
-                BackingState::Resident => summary.resident_bytes += host_granule_bytes,
-                BackingState::SoftDiscarded => {
-                    summary.discarded_soft_bytes += host_granule_bytes;
-                }
-                BackingState::HardDecommittedZero => {
-                    summary.discarded_hard_zero_bytes += host_granule_bytes;
-                }
-            }
-        }
+        let authority_sum = summary
+            .guest_owned_bytes
+            .saturating_add(summary.pinned_bytes)
+            .saturating_add(summary.balloon_owned_bytes)
+            .saturating_add(summary.report_inflight_bytes);
         let state_sum = summary
             .resident_bytes
             .saturating_add(summary.discarded_soft_bytes)
             .saturating_add(summary.discarded_hard_zero_bytes);
-        summary.state_sum_mismatch_bytes = state_sum.abs_diff(guest_visible_bytes);
+        summary.state_sum_mismatch_bytes = state_sum
+            .abs_diff(guest_visible_bytes)
+            .max(authority_sum.abs_diff(guest_visible_bytes));
         summary.with_ok()
     }
 
-    fn indices_for_ranges(&self, ranges: &[PageRange]) -> Vec<usize> {
-        let mut indices = Vec::new();
-        if self.host_page_size == 0 {
-            return indices;
-        }
-        for range in ranges {
-            let Some(end) = range.end() else {
-                continue;
-            };
-            let Some(start_offset) = range.start.checked_sub(self.guest_base) else {
-                continue;
-            };
-            let Some(end_offset) = end.checked_sub(self.guest_base) else {
-                continue;
-            };
-            let start_index = start_offset / self.host_page_size;
-            let end_index = end_offset.div_ceil(self.host_page_size);
-            for index in start_index..end_index {
-                if let Ok(index) = usize::try_from(index) {
-                    if index < self.entries.len() {
-                        indices.push(index);
-                    }
+    fn indices_for_ranges(&self, ranges: &[PageRange]) -> impl Iterator<Item = usize> {
+        // Sort spans, never individual host pages. Adjacent and overlapping
+        // descriptors must account for each granule exactly once, even if
+        // distinct byte ranges round out to the same page.
+        let mut spans = Vec::with_capacity(ranges.len());
+        if self.host_page_size != 0 {
+            for range in ranges {
+                let Some(start) = range.start.checked_sub(self.guest_base) else {
+                    continue;
+                };
+                let Some(end) = range.end().and_then(|e| e.checked_sub(self.guest_base)) else {
+                    continue;
+                };
+                let first = start / self.host_page_size;
+                let last = end
+                    .div_ceil(self.host_page_size)
+                    .min(self.entries.len() as u64);
+                if first < last {
+                    spans.push((first as usize, last as usize));
                 }
             }
         }
-        indices.sort_unstable();
-        indices.dedup();
-        indices
+        spans.sort_unstable();
+        let mut covered = 0;
+        spans.into_iter().flat_map(move |(first, last)| {
+            let start = first.max(covered);
+            covered = covered.max(last);
+            start..last
+        })
     }
 }
 
@@ -782,6 +798,7 @@ pub struct BalloonQueueHandler {
     deflate_executor: SplitQueueExecutor,
     free_page_hint_executor: SplitQueueExecutor,
     reporting_executor: SplitQueueExecutor,
+    reporting_failed: bool,
     ballooned_pages: u64,
     balloon_host_granules: HostGranuleTracker,
     free_page_hint_active_cmd_id: Option<u32>,
@@ -802,10 +819,23 @@ impl BalloonQueueHandler {
         }
     }
 
+    pub(crate) fn reports_free_pages(&self) -> bool {
+        self.reclaimer.is_some()
+            && self.metrics.driver_ok
+            && self.metrics.page_reporting_negotiated
+            && self.metrics.reporting_queue_ready
+            && !self.reporting_failed
+    }
+
     pub fn metrics(&self) -> BalloonMetrics {
         let mut metrics = self.metrics;
         metrics.actual_pages = self.ballooned_pages;
         metrics.current_balloon_owned_bytes = metrics.actual_pages.saturating_mul(PAGE_SIZE);
+        // Only owned granules can be marked decommitted. Removing a subpage
+        // clears its granule's flags, and a layout reset clears both tables.
+        if self.ballooned_pages == 0 {
+            return metrics;
+        }
         metrics.current_fully_owned_host_granules = self
             .balloon_host_granules
             .ballooned_subpages
@@ -1072,14 +1102,13 @@ impl BalloonQueueHandler {
     ) {
         for range in ranges {
             for chunk in balloon_reclaim_chunks(range) {
-                let eligible_ranges =
-                    eligible_reclaim_ranges(memory, guest_base, std::slice::from_ref(&chunk));
+                let ranges = host_granule_ranges(memory, guest_base, vec![chunk]);
                 self.memory_ledger
-                    .mark_authority(&eligible_ranges, LedgerAuthority::BalloonOwned);
+                    .mark_authority(&ranges.eligible, LedgerAuthority::BalloonOwned);
                 let report = reclaim_ranges(
                     memory,
                     guest_base,
-                    vec![chunk],
+                    &ranges,
                     self.reclaimer.as_deref(),
                     ReclaimAuthority::BalloonOwned,
                 );
@@ -1087,7 +1116,7 @@ impl BalloonQueueHandler {
                 let reusable = report.reusable_reclaimed_bytes == chunk.size;
                 let hard_decommitted = report.hard_decommitted_bytes == chunk.size;
                 self.memory_ledger.apply_reclaim(
-                    &eligible_ranges,
+                    &ranges.eligible,
                     &report,
                     ReclaimAuthority::BalloonOwned,
                 );
@@ -1374,6 +1403,34 @@ impl BalloonQueueHandler {
         Ok(used)
     }
 
+    // Normalize once for authorization, host release and accounting. Keep
+    // the backing transition entirely inside the descriptor ownership window.
+    fn release_inflight(
+        &mut self,
+        memory: &GuestMemory,
+        guest_base: u64,
+        batch_ranges: Vec<PageRange>,
+    ) -> ReclaimReport {
+        self.memory_ledger.ensure(memory, guest_base);
+        let ranges = host_granule_ranges(memory, guest_base, batch_ranges);
+        self.memory_ledger
+            .mark_authority(&ranges.eligible, LedgerAuthority::ReportInFlight);
+        let report = reclaim_ranges(
+            memory,
+            guest_base,
+            &ranges,
+            self.reclaimer.as_deref(),
+            ReclaimAuthority::ReportInFlight,
+        );
+        self.memory_ledger.apply_reclaim(
+            &ranges.eligible,
+            &report,
+            ReclaimAuthority::ReportInFlight,
+        );
+        self.memory_ledger.clear_report_inflight(&ranges.eligible);
+        report
+    }
+
     fn reclaim_report_inflight_ranges(
         &mut self,
         memory: &GuestMemory,
@@ -1381,23 +1438,12 @@ impl BalloonQueueHandler {
         batch_ranges: Vec<PageRange>,
         batch_reported: u64,
     ) {
-        self.memory_ledger.ensure(memory, guest_base);
-        let eligible_ranges = eligible_reclaim_ranges(memory, guest_base, &batch_ranges);
-        self.memory_ledger
-            .mark_authority(&eligible_ranges, LedgerAuthority::ReportInFlight);
-        let report = reclaim_ranges(
-            memory,
-            guest_base,
-            batch_ranges,
-            self.reclaimer.as_deref(),
-            ReclaimAuthority::ReportInFlight,
-        );
-        self.memory_ledger.apply_reclaim(
-            &eligible_ranges,
-            &report,
-            ReclaimAuthority::ReportInFlight,
-        );
-        self.memory_ledger.clear_report_inflight(&eligible_ranges);
+        let start = std::time::Instant::now();
+        let report = self.release_inflight(memory, guest_base, batch_ranges);
+        self.metrics.reported_free_reclaim_ns = self
+            .metrics
+            .reported_free_reclaim_ns
+            .saturating_add(start.elapsed().as_nanos() as u64);
         self.metrics.reported_free_pages += batch_reported / PAGE_SIZE;
         self.metrics.reported_free_bytes += batch_reported;
         self.record_reclaim_report(report, ReclaimAuthority::ReportInFlight, true);
@@ -1489,23 +1535,7 @@ impl BalloonQueueHandler {
         batch_ranges: Vec<PageRange>,
         batch_reported: u64,
     ) {
-        self.memory_ledger.ensure(memory, guest_base);
-        let eligible_ranges = eligible_reclaim_ranges(memory, guest_base, &batch_ranges);
-        self.memory_ledger
-            .mark_authority(&eligible_ranges, LedgerAuthority::ReportInFlight);
-        let report = reclaim_ranges(
-            memory,
-            guest_base,
-            batch_ranges,
-            self.reclaimer.as_deref(),
-            ReclaimAuthority::ReportInFlight,
-        );
-        self.memory_ledger.apply_reclaim(
-            &eligible_ranges,
-            &report,
-            ReclaimAuthority::ReportInFlight,
-        );
-        self.memory_ledger.clear_report_inflight(&eligible_ranges);
+        let report = self.release_inflight(memory, guest_base, batch_ranges);
         self.metrics.free_page_hint_reported_bytes += batch_reported;
         self.metrics.free_page_hint_reclaimed_bytes += report.discard_advised_bytes;
         self.record_reclaim_report(report, ReclaimAuthority::ReportInFlight, false);
@@ -1538,6 +1568,13 @@ impl BalloonQueueHandler {
         }
         if page_reporting {
             self.metrics.reported_free_reclaimed_bytes += report.discard_advised_bytes;
+            // Only an eligible page report can establish recovery. Partial
+            // host granules, balloon operations and hints do not test release.
+            if report.discard_failed_bytes != 0 || report.discard_skipped_bytes != 0 {
+                self.reporting_failed = true;
+            } else if report.discard_advised_bytes != 0 {
+                self.reporting_failed = false;
+            }
         }
         if report.discard_failed_bytes > 0 {
             self.metrics.reclaim_failures += 1;
@@ -1681,11 +1718,10 @@ fn eligible_reclaim_ranges(
 fn reclaim_ranges(
     memory: &GuestMemory,
     guest_base: u64,
-    ranges: Vec<PageRange>,
+    ranges: &HostGranuleRanges,
     reclaimer: Option<&dyn GuestMemoryReclaimer>,
     authority: ReclaimAuthority,
 ) -> ReclaimReport {
-    let ranges = host_granule_ranges(memory, guest_base, ranges);
     let host_granule_eligible_bytes = ranges.eligible.iter().map(|range| range.size).sum();
     if let Some(reclaimer) = reclaimer {
         let mut report = reclaimer.reclaim_ranges(memory, guest_base, &ranges.eligible, authority);
@@ -1698,7 +1734,7 @@ fn reclaim_ranges(
         partial_host_granule_bytes: ranges.partial_bytes,
         ..ReclaimReport::default()
     };
-    for range in ranges.eligible {
+    for range in &ranges.eligible {
         match memory.advise_free_at(guest_base, range.start, range.size as usize) {
             Ok(()) => {
                 report.discard_advised_bytes += range.size;
@@ -1981,6 +2017,56 @@ mod tests {
         assert!(metrics.reporting_queue_ready);
         assert!(metrics.queue_ready[2]);
         assert!(!metrics.queue_ready[4]);
+    }
+
+    #[test]
+    fn reporting_health_tracks_the_driver_and_latest_eligible_report() {
+        let plan = VirtioMmioDevicePlan::new(VirtioDeviceKind::Balloon, 0);
+        let mut transport = VirtioMmioDevice::new(plan.clone(), configuration(0, 0, 0));
+        let mut handler =
+            BalloonQueueHandler::with_reclaimer(Arc::new(RecordingReclaimer::default()));
+        transport.driver_features = plan.features;
+        transport.device_status = STATUS_FEATURES_OK;
+        MmioDevice::write(&mut transport, 0x030, 2, 4).unwrap();
+        MmioDevice::write(&mut transport, 0x044, 1, 4).unwrap();
+        handler.refresh_transport_metrics(&transport);
+        assert!(!handler.reports_free_pages());
+        transport.device_status |= STATUS_DRIVER_OK;
+        handler.refresh_transport_metrics(&transport);
+        assert!(handler.reports_free_pages());
+
+        let failure = ReclaimReport {
+            discard_failed_bytes: PAGE_SIZE,
+            ..ReclaimReport::default()
+        };
+        let success = ReclaimReport {
+            discard_advised_bytes: PAGE_SIZE,
+            soft_reclaimed_bytes: PAGE_SIZE,
+            ..ReclaimReport::default()
+        };
+        handler.record_reclaim_report(failure, ReclaimAuthority::BalloonOwned, false);
+        assert!(handler.reports_free_pages());
+        handler.record_reclaim_report(failure, ReclaimAuthority::ReportInFlight, true);
+        assert!(!handler.reports_free_pages());
+        handler.record_reclaim_report(success, ReclaimAuthority::ReportInFlight, false);
+        handler.record_reclaim_report(
+            ReclaimReport::default(),
+            ReclaimAuthority::ReportInFlight,
+            true,
+        );
+        assert!(!handler.reports_free_pages());
+        handler.record_reclaim_report(success, ReclaimAuthority::ReportInFlight, true);
+        assert!(handler.reports_free_pages());
+        assert_eq!(handler.metrics().reclaim_failures, 2);
+        assert_eq!(handler.metrics().reported_free_reclaimed_bytes, PAGE_SIZE);
+
+        MmioDevice::write(&mut transport, 0x044, 0, 4).unwrap();
+        handler.refresh_transport_metrics(&transport);
+        assert!(!handler.reports_free_pages());
+        MmioDevice::write(&mut transport, 0x044, 1, 4).unwrap();
+        transport.driver_features &= !BALLOON_FEATURE_PAGE_REPORTING;
+        handler.refresh_transport_metrics(&transport);
+        assert!(!handler.reports_free_pages());
     }
 
     #[test]
@@ -2417,6 +2503,21 @@ mod tests {
         assert!(ledger.ok);
         assert_eq!(ledger.discarded_soft_bytes, 0);
         assert_eq!(ledger.guest_owned_bytes, memory.len() as u64);
+
+        // Return every remaining subpage, including a duplicate deflate.
+        handler
+            .record_balloon_deflate(&memory, guest_base, &pfns)
+            .unwrap();
+        let empty = handler.metrics();
+        assert_eq!(empty.actual_pages, 0);
+        assert_eq!(empty.current_fully_owned_host_granules, 0);
+        assert_eq!(empty.current_partially_owned_host_granules, 0);
+        assert_eq!(empty.current_balloon_decommitted_bytes, 0);
+        assert_eq!(empty.current_balloon_reusable_bytes, 0);
+        let tracker = &handler.balloon_host_granules;
+        assert!(tracker.ballooned_subpages.iter().all(|&mask| mask == 0));
+        assert!(tracker.flags.iter().all(|&flags| flags == 0));
+        assert!(checked_ledger_summary(&handler.memory_ledger).ok);
     }
 
     #[test]
@@ -2622,6 +2723,154 @@ mod tests {
         assert_eq!(
             reclaimer.authorities.lock().unwrap().as_slice(),
             &[ReclaimAuthority::ReportInFlight]
+        );
+    }
+
+    fn checked_ledger_summary(ledger: &MemoryLedger) -> MemoryLedgerSummary {
+        let page = ledger.host_page_size;
+        let summary = ledger.summary(ledger.guest_size, page);
+        let entries = &ledger.entries;
+        let owned = |state| entries.iter().filter(|e| e.authority == state).count() as u64 * page;
+        let backed = |state| entries.iter().filter(|e| e.backing == state).count() as u64 * page;
+        assert_eq!(
+            summary.guest_owned_bytes,
+            owned(LedgerAuthority::GuestOwned)
+        );
+        assert_eq!(summary.pinned_bytes, owned(LedgerAuthority::Pinned));
+        assert_eq!(
+            summary.balloon_owned_bytes,
+            owned(LedgerAuthority::BalloonOwned)
+        );
+        assert_eq!(
+            summary.report_inflight_bytes,
+            owned(LedgerAuthority::ReportInFlight)
+        );
+        assert_eq!(summary.resident_bytes, backed(BackingState::Resident));
+        assert_eq!(
+            summary.discarded_soft_bytes,
+            backed(BackingState::SoftDiscarded)
+        );
+        assert_eq!(
+            summary.discarded_hard_zero_bytes,
+            backed(BackingState::HardDecommittedZero)
+        );
+        assert_eq!(summary.host_granules, ledger.entries.len() as u64);
+        assert_eq!(
+            summary.state_sum_mismatch_bytes,
+            (summary.host_granules * page).abs_diff(ledger.guest_size)
+        );
+        summary
+    }
+
+    #[test]
+    fn ledger_totals_match_entries_across_overlaps_restore_ack_and_reset() {
+        let memory = GuestMemory::anonymous(2 * 1024 * 1024).unwrap();
+        let page = memory.host_page_size() as u64;
+        let base = 0x4000_0000;
+        let range = |offset: u64, pages: u64| PageRange {
+            start: base + offset * page,
+            size: pages * page,
+        };
+        let mut ledger = MemoryLedger::default();
+        ledger.ensure(&memory, base);
+        assert!(checked_ledger_summary(&ledger).ok);
+        let ranges = [range(3, 2), range(1, 3), range(3, 1)];
+        ledger.mark_authority(&ranges, LedgerAuthority::BalloonOwned);
+        ledger.mark_authority(&ranges, LedgerAuthority::BalloonOwned);
+        assert_eq!(
+            checked_ledger_summary(&ledger).balloon_owned_bytes,
+            4 * page
+        );
+        let report = ReclaimReport {
+            hard_decommitted_bytes: page,
+            soft_reclaimed_bytes: 3 * page,
+            discard_advised_bytes: 4 * page,
+            ..ReclaimReport::default()
+        };
+        ledger.apply_reclaim(&ranges, &report, ReclaimAuthority::BalloonOwned);
+        assert!(checked_ledger_summary(&ledger).ok);
+        assert_eq!(ledger.promote_soft_discarded_to_hard(&ranges), 3 * page);
+        assert_eq!(
+            checked_ledger_summary(&ledger).discarded_hard_zero_bytes,
+            4 * page
+        );
+        ledger.mark_guest_owned_restored(&[range(1, 2)]);
+        assert_eq!(
+            checked_ledger_summary(&ledger).balloon_owned_bytes,
+            2 * page
+        );
+        ledger.mark_guest_owned_restored(&ranges);
+        assert_eq!(
+            checked_ledger_summary(&ledger).resident_bytes,
+            memory.len() as u64
+        );
+
+        ledger.mark_authority(&ranges, LedgerAuthority::ReportInFlight);
+        assert_eq!(
+            checked_ledger_summary(&ledger).report_inflight_bytes,
+            4 * page
+        );
+        ledger.apply_reclaim(&ranges, &report, ReclaimAuthority::ReportInFlight);
+        assert!(checked_ledger_summary(&ledger).ok);
+        ledger.clear_report_inflight(&ranges);
+        assert_eq!(checked_ledger_summary(&ledger).report_inflight_bytes, 0);
+        ledger.mark_authority(&ranges, LedgerAuthority::Pinned);
+        ledger.apply_reclaim(&ranges, &report, ReclaimAuthority::BalloonOwned);
+        assert_eq!(
+            checked_ledger_summary(&ledger).pinned_reclaimed_bytes,
+            4 * page
+        );
+        ledger.mark_guest_owned(&ranges);
+        ledger.ensure(&memory, base);
+        assert!(!checked_ledger_summary(&ledger).ok);
+        ledger.ensure(&memory, base + page);
+        let reset = checked_ledger_summary(&ledger);
+        assert!(reset.ok);
+        assert_eq!(reset.cumulative_balloon_authorized_bytes, 0);
+        assert_eq!(reset.cumulative_report_authorized_bytes, 0);
+    }
+
+    #[test]
+    fn ledger_spans_are_unique_sorted_and_clipped() {
+        let ledger = MemoryLedger {
+            guest_base: 4096,
+            host_page_size: 4096,
+            entries: vec![HostPageLedgerEntry::default(); 8],
+            ..Default::default()
+        };
+        let ranges = [
+            PageRange {
+                start: 7 * 4096,
+                size: u64::MAX - 7 * 4096,
+            },
+            PageRange {
+                start: 3 * 4096,
+                size: 2 * 4096,
+            },
+            PageRange {
+                start: 4097,
+                size: 2 * 4096,
+            },
+            PageRange {
+                start: 4096,
+                size: 1,
+            },
+            PageRange {
+                start: 0,
+                size: 4096,
+            },
+            PageRange {
+                start: u64::MAX,
+                size: 2,
+            },
+        ];
+        assert_eq!(
+            ledger.indices_for_ranges(&ranges).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 6, 7]
+        );
+        assert_eq!(
+            MemoryLedger::default().indices_for_ranges(&ranges).count(),
+            0
         );
     }
 

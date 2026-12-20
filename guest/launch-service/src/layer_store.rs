@@ -305,6 +305,14 @@ pub struct Store {
     test_owner_base: Option<(u32, u32)>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("layer store disk quota exceeded")]
+pub(crate) struct QuotaExceeded;
+
+#[derive(Debug, thiserror::Error)]
+#[error("snapshot metadata exceeds bound")]
+pub(crate) struct MetadataLimit;
+
 pub(crate) struct Charge {
     used: Arc<AtomicU64>,
     quota: u64,
@@ -317,7 +325,7 @@ impl Charge {
             let next = used
                 .checked_add(bytes)
                 .filter(|next| *next <= self.quota)
-                .context("layer store disk quota exceeded")?;
+                .ok_or(QuotaExceeded)?;
             match self
                 .used
                 .compare_exchange_weak(used, next, Ordering::AcqRel, Ordering::Acquire)
@@ -474,6 +482,17 @@ impl Store {
         self.used.load(Ordering::Acquire)
     }
 
+    /// Reject a missing blob before asking the host to send it. Concurrent
+    /// preparations and unpacked files still go through atomic reservations.
+    #[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+    pub(crate) fn check_blob_capacity(&self, size: u64) -> anyhow::Result<()> {
+        ensure!(
+            size <= self.quota.saturating_sub(self.used_bytes()),
+            QuotaExceeded
+        );
+        Ok(())
+    }
+
     pub fn take_timings(&self, chain: &str) -> Timings {
         self.timings
             .lock()
@@ -621,18 +640,24 @@ impl Store {
     /// Caller excludes preparations and transfers and checks container pins.
     /// Dropping an image binding does not remove content still used by another.
     pub fn remove(&self, config: &str) -> anyhow::Result<()> {
-        fs::remove_file(self.root.join("images").join(suffix(config)?))?;
-        File::open(self.root.join("images"))?.sync_all()?;
-        self.prune()
+        self.reclaim(Some(config), None, |_| Ok(()))
     }
 
     pub fn prune(&self) -> anyhow::Result<()> {
+        self.reclaim(None, None, |_| Ok(()))
+    }
+
+    /// An install retry may keep its last acknowledged snapshot and its
+    /// ancestors through this sweep only. Never publish an incomplete image.
+    pub(crate) fn reclaim(
+        &self,
+        remove: Option<&str>,
+        retain_chain: Option<&str>,
+        withdraw: impl FnOnce(&str) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let mut snapshots = std::collections::BTreeSet::new();
         let mut blobs = std::collections::BTreeSet::new();
-        for (config, binding) in self.bindings()? {
-            blobs.insert(config);
-            blobs.insert(binding.manifest);
-            let mut chain = Some(binding.chain);
+        let mut retain = |mut chain: Option<String>| -> anyhow::Result<()> {
             while let Some(current) = chain {
                 if !snapshots.insert(current.clone()) {
                     break;
@@ -642,6 +667,22 @@ impl Store {
                 blobs.insert(receipt.blob);
                 chain = receipt.parent;
             }
+            Ok(())
+        };
+        retain(retain_chain.map(str::to_owned))?;
+        if let Some(config) = remove {
+            let binding = self.root.join("images").join(suffix(config)?);
+            withdraw(config)?;
+            fs::remove_file(binding)?;
+            File::open(self.root.join("images"))?.sync_all()?;
+        }
+        let bindings = self.bindings()?;
+        for binding in bindings.values() {
+            retain(Some(binding.chain.clone()))?;
+        }
+        for (config, binding) in bindings {
+            blobs.insert(config);
+            blobs.insert(binding.manifest);
         }
         for (name, retain) in [("snapshots", snapshots), ("blobs", blobs)] {
             for item in self.root.join(name).read_dir()? {
@@ -1634,10 +1675,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
     let mut writer = BufWriter::new(&file);
     serde_json::to_writer(&mut writer, value)?;
     writer.flush()?;
-    ensure!(
-        file.metadata()?.len() <= RECEIPT_LIMIT,
-        "snapshot metadata exceeds bound"
-    );
+    ensure!(file.metadata()?.len() <= RECEIPT_LIMIT, MetadataLimit);
     file.sync_all()?;
     profile.success(0);
     Ok(())
@@ -2399,6 +2437,50 @@ mod tests {
     }
 
     #[test]
+    fn quota_during_extraction_drains_one_body_and_releases_all_reservations() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("store")).unwrap();
+        let mut bytes = archive(&[("file", b'0', "payload")]);
+        let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        let size = bytes.len() as u64;
+        store.quota = size;
+        assert!(store.check_blob_capacity(size).is_ok());
+        assert!(
+            store
+                .check_blob_capacity(size + 1)
+                .unwrap_err()
+                .is::<QuotaExceeded>()
+        );
+        bytes.extend_from_slice(b"next");
+        let mut stream = bytes.as_slice();
+        let error = crate::layer_stream::receive(&mut stream, size, |body| {
+            store.prepare_stream(
+                Preparation {
+                    parent: None,
+                    diff_id: &digest,
+                    blob: &digest,
+                    media_type: TAR,
+                    config: CONFIG,
+                },
+                body,
+                size,
+                &|| Ok(()),
+            )
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("layer extraction failed"));
+        assert_eq!(
+            crate::layer_stream::storage_error(&error).unwrap().0,
+            crate::wire::LAYER_STORE_FULL
+        );
+        assert_eq!(stream, b"next");
+        assert_eq!(store.used_bytes(), 0);
+        for name in ["staging", "blobs", "snapshots"] {
+            assert_eq!(store.root.join(name).read_dir().unwrap().count(), 0);
+        }
+    }
+
+    #[test]
     fn streamed_snapshot_failures_release_staging_and_quota_without_publication() {
         for fault in 0..5 {
             let temp = tempfile::tempdir().unwrap();
@@ -2947,6 +3029,49 @@ mod tests {
                 .is_err()
         );
         assert!(!store.contains(&digest, CONFIG).unwrap());
+    }
+
+    #[test]
+    fn recovery_keeps_only_the_acknowledged_prefix_until_the_next_sweep() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("store")).unwrap();
+        let old = put(&store, &archive(&[("old", b'0', "old")]));
+        let base = put(&store, &archive(&[("base", b'0', "base")]));
+        let patch = put(&store, &archive(&[("patch", b'0', "patch")]));
+        let idle = store
+            .prepare(None, &old, &old, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        store.bind(CONFIG, &old, &idle).unwrap();
+        let parent = store
+            .prepare(None, &base, &base, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let child = store
+            .prepare(Some(&parent), &patch, &patch, TAR, CONFIG, &|| Ok(()))
+            .unwrap();
+        let before = store.used_bytes();
+        assert!(
+            store
+                .reclaim(Some(CONFIG), Some("../bad"), |_| panic!())
+                .is_err()
+        );
+        assert!(
+            store
+                .reclaim(Some(CONFIG), Some(&child), |_| anyhow::bail!("pinned"))
+                .is_err()
+        );
+        assert_eq!(store.used_bytes(), before);
+        assert!(store.bindings().unwrap().contains_key(CONFIG));
+        store
+            .reclaim(Some(CONFIG), Some(&child), |_| Ok(()))
+            .unwrap();
+        assert!(store.bindings().unwrap().is_empty());
+        assert!(!store.contains(&idle, CONFIG).unwrap());
+        assert!(store.contains(&child, CONFIG).unwrap());
+        assert!(store.contains(&parent, CONFIG).unwrap());
+        assert!(store.used_bytes() < before);
+        assert_eq!(store.used_bytes(), allocated(&store.root).unwrap());
+        store.prune().unwrap();
+        assert_eq!(store.used_bytes(), 0);
     }
 
     #[test]

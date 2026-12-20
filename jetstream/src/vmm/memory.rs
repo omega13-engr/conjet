@@ -1,4 +1,5 @@
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use bitflags::bitflags;
 use thiserror::Error;
@@ -14,6 +15,8 @@ bitflags! {
 
 #[derive(Debug, Error)]
 pub enum GuestMemoryError {
+    #[error("unaligned shared 16-bit word at guest address {0:#x}")]
+    UnalignedWord(u64),
     #[error("guest memory size must be page aligned and non-zero")]
     InvalidSize,
     #[error("mmap failed: {0}")]
@@ -153,6 +156,45 @@ impl GuestMemory {
         #[cfg(target_os = "macos")]
         self.translations.record(offset, bytes.len());
         self.write(offset, bytes);
+        Ok(())
+    }
+
+    fn shared_word(
+        &self,
+        guest_base: u64,
+        guest_address: u64,
+    ) -> Result<&AtomicU16, GuestMemoryError> {
+        let offset = self.offset_of(guest_base, guest_address, 2)?;
+        if offset % std::mem::align_of::<AtomicU16>() != 0 {
+            return Err(GuestMemoryError::UnalignedWord(guest_address));
+        }
+        #[cfg(target_os = "macos")]
+        self.translations.record(offset, 2);
+        // SAFETY: mmap is page aligned. The entire word is in range and aligned.
+        // The device lock protects the mapping. Keep the atomic borrow local to
+        // one access of the shared, naturally aligned VirtIO ring field.
+        Ok(unsafe { AtomicU16::from_ptr(self.ptr.as_ptr().byte_add(offset).cast()) })
+    }
+
+    pub(crate) fn load_ring_index(
+        &self,
+        guest_base: u64,
+        guest_address: u64,
+    ) -> Result<u16, GuestMemoryError> {
+        Ok(u16::from_le(
+            self.shared_word(guest_base, guest_address)?
+                .load(Ordering::Acquire),
+        ))
+    }
+
+    pub(crate) fn store_ring_index(
+        &self,
+        guest_base: u64,
+        guest_address: u64,
+        value: u16,
+    ) -> Result<(), GuestMemoryError> {
+        self.shared_word(guest_base, guest_address)?
+            .store(value.to_le(), Ordering::Release);
         Ok(())
     }
 

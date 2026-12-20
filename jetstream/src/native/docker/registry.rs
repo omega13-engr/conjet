@@ -60,6 +60,11 @@ pub(super) struct LayerPlan {
     manifest: String,
     chain: String,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("streamed image preparation")]
+struct PreparedPrefix(Option<String>);
+
 impl LayerPlan {
     pub(super) fn install(&self, peer: &mut client::Connection) -> anyhow::Result<()> {
         use conjet_launch_service::handshake::{hex, random};
@@ -85,7 +90,8 @@ impl LayerPlan {
         let missing = query["missing"]
             .as_array()
             .context("missing layer query result")?;
-        let deadline = Instant::now() + Duration::from_secs(180);
+        let deadline =
+            Instant::now() + Duration::from_millis(conjet_launch_service::wire::IMAGE_BUDGET_MS);
         for digest in missing {
             remaining(deadline)?;
             let digest = digest.as_str().context("invalid missing blob identity")?;
@@ -147,6 +153,7 @@ impl LayerPlan {
             }
             result?;
         }
+        let mut parent = None;
         if peer.streamed_layers {
             let layers = self.receipt["layers"]
                 .as_array()
@@ -155,7 +162,6 @@ impl LayerPlan {
                 .as_array()
                 .context("missing receipt DiffIDs")?;
             ensure!(layers.len() == diffs.len(), "receipt layer count differs");
-            let mut parent = None;
             for (index, (layer, diff)) in layers.iter().zip(diffs).enumerate() {
                 remaining(deadline)?;
                 let digest = layer.as_str().context("invalid receipt layer")?;
@@ -168,14 +174,9 @@ impl LayerPlan {
                 let mut file = oci_stage::open_bounded(&self.root, path, *size)?;
                 let combined =
                     super::timing::Span::new(&self.manifest, 0, "streamed_transfer_preparation");
-                let reply = peer.prepare_layer_stream(
-                    &self.manifest,
-                    index,
-                    &chain,
-                    &mut file,
-                    *size,
-                    deadline,
-                )?;
+                let reply = peer
+                    .prepare_layer_stream(&self.manifest, index, &chain, &mut file, *size, deadline)
+                    .with_context(|| PreparedPrefix(parent.clone()))?;
                 drop(combined.bytes(reply["received_bytes"].as_u64().unwrap_or(0)));
                 super::timing::guest(&self.manifest, &reply["timings"]);
                 image::drain_profile(peer, &reply, &self.manifest, &json!("layer_stream_prepare"))?;
@@ -199,7 +200,8 @@ impl LayerPlan {
             peer,
             json!({"action":"layer_install","manifest":self.manifest}),
             30_000,
-        )?;
+        )
+        .with_context(|| PreparedPrefix(parent))?;
         let chain = self.chain.clone();
         ensure!(
             reply["state"] == "installed"
@@ -2351,15 +2353,35 @@ impl Store {
         &mut self,
         peer: &mut client::Connection,
         active: &BTreeSet<&str>,
+        failure: &anyhow::Error,
     ) -> anyhow::Result<()> {
+        // An earlier interrupted install can leave unbound snapshots even
+        // when all installed roots are pinned. Keep only verified progress.
+        let quota = matches!(failure.downcast_ref::<super::WireError>(),
+            Some(super::WireError::PeerError(code)) if code == super::LAYER_STORE_FULL);
+        let retain = failure
+            .downcast_ref::<PreparedPrefix>()
+            .and_then(|prefix| prefix.0.as_deref())
+            .filter(|_| quota);
         let idle: Vec<_> = self
             .installed
             .keys()
             .filter(|digest| !active.contains(digest.as_str()))
             .cloned()
             .collect();
+        if quota
+            && !idle
+                .iter()
+                .any(|id| self.installed[id].starts_with("layer:"))
+        {
+            image::image_request(
+                peer,
+                json!({"action":"layer_prune", "retain_chain":retain}),
+                30_000,
+            )?;
+        }
         for digest in idle {
-            self.remove_guest_root(peer, &digest)?;
+            self.remove_guest_root(peer, &digest, retain)?;
         }
         Ok(())
     }
@@ -2375,6 +2397,7 @@ impl Store {
         &mut self,
         peer: &mut client::Connection,
         digest: &str,
+        retain: Option<&str>,
     ) -> anyhow::Result<()> {
         let action = if self
             .installed
@@ -2385,9 +2408,13 @@ impl Store {
         } else {
             "remove"
         };
+        let mut operation = json!({"action":action, "config_digest":digest});
+        if action == "layer_remove" && retain.is_some() {
+            operation["retain_chain"] = json!(retain);
+        }
         image::image_request(
             peer,
-            serde_json::json!({"action":action, "config_digest":digest}),
+            operation,
             if action == "layer_remove" {
                 30_000
             } else {
@@ -2423,7 +2450,7 @@ impl Store {
                 }
             }
             if !keep {
-                self.remove_guest_root(peer, &image.metadata.config_digest)?;
+                self.remove_guest_root(peer, &image.metadata.config_digest, None)?;
             }
         }
         self.remove_cached_image(&image)

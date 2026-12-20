@@ -3,7 +3,7 @@ use std::io::{Read, Seek, SeekFrom};
 use jetstream::arch::aarch64;
 use jetstream::devices::block::{BlockQueueHandler, RawBlockDevice};
 use jetstream::devices::virtio::{VirtioDeviceKind, VirtioMmioDevice, VirtioMmioDevicePlan};
-use jetstream::devices::virtqueue::UsedElement;
+use jetstream::devices::virtqueue::{SplitQueueExecutor, UsedElement};
 use jetstream::devices::vsock::{VsockPacket, VsockQueue, VsockQueueHandler};
 use jetstream::vmm::memory::GuestMemory;
 use tempfile::NamedTempFile;
@@ -170,6 +170,94 @@ fn vsock_transmit_and_receive_queues_move_packets() {
             .unwrap(),
         host_bytes
     );
+}
+
+#[test]
+fn split_ring_publishes_complete_batches_across_index_wrap() {
+    let base = aarch64::RAM_BASE;
+    let memory = GuestMemory::anonymous(1024 * 1024).unwrap();
+    let queue = queue_state();
+    let mut transport = VirtioMmioDevice::new(
+        VirtioMmioDevicePlan::new(VirtioDeviceKind::Block, 0),
+        Vec::new(),
+    );
+    let mut executor = SplitQueueExecutor {
+        last_available_index: u16::MAX,
+        used_index: u16::MAX,
+    };
+    let entries = [
+        UsedElement { id: 7, length: 513 },
+        UsedElement { id: 3, length: 1 },
+    ];
+    write_desc_table(&memory, &[desc(base + 0x5000, 16, 0, 0); 8]);
+    write_avail_with_index(&memory, &[3, 0, 0, 0, 0, 0, 0, 7], 1);
+    let chains = executor
+        .drain_available_chains(queue, &memory, base, None)
+        .unwrap();
+    assert_eq!(
+        chains.iter().map(|c| c.head_index).collect::<Vec<_>>(),
+        [7, 3]
+    );
+    executor
+        .publish_used(queue, &mut transport, &memory, base, &entries)
+        .unwrap();
+    assert_eq!(
+        memory.read_le_u16(base, queue.device_address + 2).unwrap(),
+        1
+    );
+    for (slot, entry) in [7, 0].into_iter().zip(entries) {
+        let bytes = memory
+            .read_at(base, queue.device_address + 4 + slot * 8, 8)
+            .unwrap();
+        assert_eq!(bytes[..4], entry.id.to_le_bytes());
+        assert_eq!(bytes[4..], entry.length.to_le_bytes());
+    }
+    assert!(executor
+        .drain_available_chains(queue, &memory, base, None)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn split_ring_rejects_misaligned_shared_words_without_advancing() {
+    let base = aarch64::RAM_BASE;
+    let memory = GuestMemory::anonymous(1024 * 1024).unwrap();
+    let mut queue = queue_state();
+    let mut executor = SplitQueueExecutor::default();
+    let mut transport = VirtioMmioDevice::new(
+        VirtioMmioDevicePlan::new(VirtioDeviceKind::Block, 0),
+        Vec::new(),
+    );
+    queue.driver_address += 1;
+    assert!(executor
+        .drain_available_chains(queue, &memory, base, None)
+        .is_err());
+    queue.driver_address -= 1;
+    queue.device_address += 1;
+    assert!(executor
+        .publish_used(
+            queue,
+            &mut transport,
+            &memory,
+            base,
+            &[UsedElement { id: 1, length: 0 }]
+        )
+        .is_err());
+    assert_eq!(
+        memory.read_at(base, queue.device_address + 4, 8).unwrap(),
+        [0; 8]
+    );
+    queue.device_address = u64::MAX - 3;
+    assert!(executor
+        .publish_used(
+            queue,
+            &mut transport,
+            &memory,
+            base,
+            &[UsedElement { id: 1, length: 0 }]
+        )
+        .is_err());
+    assert_eq!(executor, SplitQueueExecutor::default());
 }
 
 fn queue_state() -> jetstream::devices::virtio::VirtioQueueState {

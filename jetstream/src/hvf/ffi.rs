@@ -226,6 +226,11 @@ mod imp {
     }
 
     pub fn exit_vcpus(vcpus: &[HvVcpu]) -> HvfResult<()> {
+        if let [mut id] = *vcpus {
+            // Keep the single-device wake off the allocator. The framework
+            // accepts a mutable ID array and consumes it during this call.
+            return check("hv_vcpus_exit", unsafe { hv_vcpus_exit(&mut id, 1) });
+        }
         let mut ids = vcpus.to_vec();
         check("hv_vcpus_exit", unsafe {
             hv_vcpus_exit(ids.as_mut_ptr(), ids.len() as u32)

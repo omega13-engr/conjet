@@ -21,8 +21,8 @@ Install the visible macOS app into `/Applications` with the cask:
 brew install --cask omega13-engr/conjet/conjet
 ```
 
-The formula and cask can be installed together: the formula owns Homebrew's CLI
-symlinks, and the cask owns `/Applications/Conjet.app`.
+The formula and cask both provide the CLI symlinks. Choose the cask to run
+the CLI and daemon from the installed app bundle.
 
 ## Release Flow
 
@@ -37,9 +37,11 @@ notarized DMG. A signed tag binds that file's checksum to its source revision.
 CI verifies the DMG, publishes the immutable release and opens a tap update PR.
 See the [release commands](release.md#publishing-a-cloud-signed-dmg).
 
-The DMG `bin/` directory must include `ConjetCoreVMM/Conjet Core` beside
-`conjetd`; Homebrew cask launches the daemon through `bin/conjetd`, and the
-daemon resolves the Jetstream VMM from that sibling directory. Binary
+The cask links `conjet` and `conjetd` from
+`Conjet.app/Contents/Resources/ConjetTools` in the configured app directory.
+This keeps the VMM and BuildKit helper inside the notarized app when the
+daemon resolves its sibling tools. The DMG also carries a standalone
+`bin/` directory with `ConjetCoreVMM/Conjet Core` beside `conjetd`. Binary
 packages also carry the static Linux supervisor beside the VMM. Native
 Core assets include the checksum-pinned patched native Linux kernel and static
 memory helpers. The native kernel has a separate asset release; the legacy Core

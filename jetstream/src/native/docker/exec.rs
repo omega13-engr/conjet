@@ -50,6 +50,7 @@ pub(super) struct Entry {
 }
 
 pub(super) struct Result {
+    pub(super) idle_service_cache: bool,
     pub(super) output: [Vec<u8>; 2],
     pub(super) error: Option<String>,
 }
@@ -324,6 +325,7 @@ impl Entry {
     pub(super) fn fail(&self, error: String) -> Result {
         *self.state.lock().unwrap() = State::Finished(125);
         Result {
+            idle_service_cache: false,
             output: Default::default(),
             error: Some(error),
         }
@@ -505,6 +507,9 @@ pub(super) fn execute(
     let retain_timeout_output = is_healthcheck && connected.health_timeout_output;
     let (argv, overrides) = process;
     let mut request = json!({"handle":handle,"budget_ms":budget_ms,"argv":argv});
+    if is_healthcheck && connected.service_cache_observation {
+        request["observe_service_cache"] = json!(true);
+    }
     if retain_timeout_output {
         request["retain_timeout_output"] = json!(true);
     }
@@ -599,6 +604,7 @@ fn decode_output(
     Ok((
         code,
         Result {
+            idle_service_cache: code == 0 && reply["idle_service_cache"] == true,
             output,
             error: overflow.then(|| "native exec output exceeds the retained limit".into()),
         },

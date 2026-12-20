@@ -200,6 +200,9 @@ jobs:
           "${mount_dir}/bin/conjet" native --help
           test -x "${mount_dir}/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/conjet-network"
           "${mount_dir}/bin/ConjetCoreVMM/conjet-network" --version
+          tools="${mount_dir}/Conjet.app/Contents/Resources/ConjetTools"
+          test "$("$tools/conjet" --version)" = "Conjet $(cat VERSION)"
+          "$tools/ConjetCoreVMM/conjet-buildkit-bridge" --help
           /usr/bin/codesign --verify --deep --strict "${mount_dir}/Conjet.app"
 
       - name: Validate rendered Homebrew packages
@@ -219,8 +222,8 @@ jobs:
             "$(uname -m)" > dist/conjet-cask.rb
           ruby -c dist/conjet.rb
           ruby -c dist/conjet-cask.rb
-          grep -q 'binary "bin/conjet"' dist/conjet-cask.rb
-          grep -q 'binary "bin/conjetd"' dist/conjet-cask.rb
+          grep -Fxq '  binary "#{appdir}/Conjet.app/Contents/Resources/ConjetTools/conjet"' dist/conjet-cask.rb
+          grep -Fxq '  binary "#{appdir}/Conjet.app/Contents/Resources/ConjetTools/conjetd"' dist/conjet-cask.rb
 
       - name: Build benchmark package
         run: swift build --package-path benchmarks

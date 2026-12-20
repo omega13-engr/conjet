@@ -1,7 +1,8 @@
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -91,7 +92,7 @@ const CORE_RESTORE_RETRY_DWELL: Duration = Duration::from_millis(250);
 const MIB_BYTES: u64 = 1024 * 1024;
 const MAX_GUEST_MEMORY_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_MEMORY_CONTROL_REQUEST_BYTES: usize = 4 * 1024;
-const MEMORY_CONTROL_READ_TIMEOUT: Duration = Duration::from_secs(2);
+const MEMORY_CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HvfBootReport {
@@ -192,8 +193,7 @@ struct SharedBootState {
     event_reclaim: Mutex<EventReclaimMetrics>,
     core_memory: Mutex<CoreMemoryControllerMetrics>,
     allow_balloon_hard_decommit_fallback: Arc<AtomicBool>,
-    event_reclaim_inflight: AtomicBool,
-    event_reclaim_pending: AtomicBool,
+    reclaim_dispatch: Mutex<ReclaimDispatch>,
     stop_reason: Mutex<Option<String>>,
     stop_requested: AtomicBool,
 }
@@ -2689,8 +2689,7 @@ impl HvfBootRunner {
             event_reclaim: Mutex::new(EventReclaimMetrics::default()),
             core_memory: Mutex::new(core_memory_metrics),
             allow_balloon_hard_decommit_fallback,
-            event_reclaim_inflight: AtomicBool::new(false),
-            event_reclaim_pending: AtomicBool::new(false),
+            reclaim_dispatch: Mutex::new(ReclaimDispatch::Idle),
             stop_reason: Mutex::new(None),
             stop_requested: AtomicBool::new(false),
         });
@@ -2710,7 +2709,10 @@ impl HvfBootRunner {
 
         let timeout_fired = Arc::new(AtomicBool::new(false));
         let timeout_flag = timeout_fired.clone();
-        let vcpu_ids = Arc::new(Mutex::new(vec![vcpus[0].as_ref().unwrap().vcpu.id()]));
+        // Only the primary loop polls host devices and the memory controller.
+        // Secondary vCPUs resume immediately after a cancelled exit.
+        let primary = vcpus[0].as_ref().unwrap().vcpu.id();
+        let vcpu_ids = Arc::new(Mutex::new(vec![primary]));
         for _ in 1..self.plan.vcpu_count {
             match ready_rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(SecondaryReady {
@@ -2788,10 +2790,8 @@ impl HvfBootRunner {
             .into_iter()
             .flatten()
             {
-                let ids = vcpu_ids.clone();
                 bridge.set_ingress_wake(move || {
-                    let ids = ids.lock().expect("vCPU id mutex poisoned");
-                    let _ = exit_vcpus(&ids);
+                    let _ = exit_vcpus(&[primary]);
                 });
             }
         }
@@ -2800,10 +2800,8 @@ impl HvfBootRunner {
             .native_memory_admission
             .as_deref()
             .and_then(|gate| {
-                let ids = vcpu_ids.clone();
                 gate.register_controller_wake(move || {
-                    let ids = ids.lock().expect("vCPU id mutex poisoned");
-                    let _ = exit_vcpus(&ids);
+                    let _ = exit_vcpus(&[primary]);
                 })
             });
         let memory_control = if let Some(socket_path) = self.options.memory_control_socket.clone() {
@@ -2886,7 +2884,7 @@ impl HvfBootRunner {
                 &mut stages,
                 "host-tick",
                 true,
-                format!("waking vCPUs every {} ms", self.options.host_tick_ms),
+                format!("waking primary vCPU every {} ms", self.options.host_tick_ms),
             );
             Some(
                 std::thread::Builder::new()
@@ -2903,11 +2901,12 @@ impl HvfBootRunner {
                                     "native session stopped".to_string(),
                                 );
                             }
-                            let ids = tick_vcpu_ids
-                                .lock()
-                                .expect("vCPU id mutex poisoned")
-                                .clone();
-                            let _ = exit_vcpus(&ids);
+                            if tick_shared.stop_requested.load(Ordering::SeqCst) {
+                                let ids = tick_vcpu_ids.lock().expect("vCPU id mutex poisoned");
+                                let _ = exit_vcpus(&ids);
+                                break;
+                            }
+                            let _ = exit_vcpus(&[primary]);
                         }
                     })
                     .expect("failed to spawn host tick thread"),
@@ -3020,6 +3019,16 @@ impl HvfBootRunner {
                 stop_reason = Some(format!("boot attempt timed out after {timeout_ms} ms"));
                 break;
             }
+            // A cancelled exit skips exception processing. Honor shutdown
+            // before re-entering a vCPU even if the last wake was the tick.
+            if shared.stop_requested.load(Ordering::SeqCst) {
+                stop_reason = shared
+                    .stop_reason
+                    .lock()
+                    .expect("stop reason mutex poisoned")
+                    .clone();
+                break;
+            }
             let Some(cpu_index) = vcpus
                 .iter()
                 .position(|vcpu| vcpu.as_ref().is_some_and(|vcpu| vcpu.active))
@@ -3035,17 +3044,17 @@ impl HvfBootRunner {
                 stop_reason = Some("virtio-vsock host packet delivery failed".to_string());
                 break;
             }
-            let docker_phase_metrics = poll_device_memory(&shared);
+            let (docker_phase_metrics, reports_free_pages) = poll_device_memory(&shared);
             let now = Instant::now();
             let native_memory = self.options.native_memory_admission.as_ref();
-            let native_observation = native_memory.and_then(|gate| gate.observe(now));
+            let native_observation =
+                native_memory.and_then(|gate| gate.observe(now, reports_free_pages));
             if native_memory.is_some() {
                 if native_observation.is_some() {
                     core_memory_controller.note_runtime_ready(now, &shared);
                 }
-                // Missing observations keep full capacity. Authenticated idle
-                // services still occupy ledger slots and need separate measured
-                // service-cgroup feedback before Core can adjust their target.
+                // Missing observations keep full capacity. Native services with
+                // free-page reporting retain demand capacity while returning RSS.
                 let active = native_observation.is_none_or(|(_, active, _)| active > 0);
                 native_workload_seen |= native_observation.is_some_and(|(_, active, _)| active > 0);
                 if last_native_active != Some(active) {
@@ -3445,14 +3454,6 @@ impl HvfBootRunner {
                     stop_reason = Some("unsupported exception exit".to_string());
                     break;
                 }
-            }
-            if shared.stop_requested.load(Ordering::SeqCst) {
-                stop_reason = shared
-                    .stop_reason
-                    .lock()
-                    .expect("stop reason mutex poisoned")
-                    .clone();
-                break;
             }
         }
 
@@ -4127,15 +4128,15 @@ fn configure_virtio_runtime(
 }
 
 struct MemoryControlSocket {
-    stop: Arc<AtomicBool>,
+    stop: Option<UnixStream>,
     socket_path: PathBuf,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for MemoryControlSocket {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = UnixStream::connect(&self.socket_path);
+        // Closing the private peer wakes both accept and in-flight client I/O.
+        drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -4206,6 +4207,7 @@ fn spawn_memory_control_socket(
     shared: Arc<SharedBootState>,
     configured_memory_mib: u64,
 ) -> Result<MemoryControlSocket, String> {
+    let (stop, wake) = UnixStream::pair().map_err(|error| error.to_string())?;
     if let Some(parent) = socket_path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -4213,84 +4215,165 @@ fn spawn_memory_control_socket(
         std::fs::remove_file(&socket_path).map_err(|error| error.to_string())?;
     }
     let listener = UnixListener::bind(&socket_path).map_err(|error| error.to_string())?;
-    std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
+    let mut socket = MemoryControlSocket {
+        stop: Some(stop),
+        socket_path,
+        thread: None,
+    };
+    std::fs::set_permissions(&socket.socket_path, std::fs::Permissions::from_mode(0o600))
         .map_err(|error| error.to_string())?;
     listener
         .set_nonblocking(true)
         .map_err(|error| error.to_string())?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread_stop = stop.clone();
-    let thread_path = socket_path.clone();
     let thread = std::thread::Builder::new()
         .name("jetstream-memory-control".to_string())
-        .spawn(move || {
-            while !thread_stop.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        handle_memory_control_stream(stream, &shared, configured_memory_mib);
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(25));
-                    }
-                    Err(_) => break,
+        .spawn(move || loop {
+            match memory_control_ready(&listener, &wake, libc::POLLIN, None) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    eprintln!("memory control listener failed: {error}");
+                    break;
                 }
             }
-            let _ = std::fs::remove_file(thread_path);
+            let stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue
+                }
+                Err(error) => {
+                    eprintln!("memory control accept failed: {error}");
+                    break;
+                }
+            };
+            if let Err(error) =
+                handle_memory_control_stream(stream, &wake, &shared, configured_memory_mib)
+            {
+                eprintln!("memory control client failed: {error}");
+            }
         })
         .map_err(|error| error.to_string())?;
-    Ok(MemoryControlSocket {
-        stop,
-        socket_path,
-        thread: Some(thread),
-    })
+    socket.thread = Some(thread);
+    Ok(socket)
+}
+
+fn memory_control_ready(
+    socket: &impl AsRawFd,
+    wake: &UnixStream,
+    events: i16,
+    deadline: Option<Instant>,
+) -> io::Result<bool> {
+    let mut fds = [
+        libc::pollfd {
+            fd: socket.as_raw_fd(),
+            events,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: wake.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    loop {
+        let timeout = if let Some(end) = deadline {
+            let remaining = end.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            remaining
+                .as_millis()
+                .saturating_add(1)
+                .min(i32::MAX as u128) as i32
+        } else {
+            -1
+        };
+        // Both descriptor owners and the poll array outlive this call.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
+        if ready > 0 {
+            // Shutdown takes priority over simultaneous client activity.
+            return Ok(fds[1].revents == 0);
+        }
+        if ready == 0 {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 fn handle_memory_control_stream(
     mut stream: UnixStream,
+    wake: &UnixStream,
     shared: &SharedBootState,
     configured_memory_mib: u64,
-) {
-    let _ = stream.set_read_timeout(Some(MEMORY_CONTROL_READ_TIMEOUT));
-    let response = match stream.try_clone() {
-        Ok(clone) => {
-            let mut reader = BufReader::new(clone);
-            let mut request = Vec::new();
-            match reader
-                .by_ref()
-                .take((MAX_MEMORY_CONTROL_REQUEST_BYTES + 1) as u64)
-                .read_until(b'\n', &mut request)
-            {
-                Ok(0) => memory_control_error("empty request", configured_memory_mib),
-                Ok(_) if request.len() > MAX_MEMORY_CONTROL_REQUEST_BYTES => memory_control_error(
-                    &format!("request exceeds {MAX_MEMORY_CONTROL_REQUEST_BYTES} byte limit"),
-                    configured_memory_mib,
-                ),
-                Ok(_) => match serde_json::from_slice::<MemoryControlRequest>(&request) {
-                    Ok(request) => {
-                        handle_memory_control_request(request, shared, configured_memory_mib)
-                            .unwrap_or_else(|error| {
-                                memory_control_error(&error, configured_memory_mib)
-                            })
-                    }
-                    Err(error) => memory_control_error(
-                        &format!("invalid request: {error}"),
-                        configured_memory_mib,
-                    ),
-                },
-                Err(error) => {
-                    memory_control_error(&format!("read failed: {error}"), configured_memory_mib)
-                }
-            }
+) -> io::Result<()> {
+    stream.set_nonblocking(true)?;
+    let mut reader = BufReader::new(&stream);
+    let mut request = Vec::new();
+    let deadline = Instant::now() + MEMORY_CONTROL_IO_TIMEOUT;
+    let read = loop {
+        match memory_control_ready(&stream, wake, libc::POLLIN, Some(deadline)) {
+            Ok(false) => return Ok(()),
+            Err(error) => break Err(error),
+            Ok(true) => {}
         }
-        Err(error) => memory_control_error(
-            &format!("stream clone failed: {error}"),
+        // read_until retains a partial line when the nonblocking read would block.
+        let remaining = MAX_MEMORY_CONTROL_REQUEST_BYTES + 1 - request.len();
+        match reader
+            .by_ref()
+            .take(remaining as u64)
+            .read_until(b'\n', &mut request)
+        {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            result => break result,
+        }
+    };
+    let response = match read {
+        Ok(_) if request.is_empty() => memory_control_error("empty request", configured_memory_mib),
+        Ok(_) if request.len() > MAX_MEMORY_CONTROL_REQUEST_BYTES => memory_control_error(
+            &format!("request exceeds {MAX_MEMORY_CONTROL_REQUEST_BYTES} byte limit"),
             configured_memory_mib,
         ),
+        Ok(_) => match serde_json::from_slice::<MemoryControlRequest>(&request) {
+            Ok(request) => handle_memory_control_request(request, shared, configured_memory_mib)
+                .unwrap_or_else(|error| memory_control_error(&error, configured_memory_mib)),
+            Err(error) => {
+                memory_control_error(&format!("invalid request: {error}"), configured_memory_mib)
+            }
+        },
+        Err(error) => memory_control_error(&format!("read failed: {error}"), configured_memory_mib),
     };
-    let _ = serde_json::to_writer(&mut stream, &response);
-    let _ = stream.write_all(b"\n");
-    let _ = stream.flush();
+    let mut bytes = serde_json::to_vec(&response).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    let mut remaining = bytes.as_slice();
+    let deadline = Instant::now() + MEMORY_CONTROL_IO_TIMEOUT;
+    while !remaining.is_empty() {
+        if !memory_control_ready(&stream, wake, libc::POLLOUT, Some(deadline))? {
+            return Ok(());
+        }
+        match stream.write(remaining) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => remaining = &remaining[count..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn handle_memory_control_request(
@@ -4442,13 +4525,18 @@ fn apply_core_memory_target_transition(
     }
 }
 
-fn poll_device_memory(shared: &SharedBootState) -> crate::vmm::vstate::DockerPhaseMetrics {
+fn poll_device_memory(shared: &SharedBootState) -> (crate::vmm::vstate::DockerPhaseMetrics, bool) {
     let vm_state = shared.vm_state.lock().expect("VM state mutex poisoned");
     #[cfg(target_os = "macos")]
     let mut vm_state = vm_state;
     #[cfg(target_os = "macos")]
     vm_state.memory.trim_host_translations(Instant::now());
-    vm_state.devices.docker_phase_events()
+    let reporting = vm_state
+        .devices
+        .balloon
+        .values()
+        .any(|handler| handler.reports_free_pages());
+    (vm_state.devices.docker_phase_events(), reporting)
 }
 
 fn docker_transport_bytes(metrics: &crate::vmm::vstate::DockerPhaseMetrics) -> u64 {
@@ -4631,41 +4719,61 @@ fn memory_socket_path(docker_socket_path: &std::path::Path) -> std::path::PathBu
     unix_socket_path_or_fallback(preferred, docker_socket_path, "memory.sock")
 }
 
+// Single-flight submissions with one latest pending event. The guest already
+// coalesces actual reclaim work. Do not hold the lock across socket I/O or
+// delay a completion behind a timer. Taking work and retiring the sender must
+// share one critical section with enqueue, or a final event can be stranded.
+enum ReclaimDispatch {
+    Idle,
+    Sending,
+    Pending(&'static str),
+}
+
+impl ReclaimDispatch {
+    fn enqueue(&mut self, reason: &'static str) -> bool {
+        let start = matches!(self, Self::Idle);
+        *self = Self::Pending(reason);
+        start
+    }
+
+    fn take(&mut self, stopping: bool) -> Option<&'static str> {
+        if let Self::Pending(reason) = *self {
+            if !stopping {
+                *self = Self::Sending;
+                return Some(reason);
+            }
+        }
+        *self = Self::Idle;
+        None
+    }
+}
+
 fn schedule_guest_memory_reclaim(
     socket_path: std::path::PathBuf,
     reason: &'static str,
     shared: Arc<SharedBootState>,
 ) {
-    if shared.event_reclaim_inflight.swap(true, Ordering::SeqCst) {
-        shared.event_reclaim_pending.store(true, Ordering::SeqCst);
+    let mut dispatch = shared.reclaim_dispatch.lock().expect("reclaim dispatch");
+    if shared.stop_requested.load(Ordering::SeqCst) || !dispatch.enqueue(reason) {
         return;
     }
-    let thread_shared = shared.clone();
+    let worker = shared.clone();
     if let Err(error) = std::thread::Builder::new()
-        .name(format!("jetstream-event-reclaim-{reason}"))
-        .spawn(move || {
-            let mut current_reason = reason;
-            loop {
-                if let Err(error) =
-                    request_guest_memory_reclaim(&socket_path, current_reason, &thread_shared)
-                {
-                    record_event_reclaim_error(&thread_shared, error.to_string());
-                }
-                if !thread_shared
-                    .event_reclaim_pending
-                    .swap(false, Ordering::SeqCst)
-                {
-                    break;
-                }
-                std::thread::sleep(Duration::from_secs(1));
-                current_reason = "docker.workloadFinished";
+        .name("jetstream-event-reclaim".into())
+        .spawn(move || loop {
+            let next = worker
+                .reclaim_dispatch
+                .lock()
+                .expect("reclaim dispatch")
+                .take(worker.stop_requested.load(Ordering::SeqCst));
+            let Some(reason) = next else { break };
+            if let Err(error) = request_guest_memory_reclaim(&socket_path, reason, &worker) {
+                record_event_reclaim_error(&worker, error.to_string());
             }
-            thread_shared
-                .event_reclaim_inflight
-                .store(false, Ordering::SeqCst);
         })
     {
-        shared.event_reclaim_inflight.store(false, Ordering::SeqCst);
+        *dispatch = ReclaimDispatch::Idle;
+        drop(dispatch);
         record_event_reclaim_error(&shared, error.to_string());
     }
 }
@@ -5265,6 +5373,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reclaim_dispatch_coalesces_events_before_and_during_submission() {
+        let mut dispatch = ReclaimDispatch::Idle;
+        assert!(dispatch.enqueue("phase"));
+        assert!(!dispatch.enqueue("finished"));
+        assert_eq!(dispatch.take(false), Some("finished"));
+        assert!(!dispatch.enqueue("quiet"));
+        assert!(!dispatch.enqueue("idle"));
+        assert_eq!(dispatch.take(false), Some("idle"));
+        assert_eq!(dispatch.take(false), None);
+        // The sender retired first, so this event must start its replacement.
+        assert!(dispatch.enqueue("next"));
+        assert_eq!(dispatch.take(false), Some("next"));
+    }
+
+    #[test]
+    fn reclaim_dispatch_drops_queued_work_on_shutdown() {
+        let mut dispatch = ReclaimDispatch::Sending;
+        assert!(!dispatch.enqueue("finished"));
+        assert_eq!(dispatch.take(true), None);
+        assert!(matches!(dispatch, ReclaimDispatch::Idle));
+    }
+
+    #[test]
+    fn delayed_guest_submission_keeps_one_followup_with_latest_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mem.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let controller = CoreMemoryController::new(test_core_memory_policy(448), 8192, 2048);
+        let shared = Arc::new(test_shared(&controller));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let wait = || {
+            assert!(Instant::now() < deadline, "reclaim sender stalled");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+
+        schedule_guest_memory_reclaim(path.clone(), "first", shared.clone());
+        for reason in ["first", "latest"] {
+            let mut peer = loop {
+                match listener.accept() {
+                    Ok((peer, _)) => break BufReader::new(peer),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => wait(),
+                    Err(e) => panic!("reclaim socket: {e}"),
+                }
+            };
+            peer.get_ref()
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(peer.read_line(&mut headers).unwrap(), 0);
+            }
+            assert!(headers.starts_with(&format!("POST /conjet-memory-reclaim?reason={reason} ")));
+            if reason == "first" {
+                // The sender cannot retire while this reply is withheld.
+                schedule_guest_memory_reclaim(path.clone(), "intermediate", shared.clone());
+                schedule_guest_memory_reclaim(path.clone(), "latest", shared.clone());
+            }
+            peer.get_mut().write_all(b"HTTP/1.1 202 Accepted\r\n\r\n{\"accepted\":true,\"epoch\":1,\"state\":\"queued\",\"source\":\"conjet-memd\"}").unwrap();
+        }
+        while Arc::strong_count(&shared) != 1 {
+            wait();
+        }
+        let metrics = shared.event_reclaim.lock().unwrap();
+        assert_eq!(
+            (metrics.requests, metrics.successes, metrics.errors),
+            (2, 2, 0)
+        );
+        assert!(matches!(
+            *shared.reclaim_dispatch.lock().unwrap(),
+            ReclaimDispatch::Idle
+        ));
+    }
+
     fn test_shared(controller: &CoreMemoryController) -> SharedBootState {
         SharedBootState {
             vm_state: Mutex::new(VmState::new(GuestMemory::anonymous(16384).unwrap(), 1)),
@@ -5276,8 +5459,7 @@ mod tests {
             event_reclaim: Mutex::new(EventReclaimMetrics::default()),
             core_memory: Mutex::new(controller.metrics()),
             allow_balloon_hard_decommit_fallback: Arc::new(AtomicBool::new(false)),
-            event_reclaim_inflight: AtomicBool::new(false),
-            event_reclaim_pending: AtomicBool::new(false),
+            reclaim_dispatch: Mutex::new(ReclaimDispatch::Idle),
             stop_reason: Mutex::new(None),
             stop_requested: AtomicBool::new(false),
         }
@@ -5594,6 +5776,58 @@ mod tests {
     fn balloon_target_pages_clamps_to_configured_guest_memory() {
         assert_eq!(balloon_target_pages(8192, 16 * 1024 * 1024 * 1024), 0);
         assert_eq!(balloon_target_pages(8192, 0), 2_097_151);
+    }
+
+    #[test]
+    fn memory_control_serves_consecutive_requests_and_unlinks_on_drop() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("memory.sock");
+        let controller = CoreMemoryController::new(test_core_memory_policy(448), 8192, 8192);
+        let shared = Arc::new(test_shared(&controller));
+        let socket = spawn_memory_control_socket(path.clone(), shared.clone(), 8192).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let request = |bytes: &[u8]| -> serde_json::Value {
+            let mut peer = UnixStream::connect(&path).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            peer.set_write_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            peer.write_all(bytes).unwrap();
+            let mut line = String::new();
+            BufReader::new(peer).read_line(&mut line).unwrap();
+            assert!(line.ends_with('\n'));
+            serde_json::from_str(&line).unwrap()
+        };
+        for _ in 0..3 {
+            let metrics = request(b"{\"command\":\"metrics\"}\n");
+            assert_eq!(metrics["ok"], true);
+            assert_eq!(metrics["configured_mib"], 8192);
+        }
+        let oversized = request(&[b'x'; MAX_MEMORY_CONTROL_REQUEST_BYTES + 1]);
+        assert_eq!(oversized["ok"], false);
+        assert!(oversized["message"]
+            .as_str()
+            .unwrap()
+            .contains("byte limit"));
+        let mutation = request(b"{\"command\":\"set_target_mib\",\"target_mib\":1024}\n");
+        assert_eq!(mutation["ok"], false);
+        drop(socket);
+        assert!(!path.exists());
+        assert_eq!(Arc::strong_count(&shared), 1);
+    }
+
+    #[test]
+    fn memory_control_shutdown_takes_priority_over_client_io() {
+        let (stop, wake) = UnixStream::pair().unwrap();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(b"{").unwrap();
+        drop(stop);
+        let deadline = Some(Instant::now() + Duration::from_secs(1));
+        for events in [libc::POLLIN, libc::POLLOUT] {
+            assert!(!memory_control_ready(&server, &wake, events, deadline).unwrap());
+        }
     }
 
     #[test]

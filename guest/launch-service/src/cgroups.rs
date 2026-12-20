@@ -182,12 +182,20 @@ impl WorkloadCgroup {
         std::fs::remove_dir(&self.path)
     }
 
-    pub(crate) fn drain(&self) -> io::Result<()> {
+    pub(crate) fn drain(&self, mut service: bool) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             if self.populated()? {
                 self.kill()?;
             } else {
+                if service {
+                    service = false;
+                    crate::kernel_fixture::reclaim_file_cache(
+                        &self.path,
+                        crate::memory::build_cache_bytes,
+                        |populated| !populated && Instant::now() < deadline,
+                    );
+                }
                 match std::fs::remove_dir(&self.path) {
                     Ok(()) => return Ok(()),
                     Err(error) if error.raw_os_error() == Some(libc::EBUSY) => {}

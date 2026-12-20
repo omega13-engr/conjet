@@ -123,6 +123,9 @@ impl DeviceRuntimeState {
                 total.partial_host_granule_bytes += metrics.partial_host_granule_bytes;
                 total.reclaimed_bytes += metrics.reclaimed_bytes;
                 total.reported_free_reclaimed_bytes += metrics.reported_free_reclaimed_bytes;
+                total.reported_free_reclaim_ns = total
+                    .reported_free_reclaim_ns
+                    .saturating_add(metrics.reported_free_reclaim_ns);
                 total.balloon_owned_reclaimed_bytes += metrics.balloon_owned_reclaimed_bytes;
                 total.report_inflight_reclaimed_bytes += metrics.report_inflight_reclaimed_bytes;
                 total.current_balloon_owned_bytes += metrics.current_balloon_owned_bytes;

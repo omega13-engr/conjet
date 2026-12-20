@@ -122,6 +122,37 @@ pub(crate) fn guest_proc() -> io::Result<OwnedFd> {
     )
 }
 
+pub(crate) const REPORT_TRIGGER: &CStr = c"/sys/module/page_reporting/parameters/report_trigger";
+
+/// Called only by native PID 1, before cgroup setup or any helpers. Both
+/// launchd and reclaimd need this one control. Never expose the rest of
+/// writable sysfs to a workload or leave it attached on a failed lookup.
+pub(crate) fn install_report_trigger() -> io::Result<()> {
+    let sysfs = create(c"sysfs", &[], SAFE)?;
+    attach(&sysfs, Path::new("/sys"))?;
+    drop(sysfs);
+    // OPEN_TREE_CLONE requires an attached source in our mount namespace.
+    let trigger = open_result(unsafe {
+        libc::syscall(
+            libc::SYS_open_tree,
+            libc::AT_FDCWD,
+            REPORT_TRIGGER.as_ptr(),
+            libc::OPEN_TREE_CLONE as i32 | libc::O_CLOEXEC | libc::AT_SYMLINK_NOFOLLOW,
+        )
+    });
+    checked(unsafe { libc::umount(c"/sys".as_ptr()) })?;
+    let trigger = match trigger {
+        Ok(file) => file,
+        // Older kernels retain ordinary asynchronous free page reporting.
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let target = Path::new(std::ffi::OsStr::from_bytes(REPORT_TRIGGER.to_bytes()));
+    std::fs::create_dir_all(target.parent().expect("report control directory"))?;
+    File::create_new(target)?;
+    attach(&trigger, target)
+}
+
 fn create(name: &CStr, settings: &[(&CStr, &CStr)], flags: u64) -> io::Result<OwnedFd> {
     let context =
         open_result(unsafe { libc::syscall(libc::SYS_fsopen, name.as_ptr(), FSOPEN_CLOEXEC) })?;

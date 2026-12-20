@@ -35,8 +35,8 @@ cask "conjet" do
   depends_on arch: :arm64
 
   app "Conjet.app"
-  binary "bin/conjet"
-  binary "bin/conjetd"
+  binary "#{appdir}/Conjet.app/Contents/Resources/ConjetTools/conjet"
+  binary "#{appdir}/Conjet.app/Contents/Resources/ConjetTools/conjetd"
 
   uninstall quit: [
     "dev.conjet.app",
