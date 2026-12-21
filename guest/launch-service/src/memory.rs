@@ -5,19 +5,28 @@ pub(crate) const MIN_AVAILABLE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub(crate) fn available_bytes() -> Option<u64> {
+    parse_available(&meminfo()?)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(crate) fn meminfo() -> Option<String> {
     let mut info = String::new();
     std::fs::File::open("/proc/meminfo")
         .ok()?
         .take(8192)
         .read_to_string(&mut info)
         .ok()?;
-    parse_available(&info)
+    Some(info)
 }
 
 fn parse_available(info: &str) -> Option<u64> {
+    meminfo_bytes(info, "MemAvailable:")
+}
+
+fn meminfo_bytes(info: &str, key: &str) -> Option<u64> {
     let mut fields = info
         .lines()
-        .find_map(|line| line.strip_prefix("MemAvailable:"))?
+        .find_map(|line| line.strip_prefix(key))?
         .split_whitespace();
     let kib: u64 = fields.next()?.parse().ok()?;
     if fields.next()? != "kB" || fields.next().is_some() {
@@ -33,11 +42,13 @@ pub(crate) fn pressures_reserve(available_bytes: Option<u64>) -> bool {
 /// Estimate the clean, unmapped file cache. Kernel counters are sampled
 /// independently and may overlap, so err on the side of retaining memory.
 pub(crate) fn build_cache_bytes(stat: &str) -> Option<u64> {
-    clean_file_bytes(stat, false)
+    clean_file_bytes(stat, u64::MAX)
 }
 
 pub(crate) fn service_cache_bytes(stat: &str) -> Option<u64> {
-    clean_file_bytes(stat, true)
+    // A live database may read the same files again. Exclude active and
+    // unclassified pages from this request.
+    clean_file_bytes(stat, counter(stat, "inactive_file")?)
 }
 
 fn counter(stat: &str, name: &str) -> Option<u64> {
@@ -47,14 +58,9 @@ fn counter(stat: &str, name: &str) -> Option<u64> {
     })
 }
 
-fn clean_file_bytes(stat: &str, service: bool) -> Option<u64> {
+fn clean_file_bytes(stat: &str, limit: u64) -> Option<u64> {
     let field = |name| counter(stat, name);
-    let mut bytes = field("file")?;
-    // A live database may read the same files again. Limit its request to
-    // the inactive file list, excluding active and unclassified pages.
-    if service {
-        bytes = bytes.min(field("inactive_file")?);
-    }
+    let mut bytes = field("file")?.min(limit);
     for name in ["shmem", "file_mapped", "file_dirty", "file_writeback"] {
         bytes = bytes.saturating_sub(field(name)?);
     }
@@ -83,6 +89,16 @@ struct CacheSample {
 }
 
 impl CacheSample {
+    fn listed(&self) -> Option<u64> {
+        self.active.checked_add(self.inactive)
+    }
+
+    fn at_exit(stat: &str) -> Option<Self> {
+        let mut sample = Self::read(stat)?;
+        sample.clean = clean_file_bytes(stat, sample.listed()?)?;
+        Some(sample)
+    }
+
     fn read(stat: &str) -> Option<Self> {
         let field = |name| counter(stat, name);
         let inactive = field("inactive_file")?;
@@ -111,20 +127,168 @@ pub(crate) struct IdleCache {
 
 impl IdleCache {
     pub(crate) fn budget(&mut self, stat: &str) -> Option<u64> {
-        let now = CacheSample::read(stat)?;
-        // Stop on renewed growth or a refault, including between batches.
+        self.update(CacheSample::read(stat)?, false)
+    }
+
+    pub(crate) fn daemon_budget(&mut self, stat: &str) -> Option<u64> {
+        let mut now = CacheSample::read(stat)?;
+        now.clean = service_cache_bytes(stat)?;
+        self.update(now, true)
+    }
+
+    pub(crate) fn exit_budget(&mut self, stat: &str) -> Option<u64> {
+        let now = CacheSample::at_exit(stat)?;
+        // Aging can move the new file pages between lists. Never follow
+        // growth of their combined size or a new read of an evicted page.
+        if now.refaults != self.sample.refaults || now.listed()? > self.sample.listed()? {
+            return None;
+        }
+        Some(self.limit(now))
+    }
+
+    fn update(&mut self, now: CacheSample, daemon: bool) -> Option<u64> {
+        // Reclaim can promote referenced files to the active list. Allow
+        // that only while the daemon's combined file lists are shrinking.
+        // Live services still stop at any increase in active pages.
         if now.refaults != self.sample.refaults
             || now.inactive > self.sample.inactive
-            || now.active > self.sample.active
+            || (now.active > self.sample.active
+                && (!daemon
+                    || now.active - self.sample.active >= self.sample.inactive - now.inactive))
         {
             return None;
         }
+        Some(self.limit(now))
+    }
+
+    fn limit(&mut self, now: CacheSample) -> u64 {
         self.sample = CacheSample {
             clean: now.clean.min(self.sample.clean),
             ..now
         };
-        Some(self.sample.clean.saturating_sub(self.floor))
+        self.sample.clean.saturating_sub(self.floor)
     }
+}
+
+// Skip small incremental builds. Only consider the extra pass if the
+// worker actually released more memory than the remaining guest footprint.
+// Requested bytes alone cannot establish progress.
+pub(crate) fn substantial_turnover(released: u64, after: u64, info: &str) -> bool {
+    let used = meminfo_bytes(info, "MemTotal:")
+        .and_then(|total| total.checked_sub(meminfo_bytes(info, "MemFree:")?));
+    used.is_some_and(|used| used >= after && released > used)
+        && !pressures_reserve(parse_available(info))
+}
+
+// Only reclaim daemon cache grown above the observed working set. If
+// previously reclaimed pages are read again during a build, protect the
+// current cache and let a later build establish new growth.
+#[derive(Default)]
+pub(crate) struct DaemonCache {
+    refaults: Option<u64>,
+    floor: u64,
+    idle_file: Option<u64>,
+    deferred: Option<(u64, u64)>,
+}
+
+impl DaemonCache {
+    // An immediate rebuild can interrupt a large reclaim. Carry only the
+    // measured decrease to the next idle event. Recompute the cache budget
+    // and fragmentation there. Any other workload admission changes the
+    // generation, including replacement of the worker itself.
+    pub(crate) fn take(&mut self, generation: u64, ran_step: bool) -> Option<u64> {
+        self.deferred
+            .take()
+            .filter(|(id, _)| *id == generation)
+            .map(|(_, released)| released)
+            .or_else(|| ran_step.then_some(0))
+    }
+
+    pub(crate) fn defer(&mut self, generation: u64, released: u64) {
+        self.deferred = Some((generation, released));
+    }
+
+    pub(crate) fn record_idle(&mut self, stat: &str) {
+        self.idle_file = counter(stat, "file");
+    }
+
+    // Multi-gen LRU can count newly loaded image data as active. At final
+    // exit, only include the growth above the previous idle file total.
+    // Without that observation keep all active bytes. Additionally reserve
+    // the volume of files read back since the previous reclaim.
+    pub(crate) fn after_services(&mut self, stat: &str, page: u64) -> Option<IdleCache> {
+        if !page.is_power_of_two() {
+            return None;
+        }
+        let sample = CacheSample::at_exit(stat)?;
+        let protected = self
+            .idle_file
+            .take()
+            .unwrap_or(sample.active)
+            .min(sample.active);
+        let previous = self.refaults.replace(sample.refaults).unwrap_or(0);
+        let reused = sample.refaults.checked_sub(previous)?.saturating_mul(page);
+        self.floor = self
+            .floor
+            .max(reused)
+            .min(sample.clean.saturating_sub(protected));
+        Some(IdleCache {
+            sample,
+            floor: self.floor.saturating_add(protected),
+        })
+    }
+
+    pub(crate) fn begin(&mut self, stat: &str) -> Option<IdleCache> {
+        self.idle_file = None;
+        let mut sample = CacheSample::read(stat)?;
+        sample.clean = service_cache_bytes(stat)?;
+        let previous = self.refaults.replace(sample.refaults);
+        if previous.is_some_and(|count| count != sample.refaults) {
+            self.floor = sample.clean;
+            return None;
+        }
+        self.floor = self.floor.min(sample.clean);
+        Some(IdleCache {
+            sample,
+            floor: self.floor,
+        })
+    }
+}
+
+// The reporting device can return only whole host pages. Count just the
+// free blocks below its order, across all zones, using guest page units.
+pub(crate) fn unreportable_bytes(buddies: &str, order: u32, page: u64) -> Option<u64> {
+    if order == 0 || !page.is_power_of_two() || order > page.leading_zeros() {
+        return None;
+    }
+    let mut total = 0u64;
+    for line in buddies.lines() {
+        let mut columns = line.split_whitespace();
+        if columns.next()? != "Node"
+            || columns.next()?.strip_suffix(',')?.parse::<u32>().is_err()
+            || columns.next()? != "zone"
+        {
+            return None;
+        }
+        columns.next()?;
+        for index in 0..order {
+            let count: u64 = columns.next()?.parse().ok()?;
+            total = total.checked_add(count.checked_mul(page << index)?)?;
+        }
+        // The requested order must exist on this kernel.
+        columns.next()?.parse::<u64>().ok()?;
+    }
+    (!buddies.is_empty()).then_some(total)
+}
+
+pub(crate) fn compact_after_build(stat: &str, stranded: u64, available: Option<u64>) -> bool {
+    // A global pass can migrate live pages. Only consider it after a large
+    // turnover relative to the worker and with room for migration.
+    counter(stat, "anon").is_some_and(|live| {
+        live != 0
+            && stranded > live
+            && !pressures_reserve(available.map(|bytes| bytes.saturating_sub(stranded)))
+    })
 }
 
 impl ServiceCache {
@@ -286,6 +450,178 @@ mod tests {
         format!(
             "file 480000\nshmem 234000\nfile_mapped 252000\nfile_dirty {dirty}\nfile_writeback 0\ninactive_file {inactive}\nactive_file 0\nworkingset_refault_file {faults}"
         )
+    }
+
+    fn daemon_sample(inactive: u64, faults: u64, dirty: u64) -> String {
+        format!(
+            "file 1200000\nshmem 0\nfile_mapped 0\nfile_dirty {dirty}\nfile_writeback 0\ninactive_file {inactive}\nactive_file 0\nworkingset_refault_file {faults}"
+        )
+    }
+
+    #[test]
+    fn daemon_promotions_must_shrink_file_lists_without_weakening_service_checks() {
+        let mut cache = DaemonCache::default();
+        let first = daemon_sample(120000, 0, 0);
+        let mut plan = cache.begin(&first).unwrap();
+        let mut service = plan;
+        let promoted = daemon_sample(80000, 0, 0).replace("active_file 0", "active_file 15000");
+        assert_eq!(plan.daemon_budget(&promoted), Some(80000));
+        assert_eq!(service.budget(&promoted), None);
+        let growth = daemon_sample(79000, 0, 0).replace("active_file 0", "active_file 17000");
+        assert_eq!(plan.daemon_budget(&growth), None);
+        let mapped = daemon_sample(30000, 0, 0)
+            .replace("file_mapped 0", "file_mapped 11000")
+            .replace("shmem 0", "shmem 6000")
+            .replace("file_writeback 0", "file_writeback 10000");
+        assert_eq!(
+            cache.begin(&mapped).unwrap().daemon_budget(&mapped),
+            Some(3000)
+        );
+    }
+
+    #[test]
+    fn daemon_reclaim_stops_on_reuse_and_remembers_refaulted_working_set() {
+        let mut cache = DaemonCache::default();
+        assert!(cache.begin("file 10").is_none());
+        let first = daemon_sample(120000, 5, 18000);
+        let mut plan = cache.begin(&first).unwrap();
+        assert_eq!(plan.daemon_budget(&first), Some(102000));
+        assert_eq!(plan.daemon_budget(&daemon_sample(80000, 5, 0)), Some(80000));
+        assert_eq!(plan.daemon_budget(&daemon_sample(81000, 5, 0)), None);
+        assert_eq!(plan.daemon_budget(&daemon_sample(70000, 6, 0)), None);
+        assert!(cache.begin(&daemon_sample(70000, 6, 0)).is_none());
+        let next = daemon_sample(100000, 6, 5000);
+        let mut plan = cache.begin(&next).unwrap();
+        assert_eq!(plan.daemon_budget(&next), Some(25000));
+        assert_eq!(plan.daemon_budget(&daemon_sample(69000, 6, 0)), Some(0));
+        assert!(cache.begin(&daemon_sample(80000, 0, 0)).is_none());
+    }
+
+    #[test]
+    fn service_exit_keeps_refaulted_cache_and_stops_on_new_demand() {
+        let mut cache = DaemonCache::default();
+        cache.begin(&daemon_sample(64000, 4, 0)).unwrap();
+        let at_exit = daemon_sample(120000, 6, 18000);
+        let mut plan = cache.after_services(&at_exit, 4096).unwrap();
+        assert_eq!(plan.exit_budget(&at_exit), Some(102000 - 2 * 4096));
+        assert_eq!(plan.exit_budget(&daemon_sample(70000, 7, 0)), None);
+        let next = daemon_sample(70000, 7, 0);
+        let mut plan = cache.after_services(&next, 4096).unwrap();
+        assert_eq!(plan.exit_budget(&next), Some(70000 - 2 * 4096));
+        assert_eq!(plan.exit_budget(&daemon_sample(4096, 7, 0)), Some(0));
+        assert!(
+            cache
+                .after_services(&daemon_sample(9000, 0, 0), 4096)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn final_exit_tracks_new_clean_file_bytes_across_lru_generations() {
+        let mut cache = DaemonCache::default();
+        let new = daemon_sample(0, 2, 8000)
+            .replace(
+                "active_file 0\nworkingset",
+                "active_file 160000\nworkingset",
+            )
+            .replace("file_mapped 0", "file_mapped 2000");
+        assert_eq!(service_cache_bytes(&new), Some(0));
+        assert_eq!(
+            cache.after_services(&new, 4096).unwrap().exit_budget(&new),
+            Some(0)
+        );
+        cache.record_idle("file 50000");
+        let mut plan = cache.after_services(&new, 4096).unwrap();
+        assert_eq!(plan.exit_budget(&new), Some(100000));
+        let moved = daemon_sample(80000, 2, 0)
+            .replace("active_file 0\nworkingset", "active_file 40000\nworkingset");
+        assert_eq!(plan.exit_budget(&moved), Some(70000));
+        assert_eq!(plan.exit_budget(&daemon_sample(125000, 2, 0)), None);
+        assert_eq!(plan.exit_budget(&daemon_sample(70000, 3, 0)), None);
+        // Reusing an old idle observation would allow another pass.
+        assert_eq!(
+            cache.after_services(&new, 4096).unwrap().exit_budget(&new),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn service_exit_requires_valid_counters_and_page_units() {
+        let mut cache = DaemonCache::default();
+        let first = daemon_sample(32000, 2, 0);
+        assert!(cache.after_services("file 10", 4096).is_none());
+        assert!(cache.after_services(&first, 0).is_none());
+        assert!(cache.after_services(&first, 3000).is_none());
+        let mut plan = cache.after_services(&first, 16384).unwrap();
+        assert_eq!(plan.exit_budget(&first), Some(0));
+    }
+
+    #[test]
+    fn stranded_free_pages_follow_host_granule_and_guest_page_size() {
+        let zones = "Node 0, zone   DMA  5 2 2 1\nNode 1, zone Normal 3 1 0 4\n";
+        assert_eq!(unreportable_bytes(zones, 1, 4096), Some(8 * 4096));
+        assert_eq!(unreportable_bytes(zones, 2, 4096), Some(14 * 4096));
+        assert_eq!(unreportable_bytes(zones, 3, 16384), Some(22 * 16384));
+        for order in [0, 4, 63, 64, u32::MAX] {
+            assert_eq!(unreportable_bytes(zones, order, 4096), None);
+        }
+        for invalid in [
+            "",
+            "invalid",
+            "Node 0, zone DMA 6 2",
+            "Node 0, zone DMA 18446744073709551615 1 1",
+        ] {
+            assert_eq!(unreportable_bytes(invalid, 2, 4096), None);
+        }
+        assert_eq!(unreportable_bytes(zones, 2, 0), None);
+    }
+
+    #[test]
+    fn idle_handoff_is_single_use_and_invalidated_by_other_admissions() {
+        let mut cache = DaemonCache::default();
+        assert_eq!(cache.take(1, false), None);
+        assert_eq!(cache.take(1, true), Some(0));
+        cache.defer(1, 4000);
+        assert_eq!(cache.take(1, false), Some(4000));
+        assert_eq!(cache.take(1, false), None);
+        cache.defer(1, 5000);
+        assert_eq!(cache.take(2, false), None);
+        assert_eq!(cache.take(1, false), None);
+        cache.defer(2, 6000);
+        assert_eq!(cache.take(3, true), Some(0));
+    }
+
+    #[test]
+    fn only_substantial_measured_turnover_qualifies() {
+        let info = "MemTotal: 200000 kB\nMemFree: 190000 kB\nMemAvailable: 191000 kB\n";
+        let after = 4000 * 1024;
+        assert!(substantial_turnover(10001 * 1024, after, info));
+        assert!(!substantial_turnover(10000 * 1024, after, info));
+        assert!(!substantial_turnover(2000 * 1024, after, info));
+        assert!(!substantial_turnover(30000 * 1024, 12000 * 1024, info));
+        assert!(!substantial_turnover(u64::MAX, after, ""));
+        assert!(!substantial_turnover(
+            u64::MAX,
+            after,
+            &info.replace("191000", "1000")
+        ));
+        assert!(!substantial_turnover(
+            u64::MAX,
+            after,
+            &info.replace("190000", "300000")
+        ));
+    }
+
+    #[test]
+    fn compaction_needs_fragmentation_and_migration_headroom() {
+        let room = Some(MIN_AVAILABLE_BYTES + 100);
+        assert!(compact_after_build("anon 49", 100, room));
+        assert!(!compact_after_build("anon 50", 50, room));
+        assert!(!compact_after_build("anon 50", 101, room));
+        assert!(!compact_after_build("anon 50", 80, None));
+        for invalid in ["", "anon 0", "anon -1"] {
+            assert!(!compact_after_build(invalid, 80, room));
+        }
     }
 
     #[test]

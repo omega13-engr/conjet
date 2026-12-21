@@ -6175,6 +6175,22 @@ impl Owner {
         item.changed.notify_all();
         let (restarting, removed) = (state.restarting, state.removed);
         drop(state);
+        // Reuse the last-client event so a service exit never bypasses
+        // BuildKit's lease check or holds up the Docker stop response.
+        if !restarting
+            && !ledger.closing
+            && !ledger.poisoned
+            && item.container.spec["service_cgroup"] == true
+            && !ledger.active.iter().any(|peer| {
+                if peer.container.buildkit_worker {
+                    return false;
+                }
+                let state = peer.state();
+                state.is_live() || state.restarting
+            })
+        {
+            self.memory_events.idle();
+        }
         if removed {
             self.collect_retired_image(&mut ledger, item.container.image.target());
             self.collect_removed_platform(&mut ledger, &item.container.image.manifest);

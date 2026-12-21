@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -381,6 +381,7 @@ struct ActiveBuild {
 
 struct WorkerBuild {
     owner: String,
+    frontend: bool,
     volume: crate::spec::VolumeMount,
     mounts: LiveMounts,
 }
@@ -572,6 +573,7 @@ struct Record {
     build_runtime_owned: bool,
     build_parent: Option<String>,
     buildkit_worker: bool,
+    ran_build: bool,
     buildkit_registry: bool,
     service_cgroup: bool,
     cache: crate::memory::ServiceCache,
@@ -734,6 +736,7 @@ struct Ledger {
     images: image_store::Store,
     copies: crate::workload_copy::Store,
     highest_sequence: u64,
+    service_exit_pending: bool,
     closing: bool,
     waiting: usize,
     core_watcher: bool,
@@ -1129,6 +1132,8 @@ pub(crate) struct FreshFixture {
     ledger: Mutex<Ledger>,
     layers: Option<crate::layer_service::Service>,
     build_runtime: Mutex<BuildRuntime>,
+    activity: AtomicU64,
+    daemon_cache: Mutex<crate::memory::DaemonCache>,
     // A pending accept can poll for 150 ms. Active relays check ownership
     // on every buffer and must be able to read it during that wait.
     build_registry: RwLock<Option<BuildRegistry>>,
@@ -1373,12 +1378,54 @@ impl FreshFixture {
             ledger: Mutex::new(ledger),
             layers,
             build_runtime: Mutex::default(),
+            activity: AtomicU64::default(),
+            daemon_cache: Mutex::default(),
             build_registry: RwLock::default(),
             private_networks: Default::default(),
             overlays: Default::default(),
             private_resolvers: Default::default(),
             changed: Condvar::new(),
         }))
+    }
+
+    fn note_activity(&self) {
+        self.activity.fetch_add(1, Ordering::Release);
+    }
+
+    // Avoid contending with admissions. A busy lock also means the VM
+    // cannot be confirmed idle. Drop all guards before reclaiming.
+    fn idle_runtime(&self, worker: Option<(&Handle, Instant)>, epoch: u64) -> bool {
+        if self.activity.load(Ordering::Acquire) != epoch
+            || worker.is_some_and(|(_, expires)| Instant::now() >= expires)
+            || !self.layers.as_ref().is_some_and(|layers| layers.idle())
+        {
+            return false;
+        }
+        let Ok(runtime) = self.build_runtime.try_lock() else {
+            return false;
+        };
+        let Ok(ledger) = self.ledger.try_lock() else {
+            return false;
+        };
+        let mut active = ledger.active();
+        runtime.active.is_empty()
+            && !ledger.closing
+            && !ledger.pressure
+            && !ledger.exec_active
+            && ledger.archive_downloads == 0
+            && !ledger.images.importing()
+            && match (active.next(), worker) {
+                (None, None) => true,
+                (Some(record), Some((handle, _))) => {
+                    record.handle == *handle
+                        && record.phase == Phase::Running
+                        && !record.cancelled
+                        && record.terminate_requested.is_none()
+                }
+                _ => false,
+            }
+            && active.next().is_none()
+            && self.activity.load(Ordering::Acquire) == epoch
     }
 
     pub(crate) fn is_oci(&self) -> bool {
@@ -1423,6 +1470,7 @@ impl FreshFixture {
         if (ready.request().sequence >= BUILD_SEQUENCE_BASE) != build {
             return Err(("invalid_spec", "invalid launch sequence domain"));
         }
+        self.note_activity();
         let spec = &ready.request().spec;
         if spec.buildkit_worker
             && (!crate::image_store::disk_store_enabled()
@@ -1849,6 +1897,7 @@ impl FreshFixture {
             build_runtime_owned: build,
             build_parent: live.as_ref().map(|build| build.owner.clone()),
             buildkit_worker: spec.buildkit_worker,
+            ran_build: false,
             buildkit_registry: spec.buildkit_registry(),
             service_cgroup: spec.service_cgroup,
             cache: Default::default(),
@@ -1863,6 +1912,7 @@ impl FreshFixture {
         let reply = record.state();
         if !build {
             ledger.highest_sequence = request.sequence;
+            ledger.service_exit_pending = false;
         }
         if !self.oci {
             ledger.records.clear();
@@ -1873,6 +1923,14 @@ impl FreshFixture {
                 .position(|record| record.phase == Phase::Removed && !record.build_runtime_owned)
                 .expect("bounded OCI history contains a terminal record");
             ledger.records.remove(index);
+        }
+        // The verified frontend metadata mount distinguishes a Dockerfile
+        // frontend (also run on cache hits) from an admitted RUN step.
+        if let Some(step) = &live
+            && !step.frontend
+            && let Some(worker) = ledger.record_mut(&step.owner)
+        {
+            worker.ran_build = true;
         }
         ledger.records.push_back(record);
         let owner = Arc::clone(self);
@@ -2004,7 +2062,11 @@ impl FreshFixture {
         if let Err(error) = &result {
             eprintln!("fresh fixture did not confirm cleanup: {error}");
         }
-        self.update(&workload, |record| {
+        let mut ledger = self.ledger.lock().expect("fresh ledger");
+        let service_stopped = {
+            let Some(record) = ledger.record_mut(&workload) else {
+                return;
+            };
             record.mark_at("intent_recorded", intent_recorded);
             record.mark_at("helper_reaped_output_drained", output_drained);
             record.mark_at("intent_completed", intent_completed);
@@ -2036,20 +2098,37 @@ impl FreshFixture {
                 }
                 record.change(Phase::CleanupFailed);
             }
-        });
+            record.service_cgroup && !record.helper_failed && record.exec == "confirmed"
+        };
+        // Publish the final exit and its one-shot hint together. If a worker
+        // remains, only the host knows when its last build client has left.
+        let last_service = service_stopped
+            && self.core_admission
+            && !self.core_pressure_fixture
+            && !ledger.closing
+            && !ledger.pressure
+            && ledger
+                .active()
+                .all(|r| r.buildkit_worker || r.build_parent.is_some());
+        let idle = ledger.active().next().is_none();
+        if last_service && !idle {
+            ledger.service_exit_pending = true;
+        }
+        let activity = self.activity.load(Ordering::Acquire);
+        self.changed.notify_all();
+        drop(ledger);
+        if last_service
+            && idle
+            && let Ok(mut cache) = self.daemon_cache.try_lock()
+        {
+            crate::kernel_fixture::reclaim_after_services(&mut cache, || {
+                self.idle_runtime(None, activity)
+            });
+        }
         // The default worker drains after an idle interval. Publish its
         // terminal state first and never hold the workload lock over I/O.
-        if is_worker && crate::image_store::disk_store_enabled() {
-            let idle = self
-                .ledger
-                .lock()
-                .expect("fresh ledger")
-                .active()
-                .next()
-                .is_none();
-            if idle {
-                crate::volume_disk::guest::trim_idle();
-            }
+        if is_worker && idle && crate::image_store::disk_store_enabled() {
+            crate::volume_disk::guest::trim_idle();
         }
     }
 
@@ -3193,6 +3272,7 @@ impl FreshFixture {
                     "long exec stream budgets require the pinned BuildKit control command",
                 ));
             }
+            self.note_activity();
             ledger.exec_streams += 1;
             Ok((
                 target,
@@ -3215,9 +3295,7 @@ impl FreshFixture {
                 &json!({"attached":true}),
             )?;
             Ok::<_, WireError>(crate::exec_fixture::execute_stream(
-                pidfd,
-                id,
-                spec,
+                (spec, pidfd, id),
                 stream,
                 deadline,
                 console.as_ref(),
@@ -3230,6 +3308,8 @@ impl FreshFixture {
                             .push((handle.clone(), console.id.clone(), master.clone()));
                     }
                 },
+                // The BuildKit control stream can outlive many builds.
+                || self.note_activity(),
             ))
         })();
         {
@@ -3865,8 +3945,20 @@ impl FreshFixture {
                     | WorkloadControl::ReclaimIdleServiceCache => {
                         let idle =
                             matches!(request.operation, WorkloadControl::ReclaimIdleServiceCache);
+                        let ran_step = !service_cache && std::mem::take(&mut record.ran_build);
+                        let activity = self.activity.load(Ordering::Acquire);
                         let mut pending = record.cache.take();
                         let epoch = record.cache.epoch();
+                        let generation = guard.highest_sequence;
+                        let post_build = !service_cache
+                            && self.core_admission
+                            && !self.core_pressure_fixture
+                            && !guard.pressure
+                            && guard
+                                .active()
+                                .all(|r| r.buildkit_worker || r.build_parent.is_some());
+                        let post_service =
+                            post_build && std::mem::take(&mut guard.service_exit_pending);
                         // Never hold the ledger across a kernel reclaim. A new RUN
                         // or a worker shutdown stops the next chunk.
                         drop(guard);
@@ -3906,6 +3998,22 @@ impl FreshFixture {
                             "build_reclaim"
                         };
                         reply[key] = json!(stats);
+                        if post_build && let Ok(mut cache) = self.daemon_cache.try_lock() {
+                            let allowed =
+                                || self.idle_runtime(Some((&request.handle, expires)), activity);
+                            if post_service
+                                && let Some(trace) = crate::kernel_fixture::reclaim_after_services(
+                                    &mut cache, allowed,
+                                )
+                            {
+                                reply[key]["post_service"] = json!(trace);
+                            }
+                            if let Some(trace) = crate::kernel_fixture::reclaim_after_build(
+                                &path, &stats, &mut cache, generation, ran_step, allowed,
+                            ) {
+                                reply[key]["post_build"] = trace;
+                            }
+                        }
                     }
                     WorkloadControl::Freeze { frozen } => {
                         crate::cgroups::freeze(&path, frozen, expires).map_err(error)?;
@@ -4495,6 +4603,7 @@ impl FreshFixture {
         boot: &str,
         connection: ConnectionId,
     ) -> Result<(), WireError> {
+        self.note_activity();
         let request: crate::wire::LayerPrepare = frame.decode()?;
         if request.boot_id != boot || !request.valid() {
             return write_error(
@@ -4780,6 +4889,9 @@ impl FreshFixture {
         boot: &str,
         connection: ConnectionId,
     ) -> Result<(), WireError> {
+        if frame.kind == Kind::Image {
+            self.note_activity();
+        }
         if frame.kind == Kind::Image
             && let Ok(value) = frame.decode::<Value>()
             && value["operation"]["action"]
@@ -5043,6 +5155,7 @@ impl FreshFixture {
             intake.spec,
             WorkerBuild {
                 owner: owner.to_owned(),
+                frontend: intake.metadata.is_some(),
                 volume,
                 mounts,
             },

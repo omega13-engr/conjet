@@ -147,6 +147,11 @@ pub(crate) fn imported_root(config_digest: &str) -> Option<PathBuf> {
 }
 
 impl Store {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    pub(crate) fn importing(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(crate) fn register_layer(&mut self, config: &str, chain: &str) {
         self.images.insert(
             config.to_owned(),

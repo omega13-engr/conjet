@@ -115,6 +115,15 @@ impl Service {
             profiles: Mutex::default(),
         })
     }
+    pub(crate) fn idle(&self) -> bool {
+        let Ok(_exclusive) = self.maintenance.try_write() else {
+            return false;
+        };
+        self.state
+            .try_lock()
+            .is_ok_and(|state| state.transfers.is_empty() && state.leases.is_empty())
+    }
+
     fn ancestry(&self, owner: ConnectionId) -> Arc<Mutex<Ancestry>> {
         self.state
             .lock()

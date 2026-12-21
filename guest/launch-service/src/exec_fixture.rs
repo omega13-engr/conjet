@@ -421,14 +421,14 @@ fn result_code(
 }
 
 pub(crate) fn execute_stream(
-    pidfd: OwnedFd,
-    id: [u8; 16],
-    spec: LaunchSpec,
+    target: (LaunchSpec, OwnedFd, [u8; 16]),
     peer: &mut Stream,
     deadline: Option<Instant>,
     console: Option<&ExecConsole>,
     publish: impl FnOnce(&crate::pty::Master),
+    input_activity: impl Fn() + Send,
 ) -> io::Result<i32> {
+    let (spec, pidfd, id) = target;
     let (mut source, stop_input) = peer.cancellable_clone()?;
     source.deadline(deadline);
     let target = peer.try_clone()?;
@@ -473,6 +473,7 @@ pub(crate) fn execute_stream(
                     writer.take();
                     continue;
                 }
+                input_activity();
                 if let Some(terminal) = &master {
                     terminal.write_input(&chunk[..count], stopped)?;
                     continue;

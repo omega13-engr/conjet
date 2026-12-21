@@ -11,6 +11,7 @@ use crate::kernel_fixture;
 use crate::sandbox_fixture;
 use crate::security::checked;
 
+pub(crate) const DAEMON_CGROUP: &str = "/sys/fs/cgroup/conjet.slice/conjet-daemons.slice";
 const MEMD: &str = "/etc/conjet/conjet-memd";
 const RECLAIMD: &str = "/etc/conjet/conjet-reclaimd";
 
@@ -47,7 +48,7 @@ pub(crate) fn start_memory_service() -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let daemon = Path::new("/sys/fs/cgroup/conjet.slice/conjet-daemons.slice");
+    let daemon = Path::new(DAEMON_CGROUP);
     write_control(daemon, "cgroup.procs", &std::process::id().to_string())?;
     // Both helpers inherit the service group. PID 1 drains that group on
     // clean shutdown and before restarting this supervisor.

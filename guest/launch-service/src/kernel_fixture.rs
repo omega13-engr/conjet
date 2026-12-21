@@ -121,6 +121,7 @@ pub(crate) fn reclaim_file_cache(
 #[derive(Default, serde::Serialize)]
 pub(crate) struct CacheReclaim {
     budget_bytes: u64,
+    initial_bytes: u64,
     requested_bytes: u64,
     completed_batches: u64,
     first_report_us: Option<u64>,
@@ -151,7 +152,7 @@ impl CacheReclaim {
 pub(crate) fn reclaim_cache(
     path: &Path,
     mut budget: impl FnMut(&str) -> Option<u64>,
-    allowed: impl Fn(bool) -> bool,
+    mut allowed: impl FnMut(bool) -> bool,
     pipeline: bool,
 ) -> CacheReclaim {
     let start = Instant::now();
@@ -173,12 +174,15 @@ pub(crate) fn reclaim_cache(
         let Ok((current, populated)) = crate::cgroups::observation(path) else {
             break;
         };
-        if current >= previous || !allowed(populated) {
+        if current >= previous {
             break;
+        }
+        if stats.requested_bytes == 0 {
+            stats.initial_bytes = current;
         }
         previous = current;
         let bytes = batches.request(remaining, cache().unwrap_or_default());
-        if bytes == 0 {
+        if bytes == 0 || !allowed(populated) {
             break;
         }
         stats.requested_bytes += bytes;
@@ -205,6 +209,127 @@ pub(crate) fn reclaim_cache(
     }
     stats.elapsed_us = start.elapsed().as_micros() as u64;
     stats
+}
+
+fn page_size() -> Option<u64> {
+    u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()
+}
+
+fn unreportable_bytes() -> Option<u64> {
+    let order = std::fs::read_to_string("/proc/cmdline")
+        .ok()?
+        .split_whitespace()
+        .find_map(|arg| arg.strip_prefix("page_reporting.page_reporting_order="))?
+        .parse()
+        .ok()?;
+    let buddies = std::fs::read_to_string("/proc/buddyinfo").ok()?;
+    crate::memory::unreportable_bytes(&buddies, order, page_size()?)
+}
+
+pub(crate) fn reclaim_after_services(
+    cache: &mut crate::memory::DaemonCache,
+    allowed: impl Fn() -> bool,
+) -> Option<CacheReclaim> {
+    if !allowed() || crate::memory::pressures_reserve(crate::memory::available_bytes()) {
+        return None;
+    }
+    let daemon = Path::new(crate::recovery_fixture::DAEMON_CGROUP);
+    let stat = std::fs::read_to_string(daemon.join("memory.stat")).ok()?;
+    let mut idle = cache.after_services(&stat, page_size()?)?;
+    let stats = reclaim_cache(
+        daemon,
+        |s| idle.exit_budget(s),
+        |populated| populated && allowed(),
+        false,
+    );
+    if allowed()
+        && let Ok(stat) = std::fs::read_to_string(daemon.join("memory.stat"))
+    {
+        cache.record_idle(&stat);
+    }
+    Some(stats)
+}
+
+// Called from the existing idle-worker RPC, after the worker's own reclaim.
+// The daemon group owns image I/O charged to the guest supervisor. Never
+// issue a root-cgroup reclaim or evict the BuildKit process itself.
+pub(crate) fn reclaim_after_build(
+    worker: &Path,
+    build: &CacheReclaim,
+    cache: &mut crate::memory::DaemonCache,
+    generation: u64,
+    ran_step: bool,
+    allowed: impl Fn() -> bool,
+) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let daemon = Path::new(crate::recovery_fixture::DAEMON_CGROUP);
+    let previous = cache.take(generation, ran_step)?;
+    if previous == 0 {
+        build.final_report_us?;
+    }
+    let (remaining, populated) = crate::cgroups::observation(worker).ok()?;
+    let released = previous.max(build.initial_bytes.saturating_sub(remaining));
+    if !populated
+        || build.report_errno.is_some()
+        || !crate::memory::substantial_turnover(released, remaining, &crate::memory::meminfo()?)
+    {
+        return None;
+    }
+    let stat = || std::fs::read_to_string(daemon.join("memory.stat")).ok();
+    let mut idle = cache.begin(&stat()?)?;
+    if !allowed() {
+        cache.defer(generation, released);
+        return Some(json!({"deferred_bytes":released}));
+    }
+    let mut interrupted = false;
+    let mut reclaimed = reclaim_cache(
+        daemon,
+        |s| idle.daemon_budget(s),
+        |populated| {
+            interrupted = !populated || !allowed();
+            !interrupted
+        },
+        false,
+    );
+    let stranded = unreportable_bytes();
+    let mut trace =
+        json!({"daemon":reclaimed,"unreportable_bytes":stranded, "worker_bytes":remaining});
+    let compact = stranded.is_some_and(|bytes| {
+        std::fs::read_to_string(worker.join("memory.stat")).is_ok_and(|s| {
+            crate::memory::compact_after_build(&s, bytes, crate::memory::available_bytes())
+        })
+    });
+    // One synchronous kernel pass at most. Revalidate after sampling and
+    // don't hold the workload ledger over any filesystem or kernel writes.
+    let compact = compact
+        && reclaimed.report_errno.is_none()
+        && stat().and_then(|s| idle.daemon_budget(&s)).is_some();
+    if interrupted || (compact && !allowed()) {
+        cache.defer(generation, released);
+        trace["deferred_bytes"] = json!(released);
+    } else if compact {
+        let start = Instant::now();
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .open("/proc/sys/vm/compact_memory")
+            .and_then(|mut file| file.write_all(b"1\n"))
+        {
+            Ok(()) => {
+                trace["compact_us"] = json!(start.elapsed().as_micros());
+                trace["report_us"] = json!(reclaimed.request_report(start));
+                trace["report_errno"] = json!(reclaimed.report_errno);
+                trace["after_bytes"] = json!(unreportable_bytes());
+            }
+            Err(error) => trace["compact_errno"] = json!(error.raw_os_error().unwrap_or(libc::EIO)),
+        }
+    }
+    if !interrupted
+        && allowed()
+        && let Some(stat) = stat()
+    {
+        cache.record_idle(&stat);
+    }
+    Some(trace)
 }
 
 fn scope_ancestors(scope: &Path) -> [&Path; 3] {
