@@ -1,6 +1,9 @@
 // Isolated PID 1 fixture for Jetstream's ignored Linux page-reporting test.
 // Build statically for Linux ARM64 and place at /init in a gzip newc initramfs.
 #define _GNU_SOURCE
+// This fixture checks system calls and page contents inside assert().
+// Optimizing cross-compilers can define NDEBUG even for a test binary.
+#undef NDEBUG
 #include <assert.h>
 #include <fcntl.h>
 #include <stdio.h>

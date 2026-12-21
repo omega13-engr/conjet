@@ -108,6 +108,62 @@ that service IDs stay unchanged, HTTP probes succeed during the solve,
 and the temporary worker and its volume disappear even on failure.
 Builds still require a free worker slot and available container capacity.
 
+### Idle BuildKit workers
+
+The last BuildKit client disconnect queues the existing worker cache
+request. The worker stays running. The guest distinguishes a RUN step
+from the Dockerfile frontend using its verified metadata mount. After a
+RUN, the guest considers extra work only when the drop in the worker's
+`memory.current` exceeds the remaining guest memory in use
+(`MemTotal - MemFree`).
+
+When the worker is alone, the guest can request reclaim from
+`conjet-daemons.slice`, where the supervisor charges image I/O. The
+budget uses inactive file pages and discounts mapped, shared, dirty
+and writeback bytes. A rise in file refaults protects the observed
+working set. New work invalidates the idle decision. Reclaim rechecks
+activity between batches and before any compaction.
+
+If another build interrupts cleanup, `post_build.deferred_bytes` records
+the observed decrease. The next idle event can reconsider it once, using
+fresh counters. The guest discards it when another workload is admitted
+or the worker is replaced. There is no retry timer.
+
+The last confirmed service exit also makes daemon image cache eligible.
+With a warm worker the host queues the same idle event and checks that
+BuildKit has no clients. The guest consumes the exit hint once, invalidating
+it on a new non-build admission. Without a worker the guest checks for an
+empty workload registry immediately after publishing the terminal state.
+Both paths stop between batches on new activity, file growth or refaults.
+The guest uses the multi-generation LRU. Newly loaded image files can
+land entirely on the active list even when they have never been reused.
+The exit budget starts with clean inactive file bytes. It can also include
+growth of the combined file lists above the previous idle file total.
+Without that measurement the active list stays outside the budget.
+Shared, mapped, dirty and writeback bytes are discounted. The guest
+also reserves the recent file refault count in guest page units, capped
+by the remaining estimate. This protects a volume of cache.
+Linux still decides which pages are reclaimed, so a
+subsequent start may have to read files again. Compare repeated starts
+alongside RSS after stop. With a worker, inspect `post_service` in the
+reclaim trace separately from `post_build`.
+
+If free blocks below the reporting order occupy more bytes than the
+worker's anonymous memory, the guest can run one compaction pass with
+sufficient migration headroom. This can make more whole host pages
+available to the reporter. Compaction operates across the guest and can
+consume CPU or briefly delay a new request. A kernel write already in
+progress can finish after another request arrives.
+
+For diagnostics, set `CONJET_TRACE_RECLAIM=1` on the isolated Docker API
+process. In `BuildKit cache reclaim`, compare the worker counters with
+`post_build.daemon`, `post_build.unreportable_bytes` and, when present,
+`post_build.compact_us` and `post_build.after_bytes`. The kernel chooses
+the pages for `memory.reclaim`. Requested bytes can differ from actual
+reclaim, and a page that was inactive can require a fresh read at the next
+service start. Compare host RSS, physical footprint, worker identity,
+warm build time and first successful service requests at matched times.
+
 ## Controller Ownership
 
 Jetstream is the sole owner of balloon-target transitions for the direct-kernel
