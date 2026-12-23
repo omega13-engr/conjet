@@ -77,9 +77,14 @@ public enum ConjetContainerRuntimeKind: String, Codable, CaseIterable, Sendable 
 
 public enum ConjetVMBackend: String, Codable, CaseIterable, Sendable {
     case hvfExperimental = "hvf-experimental"
+    case qemu
+
+    public var architecture: String {
+        self == .qemu ? "x86_64" : "aarch64"
+    }
 
     public var displayName: String {
-        "Jetstream HVF"
+        self == .qemu ? "QEMU x86_64" : "Jetstream HVF"
     }
 
     public var isExperimental: Bool {
@@ -95,24 +100,28 @@ public enum ConjetVMBackend: String, Codable, CaseIterable, Sendable {
     }
 
     public var x86EmulationPolicy: String {
-        "x86_64 Linux userspace runs through on-demand Conjet Core emulation"
+        self == .qemu
+            ? "QEMU TCG runs the x86_64 Linux kernel and userspace"
+            : "x86_64 Linux userspace runs through on-demand Conjet Core emulation"
     }
 
     public var performanceLane: String {
-        "jetstream"
+        self == .qemu ? "qemu-tcg" : "jetstream"
     }
 
     public static func parse(_ value: String) -> ConjetVMBackend? {
         switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "hvf", "hypervisor", "hypervisor-framework", "hvf-experimental", "jetstream", "jetstream-hvf":
             return .hvfExperimental
+        case "qemu":
+            return .qemu
         default:
             return nil
         }
     }
 
     public static var allowedValuesDescription: String {
-        "hvf-experimental"
+        "hvf-experimental or qemu"
     }
 }
 
@@ -139,6 +148,8 @@ public struct ConjetVMBackendSelectionStatus: Codable, Equatable, Sendable {
 
         if requiresCoreRestart {
             self.message = "Conjet Core is still running with \(effective.rawValue); restart Conjet Core to use \(selected.rawValue)."
+        } else if effective == .qemu {
+            self.message = "QEMU runs a separate x86_64 Linux VM with Docker and virtio memory reporting."
         } else {
             self.message = "Jetstream HVF is the Conjet Core backend. Direct-kernel guest start and on-demand x86_64 userspace emulation are available."
         }
@@ -597,6 +608,22 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         ConjetContainerRuntimeKind.parse(runtime) ?? .docker
     }
 
+    /// Both paths provide a profile Docker socket without importing the legacy
+    /// Conjet Core appliance or modifying the user's SSH configuration.
+    public var managesDockerVM: Bool {
+        containerRuntime == .nativeDocker || vmBackend == .qemu
+    }
+
+    public mutating func selectVM(architecture: String? = nil, backend: ConjetVMBackend? = nil) throws {
+        guard architecture != nil || backend != nil else { return }
+        let selected = backend ?? (architecture == "x86_64" ? .qemu : .hvfExperimental)
+        guard architecture == nil || architecture == selected.architecture else {
+            throw ConjetError.invalidArgument("\(selected.rawValue) requires --arch \(selected.architecture)")
+        }
+        self.architecture = selected.architecture
+        vmBackend = selected
+    }
+
     public func validatedContainerRuntime() throws -> ConjetContainerRuntimeKind {
         guard let runtime = ConjetContainerRuntimeKind.parse(runtime) else {
             throw ConjetError.decoding("vm.runtime must be \(ConjetContainerRuntimeKind.allowedValuesDescription)")
@@ -771,7 +798,8 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         let manager = FileManager.default
         guard packagedNativeDocker,
               let bootEntries = try? manager.contentsOfDirectory(atPath: paths.vmDirectory.path),
-              bootEntries.allSatisfy({ $0 == paths.bootstrapShare.lastPathComponent }),
+              // An offline QEMU installer is not an existing appliance disk.
+              bootEntries.allSatisfy({ $0 == paths.bootstrapShare.lastPathComponent || $0 == ConjetPaths.qemuImageName }),
               let shareEntries = try? manager.contentsOfDirectory(atPath: paths.bootstrapShare.path),
               shareEntries.isEmpty else { return .default }
         var config = nativeDockerDefault
@@ -917,6 +945,8 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
     private static func parseTOML(_ text: String, paths: ConjetPaths?) throws -> ConjetConfig {
         var config = ConjetConfig.default
         var hasDiskSize = false
+        var hasArchitecture = false
+        var hasBackend = false
         var section = ""
 
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -973,6 +1003,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
                 }
                 config.memoryProfile = profile
             case "vm.architecture":
+                hasArchitecture = true
                 config.architecture = parseString(value)
             case "vm.disk_gib":
                 hasDiskSize = true
@@ -990,6 +1021,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
                 }
                 config.runtime = runtime.rawValue
             case "vm.backend":
+                hasBackend = true
                 let parsed = parseString(value)
                 guard let backend = ConjetVMBackend.parse(parsed) else {
                     throw ConjetError.decoding("vm.backend must be \(ConjetVMBackend.allowedValuesDescription)")
@@ -997,7 +1029,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
                 config.vmBackend = backend
             case "vm.enable_rosetta":
                 // Legacy VZ setting. Accepted as a no-op so existing profiles
-                // migrate cleanly to the HVF-only backend.
+                // migrate cleanly without requiring Rosetta.
                 _ = try parseBool(value, key: key)
             case "vm.enable_host_mounts":
                 config.enableHostMounts = try parseBool(value, key: key)
@@ -1080,8 +1112,15 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             }
         }
 
+        if !hasBackend, config.architecture == "x86_64" {
+            config.vmBackend = .qemu
+        } else if !hasArchitecture, config.vmBackend == .qemu {
+            config.architecture = "x86_64"
+        }
         // A missing size must never expand a native disk to the appliance default.
-        if !hasDiskSize, config.containerRuntime == .nativeDocker {
+        if !hasDiskSize, config.vmBackend == .qemu {
+            config.diskGiB = paths.map { ConjetHostCapacity.qemuDiskMinimum(paths: $0, fallback: nativeDiskTemplateGiB) } ?? nativeDiskTemplateGiB
+        } else if !hasDiskSize, config.containerRuntime == .nativeDocker {
             config.diskGiB = paths.map { ConjetHostCapacity.nativeDiskMinimum(paths: $0) } ?? nativeDiskTemplateGiB
         }
         guard config.sharedDirectories.allSatisfy({ !$0.path.isEmpty }),

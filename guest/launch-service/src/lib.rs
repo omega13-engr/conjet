@@ -1,4 +1,6 @@
 pub mod bind_events;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod binfmt;
 mod bridge_dns;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub mod bridge_fixture;

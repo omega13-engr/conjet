@@ -1,10 +1,13 @@
 # Runtime Progress
 
-Conjet has one VM backend: Jetstream, the Rust VMM built directly on macOS
-Hypervisor.framework (HVF). The release runtime no longer includes its legacy
-backend.
+Jetstream, the Rust VMM built on Hypervisor.framework (HVF), remains the
+default on Apple Silicon. Native Docker now registers a verified QEMU
+linux-user interpreter before its supervisor starts. Docker and BuildKit
+expose AMD64 execution only after guest registration succeeds. A separate
+QEMU TCG profile can boot a complete x86_64 Linux guest through Lima.
+See [x86_64 setup](x86_64.md) for dependencies, isolation and tradeoffs.
 
-Current implemented path:
+## ARM64 Docker appliance
 
 1. `conjet start` resolves the latest compatible Conjet Core root disk and
    matching direct ARM64 Linux kernel, verifies checksums, and imports them.
@@ -25,7 +28,7 @@ Current implemented path:
 8. A small downstream QEMU patch selects stable CoreCLR JIT defaults for
    translated .NET workloads while honoring explicit container overrides.
 
-Validation gates for the current runtime are:
+## Docker appliance validation gates
 
 - direct HVF boot with the release kernel and rootfs artifacts;
 - native ARM64 and `linux/amd64` Docker execution;

@@ -314,6 +314,9 @@ private struct ProfileConfigEditor: View {
                     .onChange(of: draft.wrappedValue.runtime) { _, _ in
                         app.refreshProfileHostCapacity(for: profile)
                     }
+                    .onChange(of: draft.wrappedValue.architecture) { _, _ in
+                        app.refreshProfileHostCapacity(for: profile, switchingArchitecture: true)
+                    }
 
                 if let error = app.profileConfigError {
                     Text(error)
@@ -380,22 +383,18 @@ private struct ProfileConfigForm: View {
                         range: app.profileHostCapacity.map { "\($0.minimumDiskGiB)–\($0.diskGiB)" }
                     )
                     FieldStack("Architecture") {
-                        if isNativeDocker {
-                            Text("ARM64")
-                        } else {
-                            Picker("Architecture", selection: $draft.architecture) {
-                                Text("aarch64").tag("aarch64")
-                                Text("x86_64").tag("x86_64")
-                            }
-                            .labelsHidden()
+                        Picker("Architecture", selection: $draft.architecture) {
+                            Text("ARM64 · HVF").tag("aarch64")
+                            Text("x86_64 · QEMU").tag("x86_64")
                         }
+                        .labelsHidden()
                     }
                 }
 
                 MemorySliderField(memoryMiB: $draft.memoryMiB, bounds: app.profileMemoryBounds)
 
                 ConfigGrid {
-                    if !isNativeDocker {
+                    if !isNativeDocker && draft.vmBackend != .qemu {
                         FieldStack("Memory Profile") {
                             Picker("Memory Profile", selection: $draft.memoryProfile) {
                                 ForEach(ConjetMemoryProfile.allCases, id: \.self) { profile in
@@ -414,21 +413,42 @@ private struct ProfileConfigForm: View {
                         }
                     }
                     FieldStack("Runtime") {
-                        Picker("Runtime", selection: $draft.runtime) {
-                            ForEach(ConjetContainerRuntimeKind.allCases, id: \.self) { runtime in
-                                Text(label(runtime.rawValue)).tag(runtime.rawValue)
+                        if draft.vmBackend == .qemu && ConjetContainerRuntimeKind.parse(draft.runtime) != .ociDirect {
+                            Text("Docker Engine · x86_64")
+                        } else {
+                            Picker("Runtime", selection: $draft.runtime) {
+                                ForEach(ConjetContainerRuntimeKind.allCases, id: \.self) { runtime in
+                                    Text(label(runtime.rawValue)).tag(runtime.rawValue)
+                                }
                             }
+                            .labelsHidden()
                         }
-                        .labelsHidden()
                     }
                 }
 
                 ToggleGrid {
-                    Toggle(isNativeDocker ? "Profile Bind Mounts" : "Host Mounts", isOn: $draft.enableHostMounts)
+                    if draft.vmBackend == .qemu {
+                        Toggle("Guest Shell", isOn: $draft.sshEnabled)
+                    } else {
+                        Toggle(isNativeDocker ? "Profile Bind Mounts" : "Host Mounts", isOn: $draft.enableHostMounts)
+                    }
                     Toggle("Removable Mounts", isOn: $draft.enableRemovableHostMounts)
                 }
 
-                if isNativeDocker {
+                if draft.architecture == "x86_64" {
+                    Text("QEMU and Lima use a separate disk, host networking and loopback ports. For faster AMD64 containers, select ARM64 and set the container platform.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if draft.networkEgressMode != .host || draft.networkBindPolicy != .secureLocal {
+                        Button("Use Host Networking and Local Ports") {
+                            draft.networkEgressMode = .host
+                            draft.networkBindPolicy = .secureLocal
+                        }
+                    }
+                    if !isNativeDocker && !draft.diskImagePath.isEmpty {
+                        PathField(title: "Clear the custom disk path for QEMU", text: $draft.diskImagePath)
+                    }
+                } else if isNativeDocker {
                     Text("Binds can use approved host folders and the profile’s run/native-data/binds directory. Published ports use loopback. SSH requires the Docker appliance.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -481,12 +501,12 @@ private struct ProfileConfigForm: View {
                     NumberField(title: "Quiet Stop Min", value: $draft.quietStopMinutes)
                     PathField(title: "Socket", text: $draft.socketPath)
                 }
-                if !isNativeDocker {
+                if !isNativeDocker && draft.vmBackend != .qemu {
                     PathField(title: "Core Repo", text: $draft.conjetCoreRepository)
                 }
             }
 
-            if !isNativeDocker {
+            if !isNativeDocker && draft.vmBackend != .qemu {
                 Divider()
 
                 ConfigGroup("Network") {

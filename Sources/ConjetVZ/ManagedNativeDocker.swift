@@ -30,7 +30,7 @@ final class ManagedNativeDocker {
         self.paths = paths
         self.executable = executable
         self.assets = URL(fileURLWithPath: executable).deletingLastPathComponent().appendingPathComponent("NativeCore")
-        self.root = paths.runDirectory.resolvingSymlinksInPath()
+        self.root = try Self.canonicalDirectory(paths.runDirectory)
         self.state = root.appendingPathComponent("native-data", isDirectory: true)
         self.enableHostMounts = config.enableHostMounts
         var entries = config.sharedDirectories
@@ -44,13 +44,23 @@ final class ManagedNativeDocker {
         } + (config.enableRemovableHostMounts ? ["--allow-removable-shares"] : [])
         self.networkBindPolicy = config.networkBindPolicy
         self.qualification = try Qualification.read(paths: paths, state: state)
-        guard paths.dockerSocket.deletingLastPathComponent().resolvingSymlinksInPath().path == root.path,
+        guard try Self.canonicalDirectory(paths.dockerSocket.deletingLastPathComponent()) == root,
               root.appendingPathComponent("cn-XXXXXX/memory-control.sock").path.utf8CString.count <= 104 else {
             throw ConjetError.unavailable("The profile path is too long for native Docker sockets")
         }
     }
 
     var isRunning: Bool { boot?.isRunning == true && endpoint?.isRunning == true }
+
+    // Foundation may shorten /private/tmp to /tmp. The VMM verifies
+    // physical paths with realpath(3) before admitting any profile files.
+    static func canonicalDirectory(_ directory: URL) throws -> URL {
+        guard let resolved = Darwin.realpath(directory.path, nil) else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { free(resolved) }
+        return URL(fileURLWithFileSystemRepresentation: resolved, isDirectory: true, relativeTo: nil)
+    }
 
     func start() throws {
         guard !isRunning else { return }
@@ -117,6 +127,7 @@ final class ManagedNativeDocker {
             "--sha256", record.package_sha256,
             "--guest-memd", assets.appendingPathComponent("conjet-memd").path,
             "--guest-reclaimd", assets.appendingPathComponent("conjet-reclaimd").path,
+            "--guest-qemu", assets.appendingPathComponent("qemu-x86_64").path,
             "--core-dynamic-memory", "--volume-disk", disk.path, "--volume-disk-gib", String(diskGiB),
             "--build-snapshot-disk", "--disk-image-store"
         ] + (qualification?.pressureFixture == true ? ["--core-pressure-fixture"] : [])
@@ -141,7 +152,8 @@ final class ManagedNativeDocker {
                     self.session = session
                     let registryTrust = paths.home.appendingPathComponent("registry-trust.json")
                     var arguments: [String] = [
-                        "docker-serve", "--native-session", session.path, "--socket", paths.dockerSocket.path,
+                        "docker-serve", "--native-session", session.path,
+                        "--socket", root.appendingPathComponent(paths.dockerSocket.lastPathComponent).path,
                         "--image", image, "--receipt", receipt.path, "--image-store", images.path,
                         "--pinned-public-registry", "--pinned-build-registry"
                     ]
@@ -324,19 +336,6 @@ final class ManagedNativeDocker {
         }
     }
 
-    private func makePrivateDirectory(_ url: URL) throws {
-        guard mkdir(url.path, 0o700) == 0 || errno == EEXIST else {
-            throw ConjetError.filesystem("Cannot create native Docker directory \(url.path)")
-        }
-        let fd = Darwin.open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw ConjetError.filesystem("Cannot open native Docker directory \(url.path)") }
-        defer { Darwin.close(fd) }
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), fchmod(fd, 0o700) == 0 else {
-            throw ConjetError.filesystem("Cannot secure native Docker directory \(url.path)")
-        }
-    }
-
     private func contents(_ url: URL) throws -> String {
         do {
             return try String(contentsOf: url, encoding: .utf8)
@@ -451,5 +450,18 @@ final class ManagedNativeDocker {
                 throw ConjetError.invalidArgument("Unknown native qualification input")
             }
         }
+    }
+}
+
+func makePrivateDirectory(_ url: URL) throws {
+    guard mkdir(url.path, 0o700) == 0 || errno == EEXIST else {
+        throw ConjetError.filesystem("Cannot create Docker directory \(url.path)")
+    }
+    let fd = Darwin.open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { throw ConjetError.filesystem("Cannot open Docker directory \(url.path)") }
+    defer { Darwin.close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_uid == geteuid(), fchmod(fd, 0o700) == 0 else {
+        throw ConjetError.filesystem("Cannot secure Docker directory \(url.path)")
     }
 }

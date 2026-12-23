@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use serde_json::{Value, json};
 
-use super::{BACKEND, Item, Owner, PLATFORM, Rejected};
+use super::{Item, Owner, Rejected, BACKEND, PLATFORM};
 
+// Docker CLI gates platform-specific inspect on the negotiated API version.
+const API_VERSION: &str = "1.49";
 const MAX_HEADERS: usize = 16384;
 const MAX_BODY: usize = 16384;
 const MAX_REJECTED_UPLOAD_BODY: usize = 256 * 1024;
@@ -295,6 +297,27 @@ mod framing_tests {
         client.write_all(bytes).unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         (BufReader::new(server), client)
+    }
+
+    #[test]
+    fn negotiated_api_parses_platform_selectors_and_preserves_legacy_requests() {
+        let platform = "platform=%7B%22os%22%3A%22linux%22%2C%22architecture%22%3A%22amd64%22%7D";
+        for (version, suffix, recognized) in [
+            ("1.44", "json", false),
+            ("1.48", "history", true),
+            ("1.48", "get", true),
+            (API_VERSION, "json", true),
+            (API_VERSION, "history", true),
+            ("1.57", "json", true),
+        ] {
+            let bytes = format!("GET /v{version}/images/web/{suffix}?{platform} HTTP/1.1\r\n\r\n");
+            let (mut reader, _client) = request(bytes.as_bytes());
+            let parsed = parse(&mut reader, None).unwrap().unwrap();
+            assert_eq!(parsed.image_platforms.len(), usize::from(recognized));
+            if recognized {
+                assert_eq!(parsed.image_platforms[0].to_string(), "linux/amd64");
+            }
+        }
     }
 
     #[test]
@@ -590,12 +613,12 @@ fn route_start(method: &str, path: &str) -> Result<usize> {
     }
     let offset = 1 + version.len();
     match version {
-        "v1.44" => Ok(offset),
+        "v1.44" | "v1.45" | "v1.46" | "v1.47" | "v1.48" | "v1.49" => Ok(offset),
         "v1.57" if supports_v157(method, &path[offset..]) => Ok(offset),
         "v1.57" => Err(Rejected::bad("Docker API 1.57 operation is not supported")),
-        _ => Err(Rejected::bad(
-            "this native endpoint negotiates Docker API 1.44",
-        )),
+        _ => Err(Rejected::bad(format!(
+            "this native endpoint negotiates Docker API {API_VERSION}",
+        ))),
     }
 }
 
@@ -606,7 +629,7 @@ fn image_platform_route(method: &str, path: &str) -> bool {
             .strip_prefix("/images/")
             .is_some_and(|name| !name.is_empty()),
         ("GET", path) => path.strip_prefix("/images/").is_some_and(|name| {
-            ["/get", "/history"].iter().any(|suffix| {
+            ["/get", "/history", "/json"].iter().any(|suffix| {
                 name.strip_suffix(suffix)
                     .is_some_and(|image| !image.is_empty())
             })
@@ -810,7 +833,14 @@ fn parse(
     let mut query = BTreeMap::new();
     let mut image_names = Vec::new();
     let mut image_platforms = Vec::new();
-    let collect_platforms = path.starts_with("/v1.57/") && image_platform_route(method, route);
+    let collect_platforms = match &path[..route_start] {
+        "/v1.57" => image_platform_route(method, route),
+        "/v1.49" => method != "DELETE" && image_platform_route(method, route),
+        "/v1.48" => {
+            method != "DELETE" && !route.ends_with("/json") && image_platform_route(method, route)
+        }
+        _ => false,
+    };
     let platform_parameter = if method == "DELETE" {
         "platforms"
     } else {
@@ -949,7 +979,7 @@ fn header(writer: &mut UnixStream, status: u16, lines: &str) -> io::Result<()> {
     };
     write!(
         writer,
-        "HTTP/1.1 {status} {reason}\r\nAPI-Version: 1.44\r\nOstype: linux\r\n{lines}\r\n"
+        "HTTP/1.1 {status} {reason}\r\nAPI-Version: {API_VERSION}\r\nOstype: linux\r\n{lines}\r\n"
     )
 }
 
@@ -1001,8 +1031,8 @@ impl Reply {
 enum Action {
     Reply(Reply),
     Build(File, super::build_api::Options),
-    Pull(String),
-    Create(Option<String>, Value),
+    Pull(String, super::LinuxPlatform),
+    Create(Option<String>, Value, Option<super::LinuxPlatform>),
     Archive(File),
     WorkloadArchive(String, Option<File>),
     ContainerExport(Arc<Item>),
@@ -1112,7 +1142,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
         ("GET", "/version") => Reply::json(
             200,
             json!({
-                "Version":"0.1.0","ApiVersion":"1.44","MinAPIVersion":"1.44",
+                "Version":"0.1.0","ApiVersion":API_VERSION,"MinAPIVersion":"1.44",
                 "Os":"linux","Arch":"arm64","Platform":{"Name":PLATFORM},
                 "ConjetContainerCapacity":super::CONTAINERS,
             }),
@@ -1149,7 +1179,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                 // Docker's userns option means opt-out via UsernsMode=host.
                 // Conjet's per-workload mappings are always enforced.
                 "ConjetCapabilities":{"RootlessEngine":false,"CheckpointRestore":false,
-                    "MappedWorkloadUsers":true,"ManagedPlugins":false},
+                    "MappedWorkloadUsers":true,"ManagedPlugins":false,"QemuX86_64":owner.qemu_x86_64},
                 "Plugins":{"Volume":["local"],"Network":["bridge"],"Log":[]},
                 "LoggingDriver":"conjet",
             });
@@ -1219,14 +1249,13 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             if query
                 .keys()
                 .any(|key| !matches!(key.as_str(), "name" | "platform"))
-                || query
-                    .get("platform")
-                    .is_some_and(|value| value != "linux/arm64")
             {
-                return Err(Rejected::bad(
-                    "only the Linux ARM64 create query is supported",
-                ));
+                return Err(Rejected::bad("unsupported container create option"));
             }
+            let platform = query
+                .get("platform")
+                .map(|s| super::LinuxPlatform::parse(s))
+                .transpose()?;
             let mut config: Value = serde_json::from_slice(&request.body)
                 .map_err(|_| Rejected::bad("invalid Docker request object"))?;
             verify_create_options(&config, &request.create_options)?;
@@ -1247,7 +1276,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                     }
                 }
             }
-            return Ok(Action::Create(query.get("name").cloned(), config));
+            return Ok(Action::Create(query.get("name").cloned(), config, platform));
         }
         ("GET", "/containers/json")
             if query
@@ -1428,7 +1457,10 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             )?));
         }
         ("GET", "/images/json") => {
-            let modern = request.path.starts_with("/v1.57/");
+            let modern = matches!(
+                &request.path[..request.route_start],
+                "/v1.48" | "/v1.49" | "/v1.57"
+            );
             if query.keys().any(|key| match key.as_str() {
                 "filters" | "all" | "digests" | "shared-size" => false,
                 "manifests" | "identity" => !modern,
@@ -1545,7 +1577,12 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
         }
         ("GET", _) if path.starts_with("/images/") && path.ends_with("/json") => {
             let reference = image_reference(path, "/json")?;
-            Reply::json(200, owner.inspect_image(&reference)?)
+            let platform = match request.image_platforms.as_slice() {
+                [] => None,
+                [platform] => Some(super::LinuxPlatform::parse(&platform.to_string())?),
+                _ => return Err(Rejected::bad("image inspect requires a single platform")),
+            };
+            Reply::json(200, owner.inspect_image_platform(&reference, platform)?)
         }
         ("GET", _) if path.starts_with("/images/") && path.ends_with("/history") => {
             if !query.is_empty() {
@@ -1655,15 +1692,15 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
             if query
                 .keys()
                 .any(|key| !matches!(key.as_str(), "fromImage" | "tag" | "platform"))
-                || query
-                    .get("platform")
-                    .is_some_and(|value| value != "linux/arm64")
                 || !request.body.is_empty()
             {
-                return Err(Rejected::bad(
-                    "only Linux ARM64 registry pulls are supported",
-                ));
+                return Err(Rejected::bad("unsupported registry pull option"));
             }
+            let platform = query
+                .get("platform")
+                .map(|s| super::LinuxPlatform::parse(s))
+                .transpose()?
+                .unwrap_or_default();
             let from = query
                 .get("fromImage")
                 .ok_or_else(|| Rejected::bad("missing registry image reference"))?;
@@ -1677,7 +1714,7 @@ fn dispatch(owner: &Arc<Owner>, request: &Request) -> Result<Action> {
                         format!("{from}{separator}{tag}")
                     },
                 );
-            return Ok(Action::Pull(reference));
+            return Ok(Action::Pull(reference, platform));
         }
         ("DELETE", _) if path.starts_with("/images/") => {
             if query
@@ -2522,8 +2559,8 @@ pub(super) fn serve(
                 reply.send(&mut stream, false, true)?;
                 break;
             }
-            Ok(Action::Create(name, config)) => {
-                let result = owner.create(name.as_deref(), config, &stream);
+            Ok(Action::Create(name, config, platform)) => {
+                let result = owner.create(name.as_deref(), config, platform, &stream);
                 if client_disconnected(&stream) {
                     break;
                 }
@@ -2535,10 +2572,14 @@ pub(super) fn serve(
                 };
                 reply.send(&mut stream, false, close)?;
             }
-            Ok(Action::Pull(reference)) => {
+            Ok(Action::Pull(reference, platform)) => {
                 let cancelled = || client_disconnected(&stream);
-                let result =
-                    owner.pull_image(&reference, request.registry_auth.as_ref(), cancelled);
+                let result = owner.pull_image(
+                    &reference,
+                    platform,
+                    request.registry_auth.as_ref(),
+                    cancelled,
+                );
                 if cancelled() {
                     break;
                 }

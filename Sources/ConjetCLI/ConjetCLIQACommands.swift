@@ -46,16 +46,10 @@ extension ConjetCLI {
             )
         case "set":
             guard args.indices.contains(1) else {
-                throw ConjetError.invalidArgument("usage: conjet vm backend set <vz|hvf-experimental>")
+                throw ConjetError.invalidArgument("usage: conjet vm backend set <hvf-experimental|qemu>")
             }
             let backend = try parseVMBackend(args[1])
-            var config = try ConjetConfig.loadOrCreate(paths: paths)
-            config.vmBackend = backend
-            try config.save(paths: paths)
-            try printVMBackendStatus(
-                ConjetVMBackendSelectionStatus(selected: backend, active: runningBackend(paths: paths)),
-                json: json
-            )
+            try setVMBackend(backend, paths: paths, json: json)
         case "smoke":
             let tool = ConjetToolResolver.conjetCoreVMM()
             let invocation = tool.invocation(
@@ -88,17 +82,27 @@ extension ConjetCLI {
             }
         default:
             if let backend = ConjetVMBackend.parse(subcommand) {
-                var config = try ConjetConfig.loadOrCreate(paths: paths)
-                config.vmBackend = backend
-                try config.save(paths: paths)
-                try printVMBackendStatus(
-                    ConjetVMBackendSelectionStatus(selected: backend, active: runningBackend(paths: paths)),
-                    json: json
-                )
+                try setVMBackend(backend, paths: paths, json: json)
             } else {
                 throw ConjetError.invalidArgument("unknown vm backend command '\(subcommand)'")
             }
         }
+    }
+
+    private static func setVMBackend(_ backend: ConjetVMBackend, paths: ConjetPaths, json: Bool) throws {
+        var config = try ConjetConfig.loadOrCreate(paths: paths)
+        if config.vmBackend != backend {
+            guard !daemonIsRunning(socketPath: try socketPath(paths: paths)) else {
+                throw ConjetError.invalidArgument("Stop the profile before changing its VM backend")
+            }
+            try config.selectVM(backend: backend)
+            config.selectExistingDisk(paths: paths)
+            try config.save(paths: paths)
+        }
+        try printVMBackendStatus(
+            ConjetVMBackendSelectionStatus(selected: backend, active: runningBackend(paths: paths)),
+            json: json
+        )
     }
 
     private static func importPhase9NetworkProof(args: [String], json: Bool) throws {

@@ -57,6 +57,10 @@ pub(super) struct RemovedPlatform {
 struct Tag {
     target: String,
     recorded_by: ImageTimestamp,
+    // A tag that selects a secondary leaf still belongs to the exact
+    // registry index observed on that pull. A digest reference never follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_index: Option<String>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -106,6 +110,7 @@ impl Tags {
                                 Tag {
                                     target,
                                     recorded_by,
+                                    source_index: None,
                                 },
                             )
                         })
@@ -125,6 +130,10 @@ impl Tags {
                 !source.is_empty()
                     && source.len() <= 512
                     && super::request::digest(digest)
+                    && record
+                        .source_index
+                        .as_deref()
+                        .map_or(true, super::request::digest)
                     && record.recorded_by.1 < 1_000_000_000,
                 "invalid saved tag target"
             );
@@ -246,12 +255,23 @@ impl Tags {
         tag: &str,
         target: String,
     ) -> Result<(), Rejected> {
+        self.insert_pull(repository, tag, target, None)
+    }
+
+    pub(super) fn insert_pull(
+        &mut self,
+        repository: &str,
+        tag: &str,
+        target: String,
+        source_index: Option<String>,
+    ) -> Result<(), Rejected> {
         self.insert_record(
             repository,
             tag,
             Tag {
                 target,
                 recorded_by: from_system_time(SystemTime::now()),
+                source_index,
             },
         )
     }
@@ -293,11 +313,9 @@ impl Tags {
 
     fn insert_record(&mut self, repository: &str, tag: &str, record: Tag) -> Result<(), Rejected> {
         let name = self.check_tag(repository, tag)?;
-        if self
-            .names
-            .get(&name)
-            .is_some_and(|existing| existing.target == record.target)
-        {
+        if self.names.get(&name).is_some_and(|existing| {
+            existing.target == record.target && existing.source_index == record.source_index
+        }) {
             return Ok(());
         }
         if let Some((_, digest)) = record.target.rsplit_once('@') {
@@ -341,6 +359,13 @@ impl Tags {
         self.names
             .get(Self::key(reference).as_ref())
             .map_or(reference, |tag| tag.target.as_str())
+    }
+
+    pub(super) fn source_index(&self, reference: &str) -> Option<&str> {
+        self.names
+            .get(Self::key(reference).as_ref())?
+            .source_index
+            .as_deref()
     }
 
     pub(super) fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -922,6 +947,7 @@ mod tests {
             Tag {
                 target: first.clone(),
                 recorded_by: (7, 0),
+                source_index: None,
             },
         )
         .unwrap();
@@ -932,6 +958,7 @@ mod tests {
             Tag {
                 target: second.clone(),
                 recorded_by: (8, 1),
+                source_index: None,
             },
         )
         .unwrap();
@@ -941,6 +968,7 @@ mod tests {
             Tag {
                 target: second.clone(),
                 recorded_by: (9, 0),
+                source_index: None,
             },
         )
         .unwrap();

@@ -18,6 +18,15 @@ use crate::layer_store::{Ancestry, AncestryBudget, Binding, Store, Upload};
 
 pub(crate) const DIRECTORY: &str = "/run/conjet/volume-disk/.conjet-oci-layers";
 
+fn supported_config(config: &Value) -> bool {
+    config["os"] == "linux"
+        && config["rootfs"]["type"] == "layers"
+        && (config["architecture"] == "arm64"
+            || (config["architecture"] == "amd64"
+                && (config["variant"].is_null() || config["variant"] == "v1")
+                && crate::binfmt::available()))
+}
+
 fn checked_lock<T>(
     attempt: impl Fn() -> TryLockResult<T>,
     check: &impl Fn() -> anyhow::Result<()>,
@@ -228,9 +237,7 @@ impl Service {
         );
         let config_value: Value = serde_json::from_slice(&config_bytes)?;
         ensure!(
-            config_value["os"] == "linux"
-                && config_value["architecture"] == "arm64"
-                && config_value["rootfs"]["type"] == "layers",
+            supported_config(&config_value),
             "invalid OCI platform or rootfs"
         );
         let layers = manifest["layers"].as_array().context("missing layers")?;
@@ -595,9 +602,7 @@ impl Service {
                 );
                 let config_value: Value = serde_json::from_slice(&config_bytes)?;
                 ensure!(
-                    config_value["os"] == "linux"
-                        && config_value["architecture"] == "arm64"
-                        && config_value["rootfs"]["type"] == "layers",
+                    supported_config(&config_value),
                     "invalid OCI platform or rootfs"
                 );
                 let diffs = config_value["rootfs"]["diff_ids"]

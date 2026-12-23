@@ -57,6 +57,8 @@ final class ConfigTests: XCTestCase {
         XCTAssertFalse(fresh.ssh.enabled)
         XCTAssertEqual(ConjetConfig.freshProfileConfig(paths: paths, packagedNativeDocker: false), .default)
 
+        try Data().write(to: paths.vmDirectory.appendingPathComponent(ConjetPaths.qemuImageName))
+        XCTAssertEqual(ConjetConfig.freshProfileConfig(paths: paths, packagedNativeDocker: true), fresh)
         try Data().write(to: paths.vmManifest)
         XCTAssertEqual(ConjetConfig.freshProfileConfig(paths: paths, packagedNativeDocker: true), .default)
         XCTAssertEqual(try ConjetConfig.parseTOML("[vm]\nmemory_mib = 4096\n").containerRuntime, .docker)
@@ -224,6 +226,52 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(parsed.vmBackend, .hvfExperimental)
         XCTAssertTrue(parsed.renderTOML().contains("backend = \"hvf-experimental\""))
         XCTAssertThrowsError(try ConjetConfig.parseTOML("[vm]\nbackend = \"private-vmm\"\n"))
+    }
+
+    func testQEMUAndNativeDiskSizesAreIndependent() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = ConjetPaths(home: root)
+        try paths.ensureBaseDirectories()
+        try FileManager.default.createDirectory(at: paths.qemuInstance, withIntermediateDirectories: true)
+        var config = ConjetConfig.nativeDockerDefault
+        try config.selectVM(backend: .qemu)
+        config.selectExistingDisk(paths: paths)
+        XCTAssertEqual(config.diskGiB, 16)
+        try Data().write(to: paths.qemuDisk)
+        let disk = try FileHandle(forWritingTo: paths.qemuDisk)
+        defer { try? disk.close() }
+        try disk.truncate(atOffset: 20 << 30)
+        XCTAssertThrowsError(try config.save(paths: paths))
+        try "[vm]\nbackend = \"qemu\"\n".write(to: paths.config, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try ConjetConfig.loadOrCreate(paths: paths).diskGiB, 20)
+        config.selectExistingDisk(paths: paths)
+        XCTAssertEqual(config.diskGiB, 20)
+        try config.selectVM(backend: .hvfExperimental)
+        config.selectExistingDisk(paths: paths)
+        XCTAssertEqual(config.diskGiB, 16)
+        try disk.truncate(atOffset: 8 << 30)
+        try config.selectVM(backend: .qemu)
+        config.selectExistingDisk(paths: paths)
+        XCTAssertEqual(config.diskGiB, 8)
+    }
+
+    func testQEMUArchitectureAndBackendSelection() throws {
+        for selection in ["architecture = \"x86_64\"", "backend = \"qemu\""] {
+            let config = try ConjetConfig.parseTOML("[vm]\nruntime = \"native-docker\"\n\(selection)\n")
+            XCTAssertEqual(config.vmBackend, .qemu)
+            XCTAssertEqual(config.architecture, "x86_64")
+            XCTAssertEqual(try ConjetConfig.parseTOML(config.renderTOML()), config)
+            XCTAssertTrue(config.managesDockerVM)
+        }
+        var config = ConjetConfig.nativeDockerDefault
+        try config.selectVM(architecture: "x86_64")
+        XCTAssertEqual(config.vmBackend, .qemu)
+        XCTAssertThrowsError(try config.selectVM(architecture: "x86_64", backend: .hvfExperimental))
+        XCTAssertThrowsError(try config.selectVM(architecture: "aarch64", backend: .qemu))
+        XCTAssertEqual(config.vmBackend, .qemu)
+        try config.selectVM(backend: .hvfExperimental)
+        XCTAssertEqual(config, .nativeDockerDefault)
     }
 
     func testContainerRuntimeIsValidatedNormalizedAndRendered() throws {

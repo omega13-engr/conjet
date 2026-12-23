@@ -185,19 +185,23 @@ struct ConjetCLI {
 
     private static func doctorClock(repair: Bool) throws -> ClockDoctorOutput {
         let thresholdMs = 100
-        var probe = try probeGuestClock()
+        let config = try ConjetConfig.loadOrCreate()
+        let usesLima = config.vmBackend == .qemu
+        var probe = try probeGuestClock(config: config)
         var repairSucceeded = false
         var repairLatencyMs: Int?
-        if abs(probe.deltaMs) > thresholdMs, repair {
+        if abs(probe.deltaMs) > thresholdMs, repair, !usesLima {
             let startedAt = Date()
             repairSucceeded = try repairGuestClock()
             repairLatencyMs = Int(Date().timeIntervalSince(startedAt) * 1000)
-            probe = try probeGuestClock()
+            probe = try probeGuestClock(config: config)
         }
         let supported = abs(probe.deltaMs) <= thresholdMs
         let message: String
         if supported {
             message = "guest clock is within the supported drift threshold"
+        } else if usesLima {
+            message = "Lima synchronizes this guest automatically. Check the clock again after synchronization."
         } else if repair {
             message = "guest clock remains outside the supported drift threshold after repair"
         } else {
@@ -209,14 +213,21 @@ struct ConjetCLI {
             hostGuestClockDeltaMs: probe.deltaMs,
             thresholdMs: thresholdMs,
             supported: supported,
-            repairAttempted: repair,
+            repairAttempted: repair && !usesLima,
             repairSucceeded: repairSucceeded,
             resyncLatencyMs: repairLatencyMs,
             message: message
         )
     }
 
-    private static func probeGuestClock() throws -> ClockProbe {
+    private static func probeGuestClock(config: ConjetConfig) throws -> ClockProbe {
+        if config.vmBackend == .qemu {
+            let docker = DockerSocketReadinessProbe(socketPath: ConjetPaths.default().dockerSocket.path)
+            let start = Date().timeIntervalSince1970
+            let guestEpochMs = Int(try docker.systemTime().timeIntervalSince1970 * 1000)
+            let hostEpochMs = Int((start + Date().timeIntervalSince1970) * 500)
+            return ClockProbe(hostEpochMs: hostEpochMs, guestEpochMs: guestEpochMs, deltaMs: guestEpochMs - hostEpochMs)
+        }
         let hostEpochMs = Int(Date().timeIntervalSince1970 * 1000)
         let result = try runGuestRootShell("date +%s%3N")
         guard result.succeeded else {
@@ -254,6 +265,21 @@ struct ConjetCLI {
         let subcommand = remaining.first ?? "connect"
         if !remaining.isEmpty {
             remaining.removeFirst()
+        }
+        let paths = ConjetPaths.default()
+        let config = try ConjetConfig.loadOrCreate(paths: paths)
+        if config.vmBackend == .qemu {
+            switch subcommand {
+            case "status", "enable", "disable":
+                break
+            case "key", "ssh-key", "config":
+                throw ConjetError.unavailable("Lima manages QEMU SSH credentials within this profile. Use conjet ssh status.")
+            default:
+                let command = ["connect", "--"].contains(subcommand) ? remaining : args
+                let shell = try ManagedQEMUDocker.shellArguments(paths: paths, config: config, command: command)
+                try execInheritedProcess("/usr/bin/env", shell)
+                return
+            }
         }
         switch subcommand {
         case "status":
@@ -319,7 +345,7 @@ struct ConjetCLI {
             }
         case "enable":
             try updateSSHEnabled(true)
-            let output = try sshStatus(checkGuest: false)
+            let output = try sshStatus(checkGuest: config.vmBackend == .qemu)
             if json {
                 print(try ConjetJSON.string(output))
             } else {
@@ -388,6 +414,22 @@ struct ConjetCLI {
     private static func sshStatus(checkGuest: Bool) throws -> SSHStatusOutput {
         let paths = ConjetPaths.default()
         let config = try ConjetConfig.loadOrCreate(paths: paths)
+        if config.vmBackend == .qemu {
+            let key = paths.qemuDirectory.appendingPathComponent("_config/user")
+            let publicKey = key.appendingPathExtension("pub")
+            let exists = FileManager.default.fileExists(atPath: key.path) && FileManager.default.fileExists(atPath: publicKey.path)
+            var reachable = false
+            if checkGuest, config.ssh.enabled, exists,
+               let args = try? ManagedQEMUDocker.shellArguments(paths: paths, config: config, command: ["true"]) {
+                reachable = (try? ProcessRunner.run("/usr/bin/env", args, timeoutSeconds: 5).succeeded) == true
+            }
+            return SSHStatusOutput(
+                profile: paths.profileName, enabled: config.ssh.enabled, keyPath: key.path, publicKeyPath: publicKey.path,
+                keyExists: exists, guestConfigured: reachable, sshdRunning: reachable, localhostOnly: true,
+                endpoint: reachable ? "conjet --profile \(paths.profileName) ssh" : nil,
+                message: config.ssh.enabled ? "Lima manages SSH inside this profile" : "Profile SSH access is disabled"
+            )
+        }
         let keyPath = sshPrivateKeyURL(paths: paths)
         let publicKeyPath = sshPublicKeyURL(paths: paths)
         let keyExists = FileManager.default.fileExists(atPath: keyPath.path)
@@ -1111,6 +1153,9 @@ struct ConjetCLI {
         let restart = args.contains("--restart")
         let paths = ConjetPaths.default()
         var config = try ConjetConfig.loadOrCreate(paths: paths)
+        guard config.vmBackend != .qemu else {
+            throw ConjetError.unavailable("Lima manages networking for the QEMU profile")
+        }
         config.networkBridgeEngine = engine
         try config.save(paths: paths)
         try prepareBootstrapShare(paths: paths, engine: engine)
@@ -1257,6 +1302,15 @@ struct ConjetCLI {
             let memory = ConjetMemoryStatus(policy: status.memoryPolicy, runtime: status.vm?.memory)
             if json {
                 print(try ConjetJSON.string(memory))
+            } else if status.vm?.backend == .qemu {
+                print("Conjet memory (QEMU x86_64)")
+                print("  guest memory: \(memory.runtime?.maxMiB ?? memory.policy.configuredMemoryMiB) MiB")
+                if let resident = memory.runtime?.hostResidentMiB {
+                    print("  host resident: \(resident) MiB")
+                } else {
+                    print("  host resident: unavailable")
+                }
+                if let message = memory.runtime?.message { print("  \(message)") }
             } else {
                 printMemoryPolicy(status.memoryPolicy)
                 if let runtime = memory.runtime {
@@ -1701,9 +1755,9 @@ struct ConjetCLI {
         if config == original {
             try config.validateHostCapacity(paths: paths)
         } else {
-            if config.containerRuntime != original.containerRuntime,
+            if config.containerRuntime != original.containerRuntime || config.vmBackend != original.vmBackend,
                daemonIsRunning(socketPath: try socketPath(paths: paths)) {
-                throw ConjetError.invalidArgument("Stop the profile before changing its container runtime")
+                throw ConjetError.invalidArgument("Stop the profile before changing its container runtime or VM backend")
             }
             try config.save(paths: paths)
             if !json {
@@ -1711,7 +1765,7 @@ struct ConjetCLI {
                 printProfileSummary(paths: paths, config: config)
             }
         }
-        if config.containerRuntime != .nativeDocker { try autoInstallSSHConfig(json: json) }
+        if !config.managesDockerVM { try autoInstallSSHConfig(json: json) }
         try ensureVMConfiguredForStart(json: json, config: config)
         let socketPath = try startDaemonOnly(printStatus: !json)
         persistMenuBarRuntimeBinding(paths: paths)
@@ -1725,7 +1779,7 @@ struct ConjetCLI {
             let restart = paths.profileName == "default" ? "conjet restart" : "conjet --profile \(paths.profileName) restart"
             writeDiagnostic("The running VM still uses its previous resources. Run '\(restart)' to apply the saved settings.")
         }
-        if response.ok, config.containerRuntime != .nativeDocker, config.ssh.enabled,
+        if response.ok, !config.managesDockerVM, config.ssh.enabled,
            FileManager.default.fileExists(atPath: paths.dockerSocket.path) {
             _ = try? reconcileSSHKnownHosts()
         }
@@ -1985,6 +2039,8 @@ struct ConjetCLI {
         }
         let original = config
         var hasDiskOverride = false
+        var requestedBackend: ConjetVMBackend?
+        var requestedArchitecture: String?
         var remaining = args
 
         while !remaining.isEmpty {
@@ -2009,10 +2065,10 @@ struct ConjetCLI {
                 }
             case "--runtime":
                 config.runtime = try normalizeRuntime(consumeValue(flag, from: &remaining))
-            case "--backend", "--vm-backend":
-                config.vmBackend = try parseVMBackend(consumeValue(flag, from: &remaining))
+            case "--backend", "--vm-backend", "--vm-type":
+                requestedBackend = try parseVMBackend(consumeValue(flag, from: &remaining))
             case "--arch", "--architecture":
-                config.architecture = try normalizeArchitecture(consumeValue(flag, from: &remaining))
+                requestedArchitecture = try normalizeArchitecture(consumeValue(flag, from: &remaining))
             case "--network-bind-policy":
                 config.networkBindPolicy = try parseNetworkBindPolicy(consumeValue(flag, from: &remaining))
             case "--proxy-engine", "--network-proxy-engine":
@@ -2032,8 +2088,9 @@ struct ConjetCLI {
             }
         }
 
-        if !hasDiskOverride, original.containerRuntime != .nativeDocker, config.containerRuntime == .nativeDocker {
-            config.diskGiB = ConjetHostCapacity.nativeDiskMinimum(paths: paths)
+        try config.selectVM(architecture: requestedArchitecture, backend: requestedBackend)
+        if !hasDiskOverride, config.vmBackend != original.vmBackend || config.containerRuntime != original.containerRuntime {
+            config.selectExistingDisk(paths: paths)
         }
         return (original, config)
     }
@@ -2189,6 +2246,9 @@ struct ConjetCLI {
 
         let paths = ConjetPaths.default()
         let config = try ConjetConfig.loadOrCreate(paths: paths)
+        if config.vmBackend == .qemu {
+            throw ConjetError.invalidArgument("QEMU profiles use a dedicated x86_64 image. Conjet Core updates do not apply.")
+        }
         if config.containerRuntime == .nativeDocker {
             guard updateArgs.isEmpty, !force, !restartRequested else {
                 throw ConjetError.invalidArgument("Native Docker cannot update Core assets separately or restart through 'conjet update'. Update the installed package; use 'conjet restart' to restart the runtime.")
@@ -2302,7 +2362,7 @@ struct ConjetCLI {
         waitMode: VMStartWaitMode
     ) throws -> DaemonResponse {
         let store = VMImageStore()
-        let nativeDocker = config.containerRuntime == .nativeDocker
+        let nativeDocker = config.managesDockerVM
         guard nativeDocker || store.manifestExists() else {
             if !json {
                 ConjetFetchUI(enabled: true).step("[vm 2/2] not configured; no Conjet Core image imported")
@@ -2312,7 +2372,7 @@ struct ConjetCLI {
         if !nativeDocker {
             try prepareBootstrapShare(paths: ConjetPaths.default(), engine: config.networkBridgeEngine)
         }
-        let renderer = json ? nil : VMStartLiveRenderer(socketPath: socketPath, serialLogPath: store.status().serialLogPath)
+        let renderer = json ? nil : VMStartLiveRenderer(socketPath: socketPath, store: store, backend: config.vmBackend)
         renderer?.start()
         let response: DaemonResponse
         do {
@@ -2555,10 +2615,12 @@ struct ConjetCLI {
             }
             let config = try ConjetConfig.loadOrCreate()
             try ensureVMConfiguredForStart(json: json, config: config)
-            try prepareBootstrapShare(paths: ConjetPaths.default(), engine: config.networkBridgeEngine)
+            if !config.managesDockerVM {
+                try prepareBootstrapShare(paths: ConjetPaths.default(), engine: config.networkBridgeEngine)
+            }
             try ensureDaemon()
             let socketPath = try socketPath(paths: ConjetPaths.default())
-            let renderer = json ? nil : VMStartLiveRenderer(socketPath: socketPath, serialLogPath: VMImageStore().status().serialLogPath)
+            let renderer = json ? nil : VMStartLiveRenderer(socketPath: socketPath, backend: config.vmBackend)
             renderer?.start()
             let response: DaemonResponse
             do {
@@ -2597,10 +2659,12 @@ struct ConjetCLI {
             }
             let config = try ConjetConfig.loadOrCreate()
             try ensureVMConfiguredForStart(json: json, config: config)
-            try prepareBootstrapShare(paths: ConjetPaths.default(), engine: config.networkBridgeEngine)
+            if !config.managesDockerVM {
+                try prepareBootstrapShare(paths: ConjetPaths.default(), engine: config.networkBridgeEngine)
+            }
             try ensureDaemon()
             let socketPath = try socketPath(paths: ConjetPaths.default())
-            let renderer = json ? nil : VMStartLiveRenderer(socketPath: socketPath, serialLogPath: VMImageStore().status().serialLogPath)
+            let renderer = json ? nil : VMStartLiveRenderer(socketPath: socketPath, backend: config.vmBackend)
             renderer?.start()
             let response: DaemonResponse
             do {
@@ -2832,9 +2896,24 @@ struct ConjetCLI {
     }
 
     private static func shell(args: [String]) throws {
-        let socket = try ensureConjetDockerSocket()
         let commandArgs = args.first == "--" ? Array(args.dropFirst()) : args
         let shellCommand = commandArgs.isEmpty ? ["/bin/bash", "-l"] : commandArgs
+        let paths = ConjetPaths.default()
+        let config = try ConjetConfig.loadOrCreate(paths: paths)
+        if config.vmBackend == .qemu {
+            // A full guest already has a management channel. Respect the
+            // profile switch and avoid downloading a privileged helper image.
+            guard config.ssh.enabled else {
+                throw ConjetError.unavailable("QEMU shell access is disabled for this profile")
+            }
+            _ = try ensureConjetDockerSocket()
+            let shell = try ManagedQEMUDocker.shellArguments(
+                paths: paths, config: config, command: ["sudo", "-n", "--"] + shellCommand
+            )
+            try execInheritedProcess("/usr/bin/env", shell)
+            return
+        }
+        let socket = try ensureConjetDockerSocket()
         var dockerArgs = [
             "docker",
             "--host",
@@ -3238,7 +3317,7 @@ struct ConjetCLI {
         if let diskImagePath = config.diskImagePath {
             print("  disk image: \(diskImagePath)")
         }
-        print("  runtime: \(config.runtime)")
+        print("  runtime: \(config.vmBackend == .qemu ? "docker" : config.runtime)")
         print("  vm backend: \(config.vmBackend.rawValue)")
         print("  energy mode: \(config.energyMode.rawValue)")
         print("  memory profile: \(config.memoryProfile.rawValue)")
@@ -4769,7 +4848,7 @@ struct ConjetCLI {
     }
 
     private static func ensureVMConfiguredForStart(json: Bool, config: ConjetConfig) throws {
-        if config.containerRuntime == .nativeDocker { return }
+        if config.managesDockerVM { return }
         let store = VMImageStore()
         if store.manifestExists() {
             try store.ensureDataDiskIfNeeded(sizeBytes: gibibytes(config.diskGiB))
@@ -5363,13 +5442,18 @@ struct ConjetCLI {
     }
 
     private static func printSerialLog(lines: Int) throws {
-        let log = ConjetPaths.default().serialLog
+        guard lines >= 0 else { throw ConjetError.invalidArgument("--lines must be nonnegative") }
+        let paths = ConjetPaths.default()
+        let backend = try ConjetConfig.loadOrCreate(paths: paths).vmBackend
+        let log = backend == .qemu ? paths.qemuSerialLog : paths.serialLog
         guard FileManager.default.fileExists(atPath: log.path) else {
             throw ConjetError.filesystem("serial log does not exist at \(log.path)")
         }
-        let text = try String(contentsOf: log, encoding: .utf8)
-        let suffix = text.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines)
-        print(suffix.joined(separator: "\n"))
+        let text = String(decoding: try Data(contentsOf: log, options: .mappedIfSafe), as: UTF8.self)
+        let suffix = text.split(whereSeparator: \.isNewline).suffix(lines)
+        print(suffix.map { line in
+            String(line.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+        }.joined(separator: "\n"))
     }
 
     private static func vmStartResponseWithDebugSigningRepair(
@@ -5774,17 +5858,18 @@ struct ConjetCLI {
                 Start Conjet Core and the configured VM.
 
                 Usage:
-                  conjet start [--cpus N] [--memory SIZE] [--disk SIZE_OR_PATH] [--runtime NAME] [--arch ARCH]
+                  conjet start [--cpus N] [--memory SIZE] [--disk SIZE_OR_PATH] [--runtime NAME] [--arch ARCH] [--vm-type TYPE]
                                [--energy-mode MODE] [--memory-profile MODE] [--network-bind-policy POLICY] [--proxy-engine ENGINE]
                                [--wait control|docker]
 
                 Options:
                   --cpus, --cpu N       Set vCPUs up to this Mac's CPU limit
                   --memory SIZE         Set the memory ceiling up to physical RAM (4G or 4096M)
-                  --disk SIZE_OR_PATH   Grow the native disk (e.g. 32G) or set an appliance size or path
+                  --disk SIZE_OR_PATH   Grow the native or QEMU disk (32G) or set an appliance size or path
                   --runtime native-docker|docker|oci-direct
                                         Set container runtime preference
-                  --arch ARCH           Set guest architecture
+                  --arch ARCH           aarch64 (Jetstream) or x86_64 (QEMU via Lima)
+                  --backend, --vm-type  hvf-experimental or qemu (inferred from --arch)
                   --energy-mode performance|balanced|eco
                   --memory-profile no-policy|performance|balanced|eco
                   --network-bind-policy secure-local|docker-strict|lan-allowlist
@@ -5828,7 +5913,7 @@ struct ConjetCLI {
                   --disk SIZE_OR_PATH   Grow the native disk (e.g. 32G) or set an appliance size or path
                   --runtime native-docker|docker|oci-direct
                                         Set container runtime preference
-                  --arch ARCH           Set guest architecture
+                  --arch ARCH           aarch64 (Jetstream) or x86_64 (QEMU via Lima)
                   --energy-mode performance|balanced|eco
                   --memory-profile no-policy|performance|balanced|eco
                   --network-bind-policy secure-local|docker-strict|lan-allowlist
@@ -5920,7 +6005,8 @@ struct ConjetCLI {
         case "shell":
             print(
                 """
-                Open a privileged Linux shell through the Conjet Docker socket.
+                Open a privileged Linux shell in the guest.
+                QEMU uses Lima and requires shell access enabled for this profile.
 
                 Usage:
                   conjet shell [-- COMMAND...]
@@ -6063,7 +6149,7 @@ struct ConjetCLI {
                 print(
                     """
                     Usage:
-                      conjet vm backend [status|set <vz|hvf-experimental>] [--json|--format json]
+                      conjet vm backend [status|set <hvf-experimental|qemu>] [--json|--format json]
                       conjet vm backend rust-boot-attempt [--memory-mib N|--full-memory] [--cpus N] [--max-exits N] [--early-console-only] [--trace-guest-readiness] [--timeline-jsonl PATH] [--dry-run] [--timeout-seconds N] [--json]
                     """
                 )
@@ -6139,12 +6225,12 @@ struct ConjetCLI {
               conjet memory <command> [options]
 
             Commands:
-              status    Show memory profile and live dynamic target
-              inspect   Show status plus debug counters; --full also prints trace
+              status    Show the Jetstream target or QEMU guest memory and host RSS
+              inspect   Show status and available counters. Use --full for the Jetstream trace
               verify    Check Jetstream page-ledger dynamic-memory invariants
               test      Run reproducible dynamic-memory validation workloads
               trace     Show recent dynamic memory governor decisions
-              reclaim   Request guest cache cleanup and memory target recompute
+              reclaim   Ask Jetstream to recompute its memory target. QEMU reclaims automatically
             """
         )
     }
@@ -6405,7 +6491,7 @@ struct ConjetCLI {
               ssh         Manage localhost-only SSH access
               key         Alias for 'conjet ssh key'
               ssh-key     Rotate or inspect the profile SSH key
-              shell       Open a privileged Linux shell through the Conjet Docker socket
+              shell       Open a privileged Linux shell in the guest
               run         Run a Docker image through Conjet
               native      Run an opt-in, no-network Linux executable experiment
               compose     Pass through to docker compose using Conjet
@@ -6572,9 +6658,14 @@ private final class VMStartLiveRenderer: @unchecked Sendable {
     private var lastStatusPoll = Date.distantPast
     private var thread: Thread?
 
-    init(socketPath: String?, serialLogPath: String?) {
+    private let qemuSerialLog: String?
+
+    init(socketPath: String?, store: VMImageStore = VMImageStore(), backend: ConjetVMBackend) {
         self.socketPath = socketPath
-        self.serialLogPath = serialLogPath
+        // Keep the guest console out of automatic status updates. The
+        // managed QEMU profile exposes the console explicitly via vm logs.
+        self.qemuSerialLog = backend == .qemu ? store.paths.qemuSerialLog.path : nil
+        self.serialLogPath = backend == .qemu ? nil : store.status().serialLogPath
         self.serialStartOffset = serialLogPath.flatMap(Self.fileSize)
     }
 
@@ -6654,7 +6745,9 @@ private final class VMStartLiveRenderer: @unchecked Sendable {
                 JetTerminal.dim("  \(JetTerminal.symbolDetail) \(event.phase): \(event.message)")
             }
         }
-        if let serialLogPath {
+        if let qemuSerialLog {
+            lines.append(JetTerminal.dim("  \(JetTerminal.symbolLog) serial: \(qemuSerialLog)"))
+        } else if let serialLogPath {
             lines.append(JetTerminal.dim("  \(JetTerminal.symbolLog) serial: \(serialLogPath)"))
             let serialLines = Self.tailLines(
                 path: serialLogPath,

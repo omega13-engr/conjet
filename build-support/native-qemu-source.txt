@@ -1,0 +1,19 @@
+QEMU linux-user x86_64 for the Linux ARM64 guest
+
+Conjet includes the unmodified qemu-x86_64 binary from tonistiigi/binfmt
+deploy/v10.2.3-68, distributed with the license in qemu-COPYING.
+
+The release archive is qemu_v10.2.3_linux-arm64.tar.gz.
+https://github.com/tonistiigi/binfmt/releases/tag/deploy%2Fv10.2.3-68
+
+Upstream QEMU source
+https://github.com/qemu/qemu/tree/v10.2.3
+
+Build scripts, dependency versions, Alpine patches and argv[0] patches
+https://github.com/tonistiigi/binfmt/tree/e29e7d72c9672c8c8bf846655ab149b50e1a62bd
+
+Use the build-archive target of docker-bake.hcl for linux/arm64 at this
+revision. Conjet packages the kernel binfmt variant with preserved argv[0].
+The BuildKit direct-exec variant uses a different calling convention.
+The pinned interpreter checksum is in build-support/native-qemu.sha256
+in the Conjet source tree.

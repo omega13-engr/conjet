@@ -25,6 +25,7 @@ mod namespace;
 mod network;
 mod network_ipam;
 mod overlay;
+mod platform;
 mod port;
 mod process_list;
 mod prune;
@@ -43,6 +44,7 @@ mod workload_copy;
 mod workload_input;
 
 pub(super) use image::{install, InstallOptions};
+pub(super) use platform::LinuxPlatform;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -1506,6 +1508,7 @@ struct Owner {
     retain_containers: bool,
     bind_root: Option<bind::Root>,
     pinned_build_registry: bool,
+    qemu_x86_64: bool,
     build_client: Option<build_api::Client>,
     swarm: Option<swarm::Gateway>,
     explicit_lan_bindings: bool,
@@ -1555,6 +1558,7 @@ impl Owner {
             retain_containers,
             bind_root,
             pinned_build_registry,
+            qemu_x86_64: store.as_ref().is_some_and(|store| store.qemu_x86_64),
             memory_events: build_client
                 .as_ref()
                 .and_then(|client| client.gateway.as_ref())
@@ -1754,10 +1758,12 @@ impl Owner {
     fn resolve_create_image(
         store: &registry::Store,
         ledger: &Ledger,
-        reference: &str,
+        requested_name: &str,
         restoring: bool,
+        platform: Option<LinuxPlatform>,
     ) -> Result<Option<registry::Image>, Rejected> {
-        if let Some(prefix) = image::id_prefix(reference) {
+        let reference = ledger.tags.resolve(requested_name);
+        let image = if let Some(prefix) = image::id_prefix(reference) {
             Self::image_by_id(store, ledger, prefix)
         } else if let Some(manifest) = reference
             .rsplit_once('@')
@@ -1768,10 +1774,38 @@ impl Owner {
             store
                 .get_manifest(reference, manifest)
                 .map_err(|error| Rejected::internal(format!("restore retained image: {error:#}")))
+        } else if !reference.contains('@') && store.tagged(reference).is_ok() {
+            // Tags present in the ledger were resolved to digests by the caller.
+            // An unknown valid tag must produce a 404 so Docker can pull it.
+            Ok(None)
         } else {
             Self::staged_image(store, ledger, reference)
                 .map_err(|error| Rejected::bad(error.to_string()))
+        }?;
+        if let (Some(requested), Some(current)) = (platform, &image) {
+            if !current.matches(requested) {
+                let child = store
+                    .platform_child(current, ledger.tags.source_index(requested_name), requested)
+                    .map_err(|error| Rejected::internal(error.to_string()))?;
+                if let Some(child) = child {
+                    if let Some(selected) = Self::staged_image(store, ledger, &child)
+                        .map_err(|error| Rejected::bad(error.to_string()))?
+                        .filter(|selected| selected.matches(requested))
+                    {
+                        return Ok(Some(selected));
+                    }
+                }
+                // Docker retries a 404 with a platform-specific pull.
+                return Err(Rejected(
+                    404,
+                    format!(
+                        "image does not match the specified platform {}",
+                        requested.name()
+                    ),
+                ));
+            }
         }
+        Ok(image)
     }
 
     fn process(
@@ -1779,6 +1813,7 @@ impl Owner {
         ledger: &Ledger,
         config: &Value,
         restoring: bool,
+        platform: Option<LinuxPlatform>,
         installed: Option<registry::Image>,
     ) -> Result<(Value, ContainerImage), Rejected> {
         let requested = config["Image"]
@@ -1795,6 +1830,12 @@ impl Owner {
             }
         };
         if self.boot_reference(reference) {
+            if platform == Some(LinuxPlatform::Amd64) {
+                return Err(Rejected(
+                    404,
+                    "boot image does not match the specified platform linux/amd64".into(),
+                ));
+            }
             return Ok((
                 self.resolve_account(process(&self.image)?)?,
                 ContainerImage::new(&self.image, None),
@@ -1815,7 +1856,7 @@ impl Owner {
             (Some(image), None)
         } else {
             let store = self.image_store(ledger)?;
-            let image = Self::resolve_create_image(&store, ledger, reference, restoring)?;
+            let image = Self::resolve_create_image(&store, ledger, requested, restoring, platform)?;
             (image, Some(store))
         };
         let image = image
@@ -2570,16 +2611,37 @@ impl Owner {
     }
 
     fn inspect_image(&self, source: &str) -> Result<Value, Rejected> {
+        self.inspect_image_platform(source, None)
+    }
+
+    fn inspect_image_platform(
+        &self,
+        source: &str,
+        platform: Option<LinuxPlatform>,
+    ) -> Result<Value, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let reference = ledger.tags.resolve(source);
         let boot = self.boot_reference(reference);
+        if boot && platform == Some(LinuxPlatform::Amd64) {
+            return Err(Rejected(
+                404,
+                "boot image does not match the specified platform linux/amd64".into(),
+            ));
+        }
         if let Ok(store) = self.image_store(&ledger) {
             let reference = if boot {
                 &self.image.reference
             } else {
                 reference
             };
-            match Self::operation_image(&store, &ledger, reference) {
+            let image = if platform.is_some() && !boot {
+                Self::resolve_create_image(&store, &ledger, source, false, platform)?
+                    .filter(|image| ledger.tags.removed_platform(&image.manifest).is_none())
+                    .ok_or_else(|| Rejected(404, "image is not staged".into()))
+            } else {
+                Self::operation_image(&store, &ledger, reference)
+            };
+            match image {
                 Ok(image) => {
                     let (_, target) = image
                         .metadata
@@ -3381,6 +3443,7 @@ impl Owner {
     fn pull_image(
         &self,
         reference: &str,
+        platform: LinuxPlatform,
         credentials: Option<&registry_auth::Credentials>,
         cancelled: impl Fn() -> bool + Sync,
     ) -> Result<Value, Rejected> {
@@ -3403,6 +3466,11 @@ impl Owner {
         }
         let credentials = credentials.filter(|value| !value.is_anonymous());
         if self.boot_reference(reference) {
+            if platform != LinuxPlatform::Arm64 {
+                return Err(Rejected::bad(
+                    "boot image does not match the specified platform linux/amd64",
+                ));
+            }
             if credentials.is_some() {
                 return Err(Rejected::bad(
                     "registry credentials require an allowlisted local origin",
@@ -3411,6 +3479,11 @@ impl Owner {
             return Ok(json!({"status":"Image is already staged","id":reference}));
         }
         let mut store = self.image_store(&ledger)?;
+        if platform == LinuxPlatform::Amd64 && !store.qemu_x86_64 {
+            return Err(Rejected::bad(
+                "unsupported linux/amd64 platform, this guest lacks QEMU",
+            ));
+        }
         let tagged = if reference.contains('@') {
             store
                 .validate_reference(reference)
@@ -3431,10 +3504,11 @@ impl Owner {
         drop(ledger);
         let (image, verified_pull) = match &tagged {
             Some(reference) => store
-                .prepare_tagged(reference, credentials)
+                .prepare_tagged(reference, platform, credentials)
                 .map(|image| (image, true)),
             None => store.prepare(
                 reference,
+                platform,
                 credentials,
                 self.build_client
                     .as_ref()
@@ -3563,10 +3637,11 @@ impl Owner {
         let mut tags = ledger.tags.clone();
         tags.retain_stored_manifests(store.root());
         let record_changed = if let Some(reference) = tagged {
-            tags.insert(
+            tags.insert_pull(
                 &reference.name,
                 reference.tag,
                 image.metadata.reference.clone(),
+                image.source_index.clone(),
             )?;
             true
         } else {
@@ -3609,6 +3684,7 @@ impl Owner {
         let archives = archive::read(
             decompressed.as_ref().unwrap_or(file),
             store.archive_layer_limit(),
+            platforms,
         )
         .map_err(|error| Rejected::bad(format!("{error:#}")))?;
         archive::require_platforms(&archives, platforms)
@@ -3737,15 +3813,27 @@ impl Owner {
         &self,
         store: &registry::Store,
         ledger: &Ledger,
-        reference: &str,
+        name: &str,
+        platforms: &[archive::Platform],
     ) -> Result<(String, String), Rejected> {
+        let reference = ledger.tags.resolve(name);
         if self.boot_reference(reference) {
             let manifest = store
                 .manifest_for_reference(&self.image.reference)
                 .map_err(|error| Rejected::internal(format!("read boot manifest: {error:#}")))?;
             return Ok((self.image.reference.clone(), manifest.into_owned()));
         }
-        let image = Self::operation_image(store, ledger, reference)?;
+        // The visible tag can point at either materialized child of a
+        // verified index. Match explicit platform requests just like create.
+        let image = match platforms {
+            [requested] => {
+                let platform = LinuxPlatform::parse(&requested.to_string())?;
+                Self::resolve_create_image(store, ledger, name, false, Some(platform))?
+                    .filter(|image| ledger.tags.removed_platform(&image.manifest).is_none())
+                    .ok_or_else(|| Rejected(404, "image is not staged".into()))?
+            }
+            _ => Self::operation_image(store, ledger, reference)?,
+        };
         Ok((image.metadata.reference, image.manifest))
     }
 
@@ -3777,8 +3865,7 @@ impl Owner {
     ) -> Result<Value, Rejected> {
         let ledger = self.ledger.lock().unwrap();
         let store = self.image_store(&ledger)?;
-        let (canonical, manifest) =
-            self.archived_image(&store, &ledger, ledger.tags.resolve(name))?;
+        let (canonical, manifest) = self.archived_image(&store, &ledger, name, platforms)?;
         Self::check_archive_platform(&store, &manifest, name, platforms)?;
         let target = canonical
             .rsplit_once('@')
@@ -3803,7 +3890,7 @@ impl Owner {
         let mut targets = BTreeMap::<(String, String), BTreeSet<String>>::new();
         for name in names {
             let reference = ledger.tags.resolve(name);
-            let (canonical, manifest) = self.archived_image(&store, &ledger, reference)?;
+            let (canonical, manifest) = self.archived_image(&store, &ledger, name, platforms)?;
             Self::check_archive_platform(&store, &manifest, name, platforms)?;
             let target = if platforms.len() == 1 {
                 manifest.clone()
@@ -4633,6 +4720,7 @@ impl Owner {
         &self,
         name: Option<&str>,
         config: Value,
+        platform: Option<LinuxPlatform>,
         client: &std::os::unix::net::UnixStream,
     ) -> Result<Arc<Item>, Rejected> {
         if name.is_some_and(build_api::private_worker_name) {
@@ -4658,7 +4746,7 @@ impl Owner {
                 gateway.release_idle(self)?;
             }
         }
-        self.create_item_cancellable(name, config, None, Some(client))
+        self.create_item_cancellable(name, config, None, platform, Some(client))
     }
 
     fn install_layer_plan(
@@ -4705,6 +4793,7 @@ impl Owner {
         id: &str,
         reference: &str,
         restoring: bool,
+        platform: Option<LinuxPlatform>,
         client: Option<&std::os::unix::net::UnixStream>,
     ) -> Result<(MutexGuard<'_, Ledger>, Option<registry::Image>), Rejected> {
         let lock = || {
@@ -4718,12 +4807,13 @@ impl Owner {
         if ledger.closing || ledger.poisoned {
             return Err(Rejected(409, "native state is unresolved".into()));
         }
-        let reference = ledger.tags.resolve(reference);
-        if self.boot_reference(reference) {
+        if self.boot_reference(ledger.tags.resolve(reference)) {
             return Ok((ledger, None));
         }
         let store = self.image_store(&ledger)?;
-        let Some(image) = Self::resolve_create_image(&store, &ledger, reference, restoring)? else {
+        let Some(image) =
+            Self::resolve_create_image(&store, &ledger, reference, restoring, platform)?
+        else {
             return Ok((ledger, None));
         };
         if image.metadata.config_digest == self.image.config_digest
@@ -4783,7 +4873,7 @@ impl Owner {
         config: Value,
         restored: Option<(&str, &container_store::Record)>,
     ) -> Result<Arc<Item>, Rejected> {
-        self.create_item_cancellable(name, config, restored, None)
+        self.create_item_cancellable(name, config, restored, None, None)
     }
 
     fn create_item_cancellable(
@@ -4791,6 +4881,7 @@ impl Owner {
         name: Option<&str>,
         mut config: Value,
         restored: Option<(&str, &container_store::Record)>,
+        platform: Option<LinuxPlatform>,
         client: Option<&std::os::unix::net::UnixStream>,
     ) -> Result<Arc<Item>, Rejected> {
         if name.is_some_and(|name| !request::name(name)) {
@@ -4852,7 +4943,7 @@ impl Owner {
         drop(preflight);
         let reference = config["Image"].as_str().unwrap_or_default();
         let (mut ledger, installed) =
-            self.prepare_create_image(&id, reference, restored.is_some(), client)?;
+            self.prepare_create_image(&id, reference, restored.is_some(), platform, client)?;
         if ledger.active.len() >= CONTAINERS || ledger.poisoned || ledger.closing {
             return Err(Rejected(
                 409,
@@ -4985,9 +5076,9 @@ impl Owner {
                         .expect("Docker config")
                         .remove("ExposedPorts");
                 }
-                self.process(&ledger, &process, restored.is_some(), installed)?
+                self.process(&ledger, &process, restored.is_some(), platform, installed)?
             } else {
-                self.process(&ledger, &config, restored.is_some(), installed)?
+                self.process(&ledger, &config, restored.is_some(), platform, installed)?
             };
         drop(image);
         if let Some(expected) = worker_config {
@@ -5012,6 +5103,9 @@ impl Owner {
                 conjet_launch_service::build_snapshot::Snapshotter::Overlay.worker_arg();
             if self.pinned_build_registry {
                 args.push(BUILDKIT_REGISTRY_CONFIG);
+            }
+            if self.qemu_x86_64 {
+                args.extend(conjet_launch_service::spec::BUILDKIT_QEMU_PLATFORMS);
             }
             if let Some(flags) = config["Cmd"].as_array() {
                 args.extend(flags.iter().filter_map(Value::as_str));
@@ -6630,10 +6724,12 @@ mod create_tests {
         }
         let config = json!({"Image":"app", "HostConfig":{"NetworkMode":"none"}});
         let (ledger, installed) = owner
-            .prepare_create_image("test", "app", false, None)
+            .prepare_create_image("test", "app", false, None, None)
             .unwrap();
         assert_eq!(installed.as_ref().unwrap().metadata.reference, target);
-        assert!(matches!(owner.process(&ledger, &config, false, installed),
-            Err(Rejected(404, message)) if message == "image is not staged"));
+        assert!(
+            matches!(owner.process(&ledger, &config, false, None, installed),
+            Err(Rejected(404, message)) if message == "image is not staged")
+        );
     }
 }

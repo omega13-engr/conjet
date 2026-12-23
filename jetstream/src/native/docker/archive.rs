@@ -104,7 +104,9 @@ impl Platform {
             "x86_64" | "x86-64" => architecture = "amd64".into(),
             _ => {}
         }
-        if architecture == "arm64" && matches!(variant.as_str(), "8" | "v8" | "8.0" | "v8.0") {
+        if (architecture == "arm64" && matches!(variant.as_str(), "8" | "v8" | "8.0" | "v8.0"))
+            || (architecture == "amd64" && variant == "v1")
+        {
             variant.clear();
         }
         (os, architecture, variant)
@@ -235,7 +237,11 @@ pub(super) fn decompress(mut file: &File, scratch: &Path) -> anyhow::Result<Opti
     Ok(Some(output))
 }
 
-pub(super) fn read(mut file: &File, layer_limit: u64) -> anyhow::Result<Vec<Import<'_>>> {
+pub(super) fn read<'a>(
+    mut file: &'a File,
+    layer_limit: u64,
+    platforms: &[Platform],
+) -> anyhow::Result<Vec<Import<'a>>> {
     let _parse = super::timing::Span::new("", 0, "archive_parse");
     file.rewind()?;
     let length = file.metadata()?.len();
@@ -302,7 +308,7 @@ pub(super) fn read(mut file: &File, layer_limit: u64) -> anyhow::Result<Vec<Impo
         );
     }
     if parts.contains_key("oci-layout") {
-        return read_oci(file, &parts, layer_limit);
+        return read_oci(file, &parts, layer_limit, platforms);
     }
     let records: Vec<Record> = serde_json::from_slice(&read_metadata(
         file,
@@ -370,7 +376,9 @@ fn index_descriptors(bytes: &[u8]) -> anyhow::Result<(&'static str, Vec<Value>)>
 
 pub(super) fn resolve_index(
     root: IndexBlob,
+    platforms: &[super::LinuxPlatform],
     mut read_child: impl FnMut(&str) -> anyhow::Result<Option<Vec<u8>>>,
+    available: impl Fn(&str) -> anyhow::Result<bool>,
 ) -> anyhow::Result<(OciTarget, Vec<IndexBlob>)> {
     ensure!(
         root.bytes.len() <= oci_stage::METADATA_LIMIT,
@@ -380,17 +388,27 @@ pub(super) fn resolve_index(
         digest(&root.bytes) == root.digest,
         "OCI image index digest mismatch"
     );
-    let mut chain = Vec::new();
     let mut visits = MAX_INDEX_VISITS;
-    let manifest = select_index_manifest(&root, &mut read_child, &mut chain, 1, &mut visits)?
-        .context("OCI index lacks an available Linux ARM64 manifest descriptor")?;
-    chain.push(root);
-    chain.reverse();
-    Ok((manifest, chain))
+    for &platform in platforms {
+        let mut chain = Vec::new();
+        if let Some(manifest) =
+            select_index_manifest(&root, platform, &mut read_child, &mut chain, 1, &mut visits)?
+        {
+            // docker save may retain the original index and omit the
+            // unselected platform's blobs. Never fall back on corrupt bytes.
+            if available(&manifest.digest)? {
+                chain.push(root);
+                chain.reverse();
+                return Ok((manifest, chain));
+            }
+        }
+    }
+    anyhow::bail!("OCI index lacks an available manifest for the requested platform")
 }
 
 fn select_index_manifest(
     index: &IndexBlob,
+    requested: super::LinuxPlatform,
     read_child: &mut impl FnMut(&str) -> anyhow::Result<Option<Vec<u8>>>,
     chain: &mut Vec<IndexBlob>,
     depth: usize,
@@ -404,11 +422,9 @@ fn select_index_manifest(
     let (_, children) = index.descriptors()?;
     for child in children {
         let platform = &child["platform"];
-        let arm64 = platform["os"] == "linux"
-            && platform["architecture"] == "arm64"
-            && (platform["variant"].is_null() || platform["variant"] == "v8");
+        let matches = requested.matches(platform);
         match child["mediaType"].as_str() {
-            Some(IMAGE_MANIFEST | DOCKER_MANIFEST) if arm64 => {
+            Some(IMAGE_MANIFEST | DOCKER_MANIFEST) if matches => {
                 let target: OciTarget = serde_json::from_value(child)?;
                 ensure!(
                     super::request::digest(&target.digest)
@@ -417,7 +433,7 @@ fn select_index_manifest(
                 );
                 return Ok(Some(target));
             }
-            Some(IMAGE_INDEX | DOCKER_LIST) if arm64 || platform.is_null() => {
+            Some(IMAGE_INDEX | DOCKER_LIST) if matches || platform.is_null() => {
                 let target: OciTarget = serde_json::from_value(child)?;
                 ensure!(
                     super::request::digest(&target.digest)
@@ -440,7 +456,7 @@ fn select_index_manifest(
                     "nested OCI image index media type differs"
                 );
                 if let Some(manifest) =
-                    select_index_manifest(&child, read_child, chain, depth + 1, visits)?
+                    select_index_manifest(&child, requested, read_child, chain, depth + 1, visits)?
                 {
                     chain.push(child);
                     return Ok(Some(manifest));
@@ -478,7 +494,13 @@ fn read_oci<'a>(
     file: &'a File,
     parts: &BTreeMap<String, Range<u64>>,
     layer_limit: u64,
+    platforms: &[Platform],
 ) -> anyhow::Result<Vec<Import<'a>>> {
+    use super::LinuxPlatform;
+    let candidates = [LinuxPlatform::Arm64, LinuxPlatform::Amd64]
+        .into_iter()
+        .filter(|p| platforms.is_empty() || platforms.iter().any(|v| v.to_string() == p.name()))
+        .collect::<Vec<_>>();
     let layout: Value = serde_json::from_slice(&read_metadata(file, parts["oci-layout"].clone())?)?;
     ensure!(
         layout["imageLayoutVersion"] == "1.0.0",
@@ -502,8 +524,14 @@ fn read_oci<'a>(
         let (import, size, media_type) = match imports.entry(target.digest.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let import =
-                    read_oci_target(file, parts, layer_limit, &mut checked_layers, &target)?;
+                let import = read_oci_target(
+                    file,
+                    parts,
+                    layer_limit,
+                    &mut checked_layers,
+                    &target,
+                    &candidates,
+                )?;
                 entry.insert((import, target.size, target.media_type.clone()))
             }
         };
@@ -542,9 +570,10 @@ fn read_oci_target<'a>(
     mut layer_limit: u64,
     checked_layers: &mut BTreeSet<String>,
     target: &OciTarget,
+    candidates: &[super::LinuxPlatform],
 ) -> anyhow::Result<Import<'a>> {
     let root = metadata_blob(file, parts, &target.digest, target.size)?;
-    let (manifest_digest, media_type, bytes, indexes) = match target.media_type.as_str() {
+    let (manifest_digest, media_type, bytes, indexes, platform) = match target.media_type.as_str() {
         IMAGE_INDEX | DOCKER_LIST => {
             ensure!(
                 index_descriptors(&root)?.0 == target.media_type,
@@ -555,21 +584,30 @@ fn read_oci_target<'a>(
                     digest: target.digest.clone(),
                     bytes: root,
                 },
+                candidates,
                 |digest| {
                     parts
                         .get(&blob_path(digest)?)
                         .map(|extent| read_metadata(file, extent.clone()))
                         .transpose()
                 },
+                |digest| Ok(parts.contains_key(&blob_path(digest)?)),
             )?;
             let bytes = metadata_blob(file, parts, &selected.digest, selected.size)?;
-            (selected.digest, selected.media_type, bytes, indexes)
+            (
+                selected.digest,
+                selected.media_type,
+                bytes,
+                indexes,
+                selected.platform,
+            )
         }
         IMAGE_MANIFEST | DOCKER_MANIFEST => (
             target.digest.clone(),
             target.media_type.clone(),
             root,
             Vec::new(),
+            None,
         ),
         _ => anyhow::bail!("invalid OCI archive target media type"),
     };
@@ -582,6 +620,12 @@ fn read_oci_target<'a>(
         "OCI archive manifest media type differs from its content"
     );
     let config = metadata_blob(file, parts, &image.config.digest, image.config.size as u64)?;
+    if let Some(expected) = platform {
+        ensure!(
+            expected.matches(&serde_json::from_slice(&config)?),
+            "OCI index platform differs from image config"
+        );
+    }
     let mut blobs = BTreeMap::from([
         (manifest_digest.clone(), Blob::Inline(bytes)),
         (image.config.digest, Blob::Inline(config)),
@@ -840,6 +884,19 @@ fn blob_path(digest: &str) -> anyhow::Result<String> {
     Ok(format!("blobs/sha256/{suffix}"))
 }
 
+/// containerd imports this annotation verbatim. Use the fully qualified
+/// repository so Docker can look up the tag after normalizing user input.
+/// The legacy manifest.json RepoTags keep their familiar Docker spelling.
+fn oci_image_name(tag: &str) -> String {
+    match tag.split_once('/') {
+        None => format!("docker.io/library/{tag}"),
+        Some((authority, _)) if authority == "localhost" || authority.contains(['.', ':']) => {
+            tag.to_owned()
+        }
+        Some(_) => format!("docker.io/{tag}"),
+    }
+}
+
 pub(super) fn export(
     store: &Store,
     targets: BTreeMap<(String, String), BTreeSet<String>>,
@@ -894,7 +951,7 @@ pub(super) fn export(
                 let mut named = descriptor.clone();
                 let (_, version) = tag.rsplit_once(':').context("invalid image archive tag")?;
                 named["annotations"] = json!({
-                    "io.containerd.image.name": tag,
+                    "io.containerd.image.name": oci_image_name(tag),
                     "org.opencontainers.image.ref.name": version,
                 });
                 descriptors.push(named);
@@ -958,6 +1015,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exported_tags_have_containerd_repository_names() {
+        for (tag, expected) in [
+            ("web:qa", "docker.io/library/web:qa"),
+            ("team/web:qa", "docker.io/team/web:qa"),
+            ("localhost:5000/web:qa", "localhost:5000/web:qa"),
+            (
+                "registry.example/team/web:qa",
+                "registry.example/team/web:qa",
+            ),
+            (
+                "docker.io/library/node:25-alpine",
+                "docker.io/library/node:25-alpine",
+            ),
+        ] {
+            assert_eq!(oci_image_name(tag), expected);
+            assert_eq!(
+                super::super::image::Tags::key(expected),
+                super::super::image::Tags::key(tag)
+            );
+        }
+    }
+
+    #[test]
     fn nested_index_checks_child_size_and_digest() {
         let child = serde_json::to_vec(&json!({
             "schemaVersion":2, "mediaType":IMAGE_INDEX, "manifests":[{
@@ -979,7 +1059,9 @@ mod tests {
                     digest: digest(&bytes),
                     bytes,
                 },
+                &[super::super::LinuxPlatform::Arm64],
                 |_| Ok(Some(child.clone())),
+                |_| Ok(true),
             );
             assert!(result
                 .err()
@@ -1036,7 +1118,7 @@ mod tests {
                 tar.append_data(&mut header, name, data).unwrap();
             }
             let file = tar.into_inner().unwrap();
-            let result = read(&file, 1024);
+            let result = read(&file, 1024, &[]);
             if let Some(expected) = failure {
                 assert!(result.err().unwrap().to_string().contains(expected));
             } else {
@@ -1075,7 +1157,7 @@ mod tests {
             }
             let mut file = builder.into_inner().unwrap();
             file.rewind().unwrap();
-            let result = read(&file, 1024 * 1024);
+            let result = read(&file, 1024 * 1024, &[]);
             if count > oci_stage::LAYERS_LIMIT {
                 assert!(result.err().unwrap().to_string().contains("layer count"));
                 continue;
@@ -1158,14 +1240,14 @@ mod tests {
             .unwrap();
         let mut file = archive.into_inner().unwrap();
         file.rewind().unwrap();
-        let images = read(&file, size).unwrap();
+        let images = read(&file, size, &[]).unwrap();
         assert_eq!(images.len(), 1);
         assert!(images[0].blobs.values().any(
             |blob| matches!(blob, Blob::Extent { bytes, .. } if bytes.end - bytes.start == size)
         ));
         drop(images);
         file.rewind().unwrap();
-        assert!(read(&file, size - 1)
+        assert!(read(&file, size - 1, &[])
             .err()
             .unwrap()
             .to_string()

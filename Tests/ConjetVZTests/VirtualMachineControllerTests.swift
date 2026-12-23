@@ -4,6 +4,121 @@ import Darwin
 import XCTest
 
 final class VirtualMachineControllerTests: XCTestCase {
+    func testNativeDirectoryUsesPhysicalSocketPath() throws {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: directory) }
+        let alias = directory.appendingPathComponent("alias")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: directory)
+        let resolved = try ManagedNativeDocker.canonicalDirectory(alias)
+        let physical = try XCTUnwrap(realpath(directory.path, nil))
+        defer { free(physical) }
+        XCTAssertEqual(resolved.path, String(cString: physical))
+    }
+
+    func testQEMUUsesSeparateDiskVerifiedImageAndPrivateDockerSocket() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = ConjetPaths(home: root)
+        try paths.ensureBaseDirectories()
+        var config = ConjetConfig.nativeDockerDefault
+        try config.selectVM(backend: .qemu)
+        try config.validateHostCapacity(paths: paths)
+        let location = try ManagedQEMUDocker.imageLocation(paths: paths)
+        XCTAssertTrue(location.hasPrefix("https://github.com/abiosoft/colima-core/releases/download/"))
+        let data = try ManagedQEMUDocker.configuration(paths: paths, config: config, image: location)
+        let spec = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(spec["arch"] as? String, "x86_64")
+        XCTAssertEqual(spec["vmType"] as? String, "qemu")
+        XCTAssertEqual(spec["memory"] as? String, "2048MiB")
+        XCTAssertEqual((spec["mounts"] as? [Any])?.count, 0)
+        XCTAssertEqual((spec["ssh"] as? [String: Bool])?["loadDotSSHPubKeys"], false)
+        XCTAssertEqual((spec["ssh"] as? [String: Bool])?["forwardAgent"], false)
+        XCTAssertEqual((spec["images"] as? [[String: String]])?.first?["digest"], "sha256:" + ManagedQEMUDocker.imageSHA256)
+        XCTAssertEqual((spec["portForwards"] as? [[String: String]])?.first?["hostSocket"], paths.dockerSocket.path)
+        let status = VirtualMachineController().status(store: VMImageStore(paths: paths), backend: .qemu)
+        XCTAssertEqual(status.backend, .qemu)
+        XCTAssertEqual(status.state, .stopped)
+        XCTAssertEqual(status.dataDiskPath, paths.vmDirectory.appendingPathComponent("qemu/x/disk").path)
+        XCTAssertEqual(status.serialLogPath, paths.qemuInstance.appendingPathComponent("serial.log").path)
+        try Data("unverified".utf8).write(to: paths.vmDirectory.appendingPathComponent(ManagedQEMUDocker.imageName))
+        XCTAssertThrowsError(try ManagedQEMUDocker.imageLocation(paths: paths))
+        config.runtime = "oci-direct"
+        XCTAssertThrowsError(try config.validateHostCapacity(paths: paths))
+    }
+
+    func testQEMUResidentMemoryRequiresTheExpectedProcessParent() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("qemu.pid")
+        XCTAssertNil(ManagedQEMUDocker.residentMiB(pidFile: file, hostAgent: getppid()))
+        try Data("\(getpid())\n".utf8).write(to: file)
+        XCTAssertGreaterThan(try XCTUnwrap(ManagedQEMUDocker.residentMiB(pidFile: file, hostAgent: getppid())), 0)
+        XCTAssertNil(ManagedQEMUDocker.residentMiB(pidFile: file, hostAgent: getpid()))
+        let link = root.appendingPathComponent("alias")
+        try manager.createSymbolicLink(at: link, withDestinationURL: file)
+        XCTAssertNil(ManagedQEMUDocker.residentMiB(pidFile: link, hostAgent: getppid()))
+        try Data("123\n456".utf8).write(to: file)
+        XCTAssertNil(ManagedQEMUDocker.residentMiB(pidFile: file, hostAgent: getppid()))
+    }
+
+    func testQEMUDiskRejectsAliasesAndSharedWritesBeforeRestart() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let paths = ConjetPaths(home: root)
+        try manager.createDirectory(at: paths.qemuInstance, withIntermediateDirectories: true)
+        XCTAssertFalse(try ManagedQEMUDocker.hasDisk(paths: paths))
+        let other = root.appendingPathComponent("other")
+        try Data("other".utf8).write(to: other)
+        try manager.createSymbolicLink(at: paths.qemuDisk, withDestinationURL: other)
+        XCTAssertThrowsError(try ManagedQEMUDocker.hasDisk(paths: paths))
+        try manager.removeItem(at: paths.qemuDisk)
+        try manager.linkItem(at: other, to: paths.qemuDisk)
+        XCTAssertThrowsError(try ManagedQEMUDocker.hasDisk(paths: paths))
+        try manager.removeItem(at: paths.qemuDisk)
+        try Data("disk".utf8).write(to: paths.qemuDisk)
+        try manager.setAttributes([.posixPermissions: 0o660], ofItemAtPath: paths.qemuDisk.path)
+        XCTAssertThrowsError(try ManagedQEMUDocker.hasDisk(paths: paths))
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.qemuDisk.path)
+        XCTAssertTrue(try ManagedQEMUDocker.hasDisk(paths: paths))
+        XCTAssertEqual(try Data(contentsOf: other), Data("other".utf8))
+    }
+
+    func testQEMUAuthorizesOnlyTheSelectedDirectoryAndPreservesReadOnlyAliases() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let paths = ConjetPaths(home: root)
+        try paths.ensureBaseDirectories()
+        var config = ConjetConfig.nativeDockerDefault
+        try config.selectVM(backend: .qemu)
+        let selected = root.appendingPathComponent("shared folder")
+        try manager.createDirectory(at: selected, withIntermediateDirectories: false)
+        config.sharedDirectories = [ConjetSharedDirectory(path: selected.path, readOnly: true)]
+        let physical = try ManagedNativeDocker.canonicalDirectory(selected).path
+        let normalized = try config.sharedDirectories[0].validated().path
+        let data = try ManagedQEMUDocker.configuration(paths: paths, config: config, image: ManagedQEMUDocker.imageURL)
+        let spec = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let mounts = try XCTUnwrap(spec["mounts"] as? [[String: Any]])
+        XCTAssertEqual(Set(mounts.compactMap { $0["mountPoint"] as? String }), Set([normalized, physical]))
+        XCTAssertTrue(mounts.allSatisfy { $0["writable"] as? Bool == false && $0["location"] as? String == physical })
+        for invalid in ["unsafe,option", "{{.User}}"] {
+            let url = root.appendingPathComponent(invalid)
+            try manager.createDirectory(at: url, withIntermediateDirectories: false)
+            config.sharedDirectories = [ConjetSharedDirectory(path: url.path, readOnly: true)]
+            XCTAssertThrowsError(try ManagedQEMUDocker.configuration(paths: paths, config: config, image: ManagedQEMUDocker.imageURL))
+        }
+        config.ssh.enabled = false
+        XCTAssertThrowsError(try ManagedQEMUDocker.shellArguments(paths: paths, config: config, command: ["true"]))
+        let network = VirtualMachineController().networkStatus(config: config)
+        XCTAssertEqual(network.proxyEngine, "lima")
+        XCTAssertEqual(network.eventWatcherState, "stopped")
+    }
+
     func testNativeControllerRejectsInvalidResourcesBeforeStartingVMM() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

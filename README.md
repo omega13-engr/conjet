@@ -71,7 +71,9 @@ conjet start
 
 Fresh profiles from the Apple Silicon app or DMG use Native Docker.
 Existing profiles continue to use their configured engine. Native Docker
-supports the pinned ARM64 workload profile described in the release guide.
+runs ARM64 directly and translates Linux AMD64 processes with QEMU on
+demand. A separate QEMU profile can also boot an x86_64 Linux kernel.
+Neither mode needs Rosetta. See [x86_64 setup and limits](docs/x86_64.md).
 [Native Docker scope and rollback](docs/release.md#native-docker-default)
 
 To set resources for a stopped profile, use the CLI or the app's Profiles view.
