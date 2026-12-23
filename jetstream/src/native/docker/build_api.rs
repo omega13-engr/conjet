@@ -316,18 +316,16 @@ impl Worker {
 pub(super) struct Options {
     tag: String,
     no_cache: bool,
+    platform: super::LinuxPlatform,
 }
 
 impl Options {
     pub(super) fn parse(query: &BTreeMap<String, String>) -> Result<Self, Rejected> {
-        if query
+        let platform = query
             .get("platform")
-            .is_some_and(|platform| platform != "linux/arm64")
-        {
-            return Err(Rejected::bad(
-                "only Linux ARM64 Docker builds are supported",
-            ));
-        }
+            .map(|value| super::LinuxPlatform::parse(value))
+            .transpose()?
+            .unwrap_or_default();
         if !query.iter().all(|(key, value)| match key.as_str() {
             "dockerfile" => value == "Dockerfile",
             "networkmode" => value == "none",
@@ -350,6 +348,7 @@ impl Options {
         image::Tags::default().insert(repository, version, String::new())?;
         Ok(Self {
             tag: tag.into_owned(),
+            platform,
             no_cache: query
                 .get("nocache")
                 .is_some_and(|value| matches!(value.as_str(), "1" | "true")),
@@ -579,7 +578,7 @@ impl Client {
                 "--builder",
                 &builder,
                 "--platform",
-                "linux/arm64",
+                options.platform.name(),
                 "--network",
                 "none",
                 "--progress",
@@ -807,6 +806,18 @@ fi
             ("networkmode".into(), "none".into()),
         ]);
         assert_eq!(Options::parse(&query).unwrap().tag, "local/fixture:latest");
+        assert_eq!(
+            Options::parse(&query).unwrap().platform.name(),
+            "linux/arm64"
+        );
+        query.insert("platform".into(), "linux/amd64".into());
+        assert_eq!(
+            Options::parse(&query).unwrap().platform.name(),
+            "linux/amd64"
+        );
+        query.insert("platform".into(), "linux/386".into());
+        assert!(Options::parse(&query).is_err());
+        query.remove("platform");
         query.insert("networkmode".into(), "host".into());
         assert!(Options::parse(&query).is_err());
         query.remove("networkmode");

@@ -79,11 +79,13 @@ struct ProfileConfigDraft: Equatable {
     var profileName: String
     var vmCPUs: Int
     var memoryMiB: Int
-    var architecture: String
+    var architecture: String {
+        didSet { vmBackend = architecture == "x86_64" ? .qemu : .hvfExperimental }
+    }
+    private(set) var vmBackend: ConjetVMBackend
     var diskGiB: Int
     var diskImagePath: String
     var runtime: String
-    var vmBackend: ConjetVMBackend
     var quietStopMinutes: Int
     var enableHostMounts: Bool
     var enableRemovableHostMounts: Bool
@@ -107,10 +109,10 @@ struct ProfileConfigDraft: Equatable {
         self.vmCPUs = config.vmCPUs
         self.memoryMiB = config.memoryMiB
         self.architecture = config.architecture
+        self.vmBackend = config.vmBackend
         self.diskGiB = config.diskGiB
         self.diskImagePath = config.diskImagePath ?? ""
         self.runtime = config.runtime
-        self.vmBackend = config.vmBackend
         self.quietStopMinutes = config.quietStopMinutes
         self.enableHostMounts = config.enableHostMounts
         self.enableRemovableHostMounts = config.enableRemovableHostMounts
@@ -137,7 +139,7 @@ struct ProfileConfigDraft: Equatable {
         let config = ConjetConfig(
             vmCPUs: vmCPUs,
             memoryMiB: memoryMiB,
-            architecture: runtime == .nativeDocker ? ConjetConfig.nativeDockerDefault.architecture : trimmed(architecture),
+            architecture: runtime == .nativeDocker ? vmBackend.architecture : trimmed(architecture),
             diskGiB: diskGiB,
             diskImagePath: runtime == .nativeDocker ? nil : optional(trimmed(diskImagePath)),
             runtime: runtime.rawValue,
@@ -572,14 +574,26 @@ final class ConjetAppState: ObservableObject {
         }
     }
 
-    func refreshProfileHostCapacity(for profile: ConjetProfileContext) {
+    func refreshProfileHostCapacity(for profile: ConjetProfileContext, switchingArchitecture: Bool = false) {
         guard let draft = profileConfigDraft, draft.profileName == profile.name, !profile.rootHomePath.isEmpty else { return }
         let paths = ConjetPaths(home: URL(fileURLWithPath: profile.rootHomePath, isDirectory: true), profileName: profile.name)
         do {
             let native = ConjetContainerRuntimeKind.parse(draft.runtime) == .nativeDocker
-            let capacity = try ConjetHostCapacity.current(paths: paths, nativeDocker: native)
+            let capacity = try ConjetHostCapacity.current(
+                paths: paths, nativeDocker: native, backend: draft.vmBackend
+            )
             // Switching engines must not turn the saved appliance size into a resize request.
-            if let saved = savedProfileConfig, saved.containerRuntime != .nativeDocker {
+            if switchingArchitecture, let saved = savedProfileConfig {
+                if draft.vmBackend == saved.vmBackend, native == (saved.containerRuntime == .nativeDocker) {
+                    profileConfigDraft?.diskGiB = saved.diskGiB
+                } else {
+                    var selected = saved
+                    selected.vmBackend = draft.vmBackend
+                    selected.runtime = draft.runtime
+                    selected.selectExistingDisk(paths: paths)
+                    profileConfigDraft?.diskGiB = selected.diskGiB
+                }
+            } else if let saved = savedProfileConfig, saved.containerRuntime != .nativeDocker, draft.vmBackend != .qemu {
                 if native, draft.diskGiB == saved.diskGiB {
                     profileConfigDraft?.diskGiB = capacity.minimumDiskGiB
                 } else if !native, draft.diskGiB == profileHostCapacity?.minimumDiskGiB {

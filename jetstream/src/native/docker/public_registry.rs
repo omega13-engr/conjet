@@ -10,6 +10,8 @@ use anyhow::{ensure, Context};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::LinuxPlatform;
+
 pub(super) mod metadata;
 
 const ACCEPT: &str = "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json";
@@ -124,10 +126,14 @@ pub(super) fn named(name: &str) -> anyhow::Result<Cow<'_, str>> {
     Ok(repository)
 }
 
-pub(super) fn verified_manifest(body: &[u8], expected: &str) -> anyhow::Result<ResolvedManifest> {
+pub(super) fn verified_manifest(
+    body: &[u8],
+    expected: &str,
+    platform: LinuxPlatform,
+) -> anyhow::Result<ResolvedManifest> {
     let digest = format!("sha256:{:x}", Sha256::digest(body));
     ensure!(digest == expected, "registry manifest digest mismatch");
-    parse_manifest(body, digest)
+    parse_manifest(body, digest, platform)
 }
 
 pub(super) fn valid_tag(tag: &str) -> bool {
@@ -158,11 +164,18 @@ impl ResolvedManifest {
     }
 }
 
-pub(super) fn resolve_manifest(body: &[u8]) -> anyhow::Result<ResolvedManifest> {
-    parse_manifest(body, format!("sha256:{:x}", Sha256::digest(body)))
+pub(super) fn resolve_manifest(
+    body: &[u8],
+    platform: LinuxPlatform,
+) -> anyhow::Result<ResolvedManifest> {
+    parse_manifest(body, format!("sha256:{:x}", Sha256::digest(body)), platform)
 }
 
-fn parse_manifest(body: &[u8], source_digest: String) -> anyhow::Result<ResolvedManifest> {
+fn parse_manifest(
+    body: &[u8],
+    source_digest: String,
+    platform: LinuxPlatform,
+) -> anyhow::Result<ResolvedManifest> {
     let document: Value = serde_json::from_slice(body)?;
     ensure!(
         document["schemaVersion"] == 2,
@@ -187,13 +200,13 @@ fn parse_manifest(body: &[u8], source_digest: String) -> anyhow::Result<Resolved
                 .as_array()
                 .context("registry index lacks manifest descriptors")?
                 .iter()
-                .find(|entry| {
-                    let platform = &entry["platform"];
-                    platform["os"] == "linux"
-                        && platform["architecture"] == "arm64"
-                        && (platform["variant"].is_null() || platform["variant"] == "v8")
-                })
-                .context("registry index lacks a Linux ARM64 manifest")?;
+                .find(|entry| platform.matches(&entry["platform"]))
+                .with_context(|| {
+                    format!(
+                        "no matching manifest for {} in registry index",
+                        platform.name()
+                    )
+                })?;
             ensure!(
                 matches!(
                     entry["mediaType"].as_str(),
@@ -288,6 +301,7 @@ impl Token {
         &self,
         repository: &str,
         tag: &str,
+        platform: LinuxPlatform,
         deadline: Instant,
     ) -> anyhow::Result<(ResolvedManifest, Vec<u8>)> {
         let mut body = Vec::new();
@@ -300,7 +314,7 @@ impl Token {
             &mut body,
         )
         .with_context(|| format!("could not resolve Docker Hub tag {repository}:{tag}"))?;
-        Ok((resolve_manifest(&body)?, body))
+        Ok((resolve_manifest(&body, platform)?, body))
     }
 
     pub(super) fn download(
@@ -634,23 +648,41 @@ mod tests {
     }
 
     #[test]
-    fn pinned_index_verifies_bytes_before_selecting_arm64() {
+    fn pinned_index_verifies_bytes_before_selecting_linux_platform() {
         let child = format!("sha256:{}", "b".repeat(64));
+        let intel = format!("sha256:{}", "e".repeat(64));
         let body = serde_json::to_vec(
             &serde_json::json!({"schemaVersion":2,"mediaType":IMAGE_INDEX,
             "manifests":[{"mediaType":IMAGE_MANIFEST,"digest":child,"size":512,
-            "platform":{"os":"linux","architecture":"arm64","variant":"v8"}}]}),
+            "platform":{"os":"linux","architecture":"arm64","variant":"v8"}},
+            {"mediaType":IMAGE_MANIFEST,"digest":intel,"size":384,
+             "platform":{"os":"linux","architecture":"amd64"}}]}),
         )
         .unwrap();
         let digest = format!("sha256:{:x}", Sha256::digest(&body));
-        let resolved = verified_manifest(&body, &digest).unwrap();
+        let resolved = verified_manifest(&body, &digest, LinuxPlatform::Arm64).unwrap();
         assert_eq!(resolved.digest, child);
         assert_eq!(resolved.source_digest(), digest);
-        assert_eq!(resolve_manifest(&body).unwrap().source_digest(), digest);
+        let translated = verified_manifest(&body, &digest, LinuxPlatform::Amd64).unwrap();
+        assert_eq!(translated.digest, intel);
+        assert_eq!(translated.size, 384);
+        assert_eq!(translated.source_digest(), digest);
+        assert_eq!(
+            resolve_manifest(&body, LinuxPlatform::Arm64)
+                .unwrap()
+                .source_digest(),
+            digest
+        );
         let mut modified = body.clone();
         modified.push(b' ');
-        assert!(verified_manifest(&modified, &digest).is_err());
-        assert!(verified_manifest(&body, &format!("sha256:{}", "c".repeat(64))).is_err());
+        assert!(verified_manifest(&modified, &digest, LinuxPlatform::Arm64).is_err());
+        assert!(verified_manifest(&modified, &digest, LinuxPlatform::Amd64).is_err());
+        assert!(verified_manifest(
+            &body,
+            &format!("sha256:{}", "c".repeat(64)),
+            LinuxPlatform::Arm64
+        )
+        .is_err());
     }
 
     #[test]
@@ -693,7 +725,9 @@ mod tests {
                  "digest":arm_digest, "size":42, "mediaType":IMAGE_MANIFEST}
             ]
         });
-        let resolve = |index: &Value| resolve_manifest(&serde_json::to_vec(index).unwrap());
+        let resolve = |index: &Value| {
+            resolve_manifest(&serde_json::to_vec(index).unwrap(), LinuxPlatform::Arm64)
+        };
         let descriptor = resolve(&index).unwrap();
         assert_eq!(descriptor.digest, arm_digest);
         assert_eq!(descriptor.size, 42);
@@ -715,14 +749,14 @@ mod tests {
     #[test]
     fn a_single_manifest_is_content_addressed() {
         let body = br#"{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#;
-        let resolved = resolve_manifest(body).unwrap();
+        let resolved = resolve_manifest(body, LinuxPlatform::Arm64).unwrap();
         assert_eq!(
             resolved.digest,
             format!("sha256:{:x}", Sha256::digest(body))
         );
         assert_eq!(resolved.size, body.len());
         assert_eq!(
-            verified_manifest(body, &resolved.digest)
+            verified_manifest(body, &resolved.digest, LinuxPlatform::Arm64)
                 .unwrap()
                 .source_digest(),
             resolved.digest

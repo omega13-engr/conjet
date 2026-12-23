@@ -20,7 +20,7 @@ Options:
 USAGE
 }
 
-ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+ROOT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 CONFIGURATION="release"
 APP_VERSION="$(cat "$ROOT_DIR/VERSION" 2>/dev/null || printf '0.0.0')"
 DIST_DIR="$ROOT_DIR/dist"
@@ -99,7 +99,7 @@ case "$CONFIGURATION" in
     ;;
 esac
 
-if ! printf '%s\n' "$APP_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
   echo "invalid app version: $APP_VERSION" >&2
   exit 2
 fi
@@ -158,6 +158,13 @@ if [ -n "$NATIVE_CORE_ASSETS" ]; then
   fi
   NATIVE_CORE_ASSETS="$(CDPATH='' cd -- "$NATIVE_CORE_ASSETS" && pwd)"
   (cd "$NATIVE_CORE_ASSETS" && shasum -a 512 -c "$ROOT_DIR/build-support/native-core-kernel.sha512")
+  (cd "$NATIVE_CORE_ASSETS" && shasum -a 256 -c "$ROOT_DIR/build-support/native-qemu.sha256")
+  # The digest-pinned interpreter is distributed as static PIE.
+  case "$(file -b "$NATIVE_CORE_ASSETS/qemu-x86_64")" in
+    "ELF 64-bit LSB "*"ARM aarch64"*"static-pie linked"*) ;;
+    *) static_arm64_guest "$NATIVE_CORE_ASSETS/qemu-x86_64" ;;
+  esac
+  cmp "$ROOT_DIR/build-support/native-qemu-source.txt" "$NATIVE_CORE_ASSETS/qemu-source.txt"
   static_arm64_guest "$NATIVE_CORE_ASSETS/conjet-memd"
   static_arm64_guest "$NATIVE_CORE_ASSETS/conjet-reclaimd"
   test -s "$NATIVE_CORE_ASSETS/boot-image"
@@ -237,6 +244,7 @@ if [ -x "$RUST_TARGET_DIR/release/jetstream" ]; then
       if [ -n "$NATIVE_CORE_ASSETS" ]; then
         mkdir "$tools/NativeCore"
         install -m 0644 "$NATIVE_CORE_ASSETS/"{Image,conjet-memd,conjet-reclaimd} "$tools/NativeCore/"
+        install -m 0644 "$NATIVE_CORE_ASSETS/"{qemu-x86_64,qemu-COPYING,qemu-source.txt} "$tools/NativeCore/"
         install -m 0644 "$NATIVE_CORE_ASSETS/"{boot-image,volume.tar.gz} "$tools/NativeCore/"
         /usr/bin/ditto "$NATIVE_CORE_ASSETS/BootOCI" "$tools/NativeCore/BootOCI"
         install -m 0644 "$ROOT_DIR/build-support/native-core-kernel.sha512" "$tools/NativeCore/kernel.sha512"
@@ -268,7 +276,7 @@ fi
 shopt -s nullglob
 for resource_bundle in "$BUILD_DIR"/*ConjetApp*.resources "$BUILD_DIR"/*conjet_ConjetApp.resources; do
   if [ -d "$resource_bundle" ]; then
-    rm -rf "$APP_RESOURCES/$(basename "$resource_bundle")" "$HELPER_RESOURCES/$(basename "$resource_bundle")"
+    rm -rf "${APP_RESOURCES:?}/$(basename "$resource_bundle")" "${HELPER_RESOURCES:?}/$(basename "$resource_bundle")"
     /usr/bin/ditto "$resource_bundle" "$APP_RESOURCES/$(basename "$resource_bundle")"
     /usr/bin/ditto "$resource_bundle" "$HELPER_RESOURCES/$(basename "$resource_bundle")"
   fi

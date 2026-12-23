@@ -16,6 +16,24 @@ public struct DockerSocketReadinessProbe: Sendable {
             && response.body.trimmingCharacters(in: .whitespacesAndNewlines) == "OK"
     }
 
+    /// A full Docker guest timestamps /info in the daemon. This avoids
+    /// starting a shell or requiring interactive SSH for clock diagnostics.
+    package func systemTime(timeoutSeconds: TimeInterval = 2) throws -> Date {
+        let response = try httpResponse(path: "/info", timeoutSeconds: timeoutSeconds)
+        guard response.statusCode == 200,
+              let info = try JSONSerialization.jsonObject(with: Data(response.body.utf8)) as? [String: Any],
+              info["message"] == nil, let timestamp = info["SystemTime"] as? String else {
+            throw ConjetError.decoding("Docker did not report its system time")
+        }
+        // Docker uses RFC3339Nano, omitting the fraction for whole seconds.
+        let formatter = ISO8601DateFormatter()
+        if timestamp.contains(".") { formatter.formatOptions.insert(.withFractionalSeconds) }
+        guard let time = formatter.date(from: timestamp) else {
+            throw ConjetError.decoding("Docker reported an invalid system time")
+        }
+        return time
+    }
+
     public func isReady(timeoutSeconds: TimeInterval = 1) -> Bool {
         guard ping(timeoutSeconds: timeoutSeconds) else {
             return false

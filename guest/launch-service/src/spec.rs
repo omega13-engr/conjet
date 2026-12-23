@@ -56,6 +56,12 @@ pub const BUILDKIT_NATIVE_ARGS: &[&str] = &[
 ];
 pub const BUILDKIT_NETWORK_ENTITLEMENT: &str = "--allow-insecure-entitlement=network.host";
 pub const BUILDKIT_REGISTRY_CONFIG: &str = "--config=/run/conjet/buildkit-registry.toml";
+/// Keep the native platform first. The worker's probe runs in a restricted
+/// namespace and cannot discover the interpreter pinned by guest PID 1.
+pub const BUILDKIT_QEMU_PLATFORMS: [&str; 2] = [
+    "--oci-worker-platform=linux/arm64",
+    "--oci-worker-platform=linux/amd64",
+];
 pub const BUILDKIT_REGISTRY_PORT: u16 = 5001;
 
 pub fn buildkit_control_exec(image: &str, argv: &[String]) -> bool {
@@ -878,6 +884,15 @@ impl LaunchSpec {
                 .is_some_and(|extra| {
                     let extra = match extra {
                         [flag, rest @ ..] if flag == BUILDKIT_REGISTRY_CONFIG => rest,
+                        _ => extra,
+                    };
+                    let extra = match extra {
+                        [native, translated, rest @ ..]
+                            if [native.as_str(), translated.as_str()]
+                                == BUILDKIT_QEMU_PLATFORMS =>
+                        {
+                            rest
+                        }
                         _ => extra,
                     };
                     extra.is_empty() || extra == [BUILDKIT_NETWORK_ENTITLEMENT]
@@ -1839,6 +1854,15 @@ mod tests {
         });
         let validate = |spec| LaunchRequest { spec, ..valid() }.validate_oci();
         assert!(validate(spec.clone()).is_ok());
+        let mut translated = spec.clone();
+        translated.argv.push(BUILDKIT_REGISTRY_CONFIG.into());
+        translated
+            .argv
+            .extend(BUILDKIT_QEMU_PLATFORMS.map(String::from));
+        translated.argv.push(BUILDKIT_NETWORK_ENTITLEMENT.into());
+        assert!(validate(translated.clone()).is_ok());
+        translated.argv.remove(BUILDKIT_NATIVE_ARGS.len() + 1);
+        assert_eq!(validate(translated).err(), Some(SpecError::Identity));
         let mut extra = spec.clone();
         extra.volumes.push(volume("/extra"));
         assert!(!extra.can_start_buildkit());

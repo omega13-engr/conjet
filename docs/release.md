@@ -97,12 +97,18 @@ appliance runtime. The older app can then open the original Docker disk.
 The rollback rehearsal retained a named volume on the appliance and
 verified each inactive engine's disk checksum during the switch.
 
-The native scope covers the pinned Linux ARM64 public images, local image
-archives, named volumes, and the qualified Docker Buildx worker. Writable
+The native scope covers Linux ARM64 and AMD64 public images from supported
+registries, local image archives, named volumes and the Docker Buildx worker.
+The x86_64 guest interpreter and license are pinned in
+`build-support/native-qemu.sha256`. Verify the source notice and matching
+upstream sources alongside the release artifacts. Check all three copies
+of the interpreter, license and source notice in the app, helper and DMG
+CLI payload. The full x86_64 system emulator is a separate, optional
+Homebrew package. See [x86_64 setup](x86_64.md). Writable
 container layers and local image aliases are scoped to a boot. Host binds
 use owned directories inside `run/native-data/binds` when host mounts are
-enabled. SSH, privileged containers, arbitrary registries, removable host
-binds, and AMD64 images use the Docker appliance profile. The native Docker
+enabled. SSH, privileged containers and arbitrary registries continue to
+require an appliance or a full x86_64 Docker VM. The native Docker
 build API uses private copies of Docker 29.10.1 and Buildx 0.39.1 when
 their installed checksums match the packaged pins.
 Create named volumes before mounting them. Conjet 3.2.9 supports up to eight

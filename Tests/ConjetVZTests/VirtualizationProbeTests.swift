@@ -13,6 +13,15 @@ final class VirtualizationProbeTests: XCTestCase {
         XCTAssertTrue(capabilities.notes.contains { $0.contains("x86_64 Linux userspace") })
     }
 
+    func testInspectDistinguishesAFullX8664GuestFromUserspaceTranslation() throws {
+        var config = ConjetConfig.nativeDockerDefault
+        try config.selectVM(architecture: "x86_64")
+        let capabilities = VirtualizationProbe.inspect(config: config)
+        XCTAssertEqual(capabilities.recommendedVMType, "qemu")
+        XCTAssertTrue(capabilities.notes.contains { $0.contains("x86_64 Linux kernel") && $0.contains("QEMU TCG") })
+        XCTAssertFalse(capabilities.notes.contains { $0.contains("ARM64 runs directly") })
+    }
+
     func testHVFExperimentalStartRejectsInvalidDirectKernelAssetsBeforeHVFCreate() throws {
         let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("conjet-hvf-gate-\(UUID().uuidString)", isDirectory: true)

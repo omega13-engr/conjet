@@ -5,19 +5,19 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::docker::timing::Span;
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use base64::Engine;
 use clap::Args;
 use conjet_launch_service::handshake::{hex, unhex};
-use conjet_launch_service::layer_format::{Tree, apply, archive, records};
+use conjet_launch_service::layer_format::{apply, archive, records, Tree};
 use conjet_launch_service::layer_stream;
-use conjet_launch_service::oci::{self, Root, packed};
+use conjet_launch_service::oci::{self, packed, Root};
 use conjet_launch_service::startup_profile::{
     Operation as ProfileOperation, Reader as ProfileReader, Span as ProfileSpan,
 };
 use flate2::read::MultiGzDecoder;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub(super) const METADATA_LIMIT: usize = 64 * 1024;
@@ -153,6 +153,26 @@ pub(super) fn parse_manifest(bytes: &[u8]) -> anyhow::Result<Manifest> {
 pub(super) enum ImageUse {
     Native,
     Archive,
+    Registry(super::docker::LinuxPlatform),
+}
+
+impl ImageUse {
+    fn verify_platform(self, config: &Value) -> anyhow::Result<&'static str> {
+        use super::docker::LinuxPlatform;
+
+        let platform = match (self, config["architecture"].as_str()) {
+            (Self::Registry(platform), _) => platform,
+            (_, Some("arm64")) => return Ok(LinuxPlatform::Arm64.name()),
+            (Self::Archive, Some("amd64")) => LinuxPlatform::Amd64,
+            _ => anyhow::bail!("unsupported OCI architecture for this image operation"),
+        };
+        ensure!(
+            platform.matches(config),
+            "OCI config does not match the specified platform {}",
+            platform.name()
+        );
+        Ok(platform.name())
+    }
 }
 
 fn verify_metadata(
@@ -163,11 +183,7 @@ fn verify_metadata(
     let manifest = read_manifest(layout, manifest_digest)?;
     let config: Value =
         serde_json::from_slice(&read_descriptor(layout, &manifest.config, METADATA_LIMIT)?)?;
-    let platform = match (usage, config["architecture"].as_str()) {
-        (_, Some("arm64")) => "linux/arm64",
-        (ImageUse::Archive, Some("amd64")) => "linux/amd64",
-        _ => anyhow::bail!("unsupported OCI architecture for this image operation"),
-    };
+    let platform = usage.verify_platform(&config)?;
     ensure!(
         config["os"] == "linux" && config["rootfs"]["type"] == "layers",
         "expected a layered Linux OCI rootfs"
@@ -571,6 +587,26 @@ mod tests {
     use super::*;
     use conjet_launch_service::layer_format::Entry;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn amd64_import_requires_a_supported_config_even_without_an_index() {
+        use super::super::docker::LinuxPlatform;
+        let mut config = json!({"os":"linux", "architecture":"amd64"});
+        assert_eq!(
+            ImageUse::Archive.verify_platform(&config).unwrap(),
+            "linux/amd64"
+        );
+        assert!(ImageUse::Native.verify_platform(&config).is_err());
+        assert!(ImageUse::Registry(LinuxPlatform::Arm64)
+            .verify_platform(&config)
+            .is_err());
+        config["variant"] = json!("v3");
+        assert!(ImageUse::Archive.verify_platform(&config).is_err());
+        config["variant"] = json!("v1");
+        assert!(ImageUse::Archive.verify_platform(&config).is_ok());
+        config["os"] = json!("windows");
+        assert!(ImageUse::Archive.verify_platform(&config).is_err());
+    }
 
     #[test]
     fn digest_writer_hashes_only_bytes_accepted_by_a_short_writer() {

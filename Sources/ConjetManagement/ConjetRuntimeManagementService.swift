@@ -258,9 +258,9 @@ public final class ConjetRuntimeManagementService: @unchecked Sendable {
         var validated = try ConjetConfig.parseTOML(config.renderTOML())
         validated.sharedDirectories = try ConjetSharedDirectory.validated(validated.sharedDirectories)
         let original = try ConjetConfig.loadOrCreate(paths: paths)
-        if validated.containerRuntime != original.containerRuntime,
+        if validated.containerRuntime != original.containerRuntime || validated.vmBackend != original.vmBackend,
            daemonIsRunning(socketPath: original.socketPath ?? paths.socket.path, context: context) {
-            throw ConjetError.invalidArgument("Stop the profile before changing its container runtime")
+            throw ConjetError.invalidArgument("Stop the profile before changing its container runtime or VM backend")
         }
         try validated.save(paths: paths)
         return ConjetProfileConfigResult(

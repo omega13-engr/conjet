@@ -4,6 +4,26 @@ import Foundation
 import XCTest
 
 final class DockerSocketReadinessProbeTests: XCTestCase {
+    func testDockerSystemTimeAcceptsFractionalAndWholeSeconds() throws {
+        for (time, expected) in [("1970-01-01T00:00:01.123456789Z", 1.123), ("1970-01-01T01:00:03+01:00", 3.0)] {
+            let body = #"{"SystemTime":"\#(time)"}"#
+            let server = try OneShotHTTPUnixSocketServer(response: Self.chunkedResponse(body: body))
+            server.start()
+            try server.waitForSocket()
+            let date = try DockerSocketReadinessProbe(socketPath: server.socketPath).systemTime()
+            XCTAssertEqual(date.timeIntervalSince1970, expected, accuracy: 0.001)
+        }
+    }
+
+    func testDockerSystemTimeRejectsInvalidOrUnavailableSamples() throws {
+        for body in ["{}", #"{"SystemTime":"invalid"}"#, #"{"message":"error","SystemTime":"1970-01-01T00:00:01Z"}"#] {
+            let server = try OneShotHTTPUnixSocketServer(response: Self.chunkedResponse(body: body))
+            server.start()
+            try server.waitForSocket()
+            XCTAssertThrowsError(try DockerSocketReadinessProbe(socketPath: server.socketPath).systemTime())
+        }
+    }
+
     func testPingWaitsForBodyWhenStatusLineArrivesSeparately() throws {
         let server = try OneShotHTTPUnixSocketServer(
             responses: ["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"],

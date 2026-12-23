@@ -1,4 +1,4 @@
-"""Exercise Native Docker profile validation and bundled-Core updates in isolated homes."""
+"""Exercise Docker profile validation and bundled-Core updates in isolated homes."""
 import json
 import os
 from pathlib import Path
@@ -51,6 +51,25 @@ class NativeUpdateTests(unittest.TestCase):
                     self.assertIn(flag, result.stderr)
                     self.assertIn('exceeds', result.stderr)
                     self.assertNotIn('updated', result.stdout)
+
+    def test_incompatible_architecture_and_backend_never_start_a_vm(self):
+        for arch, backend in (('amd64', 'hvf-experimental'), ('aarch64', 'qemu')):
+            with self.subTest(arch=arch, backend=backend):
+                result = self.invoke('--arch', arch, '--vm-type', backend, command='start')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('requires --arch', result.stderr)
+
+    def test_qemu_rejects_appliance_updates_and_respects_disabled_shell(self):
+        self.config.write_text('[vm]\nbackend = "qemu"\nruntime = "native-docker"\n[ssh]\nenabled = false\n')
+        update = self.invoke()
+        self.assertNotEqual(update.returncode, 0)
+        self.assertIn('Conjet Core updates do not apply', update.stderr)
+        for command in ('ssh', 'shell'):
+            with self.subTest(command=command):
+                result = self.invoke('--', 'uname', '-m', command=command)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('QEMU shell access is disabled', result.stderr)
+        self.assertFalse((self.home / 'state/vm/qemu').exists())
 
     def test_plain_update_is_successful_guidance(self):
         result = self.invoke()

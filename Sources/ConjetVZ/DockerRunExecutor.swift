@@ -151,9 +151,9 @@ private struct DockerRunPlatformRoute: Equatable, Sendable {
             return DockerRunPlatformRoute(dockerPlatformArgument: nil, supported: true, fallbackUsed: false, message: "native platform")
         }
         switch platform.lowercased() {
-        case "linux/arm64", "linux/arm64/v8", "arm64", "aarch64":
+        case "linux/arm64", "linux/arm64/v8", "linux/aarch64", "arm64", "aarch64":
             return DockerRunPlatformRoute(dockerPlatformArgument: "linux/arm64", supported: true, fallbackUsed: false, message: "linux/arm64 supported")
-        case "linux/amd64", "amd64", "x86_64":
+        case "linux/amd64", "linux/amd64/v1", "linux/x86_64", "amd64", "x86_64":
             return DockerRunPlatformRoute(
                 dockerPlatformArgument: "linux/amd64",
                 supported: true,

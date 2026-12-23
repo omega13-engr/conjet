@@ -981,6 +981,12 @@ final class ConjetAppStateTests: XCTestCase {
         app.loadProfileConfig(profile)
         let capacity = try XCTUnwrap(app.profileHostCapacity)
         let applianceDisk = try XCTUnwrap(app.profileConfigDraft?.diskGiB)
+        app.profileConfigDraft?.architecture = "x86_64"
+        app.refreshProfileHostCapacity(for: profile, switchingArchitecture: true)
+        XCTAssertEqual(app.profileConfigDraft?.diskGiB, 16)
+        app.profileConfigDraft?.architecture = "aarch64"
+        app.refreshProfileHostCapacity(for: profile, switchingArchitecture: true)
+        XCTAssertEqual(app.profileConfigDraft?.diskGiB, applianceDisk)
         app.profileConfigDraft?.runtime = "native-docker"
         app.refreshProfileHostCapacity(for: profile)
         XCTAssertEqual(app.profileConfigDraft?.diskGiB, 16)
@@ -1155,6 +1161,19 @@ final class ConjetAppStateTests: XCTestCase {
         draft.networkLANAllowedPorts = "8080, nope"
 
         XCTAssertThrowsError(try draft.makeConfig())
+    }
+
+    func testProfileDraftKeepsQEMUArchitectureWhenEditingResources() throws {
+        var draft = ProfileConfigDraft(profileName: "intel", config: .nativeDockerDefault)
+        draft.architecture = "x86_64"
+        let saved = try draft.makeConfig()
+        XCTAssertEqual(saved.architecture, "x86_64")
+        XCTAssertEqual(saved.vmBackend, .qemu)
+        var reopened = ProfileConfigDraft(profileName: "intel", config: saved)
+        reopened.memoryMiB = 4096
+        XCTAssertEqual(try reopened.makeConfig().vmBackend, .qemu)
+        reopened.architecture = "aarch64"
+        XCTAssertEqual(try reopened.makeConfig().vmBackend, .hvfExperimental)
     }
 
     func testProfileConfigDraftPreservesResourcesAcrossNativeRuntimeSwitch() throws {

@@ -235,7 +235,7 @@ private final class DaemonRuntime: @unchecked Sendable {
             return response(ok: true, message: "running", status: status(state: .warmIdle, allowCache: true))
         case .vmStatus:
             let vm = vmController.status(store: vmStore, backend: config.vmBackend,
-                                         nativeDocker: config.containerRuntime == .nativeDocker)
+                                         nativeDocker: config.managesDockerVM)
             return response(ok: vm.configured, message: vm.message, status: status(state: runtimeState(for: vm), vm: vm), vm: vm)
         case .vmStart:
             let waitMode: VMStartWaitMode
@@ -250,8 +250,8 @@ private final class DaemonRuntime: @unchecked Sendable {
             do {
                 invalidateStatusCache()
                 let vm: VMRuntimeStatus
-                if config.containerRuntime == .nativeDocker {
-                    vm = try vmController.startNativeDocker(config: config, store: vmStore)
+                if config.managesDockerVM {
+                    vm = try vmController.startDockerVM(config: config, store: vmStore)
                 } else {
                     let manifest = try vmStore.loadManifest()
                     vm = try vmController.start(manifest: manifest, config: config, store: vmStore, waitMode: waitMode)
@@ -265,7 +265,7 @@ private final class DaemonRuntime: @unchecked Sendable {
             } catch {
                 invalidateStatusCache()
                 var vm = vmStore.status(state: .error, message: String(describing: error))
-                if config.containerRuntime == .nativeDocker {
+                if config.managesDockerVM {
                     vm = vmController.status(store: vmStore, backend: config.vmBackend, nativeDocker: true)
                     vm.state = .error
                     vm.message = String(describing: error)
@@ -366,6 +366,9 @@ private final class DaemonRuntime: @unchecked Sendable {
                 status: status(state: .warmIdle, network: network)
             )
         case .clockRepair:
+            guard config.vmBackend != .qemu else {
+                return response(ok: false, message: "Lima manages clock synchronization for the QEMU guest")
+            }
             invalidateStatusCache()
             let repaired = repairClock(reason: request.parameters["reason"] ?? "command")
             invalidateStatusCache()
@@ -388,6 +391,9 @@ private final class DaemonRuntime: @unchecked Sendable {
                 status: status(state: .warmIdle, network: network)
             )
         case .memoryReclaim:
+            if config.vmBackend == .qemu {
+                return response(ok: false, message: "QEMU uses automatic virtio free-page reporting and has no manual reclaim target")
+            }
             invalidateStatusCache()
             do {
                 let vm = try vmController.reclaimIdleMemory(config: config, store: vmStore, reason: "manual")
@@ -580,7 +586,7 @@ private final class DaemonRuntime: @unchecked Sendable {
         }
 
         let effectiveVM = vm ?? vmController.status(store: vmStore, backend: config.vmBackend,
-                                                      nativeDocker: config.containerRuntime == .nativeDocker)
+                                                      nativeDocker: config.managesDockerVM)
         let snapshot = DaemonStatus(
             pid: getpid(),
             startedAt: startedAt,
@@ -621,6 +627,8 @@ private final class DaemonRuntime: @unchecked Sendable {
     }
 
     private func startClockWakeMonitor() {
+        // Lima's guest agent manages time for the x86_64 VM.
+        guard config.vmBackend != .qemu else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var lastWallClock = Date()
             while true {

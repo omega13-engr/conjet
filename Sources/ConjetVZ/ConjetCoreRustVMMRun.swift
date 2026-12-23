@@ -19,14 +19,17 @@ final class ConjetCoreRustVMMRun: @unchecked Sendable {
     private var stderrHandle: FileHandle?
     private let stdoutPath: String
     private let stderrPath: String
+    private let name: String
 
     init(
         executable: String,
         arguments: [String],
         stdoutPath: String,
         stderrPath: String,
-        environment: [String: String]? = nil
+        environment: [String: String]? = nil,
+        name: String = "Conjet Core Rust VMM"
     ) throws {
+        self.name = name
         self.stdoutPath = stdoutPath
         self.stderrPath = stderrPath
         let manager = FileManager.default
@@ -90,12 +93,15 @@ final class ConjetCoreRustVMMRun: @unchecked Sendable {
         try process.run()
     }
 
-    func stop(timeoutSeconds: TimeInterval) -> Bool {
+    func stop(timeoutSeconds: TimeInterval, interrupt: Bool = false) -> Bool {
         if resultSnapshot() != nil { return true }
         if isRunning {
-            process.terminate()
+            if interrupt { process.interrupt() } else { process.terminate() }
         }
         if waitSemaphore.wait(timeout: .now() + max(0.1, timeoutSeconds)) == .timedOut {
+            // The foreground Lima process owns QEMU, networking and the
+            // disk lock. Killing only its supervisor would orphan the VM.
+            if interrupt { return !isRunning }
             if isRunning {
                 Darwin.kill(process.processIdentifier, SIGKILL)
             }
@@ -113,7 +119,7 @@ final class ConjetCoreRustVMMRun: @unchecked Sendable {
     private func recordExit(_ exitCode: Int32) {
         try? stdoutHandle?.close()
         try? stderrHandle?.close()
-        let message = Self.exitMessage(exitCode: exitCode, stdoutPath: stdoutPath, stderrPath: stderrPath)
+        let message = Self.exitMessage(name: name, exitCode: exitCode, stdoutPath: stdoutPath, stderrPath: stderrPath)
         lock.lock()
         if exitResult == nil {
             exitResult = ExitResult(
@@ -127,8 +133,8 @@ final class ConjetCoreRustVMMRun: @unchecked Sendable {
         waitSemaphore.signal()
     }
 
-    private static func exitMessage(exitCode: Int32, stdoutPath: String, stderrPath: String) -> String {
-        let base = "Conjet Core Rust VMM exited with status \(exitCode)"
+    private static func exitMessage(name: String, exitCode: Int32, stdoutPath: String, stderrPath: String) -> String {
+        let base = "\(name) exited with status \(exitCode)"
         guard let detail = diagnosticSummary(paths: [stderrPath, stdoutPath]) else {
             return base
         }

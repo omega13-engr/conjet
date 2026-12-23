@@ -17,9 +17,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::public_registry::{DOCKER_LIST, DOCKER_MANIFEST, IMAGE_INDEX, IMAGE_MANIFEST};
+use super::LinuxPlatform;
 use super::{
-    Rejected, STOP, archive, client, image, private_directory, public_registry, registry_auth,
-    request,
+    archive, client, image, private_directory, public_registry, registry_auth, request, Rejected,
+    STOP,
 };
 use crate::native::oci_stage::{self, DigestWriter};
 
@@ -29,9 +30,10 @@ const MAX_HEADERS: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
 const METADATA: usize = oci_stage::METADATA_LIMIT;
 const LAYERS: usize = oci_stage::LAYER_BUDGET;
+const AMD64_INDEX_HEADER: &[u8] = b"conjet-native-index-amd64-1\n";
 const INDEX_CHAIN_HEADER: &[u8] = b"conjet-native-index-chain-1\n";
 const INDEX_PROOF_LIMIT: usize =
-    INDEX_CHAIN_HEADER.len() + archive::MAX_INDEX_CHAIN * (4 + METADATA);
+    AMD64_INDEX_HEADER.len() + INDEX_CHAIN_HEADER.len() + archive::MAX_INDEX_CHAIN * (4 + METADATA);
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 struct NotFound(&'static str);
@@ -49,6 +51,7 @@ pub(super) struct Store {
     resolved_public: BTreeMap<String, String>,
     build_mirror: Option<Arc<super::build_mirror::Cache>>,
     encoding: PackageEncoding,
+    pub(super) qemu_x86_64: bool,
     installed: BTreeMap<String, String>,
     _lock: File,
 }
@@ -383,11 +386,16 @@ pub(super) struct Image {
     pub(super) metadata: request::Image,
     receipt: Value,
     pub(super) manifest: String,
+    pub(super) source_index: Option<String>,
     fresh_manifest: bool,
     fresh_index: Option<NewIndex>,
 }
 
 impl Image {
+    pub(super) fn matches(&self, platform: LinuxPlatform) -> bool {
+        self.receipt["platform"] == platform.name()
+    }
+
     pub(super) fn target(&self) -> &str {
         self.metadata
             .reference
@@ -423,6 +431,12 @@ fn read_index_proof(
         return Ok(None);
     }
     let bytes = oci_stage::read_bounded(root, &proof, INDEX_PROOF_LIMIT)?;
+    // A pre-emulation proof always selected ARM64. Keep that binding
+    // immutable for existing tags, digest records and saved containers.
+    let (platform, bytes) = match bytes.strip_prefix(AMD64_INDEX_HEADER) {
+        Some(raw) => (LinuxPlatform::Amd64, raw),
+        None => (LinuxPlatform::Arm64, bytes.as_slice()),
+    };
     let mut children = BTreeMap::new();
     let root = if let Some(mut chain) = bytes.strip_prefix(INDEX_CHAIN_HEADER) {
         let root = read_proof_member(&mut chain)?.to_vec();
@@ -438,14 +452,16 @@ fn read_index_proof(
         }
         root
     } else {
-        bytes
+        bytes.to_vec()
     };
     let (manifest, chain) = archive::resolve_index(
         archive::IndexBlob {
             digest: digest.to_owned(),
             bytes: root,
         },
+        &[platform],
         |digest| Ok(children.remove(digest)),
+        |_| Ok(true),
     )?;
     ensure!(
         children.is_empty(),
@@ -570,6 +586,7 @@ impl Store {
             } else {
                 public_registry::Pins::default()
             },
+            qemu_x86_64: status["disk_image_store"] == true && status["qemu_x86_64"] == true,
             encoding: if status["disk_image_store"] == true {
                 PackageEncoding::DiskV2
             } else {
@@ -931,6 +948,64 @@ impl Store {
         self.get_manifest(reference, name.manifest)
     }
 
+    /// Select another materialized child only through the same verified
+    /// registry index. Never substitute an unrelated local image by name.
+    pub(super) fn platform_child(
+        &self,
+        image: &Image,
+        source_index: Option<&str>,
+        platform: LinuxPlatform,
+    ) -> anyhow::Result<Option<String>> {
+        let target = source_index.unwrap_or_else(|| image.target());
+        if target == image.manifest {
+            return Ok(None);
+        }
+        let Some((primary, indexes)) = read_index_proof(&self.root, target)? else {
+            return Ok(None);
+        };
+        let root = &indexes[0];
+        if primary != image.manifest {
+            // Do not trust a pointer in tags.json to establish membership.
+            let current = if image.matches(LinuxPlatform::Arm64) {
+                LinuxPlatform::Arm64
+            } else {
+                LinuxPlatform::Amd64
+            };
+            let leaf = public_registry::verified_manifest(&root.bytes, target, current)?;
+            ensure!(
+                leaf.digest == image.manifest,
+                "tag is outside its OCI index"
+            );
+        }
+        let Some(child) = root.descriptors()?.1.into_iter().find(|entry| {
+            platform.matches(&entry["platform"])
+                && matches!(
+                    entry["mediaType"].as_str(),
+                    Some(IMAGE_MANIFEST | DOCKER_MANIFEST)
+                )
+        }) else {
+            return Ok(None);
+        };
+        let digest = child["digest"]
+            .as_str()
+            .context("missing platform digest")?;
+        if !self.path(digest)?.try_exists()? {
+            return Ok(None);
+        }
+        let bytes = oci_stage::blob(&self.root, digest, METADATA)?;
+        ensure!(
+            child["size"].as_u64() == Some(bytes.len() as u64),
+            "platform child size differs"
+        );
+        let (repository, _) = image
+            .metadata
+            .reference
+            .rsplit_once('@')
+            .context("invalid image name")?;
+        let selected = if digest == primary { target } else { digest };
+        Ok(Some(format!("{repository}@{selected}")))
+    }
+
     fn resolve_manifest<'a>(&self, digest: &'a str) -> anyhow::Result<Cow<'a, str>> {
         Ok(index_child(&self.root, digest)?.map_or(Cow::Borrowed(digest), Cow::Owned))
     }
@@ -978,6 +1053,7 @@ impl Store {
             metadata,
             receipt,
             manifest: manifest.to_owned(),
+            source_index: None,
             fresh_manifest: false,
             fresh_index: None,
         }))
@@ -1067,6 +1143,7 @@ impl Store {
                 metadata: request::Image::new(reference, &receipt)?,
                 receipt,
                 manifest,
+                source_index: None,
                 fresh_manifest: false,
                 fresh_index: None,
             });
@@ -1236,13 +1313,19 @@ impl Store {
             }
             Cow::Owned(bytes)
         };
+        let header = if self.receipt(manifest)?["platform"] == LinuxPlatform::Amd64.name() {
+            AMD64_INDEX_HEADER
+        } else {
+            &[]
+        };
         ensure!(
-            bytes.len() <= INDEX_PROOF_LIMIT
+            bytes.len() + header.len() <= INDEX_PROOF_LIMIT
                 && indexes.read_dir()?.count() < MAX_INDEXES
-                && self.free_bytes()? >= bytes.len() as u64,
+                && self.free_bytes()? >= (bytes.len() + header.len()) as u64,
             "native archive index cache capacity exceeded"
         );
         let mut pending = tempfile::NamedTempFile::new_in(indexes)?;
+        pending.write_all(header)?;
         pending.write_all(&bytes)?;
         pending.as_file().sync_all()?;
         pending.persist_noclobber(&proof)?;
@@ -1408,6 +1491,7 @@ impl Store {
     pub(super) fn prepare(
         &mut self,
         reference: &str,
+        platform: LinuxPlatform,
         credentials: Option<&registry_auth::Credentials>,
         buildkit_seed: Option<&Path>,
     ) -> anyhow::Result<(Image, bool)> {
@@ -1415,12 +1499,17 @@ impl Store {
         let scoped = !matches!(name.origin, Origin::Public);
         let reference = name.canonical(name.manifest);
         if !scoped && credentials.is_none() {
-            if let Some(image) = self.get(&reference)? {
+            if let Some(image) = self
+                .get(&reference)?
+                .filter(|image| image.matches(platform))
+            {
                 return Ok((image, false));
             }
             // Buildx pulls its docker-container worker even on managed hosts
             // that bundle the same immutable OCI layout as the default driver.
-            if let Some(layout) = buildkit_seed.filter(|_| reference == super::buildkit::IMAGE) {
+            if let Some(layout) = buildkit_seed
+                .filter(|_| reference == super::buildkit::IMAGE && platform == LinuxPlatform::Arm64)
+            {
                 self.seed_layout(
                     layout,
                     &reference,
@@ -1447,9 +1536,12 @@ impl Store {
                 &mut download,
                 &mut proof,
             )?;
-            public_registry::verified_manifest(&proof, name.manifest)?;
+            public_registry::verified_manifest(&proof, name.manifest, platform)?;
             download.manifest = Some(proof);
-            if let Some(image) = self.get(&reference)? {
+            if let Some(image) = self
+                .get(&reference)?
+                .filter(|image| image.matches(platform))
+            {
                 return Ok((image, true));
             }
         }
@@ -1458,7 +1550,7 @@ impl Store {
             .join("blobs/sha256")
             .join(suffix(name.manifest)?)
             .try_exists()?;
-        self.prepare_digest(&reference, name, download)
+        self.prepare_digest(&reference, name, platform, download)
             .map(|image| (image, scoped || missing))
     }
 
@@ -1466,6 +1558,7 @@ impl Store {
         &mut self,
         reference: &str,
         name: Reference<'_>,
+        platform: LinuxPlatform,
         mut download: Download<'_>,
     ) -> anyhow::Result<Image> {
         self.receive(&name, "manifests", name.manifest, METADATA, &mut download)?;
@@ -1475,7 +1568,7 @@ impl Store {
                 &self.root.join("blobs/sha256").join(suffix(name.manifest)?),
                 METADATA,
             )?;
-            let resolved = public_registry::verified_manifest(&bytes, name.manifest)?;
+            let resolved = public_registry::verified_manifest(&bytes, name.manifest, platform)?;
             let proof = self.root.join("indexes").join(suffix(name.manifest)?);
             if resolved.digest != name.manifest {
                 ensure!(
@@ -1496,7 +1589,13 @@ impl Store {
             }
         };
         if resolved.digest == name.manifest {
-            return self.prepare_reference(reference, &name, Some(resolved.size), download);
+            return self.prepare_reference(
+                reference,
+                &name,
+                platform,
+                Some(resolved.size),
+                download,
+            );
         }
         let child = Reference {
             repository: name.repository.clone(),
@@ -1511,11 +1610,15 @@ impl Store {
         let mut image = self.prepare_reference(
             &name.canonical(&resolved.digest),
             &child,
+            platform,
             Some(resolved.size),
             download,
         )?;
         if !proof.try_exists()? {
             let mut pending = tempfile::NamedTempFile::new_in(self.root.join("indexes"))?;
+            if platform == LinuxPlatform::Amd64 {
+                pending.write_all(AMD64_INDEX_HEADER)?;
+            }
             pending.write_all(&bytes)?;
             pending.as_file().sync_all()?;
             pending.persist_noclobber(&proof)?;
@@ -1525,7 +1628,13 @@ impl Store {
                 downloaded_manifest,
             });
         }
-        image.metadata.reference = name.canonical(name.manifest);
+        // A second platform gets its own immutable child reference. Do
+        // not silently retarget a container saved against the first child.
+        if image.fresh_index.is_some() || self.resolve_manifest(name.manifest)? == resolved.digest {
+            image.metadata.reference = name.canonical(name.manifest);
+        } else {
+            image.source_index = Some(name.manifest.to_owned());
+        }
         if matches!(name.origin, Origin::Public) {
             let repository = name.repository.into_owned();
             self.resolved_public.insert(resolved.digest, repository);
@@ -1536,6 +1645,7 @@ impl Store {
     pub(super) fn prepare_tagged(
         &mut self,
         tagged: &Tagged<'_>,
+        platform: LinuxPlatform,
         credentials: Option<&registry_auth::Credentials>,
     ) -> anyhow::Result<Image> {
         let mut download = self.download(tagged.origin, credentials)?;
@@ -1550,10 +1660,13 @@ impl Store {
                 &mut download,
                 &mut raw,
             )?;
-            let resolved = public_registry::resolve_manifest(&raw)?;
+            let resolved = public_registry::resolve_manifest(&raw, platform)?;
             let digest = resolved.source_digest();
             let reference = format!("{}@{digest}", tagged.name);
-            if let Some(image) = self.get(&reference)? {
+            if let Some(image) = self
+                .get(&reference)?
+                .filter(|image| image.matches(platform))
+            {
                 return Ok(image);
             }
             let name = Reference {
@@ -1562,14 +1675,14 @@ impl Store {
                 origin: tagged.origin,
             };
             download.manifest = Some(raw);
-            return self.prepare_digest(&reference, name, download);
+            return self.prepare_digest(&reference, name, platform, download);
         }
         let repository = &tagged.repository;
         let (resolved, raw) = if download.hub.is_some() {
             let deadline = download.deadline;
             download
                 .public_token(repository)?
-                .resolve(repository, tagged.tag, deadline)?
+                .resolve(repository, tagged.tag, platform, deadline)?
         } else {
             let body = self.anonymous.read(
                 repository,
@@ -1578,7 +1691,7 @@ impl Store {
                 oci_stage::METADATA_LIMIT,
                 download.deadline,
             )?;
-            (public_registry::resolve_manifest(&body)?, body)
+            (public_registry::resolve_manifest(&body, platform)?, body)
         };
         if repository.as_ref() == "moby/buildkit" && tagged.tag == "buildx-stable-1" {
             ensure!(
@@ -1596,9 +1709,9 @@ impl Store {
             origin: Origin::Public,
         };
         let image = if resolved.index_digest.is_some() {
-            self.prepare_digest(&reference, name, download)?
+            self.prepare_digest(&reference, name, platform, download)?
         } else {
-            self.prepare_reference(&reference, &name, Some(resolved.size), download)?
+            self.prepare_reference(&reference, &name, platform, Some(resolved.size), download)?
         };
         self.resolved_public
             .insert(resolved.digest, repository.to_string());
@@ -1879,10 +1992,20 @@ impl Store {
         &self,
         reference: &str,
         name: &Reference<'_>,
+        platform: LinuxPlatform,
         manifest_size: Option<usize>,
         mut download: Download<'_>,
     ) -> anyhow::Result<Image> {
         if let Some(image) = self.get_manifest(reference, name.manifest)? {
+            ensure!(
+                image.matches(platform),
+                "image does not match the specified platform {}",
+                platform.name()
+            );
+            if let Some(size) = manifest_size {
+                let bytes = oci_stage::blob(&self.root, name.manifest, METADATA)?;
+                ensure!(bytes.len() == size, "registry manifest size differs");
+            }
             return Ok(image);
         }
         let disk = self.encoding == PackageEncoding::DiskV2;
@@ -1933,7 +2056,7 @@ impl Store {
             self.publish_image(
                 name.manifest,
                 &self.path(name.manifest)?,
-                oci_stage::ImageUse::Native,
+                oci_stage::ImageUse::Registry(platform),
             )?;
             let mut image = self
                 .get_manifest(reference, name.manifest)?
@@ -2325,8 +2448,9 @@ impl Store {
 
     pub(super) fn installed(&self, image: &Image) -> anyhow::Result<bool> {
         ensure!(
-            image.receipt["platform"] == "linux/arm64",
-            "native containers require a Linux ARM64 image, foreign architectures are supported only for builds"
+            image.matches(LinuxPlatform::Arm64)
+                || (self.qemu_x86_64 && image.matches(LinuxPlatform::Amd64)),
+            "unsupported image platform for this guest, linux/amd64 requires the packaged QEMU interpreter"
         );
         let Some(hash) = self.installed.get(&image.metadata.config_digest) else {
             return Ok(false);
@@ -2823,6 +2947,7 @@ mod tests {
         let error = store
             .prepare(
                 reference.trim_start_matches("docker.io/"),
+                LinuxPlatform::Arm64,
                 None,
                 Some(&seed),
             )
@@ -2859,6 +2984,8 @@ mod tests {
         let image = store.get(&reference).unwrap().unwrap();
         assert_eq!(image.receipt["platform"], "linux/amd64");
         assert!(store.installed(&image).is_err());
+        store.qemu_x86_64 = true;
+        assert!(!store.installed(&image).unwrap());
         let mut info = json!({});
         store.add_image_metadata(&image, &mut info, None).unwrap();
         assert_eq!(info["Architecture"], "amd64");
@@ -2871,6 +2998,88 @@ mod tests {
                 .import(vec![platform_import("/probe", false, "unknown")])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn mixed_index_preserves_selection_across_restart_and_partial_archive() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let open = || {
+            Store::open(
+                root.clone(),
+                root.parent().unwrap(),
+                None,
+                true,
+                &json!({"disk_image_store":true,"qemu_x86_64":true}),
+            )
+            .unwrap()
+        };
+        let store = open();
+        assert!(store.qemu_x86_64);
+        let mut intel = platform_import("/probe", false, "amd64");
+        let arm = platform_import("/probe", false, "arm64");
+        let descriptor = |image: &archive::Import<'_>, architecture: &str| {
+            json!({"mediaType":IMAGE_MANIFEST, "digest":image.manifest,
+                   "size":image.blobs[&image.manifest].len(),
+                   "platform":{"os":"linux","architecture":architecture}})
+        };
+        let index = serde_json::to_vec(&json!({
+            "schemaVersion":2, "mediaType":IMAGE_INDEX,
+            "manifests":[descriptor(&arm,"arm64"),descriptor(&intel,"amd64")]
+        }))
+        .unwrap();
+        let target = archive::digest(&index);
+        intel.indexes.push(archive::IndexBlob {
+            digest: target.clone(),
+            bytes: index,
+        });
+        let intel_ref = intel.reference();
+        let arm_ref = arm.reference();
+        let intel_manifest = intel.manifest.clone();
+        store.import(vec![intel, arm]).unwrap();
+        drop(store);
+        let store = open();
+        let primary = store.get(&intel_ref).unwrap().unwrap();
+        assert_eq!(primary.manifest, intel_manifest);
+        let secondary = store.get(&arm_ref).unwrap().unwrap();
+        assert!(secondary.matches(LinuxPlatform::Arm64));
+        assert_eq!(
+            store
+                .platform_child(&primary, None, LinuxPlatform::Arm64)
+                .unwrap(),
+            Some(arm_ref)
+        );
+        assert_eq!(
+            store
+                .platform_child(&secondary, Some(&target), LinuxPlatform::Amd64)
+                .unwrap(),
+            Some(intel_ref.clone())
+        );
+        assert!(store
+            .platform_child(&secondary, None, LinuxPlatform::Amd64)
+            .unwrap()
+            .is_none());
+
+        let file = archive::export(
+            &store,
+            [((target.clone(), intel_manifest.clone()), BTreeSet::new())].into(),
+        )
+        .unwrap();
+        let loaded = archive::read(&file, store.archive_layer_limit(), &[]).unwrap();
+        assert_eq!(loaded[0].manifest, intel_manifest);
+        let arm = serde_json::from_value(json!({"os":"linux","architecture":"arm64"})).unwrap();
+        assert!(archive::read(&file, store.archive_layer_limit(), &[arm]).is_err());
+        let intel = serde_json::from_value(json!({"os":"linux","architecture":"amd64"})).unwrap();
+        let images = archive::read(&file, store.archive_layer_limit(), &[intel]).unwrap();
+        assert_eq!(images[0].manifest, intel_manifest);
+        let path = root.join("indexes").join(suffix(&target).unwrap());
+        let mut proof = fs::read(&path).unwrap();
+        assert!(proof.starts_with(AMD64_INDEX_HEADER));
+        proof.push(b' ');
+        fs::write(path, proof).unwrap();
+        assert!(store.get(&intel_ref).is_err());
     }
 
     #[test]
@@ -2938,7 +3147,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            archive::read(&file, store.archive_layer_limit())
+            archive::read(&file, store.archive_layer_limit(), &[])
                 .unwrap()
                 .len(),
             1
@@ -3449,7 +3658,7 @@ mod tests {
             )
             .unwrap();
             let reference = format!("{address}/fixture@{digest}");
-            let result = store.prepare(&reference, None, None);
+            let result = store.prepare(&reference, LinuxPlatform::Arm64, None, None);
             serve.join().unwrap();
             assert_eq!(result.err().unwrap().to_string(), expected);
             untouched(root.path());
@@ -3470,6 +3679,7 @@ mod tests {
             resolved_public: BTreeMap::new(),
             build_mirror: None,
             encoding: PackageEncoding::DiskV2,
+            qemu_x86_64: false,
             installed: BTreeMap::new(),
             _lock: tempfile::tempfile().unwrap(),
         };

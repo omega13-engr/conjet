@@ -33,6 +33,10 @@ final class ConjetAppSnapshotTests: XCTestCase {
         app.profileConfigDraft?.vmCPUs = min(4, capacity.cpuCount)
         app.profileConfigDraft?.memoryMiB = min(16_384, capacity.memoryMiB)
         try render(section: .profiles, app: app, to: output.appendingPathComponent("native-profile-resources.png"))
+        app.profileConfigDraft?.architecture = "x86_64"
+        app.refreshProfileHostCapacity(for: profile)
+        XCTAssertEqual(app.profileConfigDraft?.vmBackend, .qemu)
+        try render(section: .profiles, app: app, to: output.appendingPathComponent("qemu-profile-resources.png"))
     }
 
     @MainActor

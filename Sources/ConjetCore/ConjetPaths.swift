@@ -12,6 +12,11 @@ public struct ConjetPaths: Codable, Equatable, Sendable {
     public var daemonLog: URL
     public var stateDirectory: URL
     public var vmDirectory: URL
+    public static let qemuImageName = "ubuntu-24.04-minimal-cloudimg-amd64-docker.raw.gz"
+    public var qemuDirectory: URL { vmDirectory.appendingPathComponent("qemu", isDirectory: true) }
+    public var qemuInstance: URL { qemuDirectory.appendingPathComponent("x", isDirectory: true) }
+    public var qemuDisk: URL { qemuInstance.appendingPathComponent("disk") }
+    public var qemuSerialLog: URL { qemuInstance.appendingPathComponent("serial.log") }
     public var vmManifest: URL
     public var bootstrapShare: URL
     public var serialLog: URL

@@ -3806,6 +3806,7 @@ impl FreshFixture {
                     "installed_images": guard.images.snapshot(),
                     "runtime_features": crate::startup_profile::runtime_features(),
                     "disk_image_store": crate::image_store::disk_store_enabled(),
+                    "qemu_x86_64": self.layers.is_some() && crate::binfmt::available(),
                     "layer_store_bytes": self.layers.as_ref().map(|layers| layers.used_bytes()),
                     "exec_active": guard.exec_active,
                     "exec_streams": guard.exec_streams,

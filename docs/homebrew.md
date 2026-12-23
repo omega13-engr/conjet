@@ -24,6 +24,15 @@ brew install --cask omega13-engr/conjet/conjet
 The formula and cask both provide the CLI symlinks. Choose the cask to run
 the CLI and daemon from the installed app bundle.
 
+## Optional full x86_64 guest
+
+The Apple Silicon package includes the guest interpreter for AMD64 containers.
+To boot a full x86_64 Linux kernel, install the additional tools described
+in [x86_64 setup](x86_64.md). The optional `conjet-qemu` formula builds an
+x86_64-only system emulator from the pinned QEMU source. It installs as
+`conjet-qemu-system-x86_64` alongside Homebrew QEMU. The regular Conjet
+formula and cask have no additional host dependencies for AMD64 containers.
+
 ## Release Flow
 
 Conjet uses semantic version tags for the production CLI/runtime:

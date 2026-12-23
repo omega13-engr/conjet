@@ -188,7 +188,7 @@ jobs:
           cmp "${mount_dir}/bin/native-docker-default" "${mount_dir}/Conjet.app/${marker}"
           cmp "${mount_dir}/bin/native-docker-default" "${helper}/${marker}"
           native="Contents/Resources/ConjetTools/ConjetCoreVMM/NativeCore"
-          for asset in Image conjet-memd conjet-reclaimd kernel.sha512 boot-image volume.tar.gz; do
+          for asset in Image conjet-memd conjet-reclaimd qemu-x86_64 qemu-COPYING qemu-source.txt kernel.sha512 boot-image volume.tar.gz; do
             cmp "native-core-assets/${asset}" "${mount_dir}/Conjet.app/${native}/${asset}"
             cmp "${mount_dir}/Conjet.app/${native}/${asset}" "${mount_dir}/bin/ConjetCoreVMM/NativeCore/${asset}"
             cmp "${mount_dir}/Conjet.app/${native}/${asset}" "${helper}/${native}/${asset}"
@@ -220,6 +220,7 @@ jobs:
             "${sha}" \
             "${GITHUB_REPOSITORY:-omega13-engr/conjet}" \
             "$(uname -m)" > dist/conjet-cask.rb
+          ruby -c Formula/conjet-qemu.rb
           ruby -c dist/conjet.rb
           ruby -c dist/conjet-cask.rb
           grep -Fxq '  binary "#{appdir}/Conjet.app/Contents/Resources/ConjetTools/conjet"' dist/conjet-cask.rb

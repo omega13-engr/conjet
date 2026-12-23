@@ -51,8 +51,12 @@ public enum VirtualizationProbe {
         if !host.hypervisorFrameworkAvailable {
             notes.append("Hypervisor.framework is not available to this build target")
         }
-        notes.append("Jetstream HVF is the Conjet Core backend; direct-kernel guest start is available when Jetstream boot assets are imported")
-        notes.append("x86_64 Linux userspace uses on-demand guest QEMU translation; native arm64 execution remains direct")
+        if config.vmBackend == .qemu {
+            notes.append("Lima runs an x86_64 Linux kernel and Docker using QEMU TCG. This profile has its own disk.")
+        } else {
+            notes.append("Jetstream HVF supports direct-kernel boot when Jetstream boot assets are imported")
+            notes.append("ARM64 runs directly. Packaged QEMU translates x86_64 Linux userspace on demand.")
+        }
 
         return VirtualizationCapabilities(
             hypervisorAvailable: host.hypervisorFrameworkAvailable,

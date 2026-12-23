@@ -12,6 +12,8 @@ public final class VirtualMachineController {
     private let maxEventCount = 16
     private var hvfRun: ConjetCoreRustVMMRun?
     private var nativeRun: ManagedNativeDocker?
+    private var qemuRun: ManagedQEMUDocker?
+    private var cancelQEMUBoot = false
     private var activeNetworkEgressMode: ConjetNetworkEgressMode?
 
     private var publishedPortForwarder: DockerPublishedPortForwarder?
@@ -19,6 +21,16 @@ public final class VirtualMachineController {
     public init() {}
 
     public func status(store: VMImageStore, backend: ConjetVMBackend = .hvfExperimental, nativeDocker: Bool = false) -> VMRuntimeStatus {
+        if backend == .qemu {
+            // A first boot may be downloading the disk. Status must stay
+            // available while the lifecycle lock belongs to the start call.
+            if operationLock.try() {
+                defer { operationLock.unlock() }
+                return qemuStatus(store, running: qemuRun?.isRunning == true, diagnostic: qemuRun?.diagnostic,
+                                  memory: qemuRun?.memoryStatus)
+            }
+            return qemuStatus(store, running: progressSnapshot().state == .running)
+        }
         if nativeDocker {
             operationLock.lock()
             defer { operationLock.unlock() }
@@ -66,7 +78,35 @@ public final class VirtualMachineController {
         ))
     }
 
+    private func qemuStatus(_ store: VMImageStore, running: Bool, diagnostic: String? = nil,
+                            memory: ConjetMemoryRuntimeStatus? = nil) -> VMRuntimeStatus {
+        return statusWithProgress(VMRuntimeStatus(
+            state: running ? .running : .stopped, backend: .qemu, configured: true,
+            manifestPath: store.paths.config.path,
+            dataDiskPath: store.paths.qemuDisk.path,
+            serialLogPath: store.paths.qemuSerialLog.path,
+            dockerSocketPath: store.paths.dockerSocket.path,
+            message: diagnostic ?? (running ? "QEMU Docker is running" : "QEMU Docker is stopped"),
+            memory: memory
+        ))
+    }
+
     public func networkStatus(config: ConjetConfig) -> ConjetNetworkStatus {
+        if config.vmBackend == .qemu {
+            let running: Bool
+            if operationLock.try() {
+                running = qemuRun?.isRunning == true
+                operationLock.unlock()
+            } else {
+                running = progressSnapshot().state == .running
+            }
+            return ConjetNetworkStatus(
+                bindPolicy: .secureLocal, proxyEngine: "lima", bridgeEngine: "lima-guestagent",
+                tcpMode: "lima", udpMode: "lima", eventWatcherState: running ? "managed" : "stopped",
+                vmNetworkMode: running ? "qemu-user" : "unavailable",
+                messages: [running ? "Lima manages loopback port forwarding" : "QEMU is stopped"]
+            )
+        }
         if let publishedPortForwarder {
             var status = publishedPortForwarder.status()
             status.vmNetworkMode = activeNetworkEgressMode?.statusValue ?? "unavailable"
@@ -109,14 +149,58 @@ public final class VirtualMachineController {
         operationLock.lock()
         defer { operationLock.unlock() }
 
+        guard config.vmBackend == .hvfExperimental, qemuRun == nil else {
+            throw ConjetError.invalidArgument("Imported ARM64 boot assets require the Jetstream backend")
+        }
         try config.validateHostCapacity(paths: store.paths)
         return try startJetstreamHVF(manifest: manifest, config: config, store: store, waitMode: waitMode)
+    }
+
+    public func startDockerVM(config: ConjetConfig, store: VMImageStore) throws -> VMRuntimeStatus {
+        if config.vmBackend != .qemu { return try startNativeDocker(config: config, store: store) }
+        operationLock.lock()
+        defer { operationLock.unlock() }
+        try config.validateHostCapacity(paths: store.paths)
+        guard nativeRun == nil, hvfRun == nil else {
+            throw ConjetError.unavailable("Stop the current VM before switching to QEMU")
+        }
+        if let qemuRun, qemuRun.isRunning {
+            return qemuStatus(store, running: true, memory: qemuRun.memoryStatus)
+        }
+        if let qemuRun, !qemuRun.stop() {
+            throw ConjetError.unavailable("The previous QEMU session has not fully stopped")
+        }
+        progressLock.withLock { cancelQEMUBoot = false }
+        setProgress(state: .starting, phase: "qemu-boot", message: "Preparing x86_64 Linux on QEMU", resetEvents: true)
+        do {
+            let run = try ManagedQEMUDocker(paths: store.paths, config: config)
+            qemuRun = run
+            try run.start()
+            try waitForDockerAPIReady(socketPath: store.paths.dockerSocket.path, timeoutSeconds: ManagedQEMUDocker.startTimeout) {
+                guard !self.progressLock.withLock({ self.cancelQEMUBoot }) else {
+                    throw ConjetError.unavailable("QEMU startup cancelled")
+                }
+                guard run.isRunning else {
+                    throw ConjetError.unavailable(run.diagnostic ?? "QEMU exited before Docker was ready")
+                }
+            }
+            let memory = run.usesDarwinReclaim ? "Darwin free-page reclamation" : "stock QEMU page reporting"
+            setProgress(state: .running, phase: "docker-ready", message: "QEMU x86_64 Docker API ready with \(memory)")
+            return qemuStatus(store, running: true, memory: run.memoryStatus)
+        } catch {
+            if qemuRun?.stop() == true { qemuRun = nil }
+            setProgress(state: .error, phase: "qemu-boot", message: String(describing: error))
+            throw error
+        }
     }
 
     public func startNativeDocker(config: ConjetConfig, store: VMImageStore) throws -> VMRuntimeStatus {
         operationLock.lock()
         defer { operationLock.unlock() }
         try config.validateHostCapacity(paths: store.paths)
+        guard config.vmBackend == .hvfExperimental, qemuRun == nil else {
+            throw ConjetError.invalidArgument("Native Docker requires the Jetstream HVF backend")
+        }
         if nativeRun?.isRunning == true { return nativeStatus(store: store) }
         if let nativeRun, !nativeRun.stop() {
             throw ConjetError.unavailable("The previous native Docker session did not fully drain")
@@ -145,8 +229,20 @@ public final class VirtualMachineController {
     }
 
     public func stop(store: VMImageStore, backend: ConjetVMBackend = .hvfExperimental) throws -> VMRuntimeStatus {
+        progressLock.withLock { cancelQEMUBoot = true }
         operationLock.lock()
         defer { operationLock.unlock() }
+
+        if let qemuRun {
+            setProgress(state: .stopping, phase: "qemu-stop", message: "Stopping QEMU x86_64", resetEvents: true)
+            guard qemuRun.stop() else {
+                setProgress(state: .error, phase: "qemu-stop", message: "QEMU did not confirm guest shutdown")
+                throw ConjetError.unavailable("QEMU did not confirm guest shutdown")
+            }
+            self.qemuRun = nil
+            setProgress(state: .stopped, phase: "stopped", message: "QEMU stopped")
+            return qemuStatus(store, running: false)
+        }
 
         if let nativeRun {
             setProgress(state: .stopping, phase: "native-stop", message: "Stopping native Docker", resetEvents: true)
@@ -537,6 +633,9 @@ public final class VirtualMachineController {
         operationLock.lock()
         defer { operationLock.unlock() }
 
+        if config.vmBackend == .qemu {
+            return qemuStatus(store, running: qemuRun?.isRunning == true, diagnostic: qemuRun?.diagnostic)
+        }
         guard hvfRun?.isRunning == true else {
             return statusWithProgress(
                 store.status(state: .stopped, message: "\(config.vmBackend.displayName) VM is not running"),

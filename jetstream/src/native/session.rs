@@ -70,6 +70,9 @@ pub(super) struct Options {
     /// Trusted static Core reclaim helper paired with the memory service.
     #[arg(long, requires = "guest_memd")]
     guest_reclaimd: Option<PathBuf>,
+    /// Static, digest-pinned Linux ARM64 interpreter for x86-64 containers.
+    #[arg(long, requires = "disk_image_store")]
+    guest_qemu: Option<PathBuf>,
     /// Enable the Core controller and require its per-workload admission grant.
     #[arg(long, requires = "guest_memd")]
     core_dynamic_memory: bool,
@@ -134,6 +137,7 @@ struct MemoryHelpers {
 
 struct GuestBootFiles<'a> {
     memory: Option<&'a MemoryHelpers>,
+    qemu: Option<&'a [u8]>,
     disk: Option<GuestDisk>,
     bind_filesystem: bool,
 }
@@ -420,6 +424,7 @@ pub(super) fn serve(
             })
         })
         .transpose()?;
+    let qemu = options.guest_qemu.as_deref().map(read_qemu).transpose()?;
     let kernel = read_regular(&options.kernel, 64 * 1024 * 1024)?;
     ensure!(
         Sha512::digest(&kernel)[..] == kernel_expected,
@@ -474,6 +479,7 @@ pub(super) fn serve(
         oci.as_ref(),
         GuestBootFiles {
             memory: memory_helpers.as_ref(),
+            qemu: qemu.as_deref(),
             bind_filesystem: options.bind_filesystem,
             disk: volume.as_ref().map(|disk| GuestDisk {
                 volume: disk.identity.encode(),
@@ -485,7 +491,7 @@ pub(super) fn serve(
     // The VM boots from the private files. Release the staging copies before
     // allocating guest RAM instead of retaining them until VM shutdown.
     let enable_native_memory_bridge = memory_helpers.is_some();
-    drop((oci, workload, guest, memory_helpers));
+    drop((oci, workload, guest, memory_helpers, qemu));
     let build_https_uplink = parent.is_some() && options.build_snapshot_disk;
     let machine = MachineBuilder::new(JetstreamConfig {
         memory_mib: options.memory_mib,
@@ -906,6 +912,20 @@ fn validate_executable(elf: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn read_qemu(path: &Path) -> anyhow::Result<Vec<u8>> {
+    let bytes = read_regular(path, 16 * 1024 * 1024)?;
+    let digest = include_str!("../../../build-support/native-qemu.sha256")
+        .lines()
+        .find_map(|line| line.strip_suffix("  qemu-x86_64"))
+        .context("missing QEMU x86-64 release pin")?;
+    ensure!(
+        hex(&Sha256::digest(&bytes)) == digest,
+        "packaged QEMU x86-64 checksum mismatch"
+    );
+    validate_executable(&bytes).context("invalid QEMU interpreter")?;
+    Ok(bytes)
+}
+
 fn build_archive(
     path: &Path,
     guest: &[u8],
@@ -970,6 +990,9 @@ fn build_archive(
     }
     append("init", 0o100755, guest, 0, 0, 0, 0)?;
     append("etc/conjet/launch.key", 0o100600, key, 0, 0, 0, 0)?;
+    if let Some(qemu) = files.qemu {
+        append("etc/conjet/qemu-x86_64", 0o100755, qemu, 0, 0, 0, 0)?;
+    }
     if let Some(helpers) = files.memory {
         append(
             "etc/conjet/conjet-memd",
@@ -1127,6 +1150,17 @@ mod resource_configuration_tests {
     }
 
     #[test]
+    fn unverified_qemu_cannot_enter_the_guest_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let program = temp.path().join("qemu-x86_64");
+        std::fs::write(&program, b"not the packaged interpreter").unwrap();
+        assert!(read_qemu(&program)
+            .unwrap_err()
+            .to_string()
+            .contains("checksum mismatch"));
+    }
+
+    #[test]
     fn boot_archive_provides_verified_standard_devices() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1145,6 +1179,7 @@ mod resource_configuration_tests {
             None,
             GuestBootFiles {
                 memory: None,
+                qemu: None,
                 disk: None,
                 bind_filesystem: false,
             },
