@@ -1,0 +1,9 @@
+case,version,via,seconds,ready_mib,boot_id,disk_inode,verified_images,status
+armtim1a,candidate,start,2.0807,400.516,36058c8f-a947-4080-9cfe-2f988beb3a0a,82630156,4,0
+armtim1a,candidate,restart,3.6449,399.297,bb4c8dfc-e2b7-4ab7-947a-cdca698e6c2a,82630156,4,0
+armtim2,reference,start,2.5212,401.359,873ae729-65bf-4b1f-a2a1-9422d90a8843,82630156,4,0
+armtim2,reference,restart,3.5026,398.641,147c981d-c881-4651-9253-f89d1b568c4c,82630156,4,0
+armtim3,reference,start,1.9101,398.484,bc7e3451-199a-4a48-aadb-b7ac5e12565e,82630156,4,0
+armtim3,reference,restart,3.4801,397.484,e2a34aa6-14f7-4e40-a766-ef04128124da,82630156,4,0
+armtim4,candidate,start,2.4136,395.984,98a78143-3bf6-4d0c-b214-20281dd030e2,82630156,4,0
+armtim4,candidate,restart,3.4875,395.703,3ad9be68-2e92-4151-b393-347b6016f8a8,82630156,4,0

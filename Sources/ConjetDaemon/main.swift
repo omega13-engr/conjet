@@ -515,6 +515,14 @@ private final class DaemonRuntime: @unchecked Sendable {
             payload: event.pulsePayload,
             at: event.occurredAt ?? Date()
         )
+        if config.vmBackend == .qemu, config.qemuAccelerator == .hybrid,
+           event.objectType == "container", event.eventName == "die" {
+            vmController.hybridContainerExited { [weak self] succeeded in
+                self?.publish(.memoryReclaimed, subjectID: "vm",
+                              message: succeeded ? "Hybrid guest memory compacted" : "Hybrid guest compaction failed",
+                              payload: ["reason": "container-exit", "ok": String(succeeded)])
+            }
+        }
     }
 
     private func startDockerEventAdapterIfPossible() {

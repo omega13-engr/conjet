@@ -1,0 +1,239 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+Apply after Lima's 0001-0006 patches. Keep Linux SMP startup on TCG, preserve
+the c372a18 interrupt shadow and reclaim only isolated guest pages.
+The interrupt-shadow handling follows nfzerox's QEMU integration:
+https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon/blob/c372a18d21fe7d61022147ecf554316804364f13/Source/vendor/qemu/target/i386/tcg/system/hvdbt.c
+
+--- a/hw/virtio/virtio-balloon.c
++++ b/hw/virtio/virtio-balloon.c
+@@ -24,6 +24,7 @@
+ #include "hw/core/boards.h"
+ #include "system/balloon.h"
+ #include "system/ramblock.h"
++#include "accel/tcg/handoff.h"
+ #include "hw/virtio/virtio-balloon.h"
+ #include "system/address-spaces.h"
+ #include "qapi/error.h"
+@@ -365,7 +366,11 @@
+                 continue;
+             }
+
+-            ram_block_discard_range(rb, ram_offset, size);
++            if (tcg_handoff && tcg_handoff->reclaim_reported) {
++                tcg_handoff->reclaim_reported(rb, ram_offset, size);
++            } else {
++                ram_block_discard_range(rb, ram_offset, size);
++            }
+         }
+
+ skip_element:
+--- a/include/accel/tcg/handoff.h
++++ b/include/accel/tcg/handoff.h
+@@ -32,6 +32,8 @@
+     void (*kick)(CPUState *cpu);
+     /* RAM was written from outside the engine: by TCG's softmmu, or by DMA. */
+     void (*note_write)(uint64_t ram_addr, uint64_t len, bool by_tcg);
++    /* Guest-isolated pages only, before acknowledging a free-page report. */
++    void (*reclaim_reported)(RAMBlock *rb, uint64_t offset, size_t length);
+ } TcgHandoffOps;
+
+ /* Active engine, or NULL. Set by -accel tcg,hybrid=on (accel/tcg/tcg-all.c). */
+--- a/target/i386/tcg/system/hvdbt.c
++++ b/target/i386/tcg/system/hvdbt.c
+@@ -50,6 +50,11 @@
+ #include "engine_api.h"
+ #include "compat_segments.h"
+ #include "hvdbt-write-span.h"
++#include "system/ramblock.h"
++#include <Hypervisor/hv_vm.h>
++#include <mach/mach_init.h>
++#include <mach/mach_vm.h>
++#include <mach/vm_statistics.h>
+
+ #define HIGH_RAM (1ULL << 32)
+ /* What the monitor's CR4_OK allows. */
+@@ -60,6 +65,7 @@
+ static struct {
+     EngineHandle *engine; /* the first vCPU's, which makes the VM and owns what is one for all: RAM notes, device memory */
+     bool dead;
++    unsigned int online_aps;
+     ram_addr_t ram_base;
+     uint64_t ram_bytes, below_4g;
+     uint64_t kernel_base, kernel_slide, kernel_data, kernel_data_bytes;
+@@ -553,7 +559,8 @@
+     env->segs[R_FS].base = s.fs_base;
+     env->segs[R_GS].base = s.gs_base;
+     x86_update_hflags(env);
+-    env->hflags &= ~HF_INHIBIT_IRQ_MASK;
++    env->hflags = (env->hflags & ~HF_INHIBIT_IRQ_MASK) |
++                  (s.irq_shadow ? HF_INHIBIT_IRQ_MASK : 0);
+
+     cpu_set_mxcsr(env, s.mxcsr);
+     for (int i = 0; i < 16; i++) {
+@@ -672,6 +679,7 @@
+ static void hvdbt_reset(void *opaque)
+ {
+     engine_forget_all(hv.engine);
++    qatomic_set(&hv.online_aps, 0);
+     for (int i = 0; i < HVDBT_MAX_CPUS; i++) {
+         hv_cpus[i].until_kernel = true;
+         hv_cpus[i].protect_all = true;
+@@ -782,16 +790,13 @@
+     if (hv.dead) {
+         return false;
+     }
+-    /*
+-     * Firmware and boot loaders run identity-mapped, and XNU's vstart is the first thing in the high half. An application processor gets there through TCG's real mode, and
+-     * waits on TCG until the first vCPU has made the VM.
+-     */
+-    if (!cpu->engine && ((int64_t)pc >= 0 || (cs->cpu_index && !__atomic_load_n(&hv.engine, __ATOMIC_ACQUIRE)))) {
+-        cpu->tcg_ran = true;
+-        return false;
+-    }
+-    if (cpu->until_kernel) {
+-        if ((int64_t)pc >= 0) {
++    if (!cpu->engine || cpu->until_kernel) {
++        /* Leave Linux's SMP bring-up entirely on TCG. High-half execution
++         * alone includes the AP trampoline, before the CPU-alive handshake.
++         * Continue running normally on TCG while any AP is outstanding. */
++        unsigned int expected = MAKE_64BIT_MASK(0, current_machine->smp.cpus) & ~1u;
++        if ((int64_t)pc >= 0 || qatomic_read(&hv.online_aps) != expected ||
++            (cs->cpu_index && !__atomic_load_n(&hv.engine, __ATOMIC_ACQUIRE))) {
+             cpu->tcg_ran = true;
+             return false;
+         }
+@@ -804,7 +809,11 @@
+     char why[sizeof cpu->refused];
+     bool selector_transition = false;
+     why[0] = 0;
+-    if (!(flags & HF_CS64_MASK)) {
++    if (flags & HF_INHIBIT_IRQ_MASK) {
++        /* Finish the instruction protected by STI/MOV SS in TCG. */
++        snprintf(why, sizeof why, "refused: interrupt shadow");
++        selector_transition = true;
++    } else if (!(flags & HF_CS64_MASK)) {
+         const SegmentCache *cseg = &env->segs[R_CS], *sseg = &env->segs[R_SS];
+         if (!(flags & HF_LMA_MASK)) {
+             snprintf(why, sizeof why, "refused: not in long mode");
+@@ -878,6 +887,14 @@
+         return cflags;
+     }
+     HvCpu *cpu = HV(cs);
++    /* Observe even cached TBs. Linux start_secondary enables interrupts
++     * after marking the processor online. Record each AP once per boot. */
++    if (cs->cpu_index && (!cpu->engine || cpu->until_kernel) &&
++        (int64_t)pc < 0 && (flags & HF_CS64_MASK) && !(flags & HF_CPL_MASK) &&
++        (cpu_env(cs)->eflags & IF_MASK) &&
++        !(qatomic_read(&hv.online_aps) & (1u << cs->cpu_index))) {
++        qatomic_or(&hv.online_aps, 1u << cs->cpu_index);
++    }
+     if (!cpu->fallback_quantum && !cpu->transition_guard) {
+         return cflags;
+     }
+@@ -918,7 +935,7 @@
+     unsigned instructions = 1;
+
+     TranslateForDebugResult page;
+-    if ((env->hflags & HF_CS64_MASK) &&
++    if ((env->hflags & HF_CS64_MASK) && !(env->hflags & HF_INHIBIT_IRQ_MASK) &&
+         cpu_translate_for_debug(cs, env->eip & TARGET_PAGE_MASK, &page)) {
+         uint64_t off = page.physaddr >= HIGH_RAM ? page.physaddr - HIGH_RAM + hv.below_4g : page.physaddr;
+         if ((page.physaddr >= HIGH_RAM || page.physaddr < hv.below_4g) && off < hv.ram_bytes) {
+@@ -1227,7 +1244,88 @@
+     }
+     return NULL;
+ }
++
++/* Darwin can silently skip busy pages in MADV_FREE_REUSABLE. Check the
++ * complete span before replacing it, using bounded stack space. */
++static bool hvdbt_reusable(uint8_t *host, size_t length, size_t page_size)
++{
++    int pages[256];
+
++    while (length) {
++        size_t bytes = MIN(length, ARRAY_SIZE(pages) * page_size);
++        mach_vm_size_t count = bytes / page_size;
++        kern_return_t kr = mach_vm_page_range_query(mach_task_self(),
++            (mach_vm_address_t)host, bytes, (mach_vm_address_t)pages, &count);
++
++        if (kr != KERN_SUCCESS || count != bytes / page_size) {
++            return false;
++        }
++        for (size_t i = 0; i < count; i++) {
++            if ((pages[i] & VM_PAGE_QUERY_PAGE_PAGED_OUT) ||
++                ((pages[i] & VM_PAGE_QUERY_PAGE_PRESENT) &&
++                 !(pages[i] & VM_PAGE_QUERY_PAGE_REUSABLE))) {
++                return false;
++            }
++        }
++        host += bytes;
++        length -= bytes;
++    }
++    return true;
++}
++
++/* Only the balloon reporting queue isolates the entire span until ACK.
++ * The engine maps pc.ram on either side of the PCI hole. Detach stage 2
++ * before changing its backing and restore the original permissions before
++ * the guest can reuse any page. Never touch a device or shared mapping. */
++static void hvdbt_reclaim_reported(RAMBlock *rb, uint64_t offset, size_t length)
++{
++    EngineHandle *engine = __atomic_load_n(&hv.engine, __ATOMIC_ACQUIRE);
++    uint64_t gpa;
++    uint8_t *host;
++    static bool reported;
++    bool replaced = false;
++
++    if (!engine || rb->offset != hv.ram_base ||
++        rb->host != memory_region_get_ram_ptr(current_machine->ram) ||
++        rb->fd >= 0 || rb->guest_memfd_private >= 0 ||
++        (rb->flags & (RAM_SHARED | RAM_PREALLOC | RAM_PROTECTED |
++                      RAM_READONLY | RAM_PMEM | RAM_NAMED_FILE)) ||
++        rb->page_size != qemu_real_host_page_size() ||
++        !QEMU_IS_ALIGNED(offset | length, rb->page_size) ||
++        !QEMU_PTR_IS_ALIGNED(rb->host, rb->page_size) ||
++        !length || offset > rb->used_length || length > rb->used_length - offset ||
++        offset > hv.ram_bytes || length > hv.ram_bytes - offset ||
++        (offset < hv.below_4g && length > hv.below_4g - offset)) {
++        return;
++    }
++    host = rb->host + offset;
++    gpa = offset < hv.below_4g ? offset : HIGH_RAM + (offset - hv.below_4g);
++    if (hv_vm_unmap(gpa, length) != HV_SUCCESS) {
++        warn_report_once("hvdbt: cannot detach reported RAM");
++        return;
++    }
++    if (madvise(host, length, MADV_FREE_REUSABLE) == 0) {
++        replaced = hvdbt_reusable(host, length, rb->page_size) &&
++            mmap(host, length, PROT_READ | PROT_WRITE,
++                 MAP_PRIVATE | MAP_ANON | MAP_FIXED |
++                 (rb->flags & RAM_NORESERVE ? MAP_NORESERVE : 0), -1, 0) == host;
++        if (!replaced && madvise(host, length, MADV_FREE_REUSE)) {
++            error_report("hvdbt: failed to restore reported RAM");
++            exit(EXIT_FAILURE);
++        }
++    }
++    if (hv_vm_map(host, gpa, length, HV_MEMORY_READ | HV_MEMORY_WRITE |
++                  HV_MEMORY_EXEC) != HV_SUCCESS) {
++        error_report("hvdbt: failed to remap reported RAM");
++        exit(EXIT_FAILURE);
++    }
++    engine_note_write(engine, gpa, length);
++    if (replaced && !reported) {
++        reported = true;
++        info_report("hvdbt: reclaimed reported RAM");
++    }
++}
++
+ static const TcgHandoffOps hvdbt_ops = {
+     .want_engine = hvdbt_want_engine,
+     .select_cflags = hvdbt_select_cflags,
+@@ -1235,6 +1333,7 @@
+     .run = hvdbt_run,
+     .kick = hvdbt_kick,
+     .note_write = hvdbt_note_write,
++    .reclaim_reported = hvdbt_reclaim_reported,
+ };
+
+ static void hvdbt_register(void)

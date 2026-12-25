@@ -75,6 +75,23 @@ public enum ConjetContainerRuntimeKind: String, Codable, CaseIterable, Sendable 
     }
 }
 
+public enum ConjetQEMUAccelerator: String, Codable, Sendable {
+    case tcg
+    case hybrid
+}
+
+public struct ConjetQEMUAccelerationStatus: Codable, Equatable, Sendable {
+    public let requested: ConjetQEMUAccelerator
+    public let effective: ConjetQEMUAccelerator?
+    public let message: String
+
+    public init(requested: ConjetQEMUAccelerator, effective: ConjetQEMUAccelerator?, message: String) {
+        self.requested = requested
+        self.effective = effective
+        self.message = message
+    }
+}
+
 public enum ConjetVMBackend: String, Codable, CaseIterable, Sendable {
     case hvfExperimental = "hvf-experimental"
     case qemu
@@ -135,8 +152,12 @@ public struct ConjetVMBackendSelectionStatus: Codable, Equatable, Sendable {
     public var x86EmulationPolicy: String
     public var performanceLane: String
     public var message: String
+    public var qemuAcceleration: ConjetQEMUAccelerationStatus?
 
-    public init(selected: ConjetVMBackend, active: ConjetVMBackend? = nil) {
+    public init(
+        selected: ConjetVMBackend, active: ConjetVMBackend? = nil,
+        qemuAcceleration: ConjetQEMUAccelerationStatus? = nil
+    ) {
         self.selected = selected
         self.active = active
         self.effective = active ?? selected
@@ -145,11 +166,26 @@ public struct ConjetVMBackendSelectionStatus: Codable, Equatable, Sendable {
         self.appleVirtualMachineServiceExpected = effective.appleVirtualMachineServiceExpected
         self.x86EmulationPolicy = effective.x86EmulationPolicy
         self.performanceLane = effective.performanceLane
+        self.qemuAcceleration = effective == .qemu ? qemuAcceleration : nil
+        if let acceleration = self.qemuAcceleration, acceleration.requested == .hybrid {
+            switch acceleration.effective {
+            case .hybrid:
+                self.performanceLane = "qemu-hybrid"
+                self.x86EmulationPolicy = "Hybrid Hypervisor with QEMU TCG fallback (Nehalem, no AVX)"
+            case .tcg:
+                break
+            case nil:
+                self.performanceLane = "qemu-unconfirmed"
+                self.x86EmulationPolicy = "Hybrid requested, engine handoff unconfirmed"
+            }
+        }
 
         if requiresCoreRestart {
             self.message = "Conjet Core is still running with \(effective.rawValue); restart Conjet Core to use \(selected.rawValue)."
         } else if effective == .qemu {
-            self.message = "QEMU runs a separate x86_64 Linux VM with Docker and virtio memory reporting."
+            self.message =
+                qemuAcceleration?.message
+                ?? "QEMU runs a separate x86_64 Linux VM with Docker and virtio memory reporting."
         } else {
             self.message = "Jetstream HVF is the Conjet Core backend. Direct-kernel guest start and on-demand x86_64 userspace emulation are available."
         }
@@ -475,6 +511,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
     public var kernelImagePath: String?
     public var runtime: String
     public var vmBackend: ConjetVMBackend
+    public var qemuAccelerator: ConjetQEMUAccelerator
     public var quietStopMinutes: Int
     public var enableHostMounts: Bool
     public var enableRemovableHostMounts: Bool
@@ -501,6 +538,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         kernelImagePath: String? = nil,
         runtime: String = "docker",
         vmBackend: ConjetVMBackend,
+        qemuAccelerator: ConjetQEMUAccelerator = .tcg,
         quietStopMinutes: Int = 30,
         enableHostMounts: Bool = true,
         enableRemovableHostMounts: Bool = false,
@@ -526,6 +564,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         self.kernelImagePath = kernelImagePath
         self.runtime = runtime
         self.vmBackend = vmBackend
+        self.qemuAccelerator = qemuAccelerator
         self.quietStopMinutes = quietStopMinutes
         self.enableHostMounts = enableHostMounts
         self.enableRemovableHostMounts = enableRemovableHostMounts
@@ -614,14 +653,26 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         containerRuntime == .nativeDocker || vmBackend == .qemu
     }
 
-    public mutating func selectVM(architecture: String? = nil, backend: ConjetVMBackend? = nil) throws {
-        guard architecture != nil || backend != nil else { return }
-        let selected = backend ?? (architecture == "x86_64" ? .qemu : .hvfExperimental)
+    public mutating func selectVM(
+        architecture: String? = nil, backend: ConjetVMBackend? = nil,
+        qemuAccelerator: ConjetQEMUAccelerator? = nil
+    ) throws {
+        guard architecture != nil || backend != nil || qemuAccelerator != nil else { return }
+        let selected = backend ?? architecture.map { $0 == "x86_64" ? .qemu : .hvfExperimental } ?? vmBackend
         guard architecture == nil || architecture == selected.architecture else {
             throw ConjetError.invalidArgument("\(selected.rawValue) requires --arch \(selected.architecture)")
         }
+        guard qemuAccelerator == nil || selected == .qemu else {
+            throw ConjetError.invalidArgument("--qemu-accel requires an x86_64 QEMU profile")
+        }
         self.architecture = selected.architecture
         vmBackend = selected
+        self.qemuAccelerator = selected == .qemu ? (qemuAccelerator ?? self.qemuAccelerator) : .tcg
+    }
+
+    public func requiresStoppedProfile(comparedTo original: ConjetConfig) -> Bool {
+        containerRuntime != original.containerRuntime || vmBackend != original.vmBackend
+            || qemuAccelerator != original.qemuAccelerator
     }
 
     public func validatedContainerRuntime() throws -> ConjetContainerRuntimeKind {
@@ -641,6 +692,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         case kernelImagePath
         case runtime
         case vmBackend
+        case qemuAccelerator
         case quietStopMinutes
         case enableHostMounts
         case enableRemovableHostMounts
@@ -679,6 +731,8 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             kernelImagePath: try container.decodeIfPresent(String.self, forKey: .kernelImagePath) ?? defaults.kernelImagePath,
             runtime: runtime.rawValue,
             vmBackend: try container.decodeIfPresent(ConjetVMBackend.self, forKey: .vmBackend) ?? defaults.vmBackend,
+            qemuAccelerator: try container.decodeIfPresent(ConjetQEMUAccelerator.self, forKey: .qemuAccelerator)
+                ?? .tcg,
             quietStopMinutes: try container.decodeIfPresent(Int.self, forKey: .quietStopMinutes) ?? defaults.quietStopMinutes,
             enableHostMounts: try container.decodeIfPresent(Bool.self, forKey: .enableHostMounts) ?? defaults.enableHostMounts,
             enableRemovableHostMounts: try container.decodeIfPresent(Bool.self, forKey: .enableRemovableHostMounts) ?? defaults.enableRemovableHostMounts,
@@ -902,6 +956,9 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
         }
         lines.append("runtime = \"\(escapeTOML(runtime))\"")
         lines.append("backend = \"\(vmBackend.rawValue)\"")
+        if vmBackend == .qemu {
+            lines.append("qemu_accelerator = \"\(qemuAccelerator.rawValue)\"")
+        }
         lines.append("enable_host_mounts = \(enableHostMounts)")
         lines.append("enable_removable_host_mounts = \(enableRemovableHostMounts)")
         lines.append("")
@@ -1027,6 +1084,11 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
                     throw ConjetError.decoding("vm.backend must be \(ConjetVMBackend.allowedValuesDescription)")
                 }
                 config.vmBackend = backend
+            case "vm.qemu_accelerator":
+                guard let accelerator = ConjetQEMUAccelerator(rawValue: parseString(value)) else {
+                    throw ConjetError.decoding("vm.qemu_accelerator must be tcg or hybrid")
+                }
+                config.qemuAccelerator = accelerator
             case "vm.enable_rosetta":
                 // Legacy VZ setting. Accepted as a no-op so existing profiles
                 // migrate cleanly without requiring Rosetta.
@@ -1118,6 +1180,9 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
             config.architecture = "x86_64"
         }
         // A missing size must never expand a native disk to the appliance default.
+        guard config.vmBackend == .qemu || config.qemuAccelerator == .tcg else {
+            throw ConjetError.decoding("Hybrid acceleration requires an x86_64 QEMU profile")
+        }
         if !hasDiskSize, config.vmBackend == .qemu {
             config.diskGiB = paths.map { ConjetHostCapacity.qemuDiskMinimum(paths: $0, fallback: nativeDiskTemplateGiB) } ?? nativeDiskTemplateGiB
         } else if !hasDiskSize, config.containerRuntime == .nativeDocker {

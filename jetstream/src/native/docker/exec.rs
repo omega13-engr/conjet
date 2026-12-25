@@ -745,6 +745,7 @@ mod tests {
                     reference: format!("{}@{image_id}", super::super::archive::LOCAL),
                     manifest: image_id.clone(),
                     id: image_id,
+                    node_entrypoint: false,
                 },
                 volumes: Vec::new(),
                 bind: None,

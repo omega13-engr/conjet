@@ -8,6 +8,46 @@ The candidate runs pinned Linux ARM64 OCI images without networking.
 The Rust Docker owner admits up to eight independent containers. The
 configured boot image must be admitted before the owner advertises readiness.
 
+## Managed native container lifecycle
+
+An ordinary workload runs as PID 1 in its private PID namespace.
+An explicit `--init` puts the workload init there instead. With
+`--network none`, the guest brings up loopback inside the new network
+namespace before dropping capabilities. This adds no bridge interface
+or external route.
+
+For Node images, the adapter recognizes the standard single
+`docker-entrypoint.sh` entrypoint and a numeric `NODE_VERSION` of
+20 or later. For `node file.js`, `.mjs` and `.cjs` launches in a private
+PID namespace, it adds a [Node preload](https://nodejs.org/api/cli.html#--importmodule)
+to the launch arguments. The main thread of PID 1 gets a fallback
+SIGTERM listener that exits with status 143. The first application
+SIGTERM listener takes over permanently, including a one-shot or
+asynchronous handler. Node stays PID 1. The preload is visible in
+`process.execArgv` and the process command line. It leaves the saved
+command, `process.argv` and Docker inspect data unchanged.
+
+Explicit `--init` or `--init=false`, an entrypoint override, a configured
+stop signal, `NODE_OPTIONS`, Node flags before the script, and shared PID
+namespaces bypass this behavior. The adapter also skips the preload if
+it would exceed the guest's argument limits. For application-specific
+cleanup, install a SIGTERM handler and close resources before exit.
+
+`docker wait`, attached input and output, and `docker logs -f` can
+outlive 35 seconds. The adapter follows the selected execution through
+exit, removal, disconnect or adapter shutdown. A client can finish
+writing stdin and keep reading output. Individual socket operations
+and guest requests retain their timeouts.
+
+When the VM stops, the adapter sends each live workload its configured
+stop signal (SIGTERM by default). Grace periods run concurrently, with
+up to ten seconds per workload inside the adapter's 15-second shutdown
+budget. Paused workloads, an unavailable guest, a zero timeout or an
+explicit SIGKILL skip the grace period. The adapter escalates remaining
+workloads when their grace expires. Stopping the VM preserves the
+distinction between an explicit container stop and a service that was
+running at shutdown for Docker restart policies.
+
 ## Runtime architecture
 
 1. Bind a pinned OCI manifest to the verified config digest and uncompressed

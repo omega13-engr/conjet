@@ -1,0 +1,57 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+Use a common time base for the Hybrid guest TSC.
+
+--- a/system/cpu-timers.c
++++ b/system/cpu-timers.c
+@@ -37,14 +37,31 @@
+ #include "system/cpu-timers.h"
+ #include "system/cpu-timers-internal.h"
+ #include "exec/icount.h"
++#include "accel/tcg/handoff.h"
+
+ /* clock and ticks */
++
++/*
++ * Hybrid passes cpu_ticks_offset directly to the engine, which adds it
++ * to the Mach absolute counter converted to nanoseconds. On Darwin,
++ * CLOCK_MONOTONIC includes sleep but the engine counter does not. Use
++ * one time base for TSC reads, pause and resume on both execution paths.
++ */
++static inline int64_t guest_host_ticks(void)
++{
++#if defined(__APPLE__) && defined(CONFIG_TCG)
++    if (tcg_handoff) {
++        return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    }
++#endif
++    return cpu_get_host_ticks();
++}
+
+ static int64_t cpu_get_ticks_locked(void)
+ {
+     int64_t ticks = timers_state.cpu_ticks_offset;
+     if (timers_state.cpu_ticks_enabled) {
+-        ticks += cpu_get_host_ticks();
++        ticks += guest_host_ticks();
+     }
+
+     if (timers_state.cpu_ticks_prev > ticks) {
+@@ -121,7 +138,7 @@
+     seqlock_write_lock(&timers_state.vm_clock_seqlock,
+                        &timers_state.vm_clock_lock);
+     if (!timers_state.cpu_ticks_enabled) {
+-        timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
++        timers_state.cpu_ticks_offset -= guest_host_ticks();
+         timers_state.cpu_clock_offset -= get_clock();
+         timers_state.cpu_ticks_enabled = 1;
+     }
+@@ -139,7 +156,7 @@
+     seqlock_write_lock(&timers_state.vm_clock_seqlock,
+                        &timers_state.vm_clock_lock);
+     if (timers_state.cpu_ticks_enabled) {
+-        timers_state.cpu_ticks_offset += cpu_get_host_ticks();
++        timers_state.cpu_ticks_offset += guest_host_ticks();
+         timers_state.cpu_clock_offset = cpu_get_clock_locked();
+         timers_state.cpu_ticks_enabled = 0;
+     }

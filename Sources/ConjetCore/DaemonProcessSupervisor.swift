@@ -1,6 +1,31 @@
 import Darwin
 import Foundation
 
+/// Check a newly launched endpoint promptly, then back off. A local
+/// listener starts quickly. A guest socket can take minutes to appear.
+package struct StartupProbeSchedule {
+    private let deadline: TimeInterval
+    private let localUntil: TimeInterval
+    private let maximumDelay: TimeInterval
+    private var delay: TimeInterval
+
+    package init(timeout: TimeInterval, local: Bool = true, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        deadline = now + max(0, timeout)
+        localUntil = local ? now + 0.5 : now
+        maximumDelay = local ? 0.1 : 0.25
+        delay = local ? 0.005 : 0.01
+    }
+
+    package var remaining: TimeInterval { max(0, deadline - ProcessInfo.processInfo.systemUptime) }
+
+    package mutating func nextDelay(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval? {
+        guard now < deadline else { return nil }
+        let interval = min(delay, deadline - now)
+        delay = min(now < localUntil ? 0.02 : maximumDelay, delay * 2)
+        return interval
+    }
+}
+
 public struct DaemonProcessTermination: Equatable, Sendable {
     public var pid: Int32
     public var signal: Int32

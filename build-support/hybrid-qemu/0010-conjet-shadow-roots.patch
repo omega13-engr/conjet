@@ -1,0 +1,38 @@
+SPDX-License-Identifier: MIT
+
+Retire guest kernel shadows at the monitor's two low-root indices.
+
+view_build installs the private mappings in root0 only. The same
+indices in root1 are ordinary guest mappings. Skipping them leaves
+children on mirror_head after their parent has been freed. A subsequent
+page-table write can then restart the flood loop on the same child
+indefinitely, holding mon_lock and preventing a vCPU stop.
+
+--- a/Source/HybridHypervisor/Monitor/monitor.c
++++ b/Source/HybridHypervisor/Monitor/monitor.c
+@@ -1341,10 +1341,12 @@
+     LOCK_REQUIRED();
+     ShadowDesc *d = &desc[idx];
+     u64 *t = pool_page(idx);
++    // Only TTBR0 has the two private aliases. TTBR1 covers guest kernel
++    // addresses, including the same PML4 indices as those aliases.
++    bool low_root = d->level == 3 && d->va_base == 0;
+     for (int i = 0; i < 512; i++) {
+-        if (d->level == 3 && (u64)i == ((PRIV_VA >> 39) & 0x1ff))
+-            continue; // the private slots of a root are not shadows
+-        if (d->level == 3 && (u64)i == ((RAM_ALIAS_VA >> 39) & 0x1ff))
++        if (low_root && ((u64)i == ((PRIV_VA >> 39) & 0x1ff) ||
++                         (u64)i == ((RAM_ALIAS_VA >> 39) & 0x1ff)))
+             continue;
+         if (t[i])
+             zap_entry(&t[i], d);
+@@ -1425,8 +1427,7 @@
+                 continue;
+             }
++            // These indices select root1, never the private aliases in root0.
+             u64 *r = (i < 256) ? (u64 *)v->root0 : (u64 *)v->root1;
+-            if (i == ((PRIV_VA >> 39) & 0x1ff) || i == ((RAM_ALIAS_VA >> 39) & 0x1ff))
+-                continue;
+             if (r[i]) {
+                 ShadowDesc rd = *d;
+                 rd.level = 3;

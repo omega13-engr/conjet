@@ -1,0 +1,4 @@
+case,boot,action,total_s,install_cached,build_cached,image,image_id,return_mib
+armweb,1,cold,23.0434,false,false,conjet-arm-web:armwebcold,sha256:fa462f336e60303886ff1c96bf52adc6273349385a8bd101b414d4fc7332380c,980.266
+armweb,1,warm,1.9229,true,true,conjet-arm-web:armwebwarm,sha256:fa462f336e60303886ff1c96bf52adc6273349385a8bd101b414d4fc7332380c,476.828
+armweb3,4,cached,2.5023,true,true,conjet-arm-web:armweb3cached,sha256:fa462f336e60303886ff1c96bf52adc6273349385a8bd101b414d4fc7332380c,499.125

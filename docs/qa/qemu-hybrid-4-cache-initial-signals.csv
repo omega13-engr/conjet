@@ -1,0 +1,7 @@
+boot,stage,case,setting,pid1,signal,exit,stop_s
+59,control,automatic,null,docker-init,15,0,1.273
+59,control,disabled,false,python,15,0,1.273
+59,control,enabled,true,docker-init,15,0,1.273
+66,candidate,automatic,null,docker-init,15,0,0.517
+66,candidate,disabled,false,python,15,0,0.517
+66,candidate,enabled,true,docker-init,15,0,0.517

@@ -1,0 +1,31 @@
+host,pair,engine,mean_wait_us,under_four_us,elapsed_s,exit,timeout,cleanup
+Gemma M3 Ultra,1,stock,7.4,false,1.0138,1,false,true
+Gemma M3 Ultra,1,lock,1.3,true,0.9165,0,false,true
+Gemma M3 Ultra,2,lock,1.3,true,0.5569,0,false,true
+Gemma M3 Ultra,2,stock,7.3,false,0.5891,1,false,true
+Gemma M3 Ultra,3,stock,7.2,false,0.5664,1,false,true
+Gemma M3 Ultra,3,lock,1.3,true,0.5737,0,false,true
+Gemma M3 Ultra,4,lock,1.3,true,0.5874,0,false,true
+Gemma M3 Ultra,4,stock,7.0,false,0.5805,1,false,true
+Gemma M3 Ultra,5,stock,7.2,false,0.5813,1,false,true
+Gemma M3 Ultra,5,lock,1.3,true,0.5825,0,false,true
+M1 Pro first series,1,stock,160.3,false,0.927,1,false,true
+M1 Pro first series,1,lock,108.2,false,1.0194,1,false,true
+M1 Pro first series,2,lock,37.0,false,0.8096,1,false,true
+M1 Pro first series,2,stock,216.6,false,0.9672,1,false,true
+M1 Pro first series,3,stock,81.6,false,0.8326,1,false,true
+M1 Pro first series,3,lock,63.2,false,0.9063,1,false,true
+M1 Pro first series,4,lock,88.4,false,0.9057,1,false,true
+M1 Pro first series,4,stock,638.6,false,1.6184,1,false,true
+M1 Pro first series,5,stock,465.7,false,1.3964,1,false,true
+M1 Pro first series,5,lock,111.4,false,1.2444,1,false,true
+M1 Pro second series,1,stock,18.2,false,0.6073,1,false,true
+M1 Pro second series,1,lock,1.6,true,0.6363,0,false,true
+M1 Pro second series,2,lock,1.7,true,0.6243,0,false,true
+M1 Pro second series,2,stock,18.3,false,0.6121,1,false,true
+M1 Pro second series,3,stock,18.4,false,0.6221,1,false,true
+M1 Pro second series,3,lock,1.6,true,0.4718,0,false,true
+M1 Pro second series,4,lock,1.6,true,0.4719,0,false,true
+M1 Pro second series,4,stock,18.3,false,0.6179,1,false,true
+M1 Pro second series,5,stock,18.8,false,0.6157,1,false,true
+M1 Pro second series,5,lock,1.6,true,0.6356,0,false,true

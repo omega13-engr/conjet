@@ -83,6 +83,7 @@ struct ProfileConfigDraft: Equatable {
         didSet { vmBackend = architecture == "x86_64" ? .qemu : .hvfExperimental }
     }
     private(set) var vmBackend: ConjetVMBackend
+    private let qemuAccelerator: ConjetQEMUAccelerator
     var diskGiB: Int
     var diskImagePath: String
     var runtime: String
@@ -110,6 +111,7 @@ struct ProfileConfigDraft: Equatable {
         self.memoryMiB = config.memoryMiB
         self.architecture = config.architecture
         self.vmBackend = config.vmBackend
+        self.qemuAccelerator = config.qemuAccelerator
         self.diskGiB = config.diskGiB
         self.diskImagePath = config.diskImagePath ?? ""
         self.runtime = config.runtime
@@ -144,6 +146,7 @@ struct ProfileConfigDraft: Equatable {
             diskImagePath: runtime == .nativeDocker ? nil : optional(trimmed(diskImagePath)),
             runtime: runtime.rawValue,
             vmBackend: vmBackend,
+            qemuAccelerator: vmBackend == .qemu ? qemuAccelerator : .tcg,
             quietStopMinutes: quietStopMinutes,
             enableHostMounts: enableHostMounts,
             enableRemovableHostMounts: enableRemovableHostMounts,

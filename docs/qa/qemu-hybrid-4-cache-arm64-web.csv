@@ -1,0 +1,4 @@
+case,trial_boot,explicit_init,name,detached_s,http_s,stop_s,exit,oom
+armweb3,3,true,conjet-arm-web:armwebwarm,0.1029,0.272,0.1055,143,false
+armweb3,4,true,conjet-arm-web:armweb3cached,0.1557,0.3334,0.1055,143,false
+armcheck,13,true,conjet-arm-web:armweb3cached,0.0718,0.2392,0.165,143,false

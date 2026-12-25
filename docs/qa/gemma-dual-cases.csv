@@ -1,0 +1,9 @@
+engine,case,stage,actions,wall_s,exit,clean,timeout,supervisor_kill
+Hybrid,rtpath1,qualification,paths,331.098,0,true,false,false
+Hybrid,rtload,qualification,afterload,319.634,0,true,false,false
+Hybrid,relhv,qualification,compose cached signals audit,228.138,0,true,false,false
+ARM64,armrstart,qualification,seed cached signals,73.072,0,true,false,false
+ARM64,armrload,qualification,afterload check audit,272.94,0,true,false,false
+Hybrid,relwarm,warm follow-up,paired,57.766,0,true,false,false
+ARM64,armnode,Node probe,custom and stock Node,6.921,0,true,false,false
+ARM64,armrel1,setup failure,cold image import below space reserve,19.647,1,true,false,false

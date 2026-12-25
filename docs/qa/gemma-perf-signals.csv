@@ -1,0 +1,7 @@
+engine,case,phase,boot,task,mode,init,pid,pid1,exit,signal,stop_s
+Hybrid,hfinal,main,21,signals,automatic,null,6,docker-init,0,15,0.532
+Hybrid,hfinal,main,21,signals,disabled,false,1,python,0,15,0.532
+Hybrid,hfinal,main,21,signals,enabled,true,7,docker-init,0,15,0.532
+ARM64,armstart,main,3,signals,automatic,null,1,python,0,15,0.167
+ARM64,armstart,main,3,signals,disabled,false,1,python,0,15,0.167
+ARM64,armstart,main,3,signals,enabled,true,2,init,0,15,0.167

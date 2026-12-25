@@ -203,9 +203,19 @@ mod framing_tests {
         state.generation = next;
         assert!(wait_ready(&state, "next-exit", first));
         assert_eq!(state.terminal_for(first).unwrap().code, 7);
+        assert_eq!(wait_result(&state, "next-exit", first).unwrap(), 7);
         assert!(!wait_ready(&state, "next-exit", next));
+        state.error = Some("guest cleanup failed".into());
+        assert!(wait_ready(&state, "next-exit", next));
+        assert!(wait_result(&state, "next-exit", next).is_err());
+        assert_eq!(wait_result(&state, "next-exit", first).unwrap(), 7);
+        state.error = None;
         state.removed = true;
         assert!(wait_ready(&state, "next-exit", next));
+        assert!(matches!(
+            wait_result(&state, "next-exit", next + 1),
+            Err(Rejected(404, _))
+        ));
     }
 
     #[test]
@@ -2157,41 +2167,49 @@ fn wait_ready(state: &super::Lifecycle, condition: &str, generation: u64) -> boo
         }
 }
 
+fn wait_result(state: &super::Lifecycle, condition: &str, generation: u64) -> Result<i64> {
+    if state.removed && generation > state.generation {
+        return Err(Rejected(404, "container removed before restart".into()));
+    }
+    let selected = if condition == "removed" {
+        state.generation
+    } else {
+        generation
+    };
+    if let Some(error) = state
+        .error
+        .as_ref()
+        .filter(|_| selected == state.generation)
+    {
+        return Err(Rejected::internal(error));
+    }
+    match state.terminal_for(selected) {
+        Some(terminal) if terminal.delivery_error.is_some() => Err(Rejected::internal(
+            terminal.delivery_error.as_ref().unwrap(),
+        )),
+        Some(terminal) => Ok(terminal.code),
+        None if selected != state.generation => {
+            Err(Rejected::internal("container execution history expired"))
+        }
+        None => Ok(0),
+    }
+}
+
 fn wait(item: &Item, condition: &str, generation: u64, writer: &mut UnixStream) -> io::Result<()> {
     header(
         writer,
         200,
         "Content-Type: application/json\r\nConnection: close\r\n",
     )?;
-    let outcome = item
-        .wait_for(|state| wait_ready(state, condition, generation), 35)
-        .and_then(|state| {
-            if state.removed && generation > state.generation {
-                return Err(Rejected(404, "container removed before restart".into()));
-            }
-            let selected = if condition == "removed" {
-                state.generation
-            } else {
-                generation
-            };
-            if let Some(error) = state
-                .error
-                .as_ref()
-                .filter(|_| selected == state.generation)
-            {
-                return Err(Rejected::internal(error));
-            }
-            match state.terminal_for(selected) {
-                Some(terminal) if terminal.delivery_error.is_some() => Err(Rejected::internal(
-                    terminal.delivery_error.as_ref().unwrap(),
-                )),
-                Some(terminal) => Ok(terminal.code),
-                None if selected != state.generation => {
-                    Err(Rejected::internal("container execution history expired"))
-                }
-                None => Ok(0),
-            }
-        });
+    let mut state = item.state();
+    while !wait_ready(&state, condition, generation) {
+        let Some(next) = item.next_update(state, || client_disconnected(writer)) else {
+            return Ok(());
+        };
+        state = next;
+    }
+    let outcome = wait_result(&state, condition, generation);
+    drop(state);
     let reply = match outcome {
         Ok(code) => json!({"StatusCode":code,"Error":null}),
         Err(Rejected(_, message)) => json!({"StatusCode":125,"Error":{"Message":message}}),
@@ -2318,7 +2336,6 @@ fn output_frames(
     } else {
         enabled
     };
-    let deadline = Instant::now() + Duration::from_secs(35);
     loop {
         let mut state = item.state();
         let (frames, finished, failure) = loop {
@@ -2354,14 +2371,9 @@ fn output_frames(
                     .or_else(|| same_generation.then(|| state.error.clone()).flatten());
                 break (chunks, complete, failure);
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || disconnected() {
+            let Some(next) = item.next_update(state, &disconnected) else {
                 return Ok(());
-            }
-            let (next, _) = item
-                .changed
-                .wait_timeout(state, remaining.min(Duration::from_millis(200)))
-                .unwrap();
+            };
             state = next;
         };
         drop(state);
@@ -2378,12 +2390,6 @@ fn output_frames(
                 emit(3, error.as_bytes())?;
             }
             return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "output subscriber deadline elapsed",
-            ));
         }
     }
 }
@@ -2718,10 +2724,11 @@ pub(super) fn serve(
                                 let outcome = if stdin {
                                     let result = super::workload_input::relay(
                                         owner,
-                                        &item,
+                                        item,
                                         generation,
                                         &mut reader,
                                         detach.as_deref(),
+                                        || client_disconnected(&channel),
                                     );
                                     if matches!(result, Ok(true)) {
                                         let _ = socket.close();
@@ -2768,6 +2775,7 @@ pub(super) fn serve(
                                 generation,
                                 reader,
                                 detach.as_deref(),
+                                || client_disconnected(&channel),
                             );
                             if matches!(outcome, Ok(true)) {
                                 let _ = channel.shutdown(Shutdown::Both);

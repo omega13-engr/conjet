@@ -921,6 +921,9 @@ struct ConjetCLI {
                 if let backend = vm.backend {
                     print("  backend: \(backend.rawValue)")
                 }
+                if let acceleration = vm.qemuAcceleration, acceleration.requested == .hybrid {
+                    print("  QEMU acceleration: \(acceleration.message)")
+                }
                 if let bootLoaderKind = vm.bootLoaderKind {
                     print("  boot loader: \(bootLoaderKind)")
                 }
@@ -1755,9 +1758,10 @@ struct ConjetCLI {
         if config == original {
             try config.validateHostCapacity(paths: paths)
         } else {
-            if config.containerRuntime != original.containerRuntime || config.vmBackend != original.vmBackend,
+            if config.requiresStoppedProfile(comparedTo: original),
                daemonIsRunning(socketPath: try socketPath(paths: paths)) {
-                throw ConjetError.invalidArgument("Stop the profile before changing its container runtime or VM backend")
+                throw ConjetError.invalidArgument(
+                    "Stop the profile before changing its container runtime, VM backend or QEMU accelerator")
             }
             try config.save(paths: paths)
             if !json {
@@ -2040,6 +2044,7 @@ struct ConjetCLI {
         let original = config
         var hasDiskOverride = false
         var requestedBackend: ConjetVMBackend?
+        var requestedAccelerator: ConjetQEMUAccelerator?
         var requestedArchitecture: String?
         var remaining = args
 
@@ -2069,6 +2074,12 @@ struct ConjetCLI {
                 requestedBackend = try parseVMBackend(consumeValue(flag, from: &remaining))
             case "--arch", "--architecture":
                 requestedArchitecture = try normalizeArchitecture(consumeValue(flag, from: &remaining))
+            case "--qemu-accel":
+                let value = try consumeValue(flag, from: &remaining)
+                guard let accelerator = ConjetQEMUAccelerator(rawValue: value) else {
+                    throw ConjetError.invalidArgument("--qemu-accel must be tcg or hybrid")
+                }
+                requestedAccelerator = accelerator
             case "--network-bind-policy":
                 config.networkBindPolicy = try parseNetworkBindPolicy(consumeValue(flag, from: &remaining))
             case "--proxy-engine", "--network-proxy-engine":
@@ -2088,7 +2099,9 @@ struct ConjetCLI {
             }
         }
 
-        try config.selectVM(architecture: requestedArchitecture, backend: requestedBackend)
+        try config.selectVM(
+            architecture: requestedArchitecture, backend: requestedBackend, qemuAccelerator: requestedAccelerator
+        )
         if !hasDiskOverride, config.vmBackend != original.vmBackend || config.containerRuntime != original.containerRuntime {
             config.selectExistingDisk(paths: paths)
         }
@@ -2133,12 +2146,16 @@ struct ConjetCLI {
         process.standardError = FileHandle.nullDevice
         try process.run()
 
-        for _ in 0..<50 {
-            if let response = try? UnixSocketClient(socketPath: socketPath).send(DaemonRequest(command: .ping)), response.ok {
+        let client = UnixSocketClient(socketPath: socketPath)
+        var schedule = StartupProbeSchedule(timeout: 5)
+        while schedule.remaining > 0 {
+            let timeout = min(0.25, max(0.001, schedule.remaining))
+            if let response = try? client.send(DaemonRequest(command: .ping), timeoutSeconds: timeout), response.ok {
                 ui.step("[Conjet Core 1/2] started")
                 return socketPath
             }
-            Thread.sleep(forTimeInterval: 0.1)
+            guard let delay = schedule.nextDelay() else { break }
+            Thread.sleep(forTimeInterval: delay)
         }
 
         throw ConjetError.unavailable("Conjet Core did not become ready")
@@ -3319,6 +3336,9 @@ struct ConjetCLI {
         }
         print("  runtime: \(config.vmBackend == .qemu ? "docker" : config.runtime)")
         print("  vm backend: \(config.vmBackend.rawValue)")
+        if config.vmBackend == .qemu {
+            print("  requested QEMU accelerator: \(config.qemuAccelerator.rawValue)")
+        }
         print("  energy mode: \(config.energyMode.rawValue)")
         print("  memory profile: \(config.memoryProfile.rawValue)")
         print("  network bind policy: \(config.networkBindPolicy.rawValue)")
@@ -4375,6 +4395,9 @@ struct ConjetCLI {
             JetTerminal.line("  \(JetTerminal.symbolState) vm: \(vm.state.rawValue)")
             if let backend = vm.backend {
                 JetTerminal.dimLine("  \(JetTerminal.symbolDetail) backend: \(backend.rawValue)")
+            }
+            if let acceleration = vm.qemuAcceleration, acceleration.requested == .hybrid {
+                JetTerminal.line("  \(JetTerminal.symbolDetail) \(acceleration.message)")
             }
             JetTerminal.dimLine("  \(JetTerminal.symbolLog) serial log: \(vm.serialLogPath ?? "unknown")")
             if let dockerContext {
@@ -5870,6 +5893,7 @@ struct ConjetCLI {
                                         Set container runtime preference
                   --arch ARCH           aarch64 (Jetstream) or x86_64 (QEMU via Lima)
                   --backend, --vm-type  hvf-experimental or qemu (inferred from --arch)
+                  --qemu-accel MODE     tcg (default) or hybrid (experimental, needs Conjet-Hybrid-4, no AVX)
                   --energy-mode performance|balanced|eco
                   --memory-profile no-policy|performance|balanced|eco
                   --network-bind-policy secure-local|docker-strict|lan-allowlist
@@ -5914,6 +5938,7 @@ struct ConjetCLI {
                   --runtime native-docker|docker|oci-direct
                                         Set container runtime preference
                   --arch ARCH           aarch64 (Jetstream) or x86_64 (QEMU via Lima)
+                  --qemu-accel MODE     tcg (default) or hybrid (experimental, needs Conjet-Hybrid-4, no AVX)
                   --energy-mode performance|balanced|eco
                   --memory-profile no-policy|performance|balanced|eco
                   --network-bind-policy secure-local|docker-strict|lan-allowlist

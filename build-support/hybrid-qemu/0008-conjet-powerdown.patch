@@ -1,0 +1,86 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+Return guest powerdown to TCG after an exclusive translation flush.
+
+--- a/target/i386/tcg/system/hvdbt.c
++++ b/target/i386/tcg/system/hvdbt.c
+@@ -65,6 +65,7 @@
+ static struct {
+     EngineHandle *engine; /* the first vCPU's, which makes the VM and owns what is one for all: RAM notes, device memory */
+     bool dead;
++    bool powerdown; /* changed only with all vCPUs stopped */
+     unsigned int online_aps;
+     ram_addr_t ram_base;
+     uint64_t ram_bytes, below_4g;
+@@ -675,10 +676,54 @@
+ static void *hvdbt_watchdog(void *arg);
+ static void hvdbt_find_kernel(CPUState *cs);
+
++/* All vCPUs are paused. Finish the switch only after the exclusive
++ * translation flush ahead of this work item on the same CPU has run. */
++static void hvdbt_finish_powerdown(CPUState *cs, run_on_cpu_data unused)
++{
++    /*
++     * hvdbt_protect_written cleared this bitmap to trap the first TCG
++     * store to each page. With all TBs gone, no code needs protecting.
++     * Restore only the code bit. Migration and display tracking stay
++     * intact, and TCG will protect new translations as it creates them.
++     */
++    physical_memory_set_dirty_range(hv.ram_base, hv.ram_bytes,
++                                    1u << DIRTY_MEMORY_CODE);
++    hv.powerdown = true;
++    for (int i = 0; i < HVDBT_MAX_CPUS; i++) {
++        hv_cpus[i].fallback_quantum = false;
++        hv_cpus[i].fallback_left = 0;
++        hv_cpus[i].transition_guard = false;
++    }
++}
++
++/*
++ * The main loop invokes powerdown notifiers newest first under the BQL.
++ * Pause before ACPI delivers the button so every vCPU has returned from
++ * the engine and hvdbt_get_state has restored its architectural state.
++ * Engine stores bypass TCG code invalidation. Discard pre-handoff blocks
++ * before resuming ordinary TCG, leaving Linux in charge of shutdown.
++ */
++static void hvdbt_powerdown(Notifier *notifier, void *opaque)
++{
++    if (hv.powerdown || hv.dead) {
++        return;
++    }
++    pause_all_vcpus();
++    queue_tb_flush(first_cpu);
++    run_on_cpu(first_cpu, hvdbt_finish_powerdown, RUN_ON_CPU_NULL);
++    info_report("hvdbt: powerdown on TCG after translation flush");
++    resume_all_vcpus();
++}
++
++static Notifier hvdbt_powerdown_notifier = {
++    .notify = hvdbt_powerdown,
++};
++
+ /* A reset, which a snapshot load also starts with: RAM is about to change with nothing telling the engine. vCPUs are paused. */
+ static void hvdbt_reset(void *opaque)
+ {
+     engine_forget_all(hv.engine);
++    hv.powerdown = false;
+     qatomic_set(&hv.online_aps, 0);
+     for (int i = 0; i < HVDBT_MAX_CPUS; i++) {
+         hv_cpus[i].until_kernel = true;
+@@ -730,6 +775,7 @@
+         flatview_for_each_range(address_space_to_flatview(&address_space_memory), hvdbt_mark_device, ms);
+     }
+     qemu_register_reset(hvdbt_reset, NULL);
++    qemu_register_powerdown_notifier(&hvdbt_powerdown_notifier);
+     __atomic_store_n(&hv.engine, engine, __ATOMIC_RELEASE);
+     if (!getenv("LC_HVDBT_NO_DIRECT")) {
+         BQL_LOCK_GUARD();
+@@ -787,7 +833,7 @@
+     HvCpu *cpu = HV(cs);
+     bool ok;
+
+-    if (hv.dead) {
++    if (hv.dead || hv.powerdown) {
+         return false;
+     }
+     if (!cpu->engine || cpu->until_kernel) {

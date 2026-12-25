@@ -13,12 +13,77 @@ package final class ManagedQEMUDocker {
     private let paths: ConjetPaths
     private let config: ConjetConfig
     private let lima: String
-    let usesDarwinReclaim: Bool
+    private let launch: QEMULaunch
+    private var hybridBoot: QEMUHybridBoot
     private let environment: [String: String]
     private var run: ConjetCoreRustVMMRun?
+    private var exitReclaim = HybridExitReclaim()
 
     var isRunning: Bool { run?.isRunning == true }
     var diagnostic: String? { run?.resultSnapshot()?.message }
+    var usesDarwinReclaim: Bool { launch.usesDarwinReclaim(effective: acceleration.effective) }
+    private var memoryMessage: String {
+        guard usesDarwinReclaim else {
+            return launch.usesHybrid
+                ? "Virtio free-page reporting. Darwin reclamation is unconfirmed."
+                : "Stock QEMU free-page reporting. macOS may retain released pages."
+        }
+        if launch.usesHybrid {
+            return hybridBoot.observedReclaim
+                ? "Hybrid returned guest-reported free pages to macOS during boot"
+                : "Hybrid reclamation enabled. No completed free-page report observed during boot."
+        }
+        return "Automatic virtio free-page reporting with Darwin reclamation"
+    }
+    var acceleration: ConjetQEMUAccelerationStatus {
+        if launch.usesHybrid { return hybridBoot.status }
+        let message = launch.fallbackReason.map { "Using QEMU TCG instead of Hybrid (\($0))" } ?? "QEMU TCG"
+        return .init(requested: config.qemuAccelerator, effective: .tcg, message: message)
+    }
+
+    func checkHybridBoot() throws {
+        guard launch.usesHybrid, let run else { return }
+        let instance = paths.qemuInstance
+        // Lima replaces ha.stderr.log on launch. Ignore a previous boot's
+        // markers until this foreground agent owns a live emulator.
+        let pidFile = instance.appendingPathComponent("qemu.pid")
+        guard Self.residentMiB(pidFile: pidFile, hostAgent: run.processIdentifier) != nil else { return }
+        try hybridBoot.observe(log: instance.appendingPathComponent("ha.stderr.log"))
+    }
+
+    func recordReadyMemory() {
+        guard acceleration.effective == .hybrid else { return }
+        exitReclaim.readyMiB = memoryStatus?.hostResidentMiB
+    }
+
+    // Only a confirmed Hybrid run owns this maintenance operation. The
+    // management connection never accepts container names or event payloads.
+    func containerExited(report: @escaping @Sendable (Bool) -> Void) {
+        guard acceleration.effective == .hybrid, hybridBoot.observedReclaim, let run, run.isRunning else { return }
+        let pidFile = paths.qemuInstance.appendingPathComponent("qemu.pid")
+        let currentRSS: @Sendable () -> Int? = { [agent = run.processIdentifier] in
+            Self.residentMiB(pidFile: pidFile, hostAgent: agent)
+        }
+        guard let resident = currentRSS() else { return }
+        let arguments = ["-i"] + environment.map { "\($0.key)=\($0.value)" }
+            + [lima, "shell", paths.qemuInstance.lastPathComponent, "--",
+               "sudo", "-n", "/bin/sh", "-ec", HybridExitReclaim.script]
+        exitReclaim.schedule(residentMiB: resident, currentResidentMiB: currentRSS) {
+            do {
+                let result = try ProcessRunner.run("/usr/bin/env", arguments, timeoutSeconds: 2)
+                guard result.succeeded else {
+                    report(false)
+                    return false
+                }
+                guard result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "compacted" else { return false }
+                report(true)
+                return true
+            } catch {
+                report(false)
+                return false
+            }
+        }
+    }
 
     /// Lima's foreground host agent is the parent of the emulator. Check
     /// that relationship in the same kernel snapshot as the RSS measurement.
@@ -53,46 +118,49 @@ package final class ManagedQEMUDocker {
             dynamicEnabled: usesDarwinReclaim, mode: config.memoryProfile, maxMiB: ceiling,
             minMiB: ceiling, currentTargetMiB: ceiling, balloonedMiB: 0,
             hostResidentMiB: resident, lastMetricsAt: resident == nil ? nil : Date(),
-            message: usesDarwinReclaim
-                ? "Automatic virtio free-page reporting with Darwin reclamation"
-                : "Stock QEMU free-page reporting. macOS may retain released pages."
+            message: memoryMessage
         )
     }
 
-    init(paths: ConjetPaths, config: ConjetConfig, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
-        let searchPath = ConjetEnvironment.mergedExecutableSearchPath(environment["PATH"])
-            .split(separator: ":").filter { $0.hasPrefix("/") }.joined(separator: ":")
-        func tool(_ name: String) throws -> String {
-            for directory in searchPath.split(separator: ":") {
-                let executable = String(directory) + "/" + name
-                if FileManager.default.isExecutableFile(atPath: executable) { return executable }
-            }
-            throw ConjetError.unavailable("Missing \(name) for x86_64. Install QEMU, Lima and the Linux x86_64 Lima guest agent.")
+    private static func tool(_ name: String, searchPath: String) throws -> String {
+        for directory in searchPath.split(separator: ":") {
+            let executable = String(directory) + "/" + name
+            if FileManager.default.isExecutableFile(atPath: executable) { return executable }
         }
-        self.paths = paths
-        self.config = config
-        self.lima = try tool("limactl")
-        _ = try tool("qemu-img")
-        // The optional tap formula coexists with stock QEMU and reclaims
-        // reported guest pages on Darwin. Only pass known names to Lima's
-        // shellwords parser, even when a PATH component contains whitespace.
-        let optimized = "conjet-qemu-system-x86_64"
-        let stock = "qemu-system-x86_64"
-        usesDarwinReclaim = (try? tool(optimized)) != nil
-        if !usesDarwinReclaim { _ = try tool(stock) }
-        let emulator = usesDarwinReclaim ? optimized : stock
-        // With just one vCPU, TCG does not need inter-vCPU memory barriers.
-        let threading = config.effectiveVMCPUs == 1 ? "single" : "multi"
+        throw ConjetError.unavailable(
+            "Missing \(name) for x86_64. Install QEMU, Lima and the Linux x86_64 Lima guest agent.")
+    }
+
+    private static func searchPath(_ environment: [String: String]) -> String {
+        ConjetEnvironment.mergedExecutableSearchPath(environment["PATH"])
+            .split(separator: ":").filter { $0.hasPrefix("/") }.joined(separator: ":")
+    }
+
+    private static func limaEnvironment(paths: ConjetPaths, searchPath: String) -> [String: String] {
         let directory = paths.qemuDirectory
         // Never inherit an existing Lima instance, QEMU overrides or SSH agent.
-        self.environment = [
+        return [
             "PATH": searchPath, "HOME": directory.path, "USER": NSUserName(),
-            "TMPDIR": NSTemporaryDirectory(), "LANG": "en_US.UTF-8",
+            "TMPDIR": NSTemporaryDirectory(),
+            "LANG": "en_US.UTF-8",
             "LIMA_HOME": directory.path,
             "LIMA_CACHE_HOME": directory.appendingPathComponent("_cache").path,
-            "QEMU_SYSTEM_X86_64": "\(emulator) -accel tcg,thread=\(threading),tb-size=128 " +
-                "-device virtio-balloon-pci,free-page-reporting=on,deflate-on-oom=on"
         ]
+    }
+
+    init(
+        paths: ConjetPaths, config: ConjetConfig, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws {
+        let searchPath = Self.searchPath(environment)
+        self.paths = paths
+        self.config = config
+        self.lima = try Self.tool("limactl", searchPath: searchPath)
+        _ = try Self.tool("qemu-img", searchPath: searchPath)
+        launch = try QEMULaunch.resolve(config: config, searchPath: searchPath)
+        hybridBoot = QEMUHybridBoot(cpus: launch.usesHybrid ? config.effectiveVMCPUs : 1)
+        var env = Self.limaEnvironment(paths: paths, searchPath: searchPath)
+        env["QEMU_SYSTEM_X86_64"] = launch.command(cpus: config.effectiveVMCPUs)
+        self.environment = env
     }
 
     /// Use only the profile's Lima identity and SSH configuration, scoped to
@@ -104,11 +172,12 @@ package final class ManagedQEMUDocker {
         guard FileManager.default.fileExists(atPath: paths.qemuInstance.appendingPathComponent("ha.pid").path) else {
             throw ConjetError.unavailable("Start the QEMU profile before connecting to it")
         }
-        let instance = try Self(paths: paths, config: config)
-        var env = instance.environment
+        let searchPath = Self.searchPath(ProcessInfo.processInfo.environment)
+        let lima = try Self.tool("limactl", searchPath: searchPath)
+        var env = Self.limaEnvironment(paths: paths, searchPath: searchPath)
         if let term = ProcessInfo.processInfo.environment["TERM"] { env["TERM"] = term }
         return ["-i"] + env.map { "\($0.key)=\($0.value)" }
-            + [instance.lima, "shell", paths.qemuInstance.lastPathComponent] + command
+            + [lima, "shell", paths.qemuInstance.lastPathComponent] + command
     }
 
     // Lima opens this file for writes and may grow it on restart. Inspect
@@ -143,7 +212,9 @@ package final class ManagedQEMUDocker {
         return local.path
     }
 
-    static func configuration(paths: ConjetPaths, config: ConjetConfig, image: String) throws -> Data {
+    static func configuration(
+        paths: ConjetPaths, config: ConjetConfig, image: String, usesHybrid: Bool = false
+    ) throws -> Data {
         let folders = try ConjetSharedDirectory.validated(config.sharedDirectories)
         let mounts: [[String: Any]] = try folders.flatMap { folder -> [[String: Any]] in
             // Lima expands Go template expressions inside path fields.
@@ -163,6 +234,14 @@ package final class ManagedQEMUDocker {
         guard !paths.dockerSocket.path.contains("{{") else {
             throw ConjetError.invalidArgument("Invalid QEMU socket path")
         }
+        var provision: [[String: Any]] = []
+        if usesHybrid {
+            provision.append(["mode": "boot", "script": hybridDockerInit])
+        }
+        provision.append(["mode": "dependency", "skipDefaultDependencyResolution": true, "script": dns])
+        provision.append([
+            "mode": "system", "script": docker(hybridMemoryMiB: usesHybrid ? config.effectiveMemoryMiB : nil),
+        ])
         let spec: [String: Any] = [
             "minimumLimaVersion": "2.3.0", "vmType": "qemu", "arch": "x86_64",
             "cpus": config.effectiveVMCPUs, "memory": "\(config.effectiveMemoryMiB)MiB",
@@ -173,14 +252,42 @@ package final class ManagedQEMUDocker {
             "containerd": ["system": false, "user": false],
             "upgradePackages": false, "propagateProxyEnv": false,
             "hostResolver": ["hosts": ["host.docker.internal": "host.lima.internal"]],
-            "provision": [
-                ["mode": "dependency", "skipDefaultDependencyResolution": true, "script": dns],
-                ["mode": "system", "script": docker]
-            ] as [[String: Any]],
-            "portForwards": [["guestSocket": "/run/conjet-docker.sock", "hostSocket": paths.dockerSocket.path]]
+            "provision": provision,
+            "portForwards": [["guestSocket": "/run/conjet-docker.sock", "hostSocket": paths.dockerSocket.path]],
         ]
         return try JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys, .withoutEscapingSlashes])
     }
+
+    // Ubuntu restores containers before Lima's system provisioning. Apply
+    // Docker's default in early cloud-init, including for existing containers
+    // with no explicit Init choice. Use only the pinned vendor service and
+    // a boot-scoped override so switching back to TCG needs no migration.
+    private static let hybridDockerInit = #"""
+        (
+            [ -x /usr/libexec/docker/docker-init ] || exit 0
+            unit=/usr/lib/systemd/system/docker.service
+            start='/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock'
+            [ "$(systemctl show -p FragmentPath --value docker.service)" = "$unit" ] || exit 0
+            overrides=$(systemctl show -p DropInPaths --value docker.service) || exit 1
+            [ -z "$overrides" ] && [ "$(sed -n 's/^ExecStart=//p' "$unit")" = "$start" ] || exit 0
+            config=/etc/docker/daemon.json
+            if [ -e "$config" ] || [ -L "$config" ]; then
+                [ -f "$config" ] && [ ! -L "$config" ] || exit 0
+                python3 -IB -c '
+        import json, sys
+        config = json.load(sys.stdin)
+        sys.exit(not isinstance(config, dict) or "init" in config or "init-path" in config)
+        ' < "$config" || exit 0
+            fi
+            dir=/run/systemd/system/docker.service.d
+            mkdir -p "$dir" || exit 1
+            tmp=$(mktemp "$dir/.conjet-init.XXXXXX") || exit 1
+            trap 'rm -f "$tmp"' EXIT
+            printf '[Service]\nExecStart=\nExecStart=%s --init\n' "$start" >"$tmp" &&
+                chmod 644 "$tmp" && mv "$tmp" "$dir/90-conjet-init.conf" &&
+                systemctl daemon-reload
+        ) || echo 'Conjet: could not configure guest Docker signal forwarding' >&2
+        """#
 
     // The pinned minimal image uses networkd without systemd-resolved.
     // Use the resolver supplied by the virtual network on each boot.
@@ -195,14 +302,36 @@ package final class ManagedQEMUDocker {
     ln -sfn /run/conjet-resolv.conf /etc/resolv.conf
     """#
 
-    // Expose a boot-scoped endpoint only after networking and Docker are ready.
-    private static let docker = """
-    #!/bin/sh
-    set -eu
-    systemctl start docker
-    usermod -aG docker {{.User}}
-    ln -sfn /var/run/docker.sock /run/conjet-docker.sock
-    """
+    // Free pages on Linux's per-CPU lists are invisible to virtio reporting.
+    // Target ~8 MiB across the guest, subject to the kernel's zone minimums.
+    // After repeated releases many blocks are smaller than the default 2 MiB
+    // reporting threshold. Order 2 lets Linux report blocks down to 16 KiB.
+    // Both adjustments last one boot and preserve nondefault guest values.
+    // Read the number in one buffer. A byte-at-a-time shell read can hit EOF
+    // after the first digit on numeric procfs entries.
+    private static func docker(hybridMemoryMiB: Int?) -> String {
+        let pageLists = hybridMemoryMiB.map { memory in
+            #"""
+            pcp=/proc/sys/vm/percpu_pagelist_high_fraction
+            order=/sys/module/page_reporting/parameters/page_reporting_order
+            if [ -r "$pcp" ] && [ -w "$pcp" ] && grep -qx 0 "$pcp"; then
+                if ! printf '%s\n' \#(max(8, memory / 8)) > "$pcp"; then
+                    echo 'Conjet: could not tune guest page lists' >&2
+                elif [ -r "$order" ] && [ -w "$order" ] && grep -qx 9 "$order"; then
+                    printf '\#(HybridExitReclaim.reportingOrder)\n' > "$order" || echo 'Conjet: could not tune guest page reporting' >&2
+                fi
+            fi
+            """#
+        }
+        return """
+            #!/bin/sh
+            set -eu
+            \(pageLists ?? "")
+            systemctl start docker
+            usermod -aG docker {{.User}}
+            ln -sfn /var/run/docker.sock /run/conjet-docker.sock
+            """
+    }
 
     func start() throws {
         let directory = paths.qemuDirectory
@@ -225,7 +354,7 @@ package final class ManagedQEMUDocker {
         }
         let diskExists = try Self.hasDisk(paths: paths)
         let image = try diskExists ? Self.imageURL : Self.imageLocation(paths: paths)
-        let data = try Self.configuration(paths: paths, config: config, image: image)
+        let data = try Self.configuration(paths: paths, config: config, image: image, usesHybrid: launch.usesHybrid)
         let specification = existing ? instance.appendingPathComponent("lima.yaml") : directory.appendingPathComponent(instance.lastPathComponent + ".yaml")
         try data.write(to: specification, options: .atomic)
         var arguments = ["start", "--foreground", "--tty=false"]
@@ -242,10 +371,13 @@ package final class ManagedQEMUDocker {
 
     func stop() -> Bool {
         guard let run else { return true }
+        // Do not start a delayed management command during powerdown.
+        // An in-flight one can drain while the guest shuts down.
+        exitReclaim.cancel()
         // A foreground Lima host agent handles SIGINT via a QMP powerdown.
         let stopped = !run.isRunning || run.stop(timeoutSeconds: 18, interrupt: true)
         let instance = paths.qemuInstance
-        return stopped && ["ha.pid", "qemu.pid"].allSatisfy {
+        return stopped && exitReclaim.finish() && ["ha.pid", "qemu.pid"].allSatisfy {
             !FileManager.default.fileExists(atPath: instance.appendingPathComponent($0).path)
         }
     }

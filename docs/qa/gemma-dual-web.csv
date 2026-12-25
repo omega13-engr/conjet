@@ -1,0 +1,7 @@
+engine,case,boot,stage,task,trial,network,init,pid1,start_s,http_s,stop_s,exit,oom
+Hybrid,relhv,86,main,compose,1,none,default,,0.761,1.89,0.4,143,false
+Hybrid,relhv,87,main,cached,1,none,default,,0.383,1.166,0.265,143,false
+ARM64,armrstart,1,seed,seed,1,none,null,node-MainThread,1.8199,2.0803,0.0507,143,false
+ARM64,armrstart,2,main,cached,1,default,null,node-MainThread,0.0854,0.2631,0.1391,143,false
+ARM64,armnode,1,Node probe,stock Node,1,none,null,node-MainThread,0.0315,0.2789,0.0497,143,false
+ARM64,armnode,1,Node probe,stock Node,2,default,null,node-MainThread,0.0578,0.2132,0.083,143,false

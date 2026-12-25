@@ -135,6 +135,7 @@ public struct ConjetBlockRuntimeMetrics: Codable, Equatable, Sendable {
 public struct VMRuntimeStatus: Codable, Equatable, Sendable {
     public var state: VMRunState
     public var backend: ConjetVMBackend?
+    public var qemuAcceleration: ConjetQEMUAccelerationStatus?
     public var configured: Bool
     public var manifestPath: String
     public var bootLoaderKind: String?
@@ -159,6 +160,7 @@ public struct VMRuntimeStatus: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case state
         case backend
+        case qemuAcceleration
         case configured
         case manifestPath
         case bootLoaderKind
@@ -184,6 +186,7 @@ public struct VMRuntimeStatus: Codable, Equatable, Sendable {
     public init(
         state: VMRunState,
         backend: ConjetVMBackend? = nil,
+        qemuAcceleration: ConjetQEMUAccelerationStatus? = nil,
         configured: Bool,
         manifestPath: String,
         bootLoaderKind: String? = nil,
@@ -207,6 +210,7 @@ public struct VMRuntimeStatus: Codable, Equatable, Sendable {
     ) {
         self.state = state
         self.backend = backend
+        self.qemuAcceleration = qemuAcceleration
         self.configured = configured
         self.manifestPath = manifestPath
         self.bootLoaderKind = bootLoaderKind
@@ -233,6 +237,9 @@ public struct VMRuntimeStatus: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.state = try container.decode(VMRunState.self, forKey: .state)
         self.backend = try container.decodeIfPresent(ConjetVMBackend.self, forKey: .backend)
+        self.qemuAcceleration = try container.decodeIfPresent(
+            ConjetQEMUAccelerationStatus.self, forKey: .qemuAcceleration
+        )
         self.configured = try container.decode(Bool.self, forKey: .configured)
         self.manifestPath = try container.decode(String.self, forKey: .manifestPath)
         self.bootLoaderKind = try container.decodeIfPresent(String.self, forKey: .bootLoaderKind)
