@@ -1,0 +1,15 @@
+workload,engine,boot_s,ready_rss_mib,peak_rss_mib,case_wall_s,stopping_to_exit_s,unmount,power_off,cleanup,timeout,translation_refetches,case_exit
+Compose web,hybrid,69.415,2368.31,4557.64,215.591,4.673,true,true,true,false,1,0
+Compose web,tcg,100.175,912.45,1846.91,421.062,3.765,true,true,true,false,0,0
+FrontierOR 1-9,hybrid,53.424,2338.61,3618.81,111.609,4.526,true,true,true,false,1,0
+FrontierOR 1-9,tcg,108.677,926.95,1866.22,310.075,3.677,true,true,true,false,0,0
+FrontierOR 10-15,hybrid,68.448,2343.02,3759.97,221.328,4.509,true,true,true,false,1,0
+FrontierOR 10-15,tcg,107.88,921.78,1943.64,434.329,3.191,true,true,true,false,0,0
+FrontierOR 16-21,hybrid,66.63,2314.62,3619.88,156.358,4.441,true,true,true,false,0,0
+FrontierOR 16-21,tcg,85.339,932.31,1912.02,349.784,3.03,true,true,true,false,0,0
+FrontierOR 22-26,hybrid,60.446,2292.16,3516.27,178.371,4.424,true,true,true,false,1,0
+FrontierOR 22-26,tcg,108.438,912.5,1890.25,424.158,3.619,true,true,true,false,0,0
+FrontierOR 27-30,hybrid,63.85,2313.39,3667.58,159.969,3.962,true,true,true,false,1,0
+FrontierOR 27-30,tcg,106.682,921.09,1909.75,371.946,3.422,true,true,true,false,0,0
+Memory service,hybrid,73.979,2334.2,3192.38,253.338,4.238,true,true,true,false,0,0
+Memory service,tcg,102.717,926.2,1669.0,308.063,4.124,true,true,true,false,0,1

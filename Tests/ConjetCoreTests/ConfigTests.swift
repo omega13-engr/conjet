@@ -274,6 +274,49 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config, .nativeDockerDefault)
     }
 
+    func testQEMUAccelerationIsExplicitAndScopedToTheX86Profile() throws {
+        let original = try ConjetConfig.parseTOML("[vm]\nbackend = \"qemu\"\n")
+        XCTAssertEqual(original.qemuAccelerator, .tcg)
+        var config = original
+        try config.selectVM(qemuAccelerator: .hybrid)
+        XCTAssertTrue(config.requiresStoppedProfile(comparedTo: original))
+        XCTAssertTrue(config.renderTOML().contains("qemu_accelerator = \"hybrid\""))
+        XCTAssertEqual(try ConjetConfig.parseTOML(config.renderTOML()), config)
+        try config.selectVM(architecture: "x86_64")
+        XCTAssertEqual(config.qemuAccelerator, .hybrid)
+
+        let data = try JSONEncoder().encode(config)
+        XCTAssertEqual(try JSONDecoder().decode(ConjetConfig.self, from: data), config)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacy.removeValue(forKey: "qemuAccelerator")
+        let oldData = try JSONSerialization.data(withJSONObject: legacy)
+        XCTAssertEqual(try JSONDecoder().decode(ConjetConfig.self, from: oldData), original)
+
+        try config.selectVM(backend: .hvfExperimental)
+        XCTAssertEqual(config.qemuAccelerator, .tcg)
+        XCTAssertThrowsError(try config.selectVM(qemuAccelerator: .hybrid))
+        XCTAssertThrowsError(try ConjetConfig.parseTOML("[vm]\nqemu_accelerator = \"hybrid\""))
+        XCTAssertThrowsError(try ConjetConfig.parseTOML("[vm]\nbackend = \"qemu\"\nqemu_accelerator = \"other\""))
+    }
+
+    func testQEMUBackendLaneRequiresAnObservedHandoff() throws {
+        let cases: [(ConjetQEMUAccelerator?, String)] = [
+            (nil, "qemu-unconfirmed"), (.tcg, "qemu-tcg"), (.hybrid, "qemu-hybrid"),
+        ]
+        for (effective, lane) in cases {
+            let acceleration = ConjetQEMUAccelerationStatus(requested: .hybrid, effective: effective, message: "test")
+            let status = ConjetVMBackendSelectionStatus(selected: .qemu, active: .qemu, qemuAcceleration: acceleration)
+            XCTAssertEqual(status.performanceLane, lane)
+            XCTAssertEqual(status.message, acceleration.message)
+            let runtime = VMRuntimeStatus(
+                state: .running, backend: .qemu, qemuAcceleration: acceleration,
+                configured: true, manifestPath: "/profile", message: "ready"
+            )
+            let data = try JSONEncoder().encode(runtime)
+            XCTAssertEqual(try JSONDecoder().decode(VMRuntimeStatus.self, from: data).qemuAcceleration, acceleration)
+        }
+    }
+
     func testContainerRuntimeIsValidatedNormalizedAndRendered() throws {
         let direct = try ConjetConfig.parseTOML("[vm]\nruntime = \"direct-oci\"\n")
 

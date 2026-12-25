@@ -53,6 +53,10 @@ public enum VirtualizationProbe {
         }
         if config.vmBackend == .qemu {
             notes.append("Lima runs an x86_64 Linux kernel and Docker using QEMU TCG. This profile has its own disk.")
+            if config.qemuAccelerator == .hybrid {
+                notes.append(
+                    "Experimental Hybrid requested. Check 'vm backend status' after boot for handoff or TCG fallback.")
+            }
         } else {
             notes.append("Jetstream HVF supports direct-kernel boot when Jetstream boot assets are imported")
             notes.append("ARM64 runs directly. Packaged QEMU translates x86_64 Linux userspace on demand.")

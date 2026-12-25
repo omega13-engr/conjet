@@ -112,6 +112,9 @@ fn process_metadata(config: &Value) -> anyhow::Result<Value> {
         .as_object()
         .context("missing OCI process config")?;
     let mut defaults = json!({});
+    if let Some(signal) = process.get("StopSignal").and_then(Value::as_str) {
+        defaults["StopSignal"] = json!(signal);
+    }
     for key in ["Entrypoint", "Cmd", "Env"] {
         defaults[key] = match process.get(key) {
             None | Some(Value::Null) => json!([]),

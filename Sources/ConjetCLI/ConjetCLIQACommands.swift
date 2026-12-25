@@ -39,11 +39,7 @@ extension ConjetCLI {
         switch subcommand {
         case "status":
             let config = try ConjetConfig.loadOrCreate(paths: paths)
-            let active = runningBackend(paths: paths)
-            try printVMBackendStatus(
-                ConjetVMBackendSelectionStatus(selected: config.vmBackend, active: active),
-                json: json
-            )
+            try printVMBackendStatus(backendStatus(config: config, paths: paths), json: json)
         case "set":
             guard args.indices.contains(1) else {
                 throw ConjetError.invalidArgument("usage: conjet vm backend set <hvf-experimental|qemu>")
@@ -99,10 +95,7 @@ extension ConjetCLI {
             config.selectExistingDisk(paths: paths)
             try config.save(paths: paths)
         }
-        try printVMBackendStatus(
-            ConjetVMBackendSelectionStatus(selected: backend, active: runningBackend(paths: paths)),
-            json: json
-        )
+        try printVMBackendStatus(backendStatus(config: config, paths: paths), json: json)
     }
 
     private static func importPhase9NetworkProof(args: [String], json: Bool) throws {
@@ -124,7 +117,22 @@ extension ConjetCLI {
         )
     }
 
-    private static func runningBackend(paths: ConjetPaths) -> ConjetVMBackend? {
+    private static func backendStatus(config: ConjetConfig, paths: ConjetPaths) -> ConjetVMBackendSelectionStatus {
+        let daemon = runningDaemonStatus(paths: paths)
+        var acceleration = daemon?.vm?.qemuAcceleration
+        if config.vmBackend == .qemu, config.qemuAccelerator == .hybrid, acceleration == nil {
+            acceleration = .init(
+                requested: .hybrid, effective: nil,
+                message: "Hybrid is experimental. Regular QEMU TCG is used if the startup checks fail."
+            )
+        }
+        return ConjetVMBackendSelectionStatus(
+            selected: config.vmBackend, active: daemon?.vm?.backend ?? daemon?.config.vmBackend,
+            qemuAcceleration: acceleration
+        )
+    }
+
+    private static func runningDaemonStatus(paths: ConjetPaths) -> DaemonStatus? {
         guard let socketPath = try? socketPath(paths: paths),
               daemonIsRunning(socketPath: socketPath),
               let response = try? UnixSocketClient(socketPath: socketPath)
@@ -132,7 +140,7 @@ extension ConjetCLI {
               response.ok else {
             return nil
         }
-        return response.status?.vm?.backend ?? response.status?.config.vmBackend
+        return response.status
     }
 
     private static func printVMBackendStatus(_ status: ConjetVMBackendSelectionStatus, json: Bool) throws {
@@ -149,6 +157,10 @@ extension ConjetCLI {
         }
         print("  effective: \(status.effective.rawValue)")
         print("  lane: \(status.performanceLane)")
+        if let acceleration = status.qemuAcceleration {
+            let current = acceleration.effective?.rawValue ?? "unconfirmed"
+            print("  QEMU accelerator: \(current) (requested \(acceleration.requested.rawValue))")
+        }
         print("  start supported: \(status.startSupported ? "yes" : "no")")
         print("  Apple VM Service expected: \(status.appleVirtualMachineServiceExpected ? "yes" : "no")")
         print("  x86_64 emulation: \(status.x86EmulationPolicy)")

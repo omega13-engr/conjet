@@ -20,6 +20,9 @@ final class VirtualizationProbeTests: XCTestCase {
         XCTAssertEqual(capabilities.recommendedVMType, "qemu")
         XCTAssertTrue(capabilities.notes.contains { $0.contains("x86_64 Linux kernel") && $0.contains("QEMU TCG") })
         XCTAssertFalse(capabilities.notes.contains { $0.contains("ARM64 runs directly") })
+        XCTAssertFalse(capabilities.notes.contains { $0.contains("Hybrid") })
+        config.qemuAccelerator = .hybrid
+        XCTAssertTrue(VirtualizationProbe.inspect(config: config).notes.contains { $0.contains("Hybrid requested") })
     }
 
     func testHVFExperimentalStartRejectsInvalidDirectKernelAssetsBeforeHVFCreate() throws {

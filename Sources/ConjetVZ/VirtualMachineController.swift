@@ -26,8 +26,7 @@ public final class VirtualMachineController {
             // available while the lifecycle lock belongs to the start call.
             if operationLock.try() {
                 defer { operationLock.unlock() }
-                return qemuStatus(store, running: qemuRun?.isRunning == true, diagnostic: qemuRun?.diagnostic,
-                                  memory: qemuRun?.memoryStatus)
+                return qemuStatus(store, running: qemuRun?.isRunning == true, run: qemuRun)
             }
             return qemuStatus(store, running: progressSnapshot().state == .running)
         }
@@ -78,17 +77,18 @@ public final class VirtualMachineController {
         ))
     }
 
-    private func qemuStatus(_ store: VMImageStore, running: Bool, diagnostic: String? = nil,
-                            memory: ConjetMemoryRuntimeStatus? = nil) -> VMRuntimeStatus {
-        return statusWithProgress(VMRuntimeStatus(
-            state: running ? .running : .stopped, backend: .qemu, configured: true,
+    private func qemuStatus(_ store: VMImageStore, running: Bool, run: ManagedQEMUDocker? = nil) -> VMRuntimeStatus {
+        let status = VMRuntimeStatus(
+            state: running ? .running : .stopped, backend: .qemu,
+            qemuAcceleration: running ? run?.acceleration : nil, configured: true,
             manifestPath: store.paths.config.path,
             dataDiskPath: store.paths.qemuDisk.path,
             serialLogPath: store.paths.qemuSerialLog.path,
             dockerSocketPath: store.paths.dockerSocket.path,
-            message: diagnostic ?? (running ? "QEMU Docker is running" : "QEMU Docker is stopped"),
-            memory: memory
-        ))
+            message: run?.diagnostic ?? (running ? "QEMU Docker is running" : "QEMU Docker is stopped"),
+            memory: run?.memoryStatus
+        )
+        return statusWithProgress(status)
     }
 
     public func networkStatus(config: ConjetConfig) -> ConjetNetworkStatus {
@@ -165,7 +165,7 @@ public final class VirtualMachineController {
             throw ConjetError.unavailable("Stop the current VM before switching to QEMU")
         }
         if let qemuRun, qemuRun.isRunning {
-            return qemuStatus(store, running: true, memory: qemuRun.memoryStatus)
+            return qemuStatus(store, running: true, run: qemuRun)
         }
         if let qemuRun, !qemuRun.stop() {
             throw ConjetError.unavailable("The previous QEMU session has not fully stopped")
@@ -175,6 +175,9 @@ public final class VirtualMachineController {
         do {
             let run = try ManagedQEMUDocker(paths: store.paths, config: config)
             qemuRun = run
+            if config.qemuAccelerator == .hybrid {
+                setProgress(state: .starting, phase: "qemu-boot", message: run.acceleration.message)
+            }
             try run.start()
             try waitForDockerAPIReady(socketPath: store.paths.dockerSocket.path, timeoutSeconds: ManagedQEMUDocker.startTimeout) {
                 guard !self.progressLock.withLock({ self.cancelQEMUBoot }) else {
@@ -183,15 +186,26 @@ public final class VirtualMachineController {
                 guard run.isRunning else {
                     throw ConjetError.unavailable(run.diagnostic ?? "QEMU exited before Docker was ready")
                 }
+                try run.checkHybridBoot()
             }
+            try run.checkHybridBoot()
+            run.recordReadyMemory()
             let memory = run.usesDarwinReclaim ? "Darwin free-page reclamation" : "stock QEMU page reporting"
-            setProgress(state: .running, phase: "docker-ready", message: "QEMU x86_64 Docker API ready with \(memory)")
-            return qemuStatus(store, running: true, memory: run.memoryStatus)
+            let message = "QEMU x86_64 Docker API ready with \(memory). \(run.acceleration.message)"
+            setProgress(state: .running, phase: "docker-ready", message: message)
+            return qemuStatus(store, running: true, run: run)
         } catch {
             if qemuRun?.stop() == true { qemuRun = nil }
             setProgress(state: .error, phase: "qemu-boot", message: String(describing: error))
             throw error
         }
+    }
+
+    package func hybridContainerExited(report: @escaping @Sendable (Bool) -> Void) {
+        // Skip events during boot or shutdown. Never queue them for a later VM.
+        guard operationLock.try() else { return }
+        defer { operationLock.unlock() }
+        qemuRun?.containerExited(report: report)
     }
 
     public func startNativeDocker(config: ConjetConfig, store: VMImageStore) throws -> VMRuntimeStatus {
@@ -210,7 +224,7 @@ public final class VirtualMachineController {
         nativeRun = run
         do {
             try run.start()
-            try waitForDockerAPIReady(socketPath: store.paths.dockerSocket.path, timeoutSeconds: 30) {
+            try waitForDockerAPIReady(socketPath: store.paths.dockerSocket.path, timeoutSeconds: 30, native: true) {
                 guard run.isRunning else {
                     throw ConjetError.unavailable(run.diagnostic ?? "Native Docker exited before readiness")
                 }
@@ -634,7 +648,7 @@ public final class VirtualMachineController {
         defer { operationLock.unlock() }
 
         if config.vmBackend == .qemu {
-            return qemuStatus(store, running: qemuRun?.isRunning == true, diagnostic: qemuRun?.diagnostic)
+            return qemuStatus(store, running: qemuRun?.isRunning == true, run: qemuRun)
         }
         guard hvfRun?.isRunning == true else {
             return statusWithProgress(
@@ -666,25 +680,23 @@ public final class VirtualMachineController {
     private func waitForDockerAPIReady(
         socketPath: String,
         timeoutSeconds: TimeInterval = 45,
+        native: Bool = false,
         livenessCheck: (() throws -> Void)? = nil
     ) throws {
         setProgress(state: .starting, phase: "docker-ready", message: "waiting for Conjet Docker API readiness")
-        let deadline = Date().addingTimeInterval(max(0, timeoutSeconds))
         let probe = DockerSocketReadinessProbe(socketPath: socketPath)
-        // Native Docker often binds within the first 250 ms. Probe early and
-        // back off to the existing cadence for slower appliance boots.
-        var retryDelay: TimeInterval = 0.01
+        // Native launches its API process just before this call. The slower
+        // appliance paths can spend minutes waiting for a guest socket.
+        var schedule = StartupProbeSchedule(timeout: timeoutSeconds, local: native)
         repeat {
             try livenessCheck?()
-            if probe.isReady(timeoutSeconds: min(1, max(0.1, deadline.timeIntervalSinceNow))) {
+            if probe.isReady(timeoutSeconds: min(1, max(0.1, schedule.remaining))) {
                 setProgress(state: .starting, phase: "docker-ready", message: "Conjet Docker API ready")
                 return
             }
-            let remaining = deadline.timeIntervalSinceNow
-            guard remaining > 0 else { break }
-            Thread.sleep(forTimeInterval: min(retryDelay, remaining))
-            retryDelay = min(0.25, retryDelay * 2)
-        } while Date() < deadline
+            guard let delay = schedule.nextDelay() else { break }
+            Thread.sleep(forTimeInterval: delay)
+        } while schedule.remaining > 0
         try livenessCheck?()
         throw ConjetError.unavailable("timed out waiting \(Int(timeoutSeconds))s for Conjet Docker API readiness")
     }

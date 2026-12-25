@@ -3,6 +3,28 @@ import XCTest
 @testable import ConjetCore
 
 final class DaemonProcessSupervisorTests: XCTestCase {
+    func testGuestSocketMaintainsLongBootCadence() {
+        var schedule = StartupProbeSchedule(timeout: 30, local: false, now: 0)
+        let intervals = (0..<7).compactMap { _ in schedule.nextDelay(now: 0) }
+        XCTAssertEqual(intervals, [0.01, 0.02, 0.04, 0.08, 0.16, 0.25, 0.25])
+        XCTAssertNil(schedule.nextDelay(now: 30))
+    }
+
+    func testLocalStartupProbesBackOffAndRespectDeadline() {
+        var schedule = StartupProbeSchedule(timeout: 5, now: 10)
+        XCTAssertEqual(schedule.nextDelay(now: 10), 0.005)
+        XCTAssertEqual(schedule.nextDelay(now: 10.005), 0.01)
+        XCTAssertEqual(schedule.nextDelay(now: 10.015), 0.02)
+        XCTAssertEqual(schedule.nextDelay(now: 10.4), 0.02)
+        XCTAssertEqual(schedule.nextDelay(now: 10.5), 0.02)
+        XCTAssertEqual(schedule.nextDelay(now: 10.6), 0.04)
+        XCTAssertEqual(schedule.nextDelay(now: 10.7), 0.08)
+        XCTAssertEqual(schedule.nextDelay(now: 11), 0.1)
+        XCTAssertEqual(schedule.nextDelay(now: 14.99) ?? 0, 0.01, accuracy: 1e-9)
+        XCTAssertNil(schedule.nextDelay(now: 15))
+        XCTAssertNil(schedule.nextDelay(now: 20))
+    }
+
     func testDefaultExpectedExecutableNameIsCanonicalConjetd() {
         let supervisor = DaemonProcessSupervisor(socketPath: "/tmp/conjetd.sock")
 

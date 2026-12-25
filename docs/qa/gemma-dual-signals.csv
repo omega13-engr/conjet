@@ -1,0 +1,8 @@
+engine,case,boot,stage,task,mode,init,app_pid,pid1,signal,exit,oom,stop_s
+Hybrid,relhv,88,main,signals,automatic,null,7,docker-init,15,0,false,0.537
+Hybrid,relhv,88,main,signals,disabled,false,1,python,15,0,false,0.537
+Hybrid,relhv,88,main,signals,enabled,true,7,docker-init,15,0,false,0.537
+ARM64,armrstart,3,main,signals,automatic,null,1,python,15,0,false,0.14
+ARM64,armrstart,3,main,signals,disabled,false,1,python,15,0,false,0.14
+ARM64,armrstart,3,main,signals,enabled,true,2,init,15,0,false,0.14
+ARM64,armnode,1,Node probe,custom Node,automatic,null,1,node,15,42,false,0.208

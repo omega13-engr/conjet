@@ -1166,14 +1166,17 @@ final class ConjetAppStateTests: XCTestCase {
     func testProfileDraftKeepsQEMUArchitectureWhenEditingResources() throws {
         var draft = ProfileConfigDraft(profileName: "intel", config: .nativeDockerDefault)
         draft.architecture = "x86_64"
-        let saved = try draft.makeConfig()
+        var saved = try draft.makeConfig()
         XCTAssertEqual(saved.architecture, "x86_64")
         XCTAssertEqual(saved.vmBackend, .qemu)
+        saved.qemuAccelerator = .hybrid
         var reopened = ProfileConfigDraft(profileName: "intel", config: saved)
         reopened.memoryMiB = 4096
         XCTAssertEqual(try reopened.makeConfig().vmBackend, .qemu)
+        XCTAssertEqual(try reopened.makeConfig().qemuAccelerator, .hybrid)
         reopened.architecture = "aarch64"
         XCTAssertEqual(try reopened.makeConfig().vmBackend, .hvfExperimental)
+        XCTAssertEqual(try reopened.makeConfig().qemuAccelerator, .tcg)
     }
 
     func testProfileConfigDraftPreservesResourcesAcrossNativeRuntimeSwitch() throws {

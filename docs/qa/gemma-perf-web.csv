@@ -1,0 +1,11 @@
+engine,case,phase,boot,task,trial,network,pid1,start_s,http_s,stop_s,exit,oom
+Hybrid,reference,control,2,compose,1,none,,0.593,1.212,0.279,143,false
+Hybrid,reference,control,3,cached,1,none,,0.482,1.584,0.311,143,false
+Hybrid,hbuild,pilot,5,compose,1,none,,0.615,1.242,0.251,143,false
+Hybrid,hbuild,pilot,6,cached,1,none,,0.439,1.535,0.337,143,false
+Hybrid,hmid,build,16,compose,1,none,,0.686,1.304,0.281,143,false
+Hybrid,hmid,build,17,cached,1,none,,0.401,1.294,0.31,143,false
+Hybrid,hfinal,main,19,compose,1,none,,0.716,1.368,0.272,143,false
+Hybrid,hfinal,main,20,cached,1,none,,0.379,1.313,0.285,143,false
+ARM64,armstart,main,1,seed,1,none,node-MainThread,1.7346,1.983,0.15,143,false
+ARM64,armstart,main,2,cached,2,default,node-MainThread,0.0741,0.2448,0.149,143,false

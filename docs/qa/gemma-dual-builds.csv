@@ -1,0 +1,20 @@
+engine,case,boot,stage,task,action,variant,seconds,install_cached,build_cached,tag,image_id,load,qemu_cpu_s,client_cpu_s
+Hybrid,relhv,86,main,compose,cold,,43.807,false,false,conjet-qa-web:relhvcold,sha256:05713b20ec79f4a7ff347a17209d4a4d5540fd13c14e73d31c8d8f5cd78cfc81,13.82861328125,,
+Hybrid,relhv,86,main,compose,warm,,1.629,true,true,conjet-qa-web:relhvwarm,sha256:32407b7a3e7ad7d4285bbca38523108f749ca946dd8bda03bc34e7fd461bef14,13.82861328125,,
+Hybrid,relhv,87,main,cached,cached,,2.185,true,true,conjet-qa-web:relhvcached,sha256:a64e30b203a5e6a2a3f81154eacdc326777fbfccd62004ce42d53572e445d8bf,15.9365234375,,
+ARM64,armrstart,1,seed,seed,cold,,15.7519,false,false,conjet-arm-web:armrstartcold,sha256:94eaaeb108ca7998715d4a02b41330d90883e9ef1db9fa2ab4b646367cb15d22,9.91552734375,,
+ARM64,armrstart,1,seed,seed,warm,,1.6724,true,true,conjet-arm-web:armrstartwarm,sha256:94eaaeb108ca7998715d4a02b41330d90883e9ef1db9fa2ab4b646367cb15d22,10.35205078125,,
+ARM64,armrstart,2,main,cached,cached,,1.9841,true,true,conjet-arm-web:armrstartcached,sha256:94eaaeb108ca7998715d4a02b41330d90883e9ef1db9fa2ab4b646367cb15d22,8.69384765625,,
+Hybrid,relwarm,90,warm follow-up,paired,paired,startup,2.19092,true,true,conjet-qa-web:relwarm-steady,sha256:336a2cfc659bca538d42811793120e0e36723023b2965ca640fd466cb5ce76e8,11.628,0.95,0.21506
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.75116,true,true,conjet-qa-web:relwarm-steady,sha256:df5e2fdf4b01add41f350c21f49fd094446c89e8e2c4a3c33107f6935217211d,11.017,0.59,0.19741
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.77491,true,true,conjet-qa-web:relwarm-steady,sha256:2be0cb0fbee1d43701612c503aa8fc42e193b7e2a6d2943258745a6ec392f802,11.017,0.65,0.19358
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.76238,true,true,conjet-qa-web:relwarm-steady,sha256:055db1c862450dee0b580b96d0d39aebd5a062d4ee622b772acb25c68a600ff0,11.017,0.61,0.23035
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.7923,true,true,conjet-qa-web:relwarm-steady,sha256:ff3eda6e431b1bb1090a5ed97eec6c388fd1a14c53fc86a0eaf252c8990159a2,11.017,0.73,0.19877
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.77007,true,true,conjet-qa-web:relwarm-steady,sha256:3c0516c34faa2d9af4545197a65a5e16e8109b45e4c83ecb62efbf5682018b7b,11.017,0.68,0.22709
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.75753,true,true,conjet-qa-web:relwarm-steady,sha256:ab2021d00b37f591cdea285fd63656ecbcec545a238c73d47dcc9a4ddd8337c9,11.017,0.67,0.21179
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.9196,true,true,conjet-qa-web:relwarm-steady,sha256:684e5cbbef4c0d153a681261e68c80d0f9092a585404db30e95e116605752672,11.017,0.88,0.22793
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.71337,true,true,conjet-qa-web:relwarm-steady,sha256:63b58db88c3fa1d99eaf182d9d2545cf41a147c3182579aded96a3cdcc84d919,11.977,0.59,0.18368
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.71282,true,true,conjet-qa-web:relwarm-steady,sha256:cc3718db74dc275e2d145e532d8f4c9c4d1548128770e403955e3673a3563009,11.977,0.59,0.19521
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.71558,true,true,conjet-qa-web:relwarm-steady,sha256:aa783dbebcc1d7eae8894bde8d1e50ca6bfb66425b0f6f221339e296bd73773f,11.977,0.62,0.19057
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.76259,true,true,conjet-qa-web:relwarm-steady,sha256:78fc79018ad3e16ca08ccba26b2e4f970cb42a06c4ce0f24337355dfd89ffa89,11.977,0.65,0.19356
+Hybrid,relwarm,90,warm follow-up,paired,paired,same,0.74044,true,true,conjet-qa-web:relwarm-steady,sha256:224b5317eb46104d25b2b411c9f5847ce6bbb5218b7f5bf959db0bf8e39297ff,11.977,0.6,0.1894

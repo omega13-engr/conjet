@@ -24,6 +24,7 @@ mod managed_companion;
 mod namespace;
 mod network;
 mod network_ipam;
+mod node_pid1;
 mod overlay;
 mod platform;
 mod port;
@@ -79,6 +80,9 @@ const CONNECTIONS: usize = 2 * 17 + 8;
 const CONTAINERS: usize = 8;
 const KILL: u8 = 9;
 const TERM: u8 = 15;
+// ManagedNativeDocker gives the adapter 15 seconds to stop, including
+// worker cleanup and persisting exit codes.
+const SHUTDOWN_GRACE_SECS: u64 = 10;
 const CHUNK: usize = 8192;
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -627,7 +631,7 @@ fn serve_endpoint(
     if let Some(swarm) = &owner.swarm {
         swarm.stop();
     }
-    owner.shutdown();
+    owner.shutdown(!vm_exited);
     for handler in handlers {
         let _ = handler.join();
     }
@@ -1163,6 +1167,7 @@ struct ContainerImage {
     reference: String,
     manifest: String,
     id: String,
+    node_entrypoint: bool,
 }
 
 impl ContainerImage {
@@ -1182,6 +1187,7 @@ impl ContainerImage {
             reference: image.reference.clone(),
             manifest: manifest.to_owned(),
             id: id.to_owned(),
+            node_entrypoint: node_pid1::standard_image(&image.defaults),
         }
     }
 
@@ -1327,6 +1333,58 @@ struct Item {
 impl Item {
     fn state(&self) -> MutexGuard<'_, Lifecycle> {
         self.state.lock().unwrap()
+    }
+
+    // Docker wait, attach and follow subscriptions live for the selected
+    // execution. Wake on output or exit, and free the handler slot even
+    // when the client disconnects or shutdown starts during a quiet period.
+    fn next_update<'a>(
+        &'a self,
+        state: MutexGuard<'a, Lifecycle>,
+        disconnected: impl FnOnce() -> bool,
+    ) -> Option<MutexGuard<'a, Lifecycle>> {
+        if STOP.load(Ordering::Acquire) || disconnected() {
+            return None;
+        }
+        let (updated, _) = self
+            .changed
+            .wait_timeout(state, Duration::from_millis(200))
+            .unwrap();
+        Some(updated)
+    }
+
+    fn request_stop(&self, signal: u8, grace: u64) -> Option<Duration> {
+        if signal == KILL || grace == 0 {
+            self.container.cancel.store(KILL, Ordering::Release);
+            return None;
+        }
+        // An explicit stop or kill already in flight takes priority.
+        let requested =
+            self.container
+                .cancel
+                .compare_exchange(0, signal, Ordering::AcqRel, Ordering::Acquire);
+        (requested != Err(KILL)).then(|| Duration::from_secs(grace))
+    }
+
+    fn begin_shutdown(&self, guest_available: bool) -> Option<Duration> {
+        let mut state = self.state();
+        state.restarting = false;
+        // Wake subscribers even for unstarted admissions, which have no
+        // guest resources. A VM stop must not mark a service manually stopped.
+        if !state.started {
+            state.error = Some("native Docker owner is shutting down".into());
+        }
+        self.changed.notify_all();
+        if !state.is_live() {
+            return None;
+        }
+        if !guest_available || state.paused {
+            return self.request_stop(KILL, 0);
+        }
+        let config = &self.container.config;
+        let signal = request::stop_signal(config["StopSignal"].as_str()).unwrap_or(TERM);
+        let grace = request::stop_grace(config, None).unwrap_or(SHUTDOWN_GRACE_SECS);
+        self.request_stop(signal, grace.min(SHUTDOWN_GRACE_SECS))
     }
 
     fn port_metadata(&self, active: bool) -> Value {
@@ -6041,6 +6099,14 @@ impl Owner {
     ) -> Result<Option<Value>, Rejected> {
         let mut spec = Self::generation_spec(item, state);
         let requested = namespace::Request::parse(&item.container.config["HostConfig"])?;
+        // Only the main launch gets the fallback. Keep the saved specification,
+        // Docker inspect, and subsequent exec commands unchanged.
+        if item.container.image.node_entrypoint && requested.requires_private_pid() {
+            if let Some(argv) = node_pid1::launch_argv(&item.container.config, &item.container.spec)
+            {
+                spec.get_or_insert_with(|| item.container.spec.clone())["argv"] = argv;
+            }
+        }
         if !requested.is_default() {
             let namespaces =
                 requested.resolve(|name, ipc| Self::namespace_owner(ledger, item, name, ipc))?;
@@ -6417,17 +6483,9 @@ impl Owner {
             }
         }
         let finished = |state: &Lifecycle| state.terminal.is_some() || state.error.is_some();
-        let termination = if signal != KILL && grace > 0 {
-            let _ = item.container.cancel.compare_exchange(
-                0,
-                signal,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            item.wait_for(finished, grace).ok()
-        } else {
-            None
-        };
+        let termination = item
+            .request_stop(signal, grace)
+            .and_then(|timeout| item.wait_for(finished, timeout.as_secs()).ok());
         let state = match termination {
             Some(state) => state,
             None => {
@@ -6515,24 +6573,37 @@ impl Owner {
         }
     }
 
-    fn shutdown(&self) {
-        let worker = {
+    fn shutdown(&self, guest_available: bool) {
+        let mut pending = Vec::new();
+        let workers = {
             let mut ledger = self.ledger.lock().unwrap();
             ledger.closing = true;
             self.event_changed.notify_all();
+            let start = Instant::now();
             for item in &ledger.active {
-                item.container.cancel.store(KILL, Ordering::Release);
-                // Unstarted admissions own no guest resources.
-                let mut state = item.state();
-                state.restarting = false;
-                if !state.started {
-                    state.error = Some("native Docker owner is shutting down".into());
+                if let Some(grace) = item.begin_shutdown(guest_available) {
+                    pending.push((start + grace, item.clone()));
                 }
-                item.changed.notify_all();
             }
             std::mem::take(&mut ledger.workers)
         };
-        for worker in worker {
+        // Signal all workloads first. Workers need the ledger to publish
+        // their exit, and no service should inherit another's grace period.
+        pending.sort_unstable_by_key(|(deadline, _)| *deadline);
+        for (deadline, item) in pending {
+            let (state, _) = item
+                .changed
+                .wait_timeout_while(
+                    item.state(),
+                    deadline.saturating_duration_since(Instant::now()),
+                    |s| s.is_live(),
+                )
+                .unwrap();
+            if state.is_live() {
+                item.container.cancel.store(KILL, Ordering::Release);
+            }
+        }
+        for worker in workers {
             let _ = worker.join();
         }
         let ledger = self.ledger.lock().unwrap();
@@ -6644,6 +6715,115 @@ mod create_tests {
         });
         fs::write(&receipt, serde_json::to_vec(&data).unwrap()).unwrap();
         receipt
+    }
+
+    #[test]
+    fn disconnected_subscribers_release_unstarted_and_restarting_generations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let owner = installed_owner(&root);
+        stage(&root, &"1".repeat(64));
+        let item = owner
+            .create_item(
+                None,
+                json!({
+                    "Image":"1111", "OpenStdin":true,
+                    "HostConfig":{"NetworkMode":"none","AutoRemove":true}
+                }),
+                None,
+            )
+            .unwrap();
+        let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(client);
+        let disconnected = || http::client_disconnected(&server);
+        assert!(item.next_update(item.state(), disconnected).is_none());
+        for generation in [0, 1] {
+            assert!(!workload_input::relay(
+                &owner,
+                &item,
+                generation,
+                io::empty(),
+                None,
+                disconnected
+            )
+            .unwrap());
+        }
+        assert_eq!(item.container.cancel.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn shutdown_signals_live_services_together_without_marking_manual_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let owner = installed_owner(&root);
+        stage(&root, &"1".repeat(64));
+        let create = |timeout, signal: &str| {
+            let config = json!({
+                "Image":"1111", "StopTimeout":timeout, "StopSignal":signal,
+                "HostConfig":{"NetworkMode":"none","AutoRemove":true}
+            });
+            owner.create_item(None, config, None).unwrap()
+        };
+        let slow = create(1, "SIGTERM");
+        let service = create(30, "SIGUSR1");
+        let pending = create(1, "SIGTERM");
+        slow.state().started = true;
+        service.state().started = true;
+        thread::scope(|scope| {
+            let shutdown = scope.spawn(|| owner.shutdown(true));
+            let mut state = service
+                .wait_for(|_| service.container.cancel.load(Ordering::Acquire) != 0, 2)
+                .unwrap();
+            assert_eq!(service.container.cancel.load(Ordering::Acquire), 10);
+            assert_eq!(slow.container.cancel.load(Ordering::Acquire), TERM);
+            assert!(!state.manually_stopped);
+            state.terminal = Some(Arc::new(Terminal {
+                code: 42,
+                stdout: vec![],
+                stderr: vec![],
+                delivery_error: None,
+                witness: Value::Null,
+            }));
+            service.changed.notify_all();
+            drop(state);
+            shutdown.join().unwrap();
+        });
+        assert_eq!(service.container.cancel.load(Ordering::Acquire), 10);
+        assert_eq!(service.state().terminal.as_ref().unwrap().code, 42);
+        assert_eq!(slow.container.cancel.load(Ordering::Acquire), KILL);
+        assert_eq!(pending.container.cancel.load(Ordering::Acquire), 0);
+        assert!(pending.state().error.is_some());
+    }
+
+    #[test]
+    fn shutdown_bounds_grace_and_preserves_an_in_flight_stop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let owner = installed_owner(&root);
+        stage(&root, &"1".repeat(64));
+        let item = owner
+            .create_item(
+                None,
+                json!({
+                    "Image":"1111", "StopTimeout":30,
+                    "HostConfig":{"NetworkMode":"none","AutoRemove":true}
+                }),
+                None,
+            )
+            .unwrap();
+        item.state().started = true;
+        assert_eq!(item.request_stop(2, 3), Some(Duration::from_secs(3)));
+        assert_eq!(item.begin_shutdown(true), Some(Duration::from_secs(10)));
+        assert_eq!(item.container.cancel.load(Ordering::Acquire), 2);
+        assert_eq!(item.request_stop(TERM, 0), None);
+        assert_eq!(item.begin_shutdown(true), None);
+        assert_eq!(item.container.cancel.load(Ordering::Acquire), KILL);
+        for (guest_available, paused) in [(true, true), (false, false)] {
+            item.container.cancel.store(0, Ordering::Release);
+            item.state().paused = paused;
+            assert_eq!(item.begin_shutdown(guest_available), None);
+            assert_eq!(item.container.cancel.load(Ordering::Acquire), KILL);
+        }
     }
 
     #[test]

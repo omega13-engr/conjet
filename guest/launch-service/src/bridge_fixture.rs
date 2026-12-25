@@ -269,6 +269,12 @@ fn link_message(index: u32, flags: u32) -> Vec<u8> {
     message
 }
 
+/// Run in the workload's newly created netns, before dropping capabilities.
+/// NetworkMode=none has no bridge peer to bring up loopback on its behalf.
+pub(crate) fn enable_loopback() -> io::Result<()> {
+    Route::open()?.configure_link(interface_index(c"lo")?, true, &[])
+}
+
 fn interface_index(name: &CStr) -> io::Result<u32> {
     let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
     if index == 0 {

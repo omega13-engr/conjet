@@ -1,0 +1,90 @@
+SPDX-License-Identifier: MIT
+
+Reduce constant encoding and instruction fetch costs during Hybrid translation.
+
+--- a/Source/HybridHypervisor/Sources/CEngine/emit_int.c
++++ b/Source/HybridHypervisor/Sources/CEngine/emit_int.c
+@@ -5,14 +5,24 @@
+
+ // ---- basics ----
+ void movimm(int rd, u64 v) {
++    // Most constants fit one halfword. Avoid scanning the other three.
++    if (v == 0) {
++        mov_reg(1, rd, XZR);
++        return;
++    }
++    if (v <= 0xffff) {
++        E(0xD2800000u | (u32)v << 5 | rd);
++        return;
++    }
+     int zeros = 0, ones = 0;
+     for (int i = 0; i < 4; i++) {
+         u32 h = (v >> (i * 16)) & 0xffff;
+         zeros += h == 0;
+         ones += h == 0xffff;
+     }
+-    if (zeros == 4) {
+-        mov_reg(1, rd, XZR);
++    // MOVN Wd also clears the upper 32 bits of Xd.
++    if (v <= 0xffffffffULL && (v & 0xffff0000u) == 0xffff0000u) {
++        E(0x12800000u | ((u32)~v & 0xffff) << 5 | rd);
+         return;
+     }
+     bool inv = ones > zeros, first = true;
+@@ -35,25 +45,21 @@
+         v = (v & 0xffffffffULL) | (v << 32);
+     if (v == 0 || v == ~0ULL)
+         return false;
+-    int size = 64;
+-    while (size > 2) {
+-        int half = size / 2;
+-        u64 mask = (1ULL << half) - 1;
+-        if ((v & mask) != ((v >> half) & mask))
+-            break;
+-        size = half;
+-    }
+-    u64 mask = size == 64 ? ~0ULL : (1ULL << size) - 1, elt = v & mask;
+-    for (int r = 0; r < size; r++) {
+-        u64 rot = r ? ((elt >> r) | (elt << (size - r))) & mask : elt;
+-        if ((rot & (rot + 1)) == 0) {
+-            int ones = __builtin_popcountll(rot), immr = (size - r) % size;
+-            int imms = ((~(size * 2 - 1)) & 0x3f) | (ones - 1);
+-            *out = (size == 64) << 22 | immr << 16 | imms << 10;
+-            return true;
+-        }
+-    }
+-    return false;
++    // A logical immediate repeats one circular run of set bits per element.
++    // Rotate the first run to bit zero, then check the spacing between
++    // the first two starts repeats across all 64 bits.
++    u64 starts = v & ~((v << 1) | (v >> 63));
++    unsigned r = __builtin_ctzll(starts);
++    u64 pattern = __builtin_rotateright64(v, r);
++    unsigned ones = __builtin_ctzll(~pattern);
++    u64 rest = starts & (starts - 1);
++    unsigned size = rest ? __builtin_ctzll(rest) - r : 64;
++    if ((size & (size - 1)) || __builtin_rotateright64(pattern, size) != pattern)
++        return false;
++    unsigned immr = (-r) & (size - 1);
++    unsigned imms = ((~(size * 2 - 1)) & 0x3f) | (ones - 1);
++    *out = (size == 64) << 22 | immr << 16 | imms << 10;
++    return true;
+ }
+
+ static void and_imm_w(int rd, int rn, u32 imm) { // imm must encode
+--- a/Source/HybridHypervisor/Sources/CEngine/translate.c
++++ b/Source/HybridHypervisor/Sources/CEngine/translate.c
+@@ -404,7 +404,12 @@
+         int chunk = 4096 - (int)((va + got) & 0xfff);
+         if (chunk > n - got)
+             chunk = n - got;
+-        memcpy(out + got, ram_at(gpa), chunk);
++        // The decoder requests the maximum x86 instruction length. Let
++        // Clang inline that exact copy without touching a sixteenth byte.
++        if (chunk == 15)
++            memcpy(out + got, ram_at(gpa), 15);
++        else
++            memcpy(out + got, ram_at(gpa), chunk);
+         if (cfg.profile_compile_inputs)
+             compile_inputs_read(va + got, out + got, chunk, gpa);
+         got += chunk;

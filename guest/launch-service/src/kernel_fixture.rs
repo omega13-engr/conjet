@@ -865,6 +865,13 @@ fn clone_and_reap(
             unsafe { libc::_exit(125) }
         }
         drop(child_ready);
+        if flags & libc::CLONE_NEWNET != 0
+            && process.is_some_and(|spec| spec.network == "none")
+            && let Err(error) = crate::bridge_fixture::enable_loopback()
+        {
+            eprintln!("workload loopback setup failed: {error}");
+            unsafe { libc::_exit(126) }
+        }
         let (snapshot_mount, sysfs_mount) = if let Some(socket) = child_mount {
             match crate::exec_fixture::receive_event(socket.as_raw_fd()) {
                 Ok(Some((b'M', mut descriptors))) => {

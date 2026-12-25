@@ -1,20 +1,36 @@
 """Exercise the built-in and private bridge scopes through pinned clients."""
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 import json
-from pathlib import Path
 import runpy
 import subprocess
 import time
 import uuid
-
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MATCHED = runpy.run_path(str(HERE / 'native-docker-comparison.py'))
 INSTALL = runpy.run_path(str(HERE / 'native-oci-live-install.py'))
 WORKLOAD = runpy.run_path(str(HERE / 'docker-comparison-workloads.py'))
 FROZEN = json.loads((HERE / 'scenarios/docker-comparison-v1.json').read_text())
+
+
+def loopback_command():
+    # An isolated namespace has its own working loopback without a bridge.
+    return ['/bin/sh', '-ec', """
+        printf 'private-loopback' >/tmp/reply
+        /bin/busybox nc -l -p 18080 </tmp/reply &
+        server=$!
+        for attempt in 1 2 3 4 5; do
+            if /bin/busybox nc -w 1 127.0.0.1 18080 </dev/null 2>/dev/null; then
+                wait "$server"
+                exit
+            fi
+            sleep 0.05
+        done
+        exit 1
+    """]
 
 
 def collect(endpoint, peer, docker, env, output, session, pid, *, routed=False):
@@ -26,7 +42,7 @@ def collect(endpoint, peer, docker, env, output, session, pid, *, routed=False):
     cases = {}
 
     def call(label, args, *, code=0, stdout=None, stderr=None):
-        result = subprocess.run([*docker, *args], env=env, capture_output=True, timeout=10)
+        result = subprocess.run([*docker, *args], env=env, capture_output=True, timeout=10, check=False)
         cases[label] = {'args': args, 'exit': result.returncode,
                         'stdout': result.stdout.decode(errors='replace'),
                         'stderr': result.stderr.decode(errors='replace')}
@@ -65,9 +81,9 @@ def collect(endpoint, peer, docker, env, output, session, pid, *, routed=False):
         server = 'cj-server'
         call('create_server', ['create', *base, '--name', server, '--network-alias', 'service',
                                '--network-alias', 'instance',
-                               image, '/bin/sh', '-c', 'exec /bin/busybox nc -l -p 8080 -e /bin/sh -c '
+                               image, '/bin/sh', '-c', ('exec /bin/busybox nc -l -p 8080 -e /bin/sh -c '
                                '\'printf "HTTP/1.1 200 OK\\r\\nContent-Length: 16\\r\\n'
-                               'Connection: close\\r\\n\\r\\nprivate-oci-http"\''])
+                               'Connection: close\\r\\n\\r\\nprivate-oci-http"\'')])
         call('reject_duplicate_alias', ['create', *base, '--network-alias', 'INSTANCE',
                                         image, '/bin/true'], code=1, stderr=b'already owned')
         call('start_server', ['start', server], stdout=b'cj-server\n')
@@ -116,6 +132,8 @@ def collect(endpoint, peer, docker, env, output, session, pid, *, routed=False):
             if 'NXDOMAIN' not in cases[f'removed_{alias}_dns']['stdout']:
                 raise RuntimeError(f'removed alias still resolves: {alias}')
         no_network = ['none' if value == net else value for value in base]
+        call('isolated_loopback', ['run', '--rm', *no_network, image, *loopback_command()],
+             stdout=b'private-loopback')
         observer = 'cj-observer'
         call('create_observer', ['create', *no_network, '--name', observer, image,
                                  '/bin/busybox', 'sleep', '25'])

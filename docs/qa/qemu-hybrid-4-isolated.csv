@@ -1,0 +1,15 @@
+pair,run_order,build,task,docker_ready_s,network_wait_timed_out,cold_build_s,warm_build_s,first_start_s,first_http_s,stopping_to_exit_s,graceful,case_wall_s,cleanup,timeout
+1,1,3,Compose web,179.523,true,101.105,2.817,1.704,2.353,2.354,true,298.857,true,false
+1,2,4,Compose web,49.721,false,88.902,1.911,1.556,3.213,4.121,true,159.069,true,false
+2,1,4,Docker ready,45.695,false,,,,,3.737,true,51.405,true,false
+2,2,3,Docker ready,40.637,false,,,,,1.895,true,44.634,true,false
+3,1,4,15 starts,40.377,false,87.804,1.938,1.785,3.447,4.045,true,200.034,true,false
+3,2,3,15 starts,41.152,false,80.086,3.202,0.875,2.067,1.904,true,185.361,true,false
+4,1,3,Docker ready,155.037,true,,,,,2.026,true,159.146,true,false
+4,2,4,Docker ready,39.967,false,,,,,3.419,true,45.452,true,false
+5,1,4,Docker ready,157.504,true,,,,,4.041,true,163.644,true,false
+5,2,3,Docker ready,154.465,true,,,,,1.889,true,158.407,true,false
+6,1,3,15 starts,44.64,false,92.109,3.002,1.476,2.771,2.41,true,213.867,true,false
+6,2,4,15 starts,45.308,false,95.694,1.948,1.768,3.592,4.398,true,218.801,true,false
+7,1,4,Docker ready,42.47,false,,,,,3.624,true,48.163,true,false
+7,2,3,Docker ready,157.557,true,,,,,1.956,true,161.498,true,false

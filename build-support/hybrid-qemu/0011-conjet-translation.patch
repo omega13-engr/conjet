@@ -1,0 +1,310 @@
+SPDX-License-Identifier: MIT
+
+Reduce Hybrid lookup storage and avoid frequent trips through TCG.
+
+Keep all 256 address spaces. Each has a 512 KiB lookup table, backed
+by the existing block map and its refill and invalidation paths.
+
+Use scalar AArch64 instructions for POPCNT on CPUs that advertise it.
+Handle the kernel's RIP-relative VERW in the monitor when it only
+requires the selector check. Preserve the embedding CPU's fallback
+for other forms, exceptions and models advertising MD_CLEAR.
+
+--- a/Source/HybridHypervisor/Monitor/monitor.c
++++ b/Source/HybridHypervisor/Monitor/monitor.c
+@@ -2114,6 +2114,41 @@
+ typedef struct {
+     u32 lo, hi;
+ } Desc32;
++
++// The kernel's RIP-relative VERW reads a 16-bit selector and only changes
++// ZF. Stay on ordinary supervisor RAM. QEMU owns device reads, faults, LDT
++// selectors and CPU models that advertise MD_CLEAR.
++static bool verw_read(u64 va, void *out, u32 size) {
++    if ((va & 4095) + size > 4096)
++        return false;
++    bool saved = walk_any_tables;
++    walk_any_tables = true;
++    Walk w = x86_walk(c->cr3, va, 0, true);
++    walk_any_tables = saved;
++    if (!w.ok || w.user || !is_ram(w.gpa) || is_direct(w.gpa))
++        return false;
++    memcpy(out, RAM(w.gpa), size);
++    return true;
++}
++
++static bool kernel_verw(u64 va) {
++    u16 sel;
++    if (!c->hybrid || c->cpl || c->compat || !(c->cr0 & 1) || !verw_read(va, &sel, sizeof(sel)) || (sel & 4))
++        return false;
++    u32 idx = sel & ~7u;
++    bool writable = false;
++    if (idx && idx + 7 <= c->gdtr_limit) {
++        u64 desc;
++        if (c->gdtr_base + idx < c->gdtr_base || !verw_read(c->gdtr_base + idx, &desc, sizeof(desc)))
++            return false;
++        // Matching QEMU's HELPER(verw): a writable data segment, with
++        // DPL >= RPL (CPL is zero). Presence does not enter this check.
++        u32 access = (u32)(desc >> 40);
++        writable = (access & 0x1a) == 0x12 && ((access >> 5) & 3) >= (sel & 3);
++    }
++    c->spsr = (c->spsr & ~(1ULL << 30)) | ((u64)writable << 30);
++    return true;
++}
+
+ // XNU's 32-bit user selectors are in the LDT.
+ static bool desc_read(u32 sel, u64 *out) {
+@@ -3629,6 +3664,10 @@
+                 c->elr = arm;
+                 break;
+             }
++            case SVC_KERNEL_VERW:
++                if (!kernel_verw(c->x[R_S0]))
++                    stop(STOP_UNSUPPORTED, rip_here(c->elr - 4), 20, c->x[R_S0], 0);
++                break;
+             case SVC_STOP:
+                 stop(STOP_UNTRANSLATED, rip_here(c->elr - 4), *(u32 *)c->elr, 0, 0);
+             case SVC_SYSCALL:
+--- a/Source/HybridHypervisor/Monitor/vectors.s
++++ b/Source/HybridHypervisor/Monitor/vectors.s
+@@ -11,7 +11,7 @@
+ .set CTX_CODE_SYNCED, 30688
+ .set SVC_LOOKUP_MISS, 4
+ .set SVC_REP_PAGE, 71
+-.set HASH_MASK, 0xFFFF
++.set HASH_MASK, 0x7FFF
+
+ .macro SAVE_ALL
+     stp x0, x1, [x18, #0]
+--- a/Source/HybridHypervisor/Sources/CEngine/emit_int.c
++++ b/Source/HybridHypervisor/Sources/CEngine/emit_int.c
+@@ -1214,6 +1214,32 @@
+     }
+ }
+
++// Repeating bit patterns used by the scalar population count all encode as
++// AArch64 logical immediates. ORR from XZR puts the mask in scratch S3.
++static void popcnt_mask(u64 mask) {
++    u32 enc;
++    logimm(mask, 1, &enc);
++    E(0xB2000000u | enc | XZR << 5 | S3);
++}
++
++// S1 is the zero-extended operand. Use only integer registers: POPCNT is
++// legal with CR0.TS set and must neither fault on NEON nor touch SIMD state.
++static void emit_scalar_popcnt(void) {
++    popcnt_mask(0x5555555555555555ULL);
++    logic_sh(1, 0, 0, S2, S3, S1, 1, 1); // (x >> 1) & 0x55...
++    add_reg(1, 1, 0, S2, S1, S2, 0); // counts per pair
++    popcnt_mask(0x3333333333333333ULL);
++    logic_sh(1, 0, 0, S4, S3, S2, 1, 2);
++    logic_reg(1, 0, 0, S2, S2, S3);
++    add_reg(1, 0, 0, S2, S2, S4, 0); // counts per nibble
++    add_reg_sh(1, 0, 0, S2, S2, S2, 1, 4);
++    popcnt_mask(0x0F0F0F0F0F0F0F0FULL);
++    logic_reg(1, 0, 0, S2, S2, S3); // counts per byte
++    popcnt_mask(0x0101010101010101ULL);
++    mul(1, S2, S2, S3);
++    lsr_imm(1, S2, S2, 56); // sum of all eight bytes
++}
++
+ static void emit_bitscan(const Insn *in, int live) {
+     int sz = in->sz, sf = sz == 8;
+     if (!in->rm_reg)
+@@ -1243,16 +1269,16 @@
+             mov_reg(0, R_PF, S1);
+         return;
+     }
+-    if (tr_hybrid) { // CR0.TS may be set, and a kernel's own popcnt must not take #NM
+-        emit_stop(in->rip, "popcnt: the emitter needs NEON, unavailable under CR0.TS");
+-        return;
+-    }
+     // popcnt: ZF for a zero source, every other arithmetic flag clear.
+-    // fmov d24, x17; cnt v24.8b, v24.8b; addv b24, v24.8b; fmov w22, s24
+-    E(0x9E670000u | S1 << 5 | V_S0);
+-    E(0x0E205800u | V_S0 << 5 | V_S0);
+-    E(0x0E31B800u | V_S0 << 5 | V_S0);
+-    E(0x1E260000u | V_S0 << 5 | S2);
++    if (tr_hybrid) {
++        emit_scalar_popcnt();
++    } else {
++        // fmov d24, x17; cnt v24.8b, v24.8b; addv b24, v24.8b; fmov w22, s24
++        E(0x9E670000u | S1 << 5 | V_S0);
++        E(0x0E205800u | V_S0 << 5 | V_S0);
++        E(0x0E31B800u | V_S0 << 5 | V_S0);
++        E(0x1E260000u | V_S0 << 5 | S2);
++    }
+     gpr_write(in->reg, sz, false, S2);
+     if (live) {
+         logic_reg(1, 3, 0, XZR, S1, S1); // N from the source's sign bit is wrong for popcnt: clear N below
+--- a/Source/HybridHypervisor/Sources/CEngine/include/engine_abi.h
++++ b/Source/HybridHypervisor/Sources/CEngine/include/engine_abi.h
+@@ -37,7 +37,8 @@
+ #define OFF_MON_CPU (OFF_MON_DATA + (3ULL << 19)) // EL1 rw: per vCPU, CTX_SLOT apart too, the monitor's own state and stack
+ #define OFF_CTX_END (126ULL << 20)
+ #define OFF_HASH (1024ULL << 20) // EL0 ro, per view: indirect-branch table
+-#define HASH_ENTRIES (1ULL << 16)
++// Keep the lookup stub in Monitor/vectors.s in sync with this capacity.
++#define HASH_ENTRIES (1ULL << 15)
+ #define HASH_BYTES (HASH_ENTRIES * 16)
+ // The gigabyte that XNU nests its shared libraries into from one page directory, whatever process maps it. Elsewhere, or under another OS, nothing is shared.
+ #define SHARED_USER_BASE 0x7FFF00000000ULL // Mavericks' shared region starts at 0x7FFF80000000, and Mojave's lower
+@@ -163,6 +164,7 @@
+     SVC_H_PCMPISTRI, // x16, x17 the first operand, x22, x23 the second, x24 imm8. x16 the index, x22 to x24 flags as data
+     SVC_H_RMWFLAGS_UNUSED,
+     SVC_REP_PAGE = 71, // internal only: exact page-REP stub head; x17=32/element bytes
++    SVC_KERNEL_VERW, // x16: RIP-relative address of the selector
+ };
+
+ // Opt-in metadata for SVC_H_SHIFT only. The semantic kind is bits 0..2 and
+--- a/Source/HybridHypervisor/Sources/CEngine/include/translator.h
++++ b/Source/HybridHypervisor/Sources/CEngine/include/translator.h
+@@ -22,6 +22,8 @@
+     bool precise_flags; // keep every arithmetic flag exact at every instruction that can fault
+     uint64_t stub_lookup, stub_ret_miss, stub_pushf, stub_sahf; // guest VAs
+     uint64_t code_cache_bytes; // 0 for all of it; tests shrink it to exercise the flush
++    bool kernel_verw; // supervisor VERW, only on models without MD_CLEAR
++    bool has_popcnt; // CPUID.01H:ECX.POPCNT, usable even when CR0.TS is set
+     bool has_tzcnt_lzcnt; // CPUID advertises BMI1 and ABM; without them these encodings are bsf and bsr
+     bool hybrid; // CR0.TS is live, so integer instructions must not need NEON outside a stub that can back out
+     // Comparison switches, each giving up one optimisation to see whether a fault goes with it.
+--- a/Source/HybridHypervisor/Sources/CEngine/tr_internal.h
++++ b/Source/HybridHypervisor/Sources/CEngine/tr_internal.h
+@@ -131,6 +131,7 @@
+     OP_SYSENTER,
+     OP_SYSEXIT,
+     OP_FAR, // sub 0 retf, 1 call, 2 jmp. has_imm: direct, imm the offset, disp the selector
++    OP_KERNEL_VERW,
+ };
+
+ typedef struct {
+@@ -152,6 +153,7 @@
+
+ // Reads up to n guest bytes at va. Returns the count readable (may stop at an unmapped page).
+ int tr_fetch(u64 va, u8 *out, int n);
++void x86_configure(const TrConfig *config);
+ void x86_decode(u64 rip, Insn *in);
+ bool insn_is_terminator(const Insn *in);
+
+--- a/Source/HybridHypervisor/Sources/CEngine/translate.c
++++ b/Source/HybridHypervisor/Sources/CEngine/translate.c
+@@ -1055,6 +1055,10 @@
+             case OP_JMPI:
+             case OP_RET:
+                 emit_control(in, i, live_after[i]);
++                break;
++            case OP_KERNEL_VERW:
++                movimm(S0, in->next + in->disp);
++                svc(SVC_KERNEL_VERW);
+                 break;
+             case OP_BAD:
+                 emit_stop(in->rip, in->why);
+@@ -1543,6 +1547,7 @@
+     tr_precise_flags = cfg.precise_flags;
+     tr_has_tzcnt = cfg.has_tzcnt_lzcnt;
+     tr_hybrid = cfg.hybrid;
++    x86_configure(&cfg);
+     tr_no_bulk_rep = cfg.no_bulk_rep;
+     tr_profile_shift_helpers = cfg.profile_shift_helpers;
+     tr_inline_shr8 = cfg.inline_shr8;
+--- a/Source/HybridHypervisor/Sources/CEngine/x86_decode.c
++++ b/Source/HybridHypervisor/Sources/CEngine/x86_decode.c
+@@ -7,6 +7,15 @@
+ const signed char x86_to_arm_cc[16] = {6, 7, 3, 2, 0, 1, 9, 8, 4, 5, -1, -1, 11, 10, 13, 12};
+ const u8 cc_reads[16] = {F_V, F_V, F_C,   F_C,   F_Z,       F_Z,       F_C | F_Z,       F_C | F_Z,
+                          F_N, F_N, F_P,   F_P,   F_N | F_V, F_N | F_V, F_N | F_V | F_Z, F_N | F_V | F_Z};
++
++// The block builder and flag lookahead must agree on hand-backs. Configure
++// once, before the first translation, when the embedding CPU model is known.
++static bool popcnt_on_tcg, kernel_verw;
++
++void x86_configure(const TrConfig *config) {
++    popcnt_on_tcg = config->hybrid && !config->has_popcnt;
++    kernel_verw = config->hybrid && config->kernel_verw;
++}
+
+ static void set_bad(Insn *in, const char *why) {
+     in->op = OP_BAD;
+@@ -712,6 +721,12 @@
+                 in->op = OP_LTR;
+                 in->sub = s == 0 ? 3 : s == 1 ? 1 : s == 2 ? 2 : 0;
+                 w = in->rm_reg && (s < 2) ? sz : 2;
++            } else if (kernel_verw && s == 5 && !tr_compat && !tr_cpl && in->riprel && p - b == 7) {
++                // Only 0f 00 2d disp32. Prefixes and other forms stay on TCG.
++                in->op = OP_KERNEL_VERW;
++                in->reads = F_ARITH; // the memory operand can fault
++                in->writes = F_Z;
++                w = 2;
+             } else
+                 set_bad(in, "verr, verw");
+         } else if (opc == 0x01) {
+@@ -914,9 +929,14 @@
+                 in->high_rm = true;
+         } else if (opc == 0xB8 && mand == 0xF3) {
+             MODRM();
+-            in->op = OP_POPCNT;
+-            in->rep = 0;
+-            in->writes = F_ARITH;
++            if (popcnt_on_tcg || (tr_hybrid && in->lock)) {
++                // Hand back the whole instruction before any operand access.
++                set_bad(in, "popcnt: CPU model or prefix requires TCG");
++            } else {
++                in->op = OP_POPCNT;
++                in->rep = 0;
++                in->writes = F_ARITH;
++            }
+         } else if (opc == 0xBC || opc == 0xBD) {
+             MODRM();
+             if (mand == 0xF3) {
+--- a/Source/HybridHypervisor/Sources/Engine/Engine.swift
++++ b/Source/HybridHypervisor/Sources/Engine/Engine.swift
+@@ -40,6 +40,8 @@
+     public var useTSO = true
+     public var kernelModel = false
+     public var tzcntLzcnt = false
++    var hasPopcnt = false
++    var kernelVerw = false
+     public var codeCacheBytes: UInt64 = 0
+     public var shadowPoolPages: UInt32 = 0
+     /// Nonzero: this many bytes of RAM at GPA 0, the rest at GPA 4 GB.
+@@ -195,6 +197,8 @@
+         config.keep_kernel_tables = !options.hybrid || environment["LC_HVDBT_KEEP_KPTI"] == "1"
+         config.precise_flags = options.preciseFlags
+         config.has_tzcnt_lzcnt = options.tzcntLzcnt
++        config.has_popcnt = options.hasPopcnt
++        config.kernel_verw = options.kernelVerw
+         config.code_cache_bytes = options.codeCacheBytes
+         let stubs = kPrivVA + kOffStubs
+         config.stub_lookup = stubs
+@@ -770,6 +774,7 @@
+             return String(cString: tr_stop_reason(UInt32(truncatingIfNeeded: a.2)))
+         case Int(STOP_UNSUPPORTED):
+             let names: [UInt64: String] = [
++                20: "VERW: selector or descriptor needs TCG",
+                 3: "split locked access", 4: "mmio form: pair, atomic or SIMD to a device", 5: "split store on a page table",
+                 7: "16 or 32-bit iret", 8: "entering compatibility mode with a segment only TCG runs", 9: "TF set",
+                 10: "CR0 write: paging, protection or WP off", 11: "CR4 write: unsupported bit", 13: "segment load only TCG runs in compatibility mode",
+--- a/Source/HybridHypervisor/Sources/Engine/EngineAPI.swift
++++ b/Source/HybridHypervisor/Sources/Engine/EngineAPI.swift
+@@ -61,6 +61,13 @@
+     options.hostRAM = config.pointee.ram_host
+     options.ramBelow4G = config.pointee.ram_below_4g
+     options.hybrid = config.pointee.hybrid
++    let machine = CMachine(ops: ops.pointee)
++    if options.hybrid, ops.pointee.cpuid != nil {
++        let maxLeaf = machine.cpuid(leaf: 0, subleaf: 0).eax
++        options.hasPopcnt = maxLeaf >= 1 && machine.cpuid(leaf: 1, subleaf: 0).ecx & (1 << 23) != 0
++        // Keep VERW on the embedding CPU when it advertises MD_CLEAR.
++        options.kernelVerw = maxLeaf >= 1 && (maxLeaf < 7 || machine.cpuid(leaf: 7, subleaf: 0).edx & (1 << 10) == 0)
++    }
+     let engine: Engine
+     do {
+         engine = try Engine(options: options)
+@@ -68,7 +75,6 @@
+         FileHandle.standardError.write(Data("engine_create: \(error)\n".utf8))
+         return nil
+     }
+-    let machine = CMachine(ops: ops.pointee)
+     engine.machine = machine
+     return OpaquePointer(Unmanaged.passRetained(Handle(engine: engine, machine: machine)).toOpaque())
+ }

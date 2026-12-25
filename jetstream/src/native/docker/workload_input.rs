@@ -1,5 +1,6 @@
 use std::io::{self, Read};
-use std::time::{Duration, Instant};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use base64::Engine;
 use conjet_launch_service::wire::{Kind, WireError};
@@ -53,53 +54,51 @@ pub(super) fn relay(
     generation: u64,
     mut reader: impl Read,
     detach: Option<&[u8]>,
+    disconnected: impl Fn() -> bool,
 ) -> io::Result<bool> {
-    let deadline = Instant::now() + Duration::from_secs(35);
-    let active_generation = |state: &super::Lifecycle| {
-        state.generation == generation
-            && state.terminal.is_none()
-            && state.error.is_none()
-            && !state.removed
-    };
     let handle = {
         let mut state = item.state();
         loop {
-            if state.removed || state.error.is_some() || Instant::now() >= deadline {
+            if state.removed || state.error.is_some() || state.generation > generation {
                 return Ok(false);
             }
             // A live attachment may precede the restart. Do not send its
             // input to an old handle, or to a later generation.
-            if state.generation >= generation {
-                if !active_generation(&state) {
+            if state.generation == generation {
+                if state.terminal.is_some() {
                     return Ok(false);
                 }
                 if let Some(handle) = &state.native_handle {
                     break handle.clone();
                 }
             }
-            let (next, _) = item
-                .changed
-                .wait_timeout(state, Duration::from_millis(25))
-                .unwrap();
+            let Some(next) = item.next_update(state, &disconnected) else {
+                return Ok(false);
+            };
             state = next;
         }
     };
     let mut guest = owner
         .scoped_peer()
         .map_err(|error| io::Error::other(error.1))?;
-    let active = || active_generation(&item.state());
+    let active = || {
+        let state = item.state();
+        state.generation == generation && state.is_live() && !super::STOP.load(Ordering::Acquire)
+    };
     let mut bytes = [0; CHUNK];
     let mut pending = Vec::new();
     let mut forward = |data: Option<&str>| -> io::Result<()> {
-        while Instant::now() < deadline && active() {
-            if send(&mut guest, &handle, data)? {
+        while active() {
+            if send(&mut guest, &handle, data)? || disconnected() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         Ok(())
     };
-    while Instant::now() < deadline && active() {
+    // Both transports use bounded reads. Keep stdin open while this
+    // generation runs, including long gaps between interactive writes.
+    while active() {
         let length = match reader.read(&mut bytes) {
             Ok(length) => length,
             Err(error)
@@ -110,7 +109,10 @@ pub(super) fn relay(
                         | io::ErrorKind::TimedOut
                 ) =>
             {
-                continue
+                if disconnected() {
+                    return Ok(false);
+                }
+                continue;
             }
             Err(error) => return Err(error),
         };
