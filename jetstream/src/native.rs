@@ -28,6 +28,8 @@ enum Action {
     DockerBoot(session::Options),
     /// Serve the Docker API against the isolated native OCI guest.
     DockerServe(docker::Options),
+    /// Serve one project mount over a private QEMU guest connection.
+    DockerProjectBind(docker::ProjectOptions),
     /// Verify and stage an OCI manifest from a private content layout.
     DockerStage(oci_stage::Options),
     /// Install a verified OCI package into an idle candidate guest.
@@ -76,6 +78,7 @@ pub fn run(args: Arguments) -> anyhow::Result<()> {
         args.command,
         Action::DockerBoot(_)
             | Action::DockerServe(_)
+            | Action::DockerProjectBind(_)
             | Action::DockerStage(_)
             | Action::DockerInstall(_)
             | Action::DockerStop { .. }
@@ -99,6 +102,7 @@ pub fn run(args: Arguments) -> anyhow::Result<()> {
     );
     match args.command {
         Action::DockerBoot(options) => docker::boot(options, root, parent),
+        Action::DockerProjectBind(options) => docker::serve_qemu(options),
         Action::DockerServe(options) => docker::serve(options, root, parent),
         Action::DockerStage(options) => oci_stage::stage(options, root),
         Action::DockerInstall(options) => docker::install(options, root),

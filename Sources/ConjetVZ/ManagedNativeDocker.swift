@@ -167,7 +167,7 @@ final class ManagedNativeDocker {
                     arguments += buildClient
                     arguments += swarm
                     if enableHostMounts {
-                        arguments += ["--bind-root", binds.path]
+                        arguments += ["--bind-root", binds.path, "--project-binds"]
                         arguments += sharedDirectoryArguments
                     }
                     if networkBindPolicy == .dockerStrict {

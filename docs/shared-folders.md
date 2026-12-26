@@ -1,7 +1,59 @@
 # Shared folders
 
-Native Docker accepts explicit host folder approvals saved per Conjet profile,
-plus the existing profile-owned `run/native-data/binds` directory.
+## Automatic project mounts
+
+Starting with Conjet 3.2.18, run Docker or Compose from your project root
+with Profile Bind Mounts enabled (the default). On both ARM64 Native Docker
+and full AMD64 QEMU, Conjet attaches eligible sources when Docker creates
+the container. You can add a bind or switch projects while the VM is
+running. No folder approval or profile restart is needed for these binds.
+
+For example, this PostgreSQL mount gives the container read-only access to
+the existing migrations directory.
+
+```yaml
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    volumes:
+      - ./infra/migrations:/docker-entrypoint-initdb.d:ro
+```
+
+Run `docker compose up -d postgres` from the directory containing the
+Compose file. The following checks apply.
+
+- Conjet obtains the local Docker socket client's user and working directory
+  from macOS. The directory must contain an owned `compose.yaml`, `compose.yml`,
+  `docker-compose.yaml`, `docker-compose.yml`, `Dockerfile` or `.git` entry.
+  Compose labels and the path passed with `-f` cannot grant access.
+- Only the requested file or directory within that project is mounted.
+  The project and mount source must be owned by the current user and must
+  disallow group and public writes. Paths must already exist. Symlinks,
+  traversal, and filesystem crossings below the project are rejected.
+  Use an existing directory for read-write access or `:ro` for a single file.
+- Existing explicit shares keep their permissions. An automatic parent
+  mount cannot enclose a configured share. Projects under `/Volumes` still
+  require Removable Mounts. Prefer narrowly scoped, read-only sources when
+  running third-party projects. A directory bind includes its contents.
+- Each container can request up to eight automatic sources. On AMD64,
+  the proxy recognizes Mac paths under `/Users`, `/Volumes`, `/private`,
+  `/tmp` and `/var/folders`. Use the physical project path. Other absolute
+  paths keep their guest semantics. Named Docker volumes stay in the VM.
+- Automatic mounts do not add entries to `conjet profile share list`.
+  For a retained container, Conjet saves the exact source identity and mode
+  with the container in the private profile. If the source is replaced,
+  recreate the container from the project to authorize the new source.
+
+Use an explicit share for sources outside the client's working directory,
+for projects without a marker, or for tools that connect from another
+working directory.
+
+See the [Compose checks and timing results](qa/automatic-project-binds.md).
+
+## Explicit shares
+
+Both profiles accept folder approvals saved per profile. Native Docker also
+recognizes its profile-owned `run/native-data/binds` directory.
 
 ```sh
 conjet profile share add /absolute/project/infra/migrations --read-only

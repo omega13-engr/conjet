@@ -16,14 +16,15 @@ use conjet_launch_service::socket::Stream;
 use conjet_launch_service::spec::{BindMount, BIND_FILE_LIMIT};
 use serde_json::{json, Value};
 
-use super::{private_directory, Owner, Rejected};
+use super::{private_directory, project_bind::Grant, Owner, Rejected};
 
-const DIRECTORY: libc::c_int = libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+pub(super) const DIRECTORY: libc::c_int = libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW;
 
 pub(super) struct Root {
     path: PathBuf,
     directory: File,
     shared: Vec<(PathBuf, File, bool)>,
+    projects: Option<bool>,
 }
 
 impl Root {
@@ -50,6 +51,7 @@ impl Root {
             path,
             directory,
             shared: Vec::new(),
+            projects: None,
         })
     }
 
@@ -87,6 +89,36 @@ impl Root {
         Ok(self)
     }
 
+    pub(super) fn allow_projects(&mut self, removable: bool) {
+        self.projects = Some(removable);
+    }
+
+    fn resolve(
+        &self,
+        source: &Path,
+        read_only: bool,
+        client: Option<&UnixStream>,
+        saved: &[Grant],
+    ) -> Result<(File, Option<Grant>), Rejected> {
+        if let Some(removable) = self.projects {
+            if !source.starts_with(&self.path)
+                && !self.shared.iter().any(|(p, _, _)| source.starts_with(p))
+            {
+                if self.shared.iter().any(|(p, _, _)| p.starts_with(source))
+                    || self.path.starts_with(source)
+                {
+                    return Err(Rejected::bad("project bind overlaps a protected share"));
+                }
+                return Grant::open(source, read_only, removable, client, saved)
+                    .map(|(file, grant)| (file, Some(grant)))
+                    .map_err(|_| Rejected::bad(
+                        "bind source must be in the local client's project or an approved shared folder",
+                    ));
+            }
+        }
+        self.source(source, read_only).map(|f| (f, None))
+    }
+
     pub(super) fn source(&self, source: &Path, read_only: bool) -> Result<File, Rejected> {
         let authorized = self
             .shared
@@ -121,33 +153,34 @@ impl Root {
                 "host bind requires a source below the configured root",
             ));
         }
-        let open = || -> io::Result<File> {
-            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-            let parent = descend(anchor, parent)?;
-            let leaf = component(path.file_name().ok_or(io::ErrorKind::InvalidInput)?)?;
-            let flags = if read_only {
-                libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
-            } else {
-                DIRECTORY
-            };
-            let source = open_at(&parent, &leaf, libc::O_RDONLY | flags, 0)?;
-            let info = source.metadata()?;
-            if info.dev() != parent.metadata()?.dev()
-                || info.uid() != unsafe { libc::geteuid() }
-                || !(info.is_dir()
-                    || (read_only
-                        && info.is_file()
-                        && info.nlink() == 1
-                        && info.len() <= BIND_FILE_LIMIT))
-            {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            Ok(source)
-        };
-        open().map_err(|_| Rejected::bad(
+        open_source(anchor, path, read_only).map_err(|_| Rejected::bad(
             "host bind requires an owned directory or a read-only regular file on the configured filesystem",
         ))
     }
+}
+
+pub(super) fn open_source(anchor: &File, path: &Path, read_only: bool) -> io::Result<File> {
+    if path.as_os_str().len() > 1024 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = descend(anchor, parent)?;
+    let leaf = component(path.file_name().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let flags = if read_only {
+        libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
+    } else {
+        DIRECTORY
+    };
+    let source = open_at(&parent, &leaf, libc::O_RDONLY | flags, 0)?;
+    let info = source.metadata()?;
+    if info.dev() != parent.metadata()?.dev()
+        || info.uid() != unsafe { libc::geteuid() }
+        || !(info.is_dir()
+            || (read_only && info.is_file() && info.nlink() == 1 && info.len() <= BIND_FILE_LIMIT))
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(source)
 }
 
 fn descend(anchor: &File, relative: &Path) -> io::Result<File> {
@@ -243,7 +276,9 @@ mod tests {
             binds.push(format!("{}:/app/{name}:rw", source.display()));
         }
         let config = json!({"HostConfig":{"Binds":binds}});
-        let binding = Binding::requested(&config, Some(&root)).unwrap().unwrap();
+        let binding = Binding::requested(&config, Some(&root), None, &[])
+            .unwrap()
+            .unwrap();
         assert_eq!(
             binding
                 .metadata()
@@ -253,9 +288,9 @@ mod tests {
             ["/app/data", "/app/keys", "/app/skills"]
         );
         let overlap = json!({"HostConfig":{"Binds":[binds[0], format!("{}:/app/data/nested:rw",base.join("keys").display())]}});
-        assert!(Binding::requested(&overlap, Some(&root)).is_err());
+        assert!(Binding::requested(&overlap, Some(&root), None, &[]).is_err());
         let outside = json!({"HostConfig":{"Binds":[format!("{}:/app/data:rw",path.display())]}});
-        assert!(Binding::requested(&outside, Some(&root)).is_err());
+        assert!(Binding::requested(&outside, Some(&root), None, &[]).is_err());
     }
 
     #[test]
@@ -368,7 +403,12 @@ pub(super) fn split_requests(host: &Value) -> Result<(Value, Value), Rejected> {
 pub(super) struct Binding(Vec<SingleBinding>);
 
 impl Binding {
-    pub(super) fn requested(data: &Value, root: Option<&Root>) -> Result<Option<Self>, Rejected> {
+    pub(super) fn requested(
+        data: &Value,
+        root: Option<&Root>,
+        client: Option<&UnixStream>,
+        saved: &[Grant],
+    ) -> Result<Option<Self>, Rejected> {
         let host = &data["HostConfig"];
         let mut mounts = host["Mounts"].as_array().cloned().unwrap_or_default();
         if let Some(binds) = host["Binds"].as_array() {
@@ -403,7 +443,8 @@ impl Binding {
         let mut bindings: Vec<SingleBinding> = Vec::new();
         for mount in mounts {
             let request = json!({"HostConfig":{"Mounts":[mount]}});
-            let binding = SingleBinding::requested(&request, root)?.expect("bind mount");
+            let binding =
+                SingleBinding::requested(&request, root, client, saved)?.expect("bind mount");
             if bindings.iter().any(|other| {
                 binding.target == other.target
                     || binding.target.starts_with(&(other.target.clone() + "/"))
@@ -415,6 +456,14 @@ impl Binding {
         }
         Ok(Some(Self(bindings)))
     }
+    pub(super) fn can_restore(&self) -> bool {
+        self.0.iter().all(|binding| binding.grant.is_some())
+    }
+
+    pub(super) fn grants(&self) -> Vec<Grant> {
+        self.0.iter().filter_map(|b| b.grant.clone()).collect()
+    }
+
     pub(super) fn overlaps(&self, target: &str) -> bool {
         self.0
             .iter()
@@ -467,14 +516,20 @@ impl Sessions {
 }
 
 struct SingleBinding {
+    grant: Option<Grant>,
     target: String,
     path: String,
-    source: File,
+    source: Option<File>,
     read_only: bool,
 }
 
 impl SingleBinding {
-    pub(super) fn requested(data: &Value, root: Option<&Root>) -> Result<Option<Self>, Rejected> {
+    pub(super) fn requested(
+        data: &Value,
+        root: Option<&Root>,
+        client: Option<&UnixStream>,
+        saved: &[Grant],
+    ) -> Result<Option<Self>, Rejected> {
         let host = &data["HostConfig"];
         let Some(mounts) = host["Mounts"].as_array() else {
             return Ok(None);
@@ -515,8 +570,7 @@ impl SingleBinding {
                 }
             }
         }
-        let root =
-            root.ok_or_else(|| Rejected(501, "native host bind root is not configured".into()))?;
+
         let path = mount["Source"]
             .as_str()
             .ok_or_else(|| Rejected::bad("native bind requires a host path"))?;
@@ -531,10 +585,27 @@ impl SingleBinding {
             .as_str()
             .filter(|p| conjet_launch_service::spec::valid_bind_target(p))
             .ok_or_else(|| Rejected::bad("invalid native bind target"))?;
+        // Keep a stale mount inspectable and removable without preventing
+        // unrelated containers from booting. Never substitute a different inode.
+        let (source, grant) = if let Some(grant) = saved
+            .iter()
+            .find(|g| g.source == Path::new(path) && g.read_only == read_only)
+        {
+            let source = root
+                .and_then(|root| root.resolve(Path::new(path), read_only, None, saved).ok())
+                .and_then(|(file, _)| grant.matches(&file).then_some(file));
+            (source, Some(grant.clone()))
+        } else {
+            let root = root
+                .ok_or_else(|| Rejected(501, "native host bind root is not configured".into()))?;
+            let (file, grant) = root.resolve(Path::new(path), read_only, client, &[])?;
+            (Some(file), grant)
+        };
         Ok(Some(Self {
+            grant,
             target: target.to_owned(),
             path: path.to_owned(),
-            source: root.source(Path::new(path), read_only)?,
+            source,
             read_only,
         }))
     }
@@ -549,7 +620,10 @@ impl SingleBinding {
             target: self.target.clone(),
             lease,
             read_only: self.read_only,
-            file: self.source.metadata()?.is_file(),
+            file: match &self.source {
+                Some(source) => source.metadata()?.is_file(),
+                None => self.grant.as_ref().is_some_and(|g| g.file),
+            },
         })
     }
 
@@ -561,7 +635,13 @@ impl SingleBinding {
         use super::bind_fuse;
         let lease = hex(&random::<16>()?);
         let binding = self.mount(lease.clone())?;
-        let source = self.source.try_clone()?;
+        let source = self
+            .source
+            .as_ref()
+            .context(
+                "project bind unavailable or replaced; recreate the container from its project",
+            )?
+            .try_clone()?;
         let stream = owner
             .scoped_peer()
             .map_err(|error| anyhow!(error.1))?
@@ -576,7 +656,9 @@ impl SingleBinding {
         let writable = !self.read_only;
         let worker = thread::Builder::new()
             .name("native-host-bind".into())
-            .spawn(move || bind_fuse::serve(stream, &remote, source, writable, workload_uid))?;
+            .spawn(move || {
+                bind_fuse::serve(stream, &remote, source, writable, workload_uid, false)
+            })?;
         Ok(Session {
             binding,
             writer,

@@ -184,6 +184,23 @@ struct OpenFile {
     write: bool,
 }
 
+#[derive(PartialEq)]
+struct ReadVersion {
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl From<&Metadata> for ReadVersion {
+    fn from(info: &Metadata) -> Self {
+        Self {
+            size: info.len(),
+            modified: (info.mtime(), info.mtime_nsec()),
+            changed: (info.ctime(), info.ctime_nsec()),
+        }
+    }
+}
+
 struct Files {
     root: File,
     single_file: bool,
@@ -195,6 +212,7 @@ struct Files {
     directories: BTreeMap<u64, Vec<(u64, CString, u32)>>,
     next: u64,
     events: Option<watch::Queue>,
+    read_versions: Option<BTreeMap<u64, ReadVersion>>,
 }
 
 impl Files {
@@ -215,6 +233,7 @@ impl Files {
             directories: BTreeMap::new(),
             next: ROOT + 1,
             events: None,
+            read_versions: None,
         })
     }
 
@@ -689,8 +708,24 @@ impl Files {
                 // FUSE_OPEN
                 let (flags, write) = self.flags(word(body, 0)?)?;
                 let file = self.reopen(node, flags)?;
-                self.regular(&file)?;
-                self.handle(file, node, write)
+                let info = self.regular(&file)?;
+                let mut out = self.handle(file, node, write)?;
+                if let Some(versions) = &mut self.read_versions {
+                    // The node and inode were revalidated on this open. Reuse
+                    // guest pages only for unchanged, high-resolution files.
+                    // A read-only handle never has writes to flush on close.
+                    let version = ReadVersion::from(&info);
+                    let unchanged = info.ctime_nsec() != 0 && versions.get(&node) == Some(&version);
+                    versions.insert(node, version);
+                    const KEEP_CACHE: u32 = 1 << 1;
+                    const NOFLUSH: u32 = 1 << 5;
+                    put_word(
+                        &mut out,
+                        8,
+                        NOFLUSH | if unchanged { KEEP_CACHE } else { 0 },
+                    );
+                }
+                Ok(out)
             }
             15 => {
                 // FUSE_READ
@@ -839,7 +874,7 @@ fn init(body: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = vec![0; 64];
     put_word(&mut out, 0, 7);
     put_word(&mut out, 4, 31);
-    put_word(&mut out, 12, flags & (1 << 5 | 1 << 22)); // BIG_WRITES | MAX_PAGES
+    put_word(&mut out, 12, flags & (1 << 3 | 1 << 5 | 1 << 22)); // ATOMIC_O_TRUNC | BIG_WRITES | MAX_PAGES
     put_word(&mut out, 20, TRANSFER as u32);
     put_word(&mut out, 24, 1);
     out[28..30].copy_from_slice(&16u16.to_le_bytes());
@@ -866,8 +901,12 @@ pub(super) fn serve(
     source: File,
     writable: bool,
     workload_uid: Option<u64>,
+    guest_port: bool,
 ) -> io::Result<()> {
     let mut files = Files::new(source, writable, Identity::for_host(workload_uid))?;
+    if guest_port && !writable && !files.single_file {
+        files.read_versions = Some(BTreeMap::new());
+    }
     let mut buffer = vec![0; REQUEST_LIMIT];
     loop {
         deliver_events(&mut files, writer)?;
@@ -882,7 +921,12 @@ pub(super) fn serve(
         }
         // Drain old-node events before a replacement lookup can return its new ID.
         deliver_events(&mut files, writer)?;
-        stream.read_exact(&mut buffer[..REQUEST_HEADER])?;
+        let received = stream.read(&mut buffer[..REQUEST_HEADER])?;
+        if guest_port && received == 0 {
+            // QEMU closes the virtio channel at VM shutdown.
+            return Ok(());
+        }
+        stream.read_exact(&mut buffer[received..REQUEST_HEADER])?;
         let length = word(&buffer, 0)? as usize;
         if !(REQUEST_HEADER..=REQUEST_LIMIT).contains(&length) {
             return Err(io::ErrorKind::InvalidData.into());
@@ -899,7 +943,10 @@ pub(super) fn serve(
         if matches!(opcode, 2 | 42) {
             continue;
         } // FORGET, BATCH_FORGET
-        if opcode == 26 && word(&buffer, 36)? == conjet_launch_service::bind_events::INIT_MARKER {
+        if !guest_port
+            && opcode == 26
+            && word(&buffer, 36)? == conjet_launch_service::bind_events::INIT_MARKER
+        {
             files.events = Some(watch::Queue::new()?);
         }
         let unique = wide(&buffer, 8)?;
@@ -909,6 +956,12 @@ pub(super) fn serve(
             gid: word(&buffer, 28)?,
         };
         let result = files.dispatch(opcode, node, &buffer[REQUEST_HEADER..length], request_owner);
+        if guest_port && !writable && matches!(opcode, 18 | 29) {
+            // The guest already acknowledged this read-only handle release.
+            // Apply it in stream order and fail closed on an invalid handle.
+            result?;
+            continue;
+        }
         if result.is_ok() && matches!(opcode, 4 | 16) {
             if let Some(events) = &mut files.events {
                 events.written(node)?;
@@ -921,14 +974,34 @@ pub(super) fn serve(
             Ok(payload) => (payload, 0),
             Err(error) => (Vec::new(), -linux_errno(&error)),
         };
-        let mut header = [0; 16];
-        put_word(&mut header, 0, (16 + payload.len()) as u32);
-        put_word(&mut header, 4, error as u32);
-        put_wide(&mut header, 8, unique);
+        // Reuse the consumed request frame. Deliver a single response to the
+        // transport rather than waking the guest separately for the header.
+        let size = 16 + payload.len();
+        let reply = buffer.get_mut(..size).ok_or(io::ErrorKind::InvalidData)?;
+        put_word(reply, 0, size as u32);
+        put_word(reply, 4, error as u32);
+        put_wide(reply, 8, unique);
+        reply[16..].copy_from_slice(&payload);
         let mut writer = writer.lock().unwrap();
         writer.deadline(Some(Instant::now() + Duration::from_secs(5)));
-        writer.write_all(&header)?;
-        writer.write_all(&payload)?;
+        if guest_port {
+            // Never queue a second page before the guest consumed the first.
+            // Only QEMU's synchronous relay uses this flow-control byte.
+            for (index, part) in reply.chunks(4096).enumerate() {
+                if index > 0 {
+                    let mut ack = [0];
+                    stream.deadline(Some(Instant::now() + Duration::from_secs(5)));
+                    stream.read_exact(&mut ack)?;
+                    stream.deadline(None);
+                    if ack != [b'+'] {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                }
+                writer.write_all(part)?;
+            }
+        } else {
+            writer.write_all(reply)?;
+        }
     }
 }
 
@@ -936,6 +1009,57 @@ pub(super) fn serve(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn read_only_pages_require_a_fresh_open_and_unchanged_host_version() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("value");
+        fs::write(&path, b"first").unwrap();
+        let mut files =
+            Files::new(File::open(root.path()).unwrap(), false, Identity::ROOT).unwrap();
+        files.read_versions = Some(BTreeMap::new());
+        let entry = files.dispatch(1, ROOT, b"value\0", Identity::ROOT).unwrap();
+        let node = wide(&entry, 0).unwrap();
+        let mut open = || {
+            files
+                .dispatch(14, node, &[0; 4], Identity::ROOT)
+                .map(|out| word(&out, 8).unwrap())
+        };
+        assert_eq!(open().unwrap(), 1 << 5);
+        let cached = open().unwrap() & (1 << 1) != 0;
+        assert_eq!(cached, path.metadata().unwrap().ctime_nsec() != 0);
+        fs::write(&path, b"other").unwrap();
+        File::open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(open().unwrap(), 1 << 5);
+        fs::rename(&path, root.path().join("old")).unwrap();
+        fs::write(&path, b"third").unwrap();
+        assert!(open().is_err());
+    }
+
+    #[test]
+    fn truncate_is_negotiated_and_only_applied_to_the_pinned_writable_inode() {
+        let mut hello = [0; 16];
+        put_word(&mut hello, 0, 7);
+        put_word(&mut hello, 4, 31);
+        put_word(&mut hello, 12, 1 << 3);
+        assert_eq!(word(&init(&hello).unwrap(), 12).unwrap(), 1 << 3);
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("value");
+        fs::write(&path, b"before").unwrap();
+        let mut files = Files::new(File::open(root.path()).unwrap(), true, Identity::ROOT).unwrap();
+        let entry = files.dispatch(1, ROOT, b"value\0", Identity::ROOT).unwrap();
+        let node = wide(&entry, 0).unwrap();
+        let flags = 0o1001u32.to_le_bytes();
+        files.dispatch(14, node, &flags, Identity::ROOT).unwrap();
+        assert!(fs::read(&path).unwrap().is_empty());
+        fs::rename(&path, root.path().join("previous")).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        assert!(files.dispatch(14, node, &flags, Identity::ROOT).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    }
 
     #[test]
     fn host_replacement_notifies_old_node_and_reattached_node_gets_write() {

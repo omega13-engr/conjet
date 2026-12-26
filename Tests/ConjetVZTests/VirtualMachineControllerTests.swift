@@ -4,6 +4,22 @@ import Darwin
 import XCTest
 
 final class VirtualMachineControllerTests: XCTestCase {
+    func testProjectBindTransportNeverInterpolatesProfileSyntax() {
+        var config = ConjetConfig.nativeDockerDefault
+        let paths = ConjetPaths(home: URL(fileURLWithPath: "/tmp/safe-home"))
+        let command = QEMUProjectBinds.transport(paths, config)
+        XCTAssertTrue(command.contains("name=conjet.bind.0"))
+        XCTAssertTrue(command.contains("server=on,wait=off"))
+        XCTAssertFalse(command.contains("/Users/"))
+        for path in ["/tmp/two words", "/tmp/with,comma", "/tmp/\"quoted\"", "/tmp/$HOME",
+                     "/tmp/" + String(repeating: "x", count: 100)] {
+            let other = ConjetPaths(home: URL(fileURLWithPath: path))
+            XCTAssertEqual(QEMUProjectBinds.transport(other, config), "")
+        }
+        config.enableHostMounts = false
+        XCTAssertEqual(QEMUProjectBinds.transport(paths, config), "")
+    }
+
     func testNativeDirectoryUsesPhysicalSocketPath() throws {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -36,7 +52,10 @@ final class VirtualMachineControllerTests: XCTestCase {
         XCTAssertEqual((spec["ssh"] as? [String: Bool])?["loadDotSSHPubKeys"], false)
         XCTAssertEqual((spec["ssh"] as? [String: Bool])?["forwardAgent"], false)
         XCTAssertEqual((spec["images"] as? [[String: String]])?.first?["digest"], "sha256:" + ManagedQEMUDocker.imageSHA256)
-        XCTAssertEqual((spec["portForwards"] as? [[String: String]])?.first?["hostSocket"], paths.dockerSocket.path)
+        XCTAssertEqual((spec["portForwards"] as? [[String: String]])?.first?["hostSocket"],
+                       paths.runDirectory.appendingPathComponent("q.sock").path)
+        config.enableHostMounts = false
+        XCTAssertEqual(QEMUProjectBinds.backend(paths, config), paths.dockerSocket)
         let status = VirtualMachineController().status(store: VMImageStore(paths: paths), backend: .qemu)
         XCTAssertEqual(status.backend, .qemu)
         XCTAssertEqual(status.state, .stopped)

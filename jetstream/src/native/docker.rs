@@ -29,6 +29,8 @@ mod overlay;
 mod platform;
 mod port;
 mod process_list;
+mod project_bind;
+pub(super) use project_bind::{serve_qemu, ProjectOptions};
 mod prune;
 mod public_registry;
 mod registry;
@@ -136,6 +138,9 @@ pub(super) struct Options {
     /// Existing private ExternalSSD directory authorized for native host binds.
     #[arg(long)]
     bind_root: Option<PathBuf>,
+    /// Allow the local Docker client's own project to supply individual binds.
+    #[arg(long, requires = "bind_root")]
+    project_binds: bool,
     /// Exact user-authorized host directory offered only as a read-only mount.
     #[arg(long, requires = "bind_root")]
     read_only_bind_directory: Option<PathBuf>,
@@ -394,6 +399,9 @@ pub(super) fn serve(
             .bind_root
             .map(|path| {
                 let mut bind = bind::Root::open(path, root)?;
+                if options.project_binds {
+                    bind.allow_projects(options.allow_removable_shares);
+                }
                 let read_only = options
                     .shared_directory_read_only
                     .into_iter()
@@ -4970,7 +4978,12 @@ impl Owner {
             let bind_config;
             (bind_config, volume_config) = bind::split_requests(host)?;
             (
-                bind::Binding::requested(&bind_config, self.bind_root.as_ref())?,
+                bind::Binding::requested(
+                    &bind_config,
+                    self.bind_root.as_ref(),
+                    client,
+                    restored.map_or(&[], |(_, record)| record.project_binds.as_slice()),
+                )?,
                 volume::requested(&volume_config)?,
             )
         };
@@ -5217,7 +5230,10 @@ impl Owner {
             })
             .transpose()?;
         let auto_remove = config["HostConfig"]["AutoRemove"] == true;
-        let retained = self.retain_containers && !auto_remove && !buildkit_worker && bind.is_none();
+        let retained = self.retain_containers
+            && !auto_remove
+            && !buildkit_worker
+            && bind.as_ref().map_or(true, bind::Binding::can_restore);
         let restart_policy = if buildkit_worker {
             restart_policy::Policy::No
         } else {
@@ -5265,6 +5281,7 @@ impl Owner {
                 id.clone(),
                 container_store::Record {
                     name: name.clone(),
+                    project_binds: bind.as_ref().map_or_else(Vec::new, bind::Binding::grants),
                     replacement_name: replacement.as_ref().map(|(_, name)| name.clone()),
                     created: created.as_secs(),
                     created_nanos: created.subsec_nanos(),

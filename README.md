@@ -185,6 +185,10 @@ conjet --help
 The CLI and the app share the active profile. Selecting a profile leaves
 existing VMs running and does not start the selected VM.
 
+Run Docker Compose from your project root to [mount project files on
+demand](docs/shared-folders.md#automatic-project-mounts) on ARM64 or AMD64.
+You can add eligible bind mounts while the VM is running.
+
 ```sh
 conjet profile use work
 conjet status

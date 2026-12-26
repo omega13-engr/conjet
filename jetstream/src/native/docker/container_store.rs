@@ -21,6 +21,9 @@ const LIMIT: usize = 2 * 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
     pub(super) name: String,
+    /// Pinned by the local client at creation. Never read grants from Docker JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) project_binds: Vec<super::project_bind::Grant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) replacement_name: Option<String>,
     pub(super) created: u64,
@@ -166,6 +169,7 @@ mod tests {
         assert!(load(&root).unwrap().is_empty());
         let id = "9".repeat(64);
         let record = Record {
+            project_binds: Vec::new(),
             name: "owned".into(),
             replacement_name: None,
             created: 17,
@@ -226,6 +230,7 @@ mod tests {
         let mut records = Records::from([(
             id.clone(),
             Record {
+                project_binds: Vec::new(),
                 name: "dependent".into(),
                 replacement_name: None,
                 created: 17,
