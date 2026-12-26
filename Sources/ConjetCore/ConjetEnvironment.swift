@@ -23,6 +23,8 @@ public enum ConjetEnvironment {
         "CONJET_PROFILE"
     ]
 
+    public static let runtimeBindingDidChange = Notification.Name("conjet.runtimeBindingDidChange")
+
     private static let fallbackExecutableDirectories = [
         "/opt/homebrew/bin",
         "/usr/local/bin",
@@ -49,9 +51,9 @@ public enum ConjetEnvironment {
         }
 
         if includePersistedRuntimeEnvironment {
-            mergePersistedRuntimeEnvironment(
-                into: &environment,
-                from: persistedRuntimeEnvironmentURL ?? defaultPersistedRuntimeEnvironmentURL()
+            environment = runtimeEnvironment(
+                processEnvironment: environment,
+                persistedRuntimeEnvironmentURL: persistedRuntimeEnvironmentURL
             )
         }
 
@@ -107,6 +109,11 @@ public enum ConjetEnvironment {
         let payload = PersistedRuntimeEnvironment(values: values)
         let data = try JSONEncoder().encode(payload)
         try data.write(to: url, options: .atomic)
+        if url == defaultPersistedRuntimeEnvironmentURL() {
+            DistributedNotificationCenter.default().postNotificationName(
+                runtimeBindingDidChange, object: nil, userInfo: nil, deliverImmediately: true
+            )
+        }
     }
 
     public static func defaultPersistedRuntimeEnvironmentURL() -> URL {
@@ -118,19 +125,30 @@ public enum ConjetEnvironment {
             .appendingPathComponent("runtime-environment.json")
     }
 
-    private static func mergePersistedRuntimeEnvironment(
-        into environment: inout [String: String],
-        from url: URL
-    ) {
-        guard let data = try? Data(contentsOf: url),
+    public static func runtimeEnvironment(
+        processEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+        persistedRuntimeEnvironmentURL: URL? = nil
+    ) -> [String: String] {
+        var environment = processEnvironment
+        guard runtimeBindingKeys.contains(where: { environment[$0]?.isEmpty ?? true }),
+              let data = try? Data(contentsOf: persistedRuntimeEnvironmentURL ?? defaultPersistedRuntimeEnvironmentURL()),
               let payload = try? JSONDecoder().decode(PersistedRuntimeEnvironment.self, from: data) else {
-            return
+            return environment
+        }
+        // A profile belongs to its root. Never import a selection from another CONJET_HOME.
+        if let home = environment["CONJET_HOME"], !home.isEmpty {
+            guard let savedHome = payload.values["CONJET_HOME"], !savedHome.isEmpty,
+                  URL(fileURLWithPath: home, isDirectory: true).standardizedFileURL.path
+                    == URL(fileURLWithPath: savedHome, isDirectory: true).standardizedFileURL.path else {
+                return environment
+            }
         }
         for key in runtimeBindingKeys where environment[key]?.isEmpty ?? true {
             if let value = payload.values[key], !value.isEmpty {
                 environment[key] = value
             }
         }
+        return environment
     }
 
     private static func launchdEnvironmentValue(for key: String) -> String? {

@@ -549,6 +549,34 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(environment["PATH"], "/custom/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
     }
 
+    func testSavedProfileOnlyAppliesToTheConfiguredRoot() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let binding = directory.appendingPathComponent("runtime-environment.json")
+        let home = directory.appendingPathComponent("Conjet Home").path
+        try ConjetEnvironment.persistRuntimeBinding(
+            environment: ["CONJET_HOME": home, "CONJET_PROFILE": "amd64"],
+            to: binding
+        )
+
+        func resolve(_ environment: [String: String]) -> ConjetPaths {
+            ConjetPaths.default(environment: ConjetEnvironment.runtimeEnvironment(
+                processEnvironment: environment,
+                persistedRuntimeEnvironmentURL: binding
+            ))
+        }
+
+        let named = resolve(["CONJET_HOME": home + "/"])
+        XCTAssertEqual(named.home.path, home + "/profiles/amd64")
+        XCTAssertEqual(named.socket.path, resolve([:]).socket.path)
+        XCTAssertEqual(resolve(["CONJET_HOME": home, "CONJET_PROFILE": ""]).profileName, "amd64")
+        XCTAssertEqual(resolve(["CONJET_PROFILE": "default"]).home.path, home)
+        XCTAssertEqual(resolve(["CONJET_HOME": home, "CONJET_PROFILE": "work"]).home.path, home + "/profiles/work")
+        let other = resolve(["CONJET_HOME": home + "-other"])
+        XCTAssertEqual(other.profileName, "default")
+        XCTAssertEqual(other.home.path, home + "-other")
+    }
+
     func testProcessEnvironmentWinsOverPersistedRuntimeBinding() throws {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("conjet-env-tests-\(UUID().uuidString)", isDirectory: true)
