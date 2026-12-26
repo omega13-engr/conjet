@@ -175,10 +175,14 @@ public final class VirtualMachineController {
         do {
             let run = try ManagedQEMUDocker(paths: store.paths, config: config)
             qemuRun = run
-            if config.qemuAccelerator == .hybrid {
-                setProgress(state: .starting, phase: "qemu-boot", message: run.acceleration.message)
-            }
-            try run.start()
+            try run.start(progress: { message in
+                setProgress(state: .starting, phase: "qemu-download", message: message)
+            }, checkCancellation: {
+                if progressLock.withLock({ cancelQEMUBoot }) {
+                    throw ConjetError.unavailable("QEMU startup cancelled")
+                }
+            })
+            setProgress(state: .starting, phase: "qemu-boot", message: run.acceleration.message)
             try waitForDockerAPIReady(
                 socketPath: store.paths.dockerSocket.path, timeoutSeconds: ManagedQEMUDocker.startTimeout,
                 fastProbe: run.directBoot

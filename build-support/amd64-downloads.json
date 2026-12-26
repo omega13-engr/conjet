@@ -1,0 +1,23 @@
+{
+  "guest": {
+    "bytes": 194024566,
+    "files": {
+      "bzImage": "51135396b3d54e1f21983785b047c73ae7c33d9e4e4eb5b9d8af9ae33771282a",
+      "conjet-core-amd64.json": "ee93b21b053afc4d82f10d4a54579692b9dd1a6ffc6226be548c36b1e2e251b3",
+      "conjet-core-amd64.raw.gz": "f404eb19b4acae3f1e250bfd90164563b0da7cca251048ca7a2d577a022954b2"
+    },
+    "sha256": "1b2c182b44425f7530a003f3d5f3fef4012f19578c7c6d6050ba2611a271bc3a"
+  },
+  "schema": 1,
+  "tools": {
+    "bytes": 57500321,
+    "files": {
+      "bin/limactl": "fe9ff08fe51792a7b4cc43e9098477aeb1cdb02f8c3c7ff363c11f4e3f00107f",
+      "share/lima/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "share/lima/NOTICE": "a7e0caed1395c49dfa6ce7dc8aa6362e4daa8369917f56fbe80084c1ae8c765c",
+      "share/lima/lima-guestagent.Linux-x86_64": "1c0184c5097344f68e6fe6f4e13277c554eb269dade6baf27b894db7e80eaced"
+    },
+    "sha256": "a5f73c829b6074e3c5efc676aa0e9589ba9671d05c659fb04804e77ef6e3ed8d"
+  },
+  "version": "3.2.15"
+}

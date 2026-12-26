@@ -12,9 +12,7 @@ struct AMD64Appliance {
         let kernelSHA256: String
 
         var valid: Bool {
-            schema == 1 && [imageSHA256, kernelSHA256].allSatisfy {
-                $0.utf8.count == 64 && $0.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-            }
+            schema == 1 && [imageSHA256, kernelSHA256].allSatisfy(AMD64Appliance.validSHA256)
         }
     }
 
@@ -27,13 +25,17 @@ struct AMD64Appliance {
     let directory: URL
     let manifest: Manifest
 
+    static func validSHA256(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     static var bundledDirectory: URL? {
         Bundle.main.executableURL.map { directory(for: $0.resolvingSymlinksInPath()) }
     }
 
     static func directory(for executable: URL) -> URL {
         var tools = executable.deletingLastPathComponent()
-        // The nested menu bar app and the main app share one large root image.
+        // Both app entry points use the same signed resources.
         let helper = "/Contents/Library/LoginItems/Conjet Menu Bar.app/Contents/Resources/ConjetTools"
         if tools.path.hasSuffix(".app" + helper) {
             tools = URL(fileURLWithPath: String(tools.path.dropLast(helper.count)), isDirectory: true)
@@ -59,7 +61,7 @@ struct AMD64Appliance {
 
     // Older Lima instances may still need its migration from diffdisk to
     // disk. Keep the firmware path even if only their configuration remains.
-    private static func hasExistingStorage(paths: ConjetPaths) throws -> Bool {
+    static func hasExistingStorage(paths: ConjetPaths) throws -> Bool {
         if try ManagedQEMUDocker.hasDisk(paths: paths) { return true }
         for name in ["lima.yaml", "diffdisk", "basedisk", "image", "iso"] {
             if try attributes(paths.qemuInstance.appendingPathComponent(name)) != nil { return true }
@@ -78,14 +80,14 @@ struct AMD64Appliance {
         ]
     }
 
-    private static func attributes(_ url: URL) throws -> stat? {
+    static func attributes(_ url: URL) throws -> stat? {
         var info = stat()
         if lstat(url.path, &info) == 0 { return info }
         if errno == ENOENT { return nil }
         throw ConjetError.filesystem("Cannot inspect Conjet Core AMD64 asset \(url.lastPathComponent)")
     }
 
-    private static func check(_ url: URL, limit: Int64, directory: Bool = false) throws {
+    static func check(_ url: URL, limit: Int64, directory: Bool = false) throws {
         guard let info = try attributes(url),
               info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG),
               info.st_uid == geteuid() || info.st_uid == 0,

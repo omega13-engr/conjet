@@ -22,3 +22,7 @@ tools="$app/Contents/Resources/ConjetTools"
 for tool in conjet conjetd native-docker-default; do cmp "$tools/$tool" "$mount/bin/$tool"; done
 test -x "$mount/bin/ConjetCoreVMM/Conjet Core"
 diff -rq "$tools/ConjetCoreVMM" "$mount/bin/ConjetCoreVMM"
+for dir in "$tools" "$mount/bin"; do
+  test ! -e "$dir/ConjetCoreAMD64"
+  cmp "$root/amd64-downloads.json" "$dir/amd64-downloads.json"
+done

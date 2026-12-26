@@ -61,6 +61,7 @@ jobs:
           oras blob fetch "$registry@$blob" --output "$image"
           sha=$(build-support/verify-release-tag.sh "$VERSION_INPUT" "$image")
           build-support/verify-release-dmg.sh "$image" "$VERSION_INPUT"
+          build-support/prepare-amd64-downloads.sh verified "$VERSION_INPUT"
           {
             echo "tag_object=$(git rev-parse "refs/tags/conjet-v$VERSION_INPUT")"
             echo "artifact_name=verified-dmg-$GITHUB_RUN_ATTEMPT"
@@ -69,7 +70,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: verified-dmg-${{ github.run_attempt }}
-          path: verified/*.dmg
+          path: |
+            verified/*.dmg
+            verified/*.zip
           if-no-files-found: error
           compression-level: 0
   publish:
@@ -100,17 +103,30 @@ jobs:
           printf '%s  %s\n' "$EXPECTED" "$base" > "$base.sha256"
           sha256sum -c "$base.sha256"
           cd ..
+          pins=build-support/amd64-downloads.json
+          assets=("verified/$base" "verified/$base.sha256")
+          expected=$(jq -n --arg base "$base" --arg digest "sha256:$EXPECTED" '{($base):$digest}')
+          if [[ "$VERSION_INPUT" == "$(jq -er .version "$pins")" ]]; then
+            for part in tools guest; do
+              file="conjet-$VERSION_INPUT-amd64-$part.zip"
+              sha=$(jq -er --arg part "$part" '.[$part].sha256' "$pins")
+              printf '%s  %s\n' "$sha" "verified/$file" | sha256sum -c -
+              assets+=("verified/$file")
+              expected=$(jq --arg file "$file" --arg digest "sha256:$sha" '.[$file]=$digest' <<< "$expected")
+            done
+          fi
           # Reject a moved tag, including a replacement pointing to the same commit.
           local_tag=$(git rev-parse "refs/tags/$tag")
           remote_tag=$(git ls-remote --refs origin "refs/tags/$tag" | cut -f1)
           [[ "$remote_tag" == "$local_tag" && "$local_tag" == "$VERIFIED_TAG" ]]
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --verify-tag --generate-notes --title "Conjet $VERSION_INPUT" \
-              "verified/$base" "verified/$base.sha256"
+              "${assets[@]}"
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" | jq -e \
-            --arg asset "$base" --arg digest "sha256:$EXPECTED" \
-            '.immutable == true and .draft == false and any(.assets[]; .name==$asset and .digest==$digest)'
+            --argjson expected "$expected" \
+            '.immutable == true and .draft == false and
+             (.assets | map({key: .name, value: .digest}) | from_entries | contains($expected))'
           git fetch origin main
           git switch -c "release/tap-$VERSION_INPUT-$GITHUB_RUN_ID" origin/main
           [[ "$(cat VERSION)" == "$VERSION_INPUT" ]]

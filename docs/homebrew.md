@@ -27,6 +27,10 @@ the CLI and daemon from the installed app bundle.
 ## Optional full x86_64 guest
 
 The Apple Silicon package includes the guest interpreter for AMD64 containers.
+Starting with 3.2.15, Homebrew installs the native ARM64 assets and a small
+catalog. The first `conjet start --arch x86_64` downloads verified full-system
+components. A saved direct-boot disk reuses its existing kernel and filesystem.
+Legacy firmware profiles retain their original boot path across upgrades.
 To boot a full x86_64 Linux kernel, install the additional tools described
 in [x86_64 setup](x86_64.md). The optional `conjet-qemu` formula builds an
 x86_64-only system emulator from the pinned QEMU source. It installs as

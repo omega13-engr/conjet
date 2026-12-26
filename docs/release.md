@@ -30,17 +30,28 @@ The DMG contains:
 - `bin/ConjetCoreVMM/Conjet Core`
 - `bin/ConjetCoreVMM/conjet-network`
 - `bin/ConjetCoreVMM/conjet-launchd-linux-arm64`
-- `bin/ConjetCoreAMD64/` for full-system x86_64 Linux
+- `bin/amd64-downloads.json` with the optional full-system AMD64 release pins
 - an `/Applications` alias for drag-install users
 
-The 3.2.14 candidate builds [Conjet Core AMD64](../guest/image/conjet-core/README.md#conjet-core-amd64)
-on Linux x86_64 and builds its private Lima controller on macOS. Both
-app entry points use the same copy in `Contents/Resources/ConjetTools`.
-Check the kernel and compressed root together with
-`python3 build-support/amd64-manifest.py <tools>/ConjetCoreAMD64`.
-The host controller needs the same Developer ID and notarization checks as
-the other bundled executables. Hybrid still requires the separate opt-in
-emulator. Never replace a user's existing disk as part of the app upgrade.
+The app keeps native ARM64 assets, including the Linux user-mode interpreter.
+Both entry points use the same `amd64-downloads.json` in
+`Contents/Resources/ConjetTools`. Keep the full-system files out of both
+the app and DMG. Hybrid still requires the separate opt-in emulator.
+Never replace an existing disk as part of the app upgrade.
+
+The 3.2.15 publication job runs `build-support/prepare-amd64-downloads.sh
+verified 3.2.15`. It verifies the immutable 3.2.14 DMG digest, extracts the
+signed Lima controller and matched [guest](../guest/image/conjet-core/README.md#conjet-core-amd64),
+and reproduces the two ZIP files pinned by the signed app. Supply a local
+3.2.14 DMG as a third argument for an offline rehearsal. Publication checks
+the hashes again before uploading both archives with the DMG. Confirm both
+ZIP assets are present on the immutable release before updating Homebrew.
+
+Later app releases reuse the catalog's version until the guest or controller
+changes. For a new pair, build and sign the components, run
+`python3 build-support/package-amd64-downloads.py SOURCE OUTPUT --generate-for VERSION`
+and review the generated catalog. Update the pinned source in the preparation
+script and verify both downloads before signing the new app and tag.
 
 The formula installs the CLI tools and a keg-local app copy. The cask installs
 `Conjet.app` into `/Applications`, which is the Homebrew-standard route for GUI

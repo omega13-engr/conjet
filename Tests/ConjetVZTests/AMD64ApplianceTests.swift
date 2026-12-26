@@ -30,6 +30,101 @@ final class AMD64ApplianceTests: XCTestCase {
         return (paths, assets)
     }
 
+    private func downloads() throws -> (ConjetPaths, URL, AMD64Downloads) {
+        let (paths, assets) = try fixture()
+        func archive(_ kind: String, _ names: Set<String>) throws -> AMD64Downloads.Archive {
+            let folder = paths.home.appendingPathComponent(kind)
+            var files: [String: String] = [:]
+            for name in names {
+                let file = folder.appendingPathComponent(name)
+                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if name.hasPrefix("share/") {
+                    try Data(name.utf8).write(to: file)
+                } else {
+                    try fm.copyItem(at: assets.appendingPathComponent(name), to: file)
+                }
+                files[name] = try ConjetRootFSClosureCache.sha256Hex(fileURL: file)
+            }
+            let zip = paths.home.appendingPathComponent("conjet-3.2.15-amd64-\(kind).zip")
+            let result = try ProcessRunner.run("/usr/bin/ditto", ["-c", "-k", "--norsrc", folder.path, zip.path])
+            XCTAssertTrue(result.succeeded, result.stderr)
+            return try .init(sha256: ConjetRootFSClosureCache.sha256Hex(fileURL: zip),
+                             bytes: Int64(Data(contentsOf: zip).count), files: files)
+        }
+        let pins = try AMD64Downloads(schema: 1, version: "3.2.15",
+                                      tools: archive("tools", AMD64Downloads.toolFiles),
+                                      guest: archive("guest", AMD64Downloads.guestFiles))
+        try JSONEncoder().encode(pins).write(to: paths.home.appendingPathComponent(AMD64Downloads.catalogName))
+        return (paths, assets, pins)
+    }
+
+    func testDownloadsOnceAndValidatesOfflineCacheAcrossProfiles() throws {
+        let (paths, bundle, pins) = try downloads()
+        var requests: [String] = []
+        let fetch: AMD64Downloads.Fetch = { url, dest, _, _ in
+            requests.append(url)
+            let name = try XCTUnwrap(URL(string: url)?.lastPathComponent)
+            try self.fm.copyItem(at: paths.home.appendingPathComponent(name), to: dest)
+        }
+        XCTAssertThrowsError(try AMD64Downloads.prepare(paths: paths, bundle: bundle, fetch: nil))
+        let result = try AMD64Downloads.prepare(paths: paths, bundle: bundle, fetch: fetch)
+        XCTAssertEqual(requests, ["tools", "guest"].map {
+            "https://github.com/omega13-engr/conjet/releases/download/conjet-v3.2.15/conjet-3.2.15-amd64-\($0).zip"
+        })
+        let controller = try XCTUnwrap(result.controller)
+        XCTAssertTrue(controller.hasSuffix("/amd64/\(pins.tools.sha256)/bin/limactl"))
+        XCTAssertEqual(result.appliance?.directory.lastPathComponent, pins.guest.sha256)
+        let other = ConjetPaths(home: paths.rootHome, profileName: "another")
+        XCTAssertEqual(try AMD64Downloads.prepare(paths: other, bundle: bundle, fetch: fetch).controller, controller)
+        XCTAssertEqual(requests.count, 2)
+        try Data("tamper".utf8).write(to: URL(fileURLWithPath: controller))
+        XCTAssertThrowsError(try AMD64Downloads.prepare(paths: paths, bundle: bundle, fetch: nil))
+    }
+
+    func testDirectDiskUpgradeOnlyDownloadsToolsAndFirmwareNeverDownloads() throws {
+        let (paths, bundle, _) = try downloads()
+        let boot = try XCTUnwrap(AMD64Appliance.resolve(paths: paths, diskExists: false, bundle: bundle))
+        try image.write(to: paths.qemuDisk)
+        let legacy = try AMD64Downloads.prepare(paths: paths, bundle: bundle, fetch: { _, _, _, _ in
+            XCTFail("Firmware disk requested an asset")
+        })
+        XCTAssertNil(legacy.controller)
+        XCTAssertNil(legacy.appliance)
+        try boot.pinNewDisk(paths: paths)
+        try kernel.write(to: paths.qemuInstance.appendingPathComponent("kernel"))
+        try Data(AMD64Appliance.commandLine.utf8).write(to: paths.qemuInstance.appendingPathComponent("kernel.cmdline"))
+        var count = 0
+        let upgrade = try AMD64Downloads.prepare(paths: paths, bundle: bundle, fetch: { url, dest, _, _ in
+            count += 1
+            XCTAssertTrue(url.hasSuffix("-tools.zip"))
+            try self.fm.copyItem(at: paths.home.appendingPathComponent("conjet-3.2.15-amd64-tools.zip"), to: dest)
+        })
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(upgrade.appliance?.manifest, boot.manifest)
+        XCTAssertEqual(try AMD64Downloads.prepare(paths: paths, bundle: bundle, fetch: nil).controller, upgrade.controller)
+        XCTAssertEqual(try Data(contentsOf: paths.qemuDisk), image)
+    }
+
+    func testInvalidOrInterruptedDownloadNeverProvisionsOrFallsBack() throws {
+        let (paths, bundle, pins) = try downloads()
+        let cache = paths.home.appendingPathComponent("amd64")
+        for interrupted in [false, true] {
+            XCTAssertThrowsError(try AMD64Downloads.prepare(paths: paths, bundle: bundle, fetch: { _, zip, size, _ in
+                try Data(repeating: 0, count: Int(size)).write(to: zip)
+                if interrupted { throw CancellationError() }
+            }))
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath: cache.path), [])
+            XCTAssertFalse(try ManagedQEMUDocker.hasDisk(paths: paths))
+            XCTAssertNil(try AMD64Appliance.attributes(paths.qemuDirectory.appendingPathComponent(AMD64Appliance.manifestName)))
+        }
+        let index = paths.home.appendingPathComponent(AMD64Downloads.catalogName)
+        let bad = AMD64Downloads(schema: 1, version: "../latest", tools: pins.tools, guest: pins.guest)
+        try JSONEncoder().encode(bad).write(to: index)
+        XCTAssertThrowsError(try AMD64Downloads.prepare(paths: paths, bundle: bundle, fetch: { _, _, _, _ in
+            XCTFail("Invalid version triggered a request")
+        }))
+    }
+
     func testDirectBootUsesPinnedPairWithoutCloudInit() throws {
         let (paths, assets) = try fixture()
         XCTAssertNil(try AMD64Appliance.resolve(paths: paths, diskExists: false, bundle: nil))
