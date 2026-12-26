@@ -1,0 +1,31 @@
+--- a/pkg/hostagent/requirements.go
++++ b/pkg/hostagent/requirements.go
+@@ -75 +75,12 @@
+-			err := a.pinSSHHostKey(ctx)
++			// QEMU's user network accepts the connection before the guest NIC
++			// exists. Bound only these early attempts, retaining Lima's normal
++			// host identity verification and timeout for slower machines.
++			probe := ctx
++			var cancel context.CancelFunc
++			if !a.sshHostKeyPinned && j < 4 && a.conjetDirectBoot() {
++				probe, cancel = context.WithTimeout(ctx, 380*time.Millisecond)
++			}
++			err := a.pinSSHHostKey(probe)
++			if cancel != nil {
++				cancel()
++			}
+@@ -312,0 +324,8 @@
++// Conjet's immutable account is ready before sshd starts. It has no
++// cloud-init session reset, so all probes can use the same ControlMaster.
++func (a *HostAgent) conjetDirectBoot() bool {
++	images := a.instConfig.Images
++	return len(images) == 1 && images[0].Kernel != nil &&
++		strings.HasSuffix(images[0].Kernel.Cmdline, " init=/usr/local/sbin/conjet-amd64-init")
++}
++
+@@ -325 +344 @@
+-			noMaster: true,
++			noMaster: !a.conjetDirectBoot(),
+@@ -350 +369 @@
+-			noMaster: true,
++			noMaster: !a.conjetDirectBoot(),

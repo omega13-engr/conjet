@@ -99,4 +99,9 @@ fi
 
 rm -rf "${ROOT_DIR}/dist"
 mkdir -p "${ROOT_DIR}/dist"
-docker cp "${builder_id}:/build/dist/." "${ROOT_DIR}/dist"
+if [ "${OS_ARCH}" = x86_64 ] && [ "${RUNTIME}" = docker ]; then
+    # The AMD64 work tree contains the entire privileged debootstrap chroot.
+    docker cp "${builder_id}:/build/dist/out" "${ROOT_DIR}/dist/"
+else
+    docker cp "${builder_id}:/build/dist/." "${ROOT_DIR}/dist"
+fi

@@ -68,6 +68,13 @@ apt-get install -y --no-install-recommends \
 
 mkdir -p "${WORK_DIR}" "${OUT_DIR}" "${MOUNT_DIR}"
 
+# QEMU boots a whole-device ext4 root. Its PID 1 consumes Lima's seed
+# without cloud-init, an EFI partition or a second data disk.
+if [ "${OS_ARCH}" = x86_64 ] && [ "${RUNTIME}" = docker ]; then
+    export ROOT_DISK_GB UBUNTU_CODENAME CONJET_CORE_VERSION
+    exec bash "${BUILD_DIR}/scripts/image-amd64.sh" "${WORK_DIR}" "${OUT_IMAGE}"
+fi
+
 if [ -z "${ROOTFS_MIRROR}" ]; then
     case "${ARCH}" in
         arm64)
@@ -257,7 +264,7 @@ if [ "${ARCH}" = "arm64" ]; then
         ninja -j"$(nproc)" qemu-x86_64
     )
     "${qemu_build}/qemu-x86_64" --version | grep -F "qemu-x86_64 version ${QEMU_X86_64_VERSION}"
-    file "${qemu_build}/qemu-x86_64" | grep -Eq 'static-pie linked|statically linked'
+    grep -Eq 'static-pie linked|statically linked' <<<"$(file "${qemu_build}/qemu-x86_64")"
     install -D -m 0755 "${qemu_build}/qemu-x86_64" \
         "${MOUNT_DIR}/usr/libexec/conjet/qemu-x86_64"
     install -D -m 0644 "${qemu_source}/COPYING" \

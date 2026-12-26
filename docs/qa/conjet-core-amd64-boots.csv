@@ -1,0 +1,17 @@
+check,guest,accelerator,command,docker_ready_s,qemu_rss_mib,service_starts,previous_term_events
+Provision,Core AMD64,Hybrid,provision,8.4695,1411.453125,,
+Published TCP port,Core AMD64,Hybrid,start,4.5498,1412.5625,1,0
+Solvers and memory,Core AMD64,Hybrid,start,4.5529,1417.765625,2,1
+Solvers and memory,Core AMD64,Hybrid,restart,7.9151,1416.03125,3,2
+Compose and memory,Core AMD64,Hybrid,start,4.6706,1408.65625,4,3
+Compose and memory,Core AMD64,Hybrid,restart,7.9785,1423.5625,5,4
+Repeat 1,Core AMD64,Hybrid,start,4.6988,1426.25,6,5
+Repeat 2,Core AMD64,Hybrid,start,4.7838,1425.4375,7,6
+Repeat 3,Core AMD64,Hybrid,start,4.6095,1428.5625,8,7
+Solver follow-up,Core AMD64,Hybrid,start,4.7633,1427.484375,9,8
+TCG with share,Core AMD64,TCG,start,6.6565,677.890625,10,9
+"TCG with share, repeat",Core AMD64,TCG,start,6.0356,678.03125,11,10
+Return to Hybrid,Core AMD64,Hybrid,start,4.7332,1416.234375,12,11
+Legacy disk,3.2.13 firmware,Hybrid,start,21.0199,2148.3125,,
+Legacy disk,3.2.13 firmware,Hybrid,restart,25.8569,2156.65625,,
+Legacy solver follow-up,3.2.13 firmware,Hybrid,start,20.9499,2178.6875,,

@@ -179,7 +179,10 @@ public final class VirtualMachineController {
                 setProgress(state: .starting, phase: "qemu-boot", message: run.acceleration.message)
             }
             try run.start()
-            try waitForDockerAPIReady(socketPath: store.paths.dockerSocket.path, timeoutSeconds: ManagedQEMUDocker.startTimeout) {
+            try waitForDockerAPIReady(
+                socketPath: store.paths.dockerSocket.path, timeoutSeconds: ManagedQEMUDocker.startTimeout,
+                fastProbe: run.directBoot
+            ) {
                 guard !self.progressLock.withLock({ self.cancelQEMUBoot }) else {
                     throw ConjetError.unavailable("QEMU startup cancelled")
                 }
@@ -224,7 +227,7 @@ public final class VirtualMachineController {
         nativeRun = run
         do {
             try run.start()
-            try waitForDockerAPIReady(socketPath: store.paths.dockerSocket.path, timeoutSeconds: 30, native: true) {
+            try waitForDockerAPIReady(socketPath: store.paths.dockerSocket.path, timeoutSeconds: 30, fastProbe: true) {
                 guard run.isRunning else {
                     throw ConjetError.unavailable(run.diagnostic ?? "Native Docker exited before readiness")
                 }
@@ -680,14 +683,13 @@ public final class VirtualMachineController {
     private func waitForDockerAPIReady(
         socketPath: String,
         timeoutSeconds: TimeInterval = 45,
-        native: Bool = false,
+        fastProbe: Bool = false,
         livenessCheck: (() throws -> Void)? = nil
     ) throws {
         setProgress(state: .starting, phase: "docker-ready", message: "waiting for Conjet Docker API readiness")
         let probe = DockerSocketReadinessProbe(socketPath: socketPath)
-        // Native launches its API process just before this call. The slower
-        // appliance paths can spend minutes waiting for a guest socket.
-        var schedule = StartupProbeSchedule(timeout: timeoutSeconds, local: native)
+        // Native and direct boot make the socket available within seconds.
+        var schedule = StartupProbeSchedule(timeout: timeoutSeconds, local: fastProbe)
         repeat {
             try livenessCheck?()
             if probe.isReady(timeoutSeconds: min(1, max(0.1, schedule.remaining))) {
