@@ -919,7 +919,7 @@ struct ConjetCLI {
                 if let backend = vm.backend {
                     print("  backend: \(backend.rawValue)")
                 }
-                if let acceleration = vm.qemuAcceleration, acceleration.requested == .hybrid {
+                if let acceleration = vm.qemuAcceleration {
                     print("  QEMU acceleration: \(acceleration.message)")
                 }
                 if let bootLoaderKind = vm.bootLoaderKind {
@@ -2078,7 +2078,7 @@ struct ConjetCLI {
             case "--qemu-accel":
                 let value = try consumeValue(flag, from: &remaining)
                 guard let accelerator = ConjetQEMUAccelerator(rawValue: value) else {
-                    throw ConjetError.invalidArgument("--qemu-accel must be tcg or hybrid")
+                    throw ConjetError.invalidArgument("--qemu-accel must be tcg, hybrid or stock")
                 }
                 requestedAccelerator = accelerator
             case "--network-bind-policy":
@@ -4401,7 +4401,7 @@ struct ConjetCLI {
             if let backend = vm.backend {
                 JetTerminal.dimLine("  \(JetTerminal.symbolDetail) backend: \(backend.rawValue)")
             }
-            if let acceleration = vm.qemuAcceleration, acceleration.requested == .hybrid {
+            if let acceleration = vm.qemuAcceleration {
                 JetTerminal.line("  \(JetTerminal.symbolDetail) \(acceleration.message)")
             }
             JetTerminal.dimLine("  \(JetTerminal.symbolLog) serial log: \(vm.serialLogPath ?? "unknown")")
@@ -5898,7 +5898,7 @@ struct ConjetCLI {
                                         Set container runtime preference
                   --arch ARCH           aarch64 (Jetstream) or x86_64 (QEMU via Lima)
                   --backend, --vm-type  hvf-experimental or qemu (inferred from --arch)
-                  --qemu-accel MODE     tcg (default) or hybrid (experimental, needs Conjet-Hybrid-4, no AVX)
+                  --qemu-accel MODE     tcg (Conjet default), hybrid (experimental, no AVX) or stock (no Darwin reclaim)
                   --energy-mode performance|balanced|eco
                   --memory-profile no-policy|performance|balanced|eco
                   --network-bind-policy secure-local|docker-strict|lan-allowlist
@@ -5943,7 +5943,7 @@ struct ConjetCLI {
                   --runtime native-docker|docker|oci-direct
                                         Set container runtime preference
                   --arch ARCH           aarch64 (Jetstream) or x86_64 (QEMU via Lima)
-                  --qemu-accel MODE     tcg (default) or hybrid (experimental, needs Conjet-Hybrid-4, no AVX)
+                  --qemu-accel MODE     tcg (Conjet default), hybrid (experimental, no AVX) or stock (no Darwin reclaim)
                   --energy-mode performance|balanced|eco
                   --memory-profile no-policy|performance|balanced|eco
                   --network-bind-policy secure-local|docker-strict|lan-allowlist

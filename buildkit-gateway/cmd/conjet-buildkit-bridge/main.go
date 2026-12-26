@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -14,7 +15,8 @@ import (
 
 func main() {
 	var options bridge.EndpointOptions
-	var address string
+	var address, watch string
+	flag.StringVar(&watch, "watch", "", "watch live solves on the profile's Docker socket")
 	flag.StringVar(&address, "listen", "", "fresh private Unix socket for this process")
 	flag.StringVar(&options.NativeSocket, "native", "", "existing private native Docker socket")
 	flag.StringVar(&options.Docker, "docker", "", "verified Docker CLI path")
@@ -22,6 +24,20 @@ func main() {
 	flag.StringVar(&options.Worker, "worker", "", "profile-owned pinned BuildKit worker")
 	flag.StringVar(&options.ArchiveRoot, "archive-root", "", "private temporary export directory")
 	flag.Parse()
+	if watch != "" && flag.NFlag() == 1 && flag.NArg() == 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// conjetd holds the write end only while this VM is running.
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			cancel()
+		}()
+		if err := bridge.WatchBuildExits(ctx, watch, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if address == "" || flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(64)

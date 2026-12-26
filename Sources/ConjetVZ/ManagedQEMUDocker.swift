@@ -19,6 +19,7 @@ package final class ManagedQEMUDocker {
     private let environment: [String: String]
     private var run: ConjetCoreRustVMMRun?
     private var exitReclaim = HybridExitReclaim()
+    private var buildReclaim: QEMUBuildReclaim?
 
     var isRunning: Bool { run?.isRunning == true }
     var diagnostic: String? { run?.resultSnapshot()?.message }
@@ -29,17 +30,24 @@ package final class ManagedQEMUDocker {
                 ? "Virtio free-page reporting. Darwin reclamation is unconfirmed."
                 : "Stock QEMU free-page reporting. macOS may retain released pages."
         }
+        let reporting: String
         if launch.usesHybrid {
-            return hybridBoot.observedReclaim
+            reporting = hybridBoot.observedReclaim
                 ? "Hybrid returned guest-reported free pages to macOS during boot"
-                : "Hybrid reclamation enabled. No completed free-page report observed during boot."
+                : "Hybrid reclamation enabled. No completed free-page report observed during boot"
+        } else {
+            reporting = "Automatic virtio free-page reporting with Darwin reclamation"
         }
-        return "Automatic virtio free-page reporting with Darwin reclamation"
+        guard directBoot else { return reporting }
+        return reporting + (buildReclaim?.isRunning == true
+            ? ". BuildKit exit monitor running." : ". BuildKit exit monitor unavailable.")
     }
     var acceleration: ConjetQEMUAccelerationStatus {
         if launch.usesHybrid { return hybridBoot.status }
-        let message = launch.fallbackReason.map { "Using QEMU TCG instead of Hybrid (\($0))" } ?? "QEMU TCG"
-        return .init(requested: config.qemuAccelerator, effective: .tcg, message: message)
+        let custom = launch.usesDarwinReclaim(effective: .tcg)
+        let name = custom ? "Conjet QEMU TCG" : "Stock QEMU TCG"
+        let message = launch.fallbackReason.map { "Using \(name) instead of Hybrid (\($0))" } ?? name
+        return .init(requested: config.qemuAccelerator, effective: custom ? .tcg : .stock, message: message)
     }
 
     func checkHybridBoot() throws {
@@ -52,9 +60,28 @@ package final class ManagedQEMUDocker {
         try hybridBoot.observe(log: instance.appendingPathComponent("ha.stderr.log"))
     }
 
-    func recordReadyMemory() {
-        guard acceleration.effective == .hybrid else { return }
-        exitReclaim.readyMiB = memoryStatus?.hostResidentMiB
+    func recordReadyMemory(report: @escaping @Sendable (Bool) -> Void) {
+        guard usesDarwinReclaim else { return }
+        if launch.usesHybrid { exitReclaim.readyMiB = memoryStatus?.hostResidentMiB }
+        guard directBoot, let run, let lima, let tools = AMD64Appliance.bundledDirectory?.deletingLastPathComponent()
+        else { return }
+        let helper = tools.appendingPathComponent("ConjetCoreVMM/conjet-buildkit-bridge")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else { return }
+        let pidFile = paths.qemuInstance.appendingPathComponent("qemu.pid")
+        let agent = run.processIdentifier
+        let reserve = config.memoryPolicy.dynamicMemoryCacheAllowanceMiB
+        let arguments = ["-i"] + environment.map { "\($0.key)=\($0.value)" }
+            + [lima, "shell", "--tty=false", "--workdir", "/", paths.qemuInstance.lastPathComponent,
+               "--", "sudo", "-n", "/bin/sh", "-ec"]
+        // Only observe the live VM. Failure of this optional optimization
+        // must not block Docker readiness or disable virtio page reporting.
+        buildReclaim = try? QEMUBuildReclaim(helper: helper, socket: paths.dockerSocket, footprint: {
+            Self.residentMiB(pidFile: pidFile, hostAgent: agent, includeCompressed: true)
+        }, reclaim: { growth in
+            let script = QEMUBuildReclaim.script(growthMiB: growth, reserveMiB: reserve)
+            let result = try? ProcessRunner.run("/usr/bin/env", arguments + [script], timeoutSeconds: 4)
+            report(result?.succeeded == true)
+        })
     }
 
     // Only a confirmed Hybrid run owns this maintenance operation. The
@@ -89,7 +116,7 @@ package final class ManagedQEMUDocker {
     /// Lima's foreground host agent is the parent of the emulator. Check
     /// that relationship in the same kernel snapshot as the RSS measurement.
     /// A stale PID file must never attribute an unrelated task to this VM.
-    static func residentMiB(pidFile: URL, hostAgent: pid_t) -> Int? {
+    static func residentMiB(pidFile: URL, hostAgent: pid_t, includeCompressed: Bool = false) -> Int? {
         let fd = Darwin.open(pidFile.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
@@ -105,7 +132,17 @@ package final class ManagedQEMUDocker {
         let size = Int32(MemoryLayout.size(ofValue: info))
         guard proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size,
               info.pbsd.pbi_uid == geteuid(), info.pbsd.pbi_ppid == UInt32(hostAgent) else { return nil }
-        return Int(info.ptinfo.pti_resident_size >> 20)
+        let resident = Int(info.ptinfo.pti_resident_size >> 20)
+        guard includeCompressed else { return resident }
+        // Activity Monitor also charges compressed VM pages. Use the
+        // footprint only for budgeting. Keep hostResidentMiB literal RSS.
+        var usage = rusage_info_v2()
+        let result = withUnsafeMutablePointer(to: &usage) { pointer in
+            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+            }
+        }
+        return result == 0 ? max(resident, Int(usage.ri_phys_footprint >> 20)) : resident
     }
 
     var memoryStatus: ConjetMemoryRuntimeStatus? {
@@ -133,7 +170,11 @@ package final class ManagedQEMUDocker {
     }
 
     private static func searchPath(_ environment: [String: String]) -> String {
-        ConjetEnvironment.mergedExecutableSearchPath(environment["PATH"])
+        // GUI launches can lack the user's shell PATH. Include unlinked
+        // Homebrew kegs and per-user installs without running brew on boot.
+        let local = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
+        return (ConjetEnvironment.mergedExecutableSearchPath(environment["PATH"])
+            + ":/opt/homebrew/opt/conjet-qemu/bin:/usr/local/opt/conjet-qemu/bin:\(local)")
             .split(separator: ":").filter { $0.hasPrefix("/") }.joined(separator: ":")
     }
 
@@ -155,8 +196,8 @@ package final class ManagedQEMUDocker {
         let searchPath = Self.searchPath(environment)
         self.paths = paths
         self.config = config
-        _ = try Self.tool("qemu-img", searchPath: searchPath)
         launch = try QEMULaunch.resolve(config: config, searchPath: searchPath)
+        _ = try Self.tool("qemu-img", searchPath: searchPath)
         hybridBoot = QEMUHybridBoot(cpus: launch.usesHybrid ? config.effectiveVMCPUs : 1)
         var env = Self.limaEnvironment(paths: paths, searchPath: searchPath)
         env["QEMU_SYSTEM_X86_64"] = launch.command(cpus: config.effectiveVMCPUs)
@@ -393,10 +434,12 @@ package final class ManagedQEMUDocker {
         // Do not start a delayed management command during powerdown.
         // An in-flight one can drain while the guest shuts down.
         exitReclaim.cancel()
+        buildReclaim?.cancel()
         // A foreground Lima host agent handles SIGINT via a QMP powerdown.
         let stopped = !run.isRunning || run.stop(timeoutSeconds: 18, interrupt: true)
         let instance = paths.qemuInstance
-        return stopped && exitReclaim.finish() && ["ha.pid", "qemu.pid"].allSatisfy {
+        let drained = buildReclaim?.finish() ?? true
+        return stopped && drained && exitReclaim.finish() && ["ha.pid", "qemu.pid"].allSatisfy {
             !FileManager.default.fileExists(atPath: instance.appendingPathComponent($0).path)
         }
     }
