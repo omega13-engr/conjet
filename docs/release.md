@@ -30,7 +30,17 @@ The DMG contains:
 - `bin/ConjetCoreVMM/Conjet Core`
 - `bin/ConjetCoreVMM/conjet-network`
 - `bin/ConjetCoreVMM/conjet-launchd-linux-arm64`
+- `bin/ConjetCoreAMD64/` for full-system x86_64 Linux
 - an `/Applications` alias for drag-install users
+
+The 3.2.14 candidate builds [Conjet Core AMD64](../guest/image/conjet-core/README.md#conjet-core-amd64)
+on Linux x86_64 and builds its private Lima controller on macOS. Both
+app entry points use the same copy in `Contents/Resources/ConjetTools`.
+Check the kernel and compressed root together with
+`python3 build-support/amd64-manifest.py <tools>/ConjetCoreAMD64`.
+The host controller needs the same Developer ID and notarization checks as
+the other bundled executables. Hybrid still requires the separate opt-in
+emulator. Never replace a user's existing disk as part of the app upgrade.
 
 The formula installs the CLI tools and a keg-local app copy. The cask installs
 `Conjet.app` into `/Applications`, which is the Homebrew-standard route for GUI

@@ -55,7 +55,7 @@ if [ -z "$VERSION" ]; then
   exit 2
 fi
 
-if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "invalid semantic version: $VERSION" >&2
   exit 2
 fi
@@ -85,6 +85,11 @@ mkdir -p "$STAGING_ROOT/bin"
 /usr/bin/ditto "$APP_BUNDLE/Contents/Resources/ConjetTools/conjet" "$STAGING_ROOT/bin/conjet"
 /usr/bin/ditto "$APP_BUNDLE/Contents/Resources/ConjetTools/conjetd" "$STAGING_ROOT/bin/conjetd"
 /usr/bin/ditto "$APP_BUNDLE/Contents/Resources/ConjetTools/ConjetCoreVMM" "$STAGING_ROOT/bin/ConjetCoreVMM"
+amd64="$APP_BUNDLE/Contents/Resources/ConjetTools/ConjetCoreAMD64"
+if [ -d "$amd64" ]; then
+  /usr/bin/ditto "$amd64" "$STAGING_ROOT/bin/ConjetCoreAMD64"
+  /usr/bin/codesign --verify --strict "$STAGING_ROOT/bin/ConjetCoreAMD64/bin/limactl"
+fi
 native_default="$APP_BUNDLE/Contents/Resources/ConjetTools/native-docker-default"
 if [ -f "$native_default" ]; then
   install -m 0644 "$native_default" "$STAGING_ROOT/bin/native-docker-default"

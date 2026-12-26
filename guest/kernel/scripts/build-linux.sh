@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Build the ARM64 Linux kernel Image used by Conjet's direct-kernel VM lane.
+Build the ARM64 Image or AMD64 bzImage used by Conjet's direct-kernel VM lane.
 
 Usage:
   guest/kernel/scripts/build-linux.sh [--check-tools|--validate-config]
@@ -14,6 +14,7 @@ Options:
   -h, --help          Show this help.
 
 Environment overrides:
+  KERNEL_ARCH         arm64 (default) or x86_64 for Conjet Core AMD64
   KERNEL_VERSION      Linux release to build. Default: 6.12.86
   KERNEL_URL          Source tarball URL. Default: official kernel.org tarball
   KERNEL_SHA256       Expected source tarball SHA-256. Default: parsed from kernel.org sha256sums.asc
@@ -22,7 +23,7 @@ Environment overrides:
   MAKE                GNU Make command. Default: make
   HOSTCC              Host C compiler used by Linux Kconfig tools. Default: gcc
   OUT_DIR             Output directory. Default: profile-derived dist path
-  WORK_DIR            Scratch/source directory. Default: guest/kernel/.build
+  WORK_DIR            Scratch/source directory. Defaults to .build or .build/x86_64 under guest/kernel
   KERNEL_PROFILE      Kernel profile: docker or fast. Default: docker
   CONFIG_FRAGMENT     Kernel config fragment. Default: profile-derived fragment
   MAKE_FLAGS          Extra make flags. Default: -j<host-cpu-count> LLVM=1
@@ -66,17 +67,25 @@ kernel_version="${KERNEL_VERSION:-6.12.86}"
 kernel_major="${KERNEL_MAJOR:-${kernel_version%%.*}.x}"
 kernel_url="${KERNEL_URL:-https://cdn.kernel.org/pub/linux/kernel/v${kernel_major}/linux-${kernel_version}.tar.xz}"
 kernel_sha256_url="${KERNEL_SHA256_URL:-https://cdn.kernel.org/pub/linux/kernel/v${kernel_major}/sha256sums.asc}"
-work_dir="${WORK_DIR:-${kernel_root}/.build}"
+kernel_arch="${KERNEL_ARCH:-arm64}"
+default_work_dir="${kernel_root}/.build"
+case "${kernel_arch}" in
+  arm64) boot_dir=arm64; image_target=Image ;;
+  x86_64) boot_dir=x86; image_target=bzImage; default_work_dir+="/x86_64" ;;
+  *) echo "error: KERNEL_ARCH must be arm64 or x86_64" >&2; exit 64 ;;
+esac
+work_dir="${WORK_DIR:-${default_work_dir}}"
 source_dir="${work_dir}/linux-${kernel_version}"
 tarball="${work_dir}/linux-${kernel_version}.tar.xz"
 checksum_file="${tarball}.sha256sums.asc"
 kernel_profile="${KERNEL_PROFILE:-docker}"
 case "${kernel_profile}" in
   docker|debug)
-    default_config_fragment="${kernel_root}/config/conjet-arm64.config"
-    out_dir_default="${kernel_root}/dist/linux-${kernel_version}-conjet-arm64"
+    default_config_fragment="${kernel_root}/config/conjet-${kernel_arch}.config"
+    out_dir_default="${kernel_root}/dist/linux-${kernel_version}-conjet-${kernel_arch}"
     ;;
   fast|pulse-fast)
+    if [ "${kernel_arch}" != arm64 ]; then echo "error: fast profile requires arm64" >&2; exit 64; fi
     kernel_profile="fast"
     default_config_fragment="${kernel_root}/config/conjet-fast-arm64.config"
     out_dir_default="${kernel_root}/dist/linux-${kernel_version}-conjet-fast-arm64"
@@ -182,6 +191,9 @@ ERROR
   for command_name in curl tar patch; do
     require_command "${command_name}"
   done
+  if [ "${kernel_arch}" = x86_64 ]; then
+    require_command lz4
+  fi
   require_gnu_make
   require_host_c_compiler
   require_checksum_tool
@@ -317,13 +329,13 @@ configure_kernel() {
   case "${kernel_base_config}" in
     allnoconfig|minimal)
       "${make_cmd}" -C "${source_dir}" \
-        ARCH=arm64 \
+        ARCH="${kernel_arch}" \
         ${make_flags} \
         KCONFIG_ALLCONFIG="${config_fragment}" \
         allnoconfig
       ;;
     defconfig)
-      "${make_cmd}" -C "${source_dir}" ARCH=arm64 ${make_flags} defconfig
+      "${make_cmd}" -C "${source_dir}" ARCH="${kernel_arch}" ${make_flags} defconfig
       "${source_dir}/scripts/kconfig/merge_config.sh" \
         -m \
         -O "${source_dir}" \
@@ -336,7 +348,7 @@ configure_kernel() {
       exit 64
       ;;
   esac
-  "${make_cmd}" -C "${source_dir}" ARCH=arm64 ${make_flags} olddefconfig
+  "${make_cmd}" -C "${source_dir}" ARCH="${kernel_arch}" ${make_flags} olddefconfig
 }
 
 check_tools
@@ -367,20 +379,20 @@ if [ "${validate_config_only}" = true ]; then
   exit 0
 fi
 
-"${make_cmd}" -C "${source_dir}" ARCH=arm64 ${make_flags} Image vmlinux
+"${make_cmd}" -C "${source_dir}" ARCH="${kernel_arch}" ${make_flags} "${image_target}" vmlinux
 
 if [ ! -f "${source_dir}/System.map" ]; then
   echo "error: kernel builder did not emit System.map after building vmlinux" >&2
   exit 65
 fi
 
-cp "${source_dir}/arch/arm64/boot/Image" "${out_dir}/Image"
+cp "${source_dir}/arch/${boot_dir}/boot/${image_target}" "${out_dir}/${image_target}"
 cp "${source_dir}/.config" "${out_dir}/.config"
 cp "${source_dir}/System.map" "${out_dir}/System.map"
 cp "${source_dir}/vmlinux" "${out_dir}/vmlinux"
 
 source_sha256="$(sha256 "${tarball}")"
-image_sha256="$(sha256 "${out_dir}/Image")"
+image_sha256="$(sha256 "${out_dir}/${image_target}")"
 config_sha256="$(sha256 "${out_dir}/.config")"
 system_map_sha256="$(sha256 "${out_dir}/System.map")"
 vmlinux_sha256="$(sha256 "${out_dir}/vmlinux")"
@@ -391,10 +403,10 @@ cat > "${out_dir}/manifest.json" <<MANIFEST
   "schemaVersion": 1,
   "name": "conjet-linux",
   "version": "${kernel_version}",
-  "architecture": "arm64",
+  "architecture": "${kernel_arch}",
   "profile": "$(json_escape "${kernel_profile}")",
   "baseConfig": "$(json_escape "${kernel_base_config}")",
-  "image": "$(json_escape "${out_dir}/Image")",
+  "image": "$(json_escape "${out_dir}/${image_target}")",
   "imageSha256": "${image_sha256}",
   "config": "$(json_escape "${out_dir}/.config")",
   "configSha256": "${config_sha256}",
@@ -406,4 +418,4 @@ cat > "${out_dir}/manifest.json" <<MANIFEST
 }
 MANIFEST
 
-printf '%s\n' "${out_dir}/Image"
+printf '%s\n' "${out_dir}/${image_target}"

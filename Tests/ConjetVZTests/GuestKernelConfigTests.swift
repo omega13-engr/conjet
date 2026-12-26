@@ -65,7 +65,9 @@ final class GuestKernelConfigTests: XCTestCase {
             script.contains("Image vmlinux System.map"),
             "Linux 6.12 does not expose System.map as an explicit make target; build vmlinux and assert the side-effect file exists instead."
         )
-        XCTAssertTrue(script.contains("Image vmlinux"))
+        XCTAssertTrue(script.contains("image_target=Image"))
+        XCTAssertTrue(script.contains("image_target=bzImage"))
+        XCTAssertTrue(script.contains("\"${image_target}\" vmlinux"))
         XCTAssertTrue(script.contains("kernel builder did not emit System.map"))
     }
 
@@ -83,8 +85,8 @@ final class GuestKernelConfigTests: XCTestCase {
         XCTAssertTrue(script.contains("GNU Make >= 4.0 is required"))
         XCTAssertTrue(script.contains("require_host_c_compiler"))
         XCTAssertTrue(script.contains("\"${make_cmd}\" -C \"${source_dir}\""))
-        XCTAssertTrue(script.contains("ARCH=arm64 \\\n        ${make_flags} \\\n        KCONFIG_ALLCONFIG"))
-        XCTAssertTrue(script.contains("\"${make_cmd}\" -C \"${source_dir}\" ARCH=arm64 ${make_flags} olddefconfig"))
+        XCTAssertTrue(script.contains("ARCH=\"${kernel_arch}\" \\\n        ${make_flags} \\\n        KCONFIG_ALLCONFIG"))
+        XCTAssertTrue(script.contains("\"${make_cmd}\" -C \"${source_dir}\" ARCH=\"${kernel_arch}\" ${make_flags} olddefconfig"))
         XCTAssertFalse(script.contains("MAKE_FLAGS:--j"))
     }
 

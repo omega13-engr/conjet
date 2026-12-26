@@ -3,7 +3,34 @@
 This directory builds the Conjet-owned Linux guest root filesystem. It uses an
 Ubuntu rootfs bootstrapped directly inside the privileged build container, turns
 it into a Conjet appliance, and pairs it with the Conjet Linux kernel for
-Jetstream/HVF boot.
+Jetstream/HVF or full-system QEMU boot.
+
+## Conjet Core AMD64
+
+With `OS_ARCH=x86_64 RUNTIME=docker` the builder creates a whole-device
+ext4 image. The Conjet PID 1 mounts the kernel filesystems, grows ext4
+online, reaps children and translates ACPI power events into a Docker
+shutdown before syncing and powering off. The guest reads the profile's
+public key and network settings from Lima's read-only seed. It starts the
+guest agent alongside Docker. Hybrid uses a statically linked init inside
+containers so Alpine and scratch images can also stop cleanly.
+
+Build the matched pair from the repository root on Linux x86_64 with
+Docker, GCC, bc, bison, flex, libelf-dev, libssl-dev, lz4, jq and Python 3.
+
+```sh
+build-support/build-amd64-core-assets.sh amd64-core-assets
+```
+
+Transfer the output directory to the Mac. Run
+`build-support/build-amd64-controller.sh amd64-core-assets` and pass
+`--amd64-core-assets amd64-core-assets` to `build-support/stage-macos-app.sh`.
+The controller uses Lima 2.3.1 and its matching guest agent. It bounds
+early SSH connection attempts while QEMU starts the network and reuses
+the verified session because this image has no cloud-init account reset.
+The release candidate workflow runs these steps on the two builders.
+
+## ARM64 appliance
 
 The output is intentionally Conjet-specific:
 

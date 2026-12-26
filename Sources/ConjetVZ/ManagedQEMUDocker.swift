@@ -13,6 +13,7 @@ package final class ManagedQEMUDocker {
     private let paths: ConjetPaths
     private let config: ConjetConfig
     private let lima: String
+    private(set) var directBoot = false
     private let launch: QEMULaunch
     private var hybridBoot: QEMUHybridBoot
     private let environment: [String: String]
@@ -154,7 +155,7 @@ package final class ManagedQEMUDocker {
         let searchPath = Self.searchPath(environment)
         self.paths = paths
         self.config = config
-        self.lima = try Self.tool("limactl", searchPath: searchPath)
+        self.lima = try AMD64Appliance.controller(paths: paths) ?? Self.tool("limactl", searchPath: searchPath)
         _ = try Self.tool("qemu-img", searchPath: searchPath)
         launch = try QEMULaunch.resolve(config: config, searchPath: searchPath)
         hybridBoot = QEMUHybridBoot(cpus: launch.usesHybrid ? config.effectiveVMCPUs : 1)
@@ -173,7 +174,7 @@ package final class ManagedQEMUDocker {
             throw ConjetError.unavailable("Start the QEMU profile before connecting to it")
         }
         let searchPath = Self.searchPath(ProcessInfo.processInfo.environment)
-        let lima = try Self.tool("limactl", searchPath: searchPath)
+        let lima = try AMD64Appliance.controller(paths: paths) ?? Self.tool("limactl", searchPath: searchPath)
         var env = Self.limaEnvironment(paths: paths, searchPath: searchPath)
         if let term = ProcessInfo.processInfo.environment["TERM"] { env["TERM"] = term }
         return ["-i"] + env.map { "\($0.key)=\($0.value)" }
@@ -213,7 +214,8 @@ package final class ManagedQEMUDocker {
     }
 
     static func configuration(
-        paths: ConjetPaths, config: ConjetConfig, image: String, usesHybrid: Bool = false
+        paths: ConjetPaths, config: ConjetConfig, image: String, usesHybrid: Bool = false,
+        appliance: AMD64Appliance? = nil
     ) throws -> Data {
         let folders = try ConjetSharedDirectory.validated(config.sharedDirectories)
         let mounts: [[String: Any]] = try folders.flatMap { folder -> [[String: Any]] in
@@ -234,27 +236,36 @@ package final class ManagedQEMUDocker {
         guard !paths.dockerSocket.path.contains("{{") else {
             throw ConjetError.invalidArgument("Invalid QEMU socket path")
         }
-        var provision: [[String: Any]] = []
-        if usesHybrid {
-            provision.append(["mode": "boot", "script": hybridDockerInit])
-        }
-        provision.append(["mode": "dependency", "skipDefaultDependencyResolution": true, "script": dns])
-        provision.append([
-            "mode": "system", "script": docker(hybridMemoryMiB: usesHybrid ? config.effectiveMemoryMiB : nil),
-        ])
-        let spec: [String: Any] = [
+        var spec: [String: Any] = [
             "minimumLimaVersion": "2.3.0", "vmType": "qemu", "arch": "x86_64",
             "cpus": config.effectiveVMCPUs, "memory": "\(config.effectiveMemoryMiB)MiB",
             "disk": "\(config.diskGiB)GiB",
-            "images": [["location": image, "arch": "x86_64", "digest": "sha256:\(imageSHA256)"]],
             "mountType": "9p", "mounts": mounts,
             "ssh": ["loadDotSSHPubKeys": false, "forwardAgent": false, "forwardX11": false],
             "containerd": ["system": false, "user": false],
             "upgradePackages": false, "propagateProxyEnv": false,
             "hostResolver": ["hosts": ["host.docker.internal": "host.lima.internal"]],
-            "provision": provision,
             "portForwards": [["guestSocket": "/run/conjet-docker.sock", "hostSocket": paths.dockerSocket.path]],
         ]
+        if let appliance {
+            spec["images"] = [appliance.image]
+            spec["user"] = ["name": "conjet", "uid": 1000, "home": "/home/conjet", "shell": "/bin/bash"]
+            spec["firmware"] = ["legacyBIOS": true]
+            let data = try AMD64Appliance.bootData(
+                mounts: mounts, hybrid: usesHybrid, memoryMiB: config.effectiveMemoryMiB)
+            spec["provision"] = [["mode": "data", "path": "/run/conjet-boot", "content": data]]
+        } else {
+            spec["images"] = [["location": image, "arch": "x86_64", "digest": "sha256:\(imageSHA256)"]]
+            var provision: [[String: Any]] = []
+            if usesHybrid {
+                provision.append(["mode": "boot", "script": hybridDockerInit])
+            }
+            provision.append(["mode": "dependency", "skipDefaultDependencyResolution": true, "script": dns])
+            provision.append([
+                "mode": "system", "script": docker(hybridMemoryMiB: usesHybrid ? config.effectiveMemoryMiB : nil),
+            ])
+            spec["provision"] = provision
+        }
         return try JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
@@ -353,8 +364,11 @@ package final class ManagedQEMUDocker {
             }
         }
         let diskExists = try Self.hasDisk(paths: paths)
-        let image = try diskExists ? Self.imageURL : Self.imageLocation(paths: paths)
-        let data = try Self.configuration(paths: paths, config: config, image: image, usesHybrid: launch.usesHybrid)
+        let appliance = try AMD64Appliance.resolve(paths: paths, diskExists: diskExists)
+        directBoot = appliance != nil
+        let image = try diskExists || appliance != nil ? Self.imageURL : Self.imageLocation(paths: paths)
+        let data = try Self.configuration(
+            paths: paths, config: config, image: image, usesHybrid: launch.usesHybrid, appliance: appliance)
         let specification = existing ? instance.appendingPathComponent("lima.yaml") : directory.appendingPathComponent(instance.lastPathComponent + ".yaml")
         try data.write(to: specification, options: .atomic)
         var arguments = ["start", "--foreground", "--tty=false"]
@@ -365,6 +379,7 @@ package final class ManagedQEMUDocker {
             stderrPath: paths.logsDirectory.appendingPathComponent("qemu.stderr.log").path,
             environment: environment, name: "QEMU via Lima"
         )
+        if !diskExists { try appliance?.pinNewDisk(paths: paths) }
         try process.start()
         run = process
     }

@@ -9,11 +9,27 @@ jobs:
   native-core-assets:
     uses: ./.github/workflows/native-core-assets.yml
 
+  amd64-core-assets:
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build Conjet Core AMD64 kernel and ext4 root
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential flex libelf-dev libssl-dev lz4 jq
+          build-support/build-amd64-core-assets.sh amd64-core-assets
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: conjet-amd64-core-assets
+          path: amd64-core-assets/
+          if-no-files-found: error
+
   build:
     name: Build and test candidate
     runs-on: macos-15
     if: github.ref == 'refs/heads/main'
-    needs: native-core-assets
+    needs: [native-core-assets, amd64-core-assets]
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -68,6 +84,15 @@ jobs:
           name: conjet-native-core-assets
           path: native-core-assets
 
+      - name: Download Conjet Core AMD64
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: conjet-amd64-core-assets
+          path: amd64-core-assets
+
+      - name: Build the private direct-boot controller
+        run: build-support/build-amd64-controller.sh amd64-core-assets
+
       - name: Stage release candidate
         run: |
           set -euo pipefail
@@ -77,6 +102,7 @@ jobs:
             --dist-dir dist \
             --native-guest target/aarch64-unknown-linux-musl/release/conjet-launchd \
             --native-core-assets native-core-assets \
+            --amd64-core-assets amd64-core-assets \
             --signing-identity "-" \
             --entitlements build-support/conjet-release.entitlements
 
@@ -84,6 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           /usr/bin/codesign --verify --deep --strict --verbose=2 dist/Conjet.app
+          python3 build-support/amd64-manifest.py dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreAMD64
           /usr/bin/codesign -dvvv --entitlements :- dist/Conjet.app
           /usr/bin/codesign -dvvv --entitlements :- "dist/Conjet.app/Contents/Resources/ConjetTools/conjetd"
           /usr/bin/codesign -dvvv --entitlements :- "dist/Conjet.app/Contents/Resources/ConjetTools/ConjetCoreVMM/Conjet Core"

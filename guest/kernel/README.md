@@ -4,7 +4,16 @@ Kernel work targets Jetstream's direct Hypervisor.framework boot path. The
 first requirement is a Linux kernel with VirtioFS, virtio-blk, virtio-net,
 vsock, inotify/fanotify, and cgroup support.
 
-## Conjet Direct-Kernel Lane
+## AMD64 direct boot
+
+Use `KERNEL_ARCH=x86_64` with `scripts/build-linux.sh` to generate a
+`bzImage` for QEMU q35. The separate `config/conjet-x86_64.config` includes
+virtio PCI block, networking, balloon reporting, ext4, ACPI input and the
+serial console as built-ins. The root mounts directly from `/dev/vda`.
+The [AMD64 image builder](../image/conjet-core/README.md#conjet-core-amd64)
+uses the same Linux source pin and page-reporting patch as ARM64.
+
+## ARM64 direct boot
 
 The direct-kernel VM path must not depend on a distro installer kernel. Build an
 upstream Linux ARM64 `Image` with Conjet's required virtual hardware enabled

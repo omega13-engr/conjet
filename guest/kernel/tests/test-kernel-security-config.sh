@@ -5,6 +5,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 configs=(
   "${repo_root}/guest/kernel/config/conjet-arm64.config"
   "${repo_root}/guest/kernel/config/conjet-fast-arm64.config"
+  "${repo_root}/guest/kernel/config/conjet-x86_64.config"
 )
 enabled=(
   CONFIG_RANDOMIZE_BASE
@@ -16,7 +17,6 @@ enabled=(
   CONFIG_SHUFFLE_PAGE_ALLOCATOR
   CONFIG_BPF_UNPRIV_DEFAULT_OFF
   CONFIG_STRICT_KERNEL_RWX
-  CONFIG_UNMAP_KERNEL_AT_EL0
   CONFIG_INIT_STACK_ALL_ZERO
   CONFIG_LRU_GEN
   CONFIG_LRU_GEN_ENABLED
@@ -28,6 +28,9 @@ disabled=(
 )
 
 for config in "${configs[@]}"; do
+  if [[ $config == *arm64.config ]]; then
+    grep -qx 'CONFIG_UNMAP_KERNEL_AT_EL0=y' "$config"
+  fi
   for option in "${enabled[@]}"; do
     grep -qx "${option}=y" "${config}"
   done
