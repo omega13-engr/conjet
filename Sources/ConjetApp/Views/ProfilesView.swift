@@ -353,7 +353,7 @@ private struct ProfileConfigEditor: View {
                 }
             }
         }
-        .task(id: profile.name) {
+        .task(id: profile.configPath) {
             app.loadProfileConfig(profile)
         }
     }

@@ -60,9 +60,7 @@ struct ConjetCLI {
             return
         }
 
-        if let profileName = commandProfile ?? globalProfile {
-            try activateProfile(profileName)
-        }
+        try activateProfile(commandProfile ?? globalProfile)
 
         switch command {
         case "doctor":
@@ -1803,10 +1801,13 @@ struct ConjetCLI {
             return
         }
 
+        // The app follows future profile switches within this root. Forwarding the
+        // CLI's resolved profile would pin the app to this command's selection.
+        let appEnvironment = environment.filter { $0.key != "CONJET_PROFILE" }
         let arguments = [
             "-g",
             "-j",
-        ] + ConjetEnvironment.forwardedEnvironmentArguments(environment) + [
+        ] + ConjetEnvironment.forwardedEnvironmentArguments(appEnvironment) + [
             appURL.path,
             "--args",
             "--background-menu-bar"
@@ -3293,11 +3294,15 @@ struct ConjetCLI {
         try ConjetRuntimeManagementService.resolvedDaemonSocketPath(paths: paths)
     }
 
-    private static func activateProfile(_ profileName: String) throws {
-        guard ConjetPaths.isValidProfileName(profileName) else {
+    private static func activateProfile(_ profileName: String?) throws {
+        if let profileName, !ConjetPaths.isValidProfileName(profileName) {
             throw ConjetError.invalidArgument("--profile must contain only letters, numbers, '.', '_' or '-' and cannot start with '.'")
         }
-        setenv("CONJET_PROFILE", profileName, 1)
+        // Resolve once so direct path lookups, management calls and child processes
+        // stay on the same profile even if the app switches during this command.
+        let paths = ConjetPaths.default(environment: ConjetEnvironment.runtimeEnvironment())
+        setenv("CONJET_HOME", paths.rootHome.path, 1)
+        setenv("CONJET_PROFILE", profileName ?? paths.profileName, 1)
     }
 
     private static func removeLeadingProfileOption(from args: inout [String]) throws -> String? {
@@ -6576,8 +6581,8 @@ struct ConjetCLI {
               -h, --help       Show this help text
 
             Environment:
-              CONJET_HOME      Override the state root (default: ~/.conjet)
-              CONJET_PROFILE   Select the active profile when --profile is omitted
+              CONJET_HOME      Keep all profiles under this state root
+              CONJET_PROFILE   Override the saved profile when --profile is omitted
 
             Benchmarks:
               Benchmarking ships as a standalone developer package and is not part of

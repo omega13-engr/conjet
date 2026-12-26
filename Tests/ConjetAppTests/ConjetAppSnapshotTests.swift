@@ -7,6 +7,65 @@ import XCTest
 
 final class ConjetAppSnapshotTests: XCTestCase {
     @MainActor
+    func testOpenAppFollowsProfileChangesAfterAnInAppSwitch() async throws {
+        let screenshots = ProcessInfo.processInfo.environment["CONJET_QA_SCREENSHOT_DIR"]
+            .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+        let directory = screenshots ?? FileManager.default.temporaryDirectory
+        let root = directory.appendingPathComponent("cj-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let binding = root.appendingPathComponent("runtime-environment.json")
+        let native = ConjetPaths(home: root)
+        let amd64 = ConjetPaths(home: root, profileName: "amd64")
+        try ConjetConfig.nativeDockerDefault.save(paths: native)
+        var config = ConjetConfig.nativeDockerDefault
+        try config.selectVM(backend: .qemu)
+        let capacity = try ConjetHostCapacity.current(paths: amd64, nativeDocker: true, backend: .qemu)
+        config.vmCPUs = min(4, capacity.cpuCount)
+        config.memoryMiB = min(8192, capacity.memoryMiB)
+        config.diskGiB = min(32, capacity.diskGiB)
+        try config.save(paths: amd64)
+        let tool = ResolvedTool(executable: "/bin/echo", source: "snapshot")
+        func service() -> ConjetManagementService {
+            ConjetManagementService(
+                environment: ["CONJET_HOME": root.path],
+                conjetTool: tool, conjetCoreTool: tool, dockerTool: tool,
+                includeLaunchdEnvironment: false, persistedRuntimeEnvironmentURL: binding
+            )
+        }
+        let app = ConjetAppState(service: service())
+        await app.refresh()
+        await app.switchProfile(named: "amd64")
+        XCTAssertEqual(service().dockerSocketPath, amd64.dockerSocket.path)
+        app.applyPulseFrameForTesting(.heartbeat(state: ConjetPulseState(highWatermark: 7, replayAvailableFrom: 1)))
+        app.selectedContainerID = "previous-container"
+
+        _ = try service().switchProfile(named: "default")
+        await app.refreshRuntimeBindingIfNeeded()?.value
+        XCTAssertEqual(app.currentProfileContext?.name, "default")
+        XCTAssertEqual(app.selectedProfileName, "default")
+        XCTAssertEqual(app.snapshot.dockerSocketPath, native.dockerSocket.path)
+        XCTAssertNil(app.selectedContainerID)
+        XCTAssertNil(app.profileActionMessage)
+        XCTAssertFalse(app.pulseConnected)
+        XCTAssertEqual(app.pulseHighWatermark, 0)
+
+        _ = try service().switchProfile(named: "amd64")
+        await app.refreshRuntimeBindingIfNeeded()?.value
+        let selected = try XCTUnwrap(app.selectedProfileContext)
+        XCTAssertTrue(selected.isCurrent)
+        XCTAssertEqual(selected.name, "amd64")
+        XCTAssertEqual(selected.rootHomePath, root.path)
+        XCTAssertEqual(app.snapshot.dockerSocketPath, amd64.dockerSocket.path)
+        XCTAssertTrue(app.snapshot.daemonResponse?.message.contains(amd64.socket.path) == true)
+        XCTAssertNil(app.refreshRuntimeBindingIfNeeded())
+        app.loadProfileConfig(selected)
+        XCTAssertEqual(app.profileConfigDraft?.architecture, "x86_64")
+        if let screenshots {
+            try render(section: .profiles, app: app, to: screenshots.appendingPathComponent("active-amd64.png"))
+        }
+    }
+
+    @MainActor
     func testNativeProfileResourcesSnapshot() throws {
         guard let directory = ProcessInfo.processInfo.environment["CONJET_QA_SCREENSHOT_DIR"],
               !directory.isEmpty else {

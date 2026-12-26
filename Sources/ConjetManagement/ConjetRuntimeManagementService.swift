@@ -110,15 +110,13 @@ public struct ConjetRestartResult: Codable, Equatable, Sendable {
 }
 
 public final class ConjetRuntimeManagementService: @unchecked Sendable {
-    private let baseEnvironment: [String: String]
+    private var baseEnvironment: [String: String]
     private let conjetToolOverride: ResolvedTool?
     private let conjetCoreToolOverride: ResolvedTool?
     private let dockerToolOverride: ResolvedTool?
     private let persistedRuntimeEnvironmentURL: URL?
-    private let includePersistedRuntimeEnvironment: Bool
     private let executor: any CommandExecuting
     private let runtimeBindingLock = NSLock()
-    private var runtimeBindingOverride: [String: String]?
 
     public init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -138,25 +136,14 @@ public final class ConjetRuntimeManagementService: @unchecked Sendable {
         self.conjetCoreToolOverride = conjetCoreTool
         self.dockerToolOverride = dockerTool
         self.persistedRuntimeEnvironmentURL = persistedRuntimeEnvironmentURL
-        self.includePersistedRuntimeEnvironment = persistedRuntimeEnvironmentURL != nil
-            || !Self.hasExplicitRuntimeBinding(environment)
         self.executor = executor
     }
 
     public func runtimeContext() -> ConjetRuntimeContext {
-        var environment = ConjetEnvironment.app(
-            processEnvironment: baseEnvironment,
-            includeLaunchdEnvironment: false,
-            includePersistedRuntimeEnvironment: includePersistedRuntimeEnvironment,
+        let environment = ConjetEnvironment.runtimeEnvironment(
+            processEnvironment: runtimeBindingLock.withLock { baseEnvironment },
             persistedRuntimeEnvironmentURL: persistedRuntimeEnvironmentURL
         )
-        if let override = runtimeBindingOverrideSnapshot() {
-            for key in ConjetEnvironment.runtimeBindingKeys {
-                if let value = override[key], !value.isEmpty {
-                    environment[key] = value
-                }
-            }
-        }
         let conjet = conjetToolOverride ?? ConjetToolResolver.conjet(environment: environment)
         let conjetCore = conjetCoreToolOverride ?? ConjetToolResolver.conjetCore(environment: environment)
         let docker = dockerToolOverride ?? ConjetToolResolver.docker(environment: environment)
@@ -189,8 +176,8 @@ public final class ConjetRuntimeManagementService: @unchecked Sendable {
         }
     }
 
-    public func dashboardDaemonStatus(timeoutSeconds: Double = 2) -> DaemonResponse {
-        let context = runtimeContext()
+    public func dashboardDaemonStatus(timeoutSeconds: Double = 2, context: ConjetRuntimeContext? = nil) -> DaemonResponse {
+        let context = context ?? runtimeContext()
         do {
             let socketPath = try Self.resolvedDaemonSocketPath(paths: context.paths)
             try Self.validateUnixSocketPath(socketPath)
@@ -284,10 +271,9 @@ public final class ConjetRuntimeManagementService: @unchecked Sendable {
 
         let bindingURL = persistedRuntimeEnvironmentURL ?? ConjetEnvironment.defaultPersistedRuntimeEnvironmentURL()
         try ConjetEnvironment.persistRuntimeBinding(environment: environment, to: bindingURL)
-        setRuntimeBindingOverride([
-            "CONJET_HOME": targetPaths.rootHome.path,
-            "CONJET_PROFILE": targetPaths.profileName
-        ])
+        // A deliberate in-app switch supersedes the launch profile. Keep the
+        // configured root and read the latest selection on subsequent requests.
+        runtimeBindingLock.withLock { baseEnvironment["CONJET_PROFILE"] = nil }
 
         return ConjetProfileActivationResult(
             profile: targetPaths.profileName,
@@ -632,27 +618,6 @@ public final class ConjetRuntimeManagementService: @unchecked Sendable {
             return String(Int(timeout))
         }
         return String(timeout)
-    }
-
-    private func runtimeBindingOverrideSnapshot() -> [String: String]? {
-        runtimeBindingLock.lock()
-        defer { runtimeBindingLock.unlock() }
-        return runtimeBindingOverride
-    }
-
-    private func setRuntimeBindingOverride(_ environment: [String: String]) {
-        runtimeBindingLock.lock()
-        runtimeBindingOverride = environment
-        runtimeBindingLock.unlock()
-    }
-
-    private static func hasExplicitRuntimeBinding(_ environment: [String: String]) -> Bool {
-        for key in ConjetEnvironment.runtimeBindingKeys {
-            if environment[key]?.isEmpty == false {
-                return true
-            }
-        }
-        return false
     }
 
     private static func validateUnixSocketPath(_ path: String) throws {

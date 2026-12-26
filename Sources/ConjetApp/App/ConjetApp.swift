@@ -1,4 +1,5 @@
 import AppKit
+import ConjetCore
 import SwiftUI
 
 @main
@@ -31,6 +32,13 @@ final class ConjetDesktopApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(runtimeBindingDidChange(_:)),
+            name: ConjetEnvironment.runtimeBindingDidChange,
+            object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
         ConjetBackgroundService.shared.reconcileOnLaunch()
         statusMenuController.install()
 
@@ -45,6 +53,14 @@ final class ConjetDesktopApp: NSObject, NSApplicationDelegate {
         state.setInteractiveSurfaceVisible(true)
         state.startAutoRefresh()
         ConjetWindowPresenter.presentMainWindow(app: state)
+    }
+
+    @objc private func runtimeBindingDidChange(_ notification: Notification) {
+        state.refreshRuntimeBindingIfNeeded()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        state.refreshRuntimeBindingIfNeeded()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

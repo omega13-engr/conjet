@@ -182,7 +182,17 @@ conjet --help
 
 ## Profiles
 
-Profiles let you keep separate Conjet environments.
+The CLI and the app share the active profile. Selecting a profile leaves
+existing VMs running and does not start the selected VM.
+
+```sh
+conjet profile use work
+conjet status
+conjet profile use default
+```
+
+`--profile` takes precedence over `CONJET_PROFILE`, which takes precedence over
+the saved selection.
 
 ```sh
 conjet --profile work start
@@ -190,7 +200,10 @@ conjet --profile work status
 conjet --profile work stop
 ```
 
-You can move Conjet state with:
+Set `CONJET_HOME` to keep all profiles under a specific root. The `default`
+profile uses that directory directly. Named profiles use
+`$CONJET_HOME/profiles/<name>`. Switching profiles keeps the configured root
+and ignores selections saved for a different root.
 
 ```sh
 export CONJET_HOME=/path/to/conjet-home

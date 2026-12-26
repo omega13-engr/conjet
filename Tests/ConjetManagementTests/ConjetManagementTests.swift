@@ -186,6 +186,39 @@ final class ConjetManagementTests: XCTestCase {
         XCTAssertEqual(context.environment["CONJET_PROFILE"], paths.profileName)
     }
 
+    func testSwitchingProfilesAlwaysUsesConfiguredHomeAndLatestSelection() throws {
+        let paths = try Self.makeTemporaryConjetPaths()
+        defer { try? FileManager.default.removeItem(at: paths.rootHome) }
+        let binding = paths.rootHome.appendingPathComponent("runtime-environment.json")
+        let root = paths.rootHome.path
+        let amd64 = ConjetPaths(home: paths.rootHome, profileName: "amd64")
+        let tool = ResolvedTool(executable: "/bin/echo", source: "test")
+        func service(_ environment: [String: String]) -> ConjetRuntimeManagementService {
+            ConjetRuntimeManagementService(
+                environment: environment, conjetTool: tool, conjetCoreTool: tool, dockerTool: tool,
+                includeLaunchdEnvironment: false, persistedRuntimeEnvironmentURL: binding
+            )
+        }
+        try ConjetEnvironment.persistRuntimeBinding(
+            environment: ["CONJET_HOME": root + "-other", "CONJET_PROFILE": "unrelated"], to: binding
+        )
+        let app = service(["CONJET_HOME": root, "CONJET_PROFILE": "default"])
+        let cli = service(["CONJET_HOME": root])
+        XCTAssertEqual(cli.runtimeContext().paths.home.path, root)
+        let activated = try app.switchProfile(named: "amd64")
+        XCTAssertEqual(activated.rootHome, root)
+        XCTAssertEqual(activated.home, amd64.home.path)
+        XCTAssertEqual(try cli.status().socketPath, amd64.socket.path)
+        XCTAssertEqual(try service([:]).profileStatus().home, amd64.home.path)
+        XCTAssertEqual(try cli.switchProfile(named: "default").previousProfile, "amd64")
+        XCTAssertEqual(try app.status().socketPath, paths.socket.path)
+        XCTAssertEqual(app.runtimeContext().environment["CONJET_HOME"], root)
+        XCTAssertEqual(try cli.switchProfile(named: "amd64").previousProfile, "default")
+        XCTAssertEqual(app.runtimeContext().paths.dockerSocket.path, amd64.dockerSocket.path)
+        XCTAssertEqual(try service(["CONJET_HOME": root, "CONJET_PROFILE": "default"]).profileStatus().home, root)
+        XCTAssertEqual(try app.profileStatus().home, amd64.home.path)
+    }
+
     func testListProfilesFiltersUnsafeAndHiddenNames() throws {
         let paths = try Self.makeTemporaryConjetPaths()
         defer { try? FileManager.default.removeItem(at: paths.rootHome) }

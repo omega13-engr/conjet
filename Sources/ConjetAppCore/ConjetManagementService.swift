@@ -388,7 +388,7 @@ public struct ConjetManagementService: Sendable {
     }
 
     private func daemonStatus(context: ConjetRuntimeContext) async -> (value: DaemonResponse?, warnings: [String]) {
-        (runtime.dashboardDaemonStatus(timeoutSeconds: 2), [])
+        (runtime.dashboardDaemonStatus(timeoutSeconds: 2, context: context), [])
     }
 
     private func profileList(context: ConjetRuntimeContext) async -> (value: [String], warnings: [String]) {

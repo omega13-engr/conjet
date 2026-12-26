@@ -248,6 +248,7 @@ final class ConjetAppState: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private var snapshotTask: Task<DashboardSnapshot, Never>?
     private var pulseSubscriptionTask: Task<Void, Never>?
+    private var pulseGeneration = 0
     private var deferredRefreshTask: Task<Void, Never>?
     private var managementUpdatesStarted = false
     private var initialSnapshotLoaded = false
@@ -343,6 +344,13 @@ final class ConjetAppState: ObservableObject {
         await refresh(trigger: .manual)
     }
 
+    @discardableResult
+    func refreshRuntimeBindingIfNeeded() -> Task<Void, Never>? {
+        guard !isQuitting, service.dockerSocketPath != snapshot.dockerSocketPath else { return nil }
+        scheduleDeferredRefresh()
+        return deferredRefreshTask
+    }
+
     func refreshAutomaticallyForTesting() async {
         await refresh(trigger: .automatic)
     }
@@ -386,8 +394,23 @@ final class ConjetAppState: ObservableObject {
                 probe.cancel()
             }
             snapshotTask = nil
+            // A profile switch can cancel the old probe and queue a new one.
+            if needsRefreshAfterCurrent {
+                if needsManualRefreshAfterCurrent {
+                    trigger = .manual
+                } else if needsPulseRefreshAfterCurrent {
+                    trigger = .pulseEvent
+                } else {
+                    trigger = .automatic
+                }
+                needsManualRefreshAfterCurrent = false
+                needsPulseRefreshAfterCurrent = false
+            }
             if probe.isCancelled || Task.isCancelled {
                 continue
+            }
+            if Self.didSwitchProfile(from: snapshot, to: latest) {
+                applyProfileSwitch(to: latest)
             }
             let visible = Self.preservingPreviousResources(current: snapshot, latest: latest)
             completeCommandTransitionIfNeeded(actual: Self.vmState(from: visible))
@@ -417,17 +440,6 @@ final class ConjetAppState: ObservableObject {
             }
             if showRefreshIndicator {
                 isRefreshing = false
-            }
-            if needsRefreshAfterCurrent {
-                if needsManualRefreshAfterCurrent {
-                    trigger = .manual
-                } else if needsPulseRefreshAfterCurrent {
-                    trigger = .pulseEvent
-                } else {
-                    trigger = .automatic
-                }
-                needsManualRefreshAfterCurrent = false
-                needsPulseRefreshAfterCurrent = false
             }
         } while needsRefreshAfterCurrent
         refreshInFlight = false
@@ -476,7 +488,8 @@ final class ConjetAppState: ObservableObject {
             var stdout = "created profile \(status.profile) at \(status.home)"
             if switchToNew {
                 let activation = try service.switchProfile(named: status.profile)
-                applyProfileSwitch(activation)
+                snapshotTask?.cancel()
+                selectedProfileName = activation.profile
                 stdout += "\nusing profile \(activation.profile)"
                 profileActionMessage = "Using profile \(activation.profile). Other profile VMs were left running."
             } else {
@@ -530,7 +543,8 @@ final class ConjetAppState: ObservableObject {
         profileActionError = nil
         do {
             let activation = try service.switchProfile(named: profileName)
-            applyProfileSwitch(activation)
+            snapshotTask?.cancel()
+            selectedProfileName = activation.profile
             recordCommand(CommandLogEntry(
                 label: "Use Profile",
                 commandLine: "conjet profile use \(activation.profile)",
@@ -1214,14 +1228,34 @@ final class ConjetAppState: ObservableObject {
         commandLog = Array(commandLog.prefix(80))
     }
 
-    private func applyProfileSwitch(_ activation: ConjetProfileActivationResult) {
-        snapshotTask?.cancel()
-        selectedProfileName = activation.profile
+    private func applyProfileSwitch(to latest: DashboardSnapshot) {
+        let profile = latest.profileContexts.first { $0.isCurrent }
+        if currentProfileContext?.rootHomePath != profile?.rootHomePath {
+            profileConfigDraft = nil
+            savedProfileConfig = nil
+            pendingRestartProfileName = nil
+            showProfileRestartPrompt = false
+        }
+        if selectedProfileName != profile?.name {
+            profileActionMessage = nil
+            profileActionError = nil
+        }
+        selectedProfileName = profile?.name
         selectedContainerID = nil
         selectedImageID = nil
         selectedVolumeID = nil
         pendingContainerSelectionName = nil
         setCommandVMState(nil)
+
+        // Pulse sequence numbers are local to one daemon. Ignore queued frames
+        // from the previous connection and subscribe to the new socket from zero.
+        pulseGeneration += 1
+        pulseSubscriptionTask?.cancel()
+        pulseSubscriptionTask = nil
+        pulseHighWatermark = 0
+        pulseConnected = false
+        pendingPulseRefreshScope = nil
+        if managementUpdatesStarted { startPulseSubscription() }
     }
 
     private func dockerEditorImageReference() -> String {
@@ -1364,6 +1398,7 @@ final class ConjetAppState: ObservableObject {
     private func startPulseSubscription() {
         guard !isQuitting, pulseSubscriptionTask == nil else { return }
         let service = service
+        let generation = pulseGeneration
         pulseSubscriptionTask = Task.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -1374,6 +1409,7 @@ final class ConjetAppState: ObservableObject {
                             return false
                         }
                         Task { @MainActor [weak self] in
+                            guard self?.pulseGeneration == generation else { return }
                             self?.handlePulseFrame(frame)
                         }
                         return true
@@ -1381,7 +1417,7 @@ final class ConjetAppState: ObservableObject {
                 } catch {
                     guard !Task.isCancelled else { return }
                     let delay = await MainActor.run { () -> UInt64 in
-                        self.pulseConnected = false
+                        if self.pulseGeneration == generation { self.pulseConnected = false }
                         return self.pulseReconnectDelayNanoseconds
                     }
                     try? await Task.sleep(nanoseconds: delay)
