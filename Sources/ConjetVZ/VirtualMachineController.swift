@@ -156,7 +156,9 @@ public final class VirtualMachineController {
         return try startJetstreamHVF(manifest: manifest, config: config, store: store, waitMode: waitMode)
     }
 
-    public func startDockerVM(config: ConjetConfig, store: VMImageStore) throws -> VMRuntimeStatus {
+    public func startDockerVM(
+        config: ConjetConfig, store: VMImageStore, buildExitReport: @escaping @Sendable (Bool) -> Void = { _ in }
+    ) throws -> VMRuntimeStatus {
         if config.vmBackend != .qemu { return try startNativeDocker(config: config, store: store) }
         operationLock.lock()
         defer { operationLock.unlock() }
@@ -196,7 +198,7 @@ public final class VirtualMachineController {
                 try run.checkHybridBoot()
             }
             try run.checkHybridBoot()
-            run.recordReadyMemory()
+            run.recordReadyMemory(report: buildExitReport)
             let memory = run.usesDarwinReclaim ? "Darwin free-page reclamation" : "stock QEMU page reporting"
             let message = "QEMU x86_64 Docker API ready with \(memory). \(run.acceleration.message)"
             setProgress(state: .running, phase: "docker-ready", message: message)

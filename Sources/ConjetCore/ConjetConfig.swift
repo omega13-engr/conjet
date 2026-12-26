@@ -78,6 +78,7 @@ public enum ConjetContainerRuntimeKind: String, Codable, CaseIterable, Sendable 
 public enum ConjetQEMUAccelerator: String, Codable, Sendable {
     case tcg
     case hybrid
+    case stock
 }
 
 public struct ConjetQEMUAccelerationStatus: Codable, Equatable, Sendable {
@@ -172,7 +173,7 @@ public struct ConjetVMBackendSelectionStatus: Codable, Equatable, Sendable {
             case .hybrid:
                 self.performanceLane = "qemu-hybrid"
                 self.x86EmulationPolicy = "Hybrid Hypervisor with QEMU TCG fallback (Nehalem, no AVX)"
-            case .tcg:
+            case .tcg, .stock:
                 break
             case nil:
                 self.performanceLane = "qemu-unconfirmed"
@@ -1086,7 +1087,7 @@ public struct ConjetConfig: Codable, Equatable, Sendable {
                 config.vmBackend = backend
             case "vm.qemu_accelerator":
                 guard let accelerator = ConjetQEMUAccelerator(rawValue: parseString(value)) else {
-                    throw ConjetError.decoding("vm.qemu_accelerator must be tcg or hybrid")
+                    throw ConjetError.decoding("vm.qemu_accelerator must be tcg, hybrid or stock")
                 }
                 config.qemuAccelerator = accelerator
             case "vm.enable_rosetta":

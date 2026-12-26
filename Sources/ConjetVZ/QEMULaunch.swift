@@ -38,13 +38,25 @@ struct QEMULaunch {
         func available(_ name: String) -> Bool {
             searchPath.split(separator: ":").contains { executable("\($0)/\(name)") }
         }
-        func tcg(_ reason: String? = nil) throws -> Self {
-            let name = available(darwin) ? darwin : stock
-            guard name == darwin || available(stock) else {
-                let prefix = reason.map { "Hybrid unavailable (\($0)). " } ?? ""
-                throw ConjetError.unavailable("\(prefix)Missing \(stock) for x86_64. Install QEMU or conjet-qemu.")
+        if config.qemuAccelerator == .stock {
+            guard available(stock) else {
+                throw ConjetError.unavailable("Missing \(stock) for --qemu-accel stock. Install QEMU.")
             }
-            return Self(emulator: name, fallbackReason: reason)
+            return Self(emulator: stock, fallbackReason: nil)
+        }
+        func tcg(_ reason: String? = nil) throws -> Self {
+            guard available(darwin) else {
+                // Preserve the compatibility fallback of an explicitly
+                // selected Hybrid profile on machines with only stock QEMU.
+                if let reason, available(stock) {
+                    return Self(emulator: stock, fallbackReason: reason)
+                }
+                let prefix = reason.map { "Hybrid unavailable (\($0)). " } ?? ""
+                throw ConjetError.unavailable(
+                    "\(prefix)Missing \(darwin). Run 'brew install omega13-engr/conjet/conjet-qemu' "
+                    + "or explicitly select --qemu-accel stock without Darwin reclamation.")
+            }
+            return Self(emulator: darwin, fallbackReason: reason)
         }
         guard config.qemuAccelerator == .hybrid else { return try tcg() }
         guard (1...8).contains(config.effectiveVMCPUs) else {

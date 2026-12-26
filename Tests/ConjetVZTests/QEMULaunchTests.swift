@@ -11,6 +11,26 @@ final class QEMULaunchTests: XCTestCase {
         )
     }
 
+    func testStockRequiresOptInEvenWhenEarlierOnPATH() throws {
+        var config = profile()
+        config.qemuAccelerator = .tcg
+        let stock = "/system/qemu-system-x86_64"
+        let custom = "/tools/conjet-qemu-system-x86_64"
+        func resolve(_ paths: Set<String>) throws -> QEMULaunch {
+            try QEMULaunch.resolve(config: config, searchPath: "/system:/tools", executable: paths.contains)
+        }
+        XCTAssertEqual(try resolve([stock, custom]).emulator, "conjet-qemu-system-x86_64")
+        XCTAssertThrowsError(try resolve([stock])) { error in
+            XCTAssertTrue(String(describing: error).contains("brew install omega13-engr/conjet/conjet-qemu"))
+            XCTAssertTrue(String(describing: error).contains("--qemu-accel stock"))
+        }
+        config.qemuAccelerator = .stock
+        let launch = try resolve([stock, custom])
+        XCTAssertEqual(launch.emulator, "qemu-system-x86_64")
+        XCTAssertFalse(launch.usesDarwinReclaim(effective: .tcg))
+        XCTAssertThrowsError(try resolve([custom]))
+    }
+
     func testTCGDefaultsKeepDarwinReclamationAndNeverProbeHybrid() throws {
         var config = profile(cpus: 1)
         config.qemuAccelerator = .tcg

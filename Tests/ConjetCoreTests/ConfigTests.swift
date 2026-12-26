@@ -277,6 +277,13 @@ final class ConfigTests: XCTestCase {
     func testQEMUAccelerationIsExplicitAndScopedToTheX86Profile() throws {
         let original = try ConjetConfig.parseTOML("[vm]\nbackend = \"qemu\"\n")
         XCTAssertEqual(original.qemuAccelerator, .tcg)
+        var stock = original
+        try stock.selectVM(qemuAccelerator: .stock)
+        XCTAssertTrue(stock.requiresStoppedProfile(comparedTo: original))
+        XCTAssertEqual(try ConjetConfig.parseTOML(stock.renderTOML()), stock)
+        try stock.selectVM(architecture: "aarch64")
+        XCTAssertEqual(stock.qemuAccelerator, .tcg)
+        XCTAssertThrowsError(try stock.selectVM(qemuAccelerator: .stock))
         var config = original
         try config.selectVM(qemuAccelerator: .hybrid)
         XCTAssertTrue(config.requiresStoppedProfile(comparedTo: original))

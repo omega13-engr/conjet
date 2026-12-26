@@ -251,7 +251,11 @@ private final class DaemonRuntime: @unchecked Sendable {
                 invalidateStatusCache()
                 let vm: VMRuntimeStatus
                 if config.managesDockerVM {
-                    vm = try vmController.startDockerVM(config: config, store: vmStore)
+                    vm = try vmController.startDockerVM(config: config, store: vmStore) { [weak self] succeeded in
+                        self?.publish(.memoryReclaimed, subjectID: "vm",
+                            message: succeeded ? "QEMU build exit reclaim requested" : "QEMU build exit reclaim failed",
+                            payload: ["reason": "build-exit", "ok": String(succeeded)])
+                    }
                 } else {
                     let manifest = try vmStore.loadManifest()
                     vm = try vmController.start(manifest: manifest, config: config, store: vmStore, waitMode: waitMode)
