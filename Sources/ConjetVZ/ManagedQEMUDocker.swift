@@ -12,7 +12,7 @@ package final class ManagedQEMUDocker {
 
     private let paths: ConjetPaths
     private let config: ConjetConfig
-    private let lima: String
+    private var lima: String?
     private(set) var directBoot = false
     private let launch: QEMULaunch
     private var hybridBoot: QEMUHybridBoot
@@ -60,7 +60,7 @@ package final class ManagedQEMUDocker {
     // Only a confirmed Hybrid run owns this maintenance operation. The
     // management connection never accepts container names or event payloads.
     func containerExited(report: @escaping @Sendable (Bool) -> Void) {
-        guard acceleration.effective == .hybrid, hybridBoot.observedReclaim, let run, run.isRunning else { return }
+        guard acceleration.effective == .hybrid, hybridBoot.observedReclaim, let run, run.isRunning, let lima else { return }
         let pidFile = paths.qemuInstance.appendingPathComponent("qemu.pid")
         let currentRSS: @Sendable () -> Int? = { [agent = run.processIdentifier] in
             Self.residentMiB(pidFile: pidFile, hostAgent: agent)
@@ -155,7 +155,6 @@ package final class ManagedQEMUDocker {
         let searchPath = Self.searchPath(environment)
         self.paths = paths
         self.config = config
-        self.lima = try AMD64Appliance.controller(paths: paths) ?? Self.tool("limactl", searchPath: searchPath)
         _ = try Self.tool("qemu-img", searchPath: searchPath)
         launch = try QEMULaunch.resolve(config: config, searchPath: searchPath)
         hybridBoot = QEMUHybridBoot(cpus: launch.usesHybrid ? config.effectiveVMCPUs : 1)
@@ -174,7 +173,8 @@ package final class ManagedQEMUDocker {
             throw ConjetError.unavailable("Start the QEMU profile before connecting to it")
         }
         let searchPath = Self.searchPath(ProcessInfo.processInfo.environment)
-        let lima = try AMD64Appliance.controller(paths: paths) ?? Self.tool("limactl", searchPath: searchPath)
+        let lima = try AMD64Downloads.prepare(paths: paths, fetch: nil).controller
+            ?? Self.tool("limactl", searchPath: searchPath)
         var env = Self.limaEnvironment(paths: paths, searchPath: searchPath)
         if let term = ProcessInfo.processInfo.environment["TERM"] { env["TERM"] = term }
         return ["-i"] + env.map { "\($0.key)=\($0.value)" }
@@ -344,7 +344,7 @@ package final class ManagedQEMUDocker {
             """
     }
 
-    func start() throws {
+    func start(progress: (String) -> Void, checkCancellation: () throws -> Void) throws {
         let directory = paths.qemuDirectory
         let instance = paths.qemuInstance
         guard instance.appendingPathComponent("ssh.sock.XXXXXXXXXXXXXXXX").path.utf8CString.count <= 104,
@@ -364,7 +364,11 @@ package final class ManagedQEMUDocker {
             }
         }
         let diskExists = try Self.hasDisk(paths: paths)
-        let appliance = try AMD64Appliance.resolve(paths: paths, diskExists: diskExists)
+        let (controller, appliance) = try AMD64Downloads.prepare(
+            paths: paths, fetch: AMD64Downloads.download, progress: progress, checkCancellation: checkCancellation)
+        try checkCancellation()
+        let lima = try controller ?? Self.tool("limactl", searchPath: Self.searchPath(environment))
+        self.lima = lima
         directBoot = appliance != nil
         let image = try diskExists || appliance != nil ? Self.imageURL : Self.imageLocation(paths: paths)
         let data = try Self.configuration(

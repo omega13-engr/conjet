@@ -23,12 +23,12 @@ build-support/build-amd64-core-assets.sh amd64-core-assets
 ```
 
 Transfer the output directory to the Mac. Run
-`build-support/build-amd64-controller.sh amd64-core-assets` and pass
-`--amd64-core-assets amd64-core-assets` to `build-support/stage-macos-app.sh`.
+`build-support/build-amd64-controller.sh amd64-core-assets` and sign
+the controller before preparing [the optional downloads](../../../docs/release.md).
 The controller uses Lima 2.3.1 and its matching guest agent. It bounds
 early SSH connection attempts while QEMU starts the network and reuses
 the verified session because this image has no cloud-init account reset.
-The release candidate workflow runs these steps on the two builders.
+The app release can reuse a previously verified pair across versions.
 
 ## ARM64 appliance
 

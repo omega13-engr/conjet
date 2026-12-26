@@ -16,7 +16,6 @@ Options:
   --rust-target-dir DIR            Rust and network helper build directory
   --native-guest PATH              Include the built static ARM64 guest supervisor
   --native-core-assets DIR         Include the verified native kernel and Core memory helpers
-  --amd64-core-assets DIR          Include the direct-boot AMD64 image, kernel and Lima tools
   --swift-build-system NAME        Override the SwiftPM build system
 USAGE
 }
@@ -32,7 +31,6 @@ SWIFT_SCRATCH_PATH=""
 RUST_TARGET_DIR="$ROOT_DIR/target"
 NATIVE_GUEST=""
 NATIVE_CORE_ASSETS=""
-AMD64_CORE_ASSETS=""
 SWIFT_BUILD_SYSTEM=""
 
 while [ "$#" -gt 0 ]; do
@@ -75,10 +73,6 @@ while [ "$#" -gt 0 ]; do
       ;;
     --native-core-assets)
       NATIVE_CORE_ASSETS="${2:?missing value for --native-core-assets}"
-      shift 2
-      ;;
-    --amd64-core-assets)
-      AMD64_CORE_ASSETS="${2:?missing value for --amd64-core-assets}"
       shift 2
       ;;
     --swift-build-system)
@@ -157,12 +151,6 @@ static_arm64_guest() {
 if [ -n "$NATIVE_GUEST" ]; then
   static_arm64_guest "$NATIVE_GUEST"
 fi
-if [ -n "$AMD64_CORE_ASSETS" ]; then
-  AMD64_CORE_ASSETS="$(CDPATH='' cd -- "$AMD64_CORE_ASSETS" && pwd)"
-  python3 "$ROOT_DIR/build-support/amd64-manifest.py" "$AMD64_CORE_ASSETS"
-  test -x "$AMD64_CORE_ASSETS/bin/limactl"
-  grep -q 'ELF 64-bit .*x86-64.*statically linked' <<<"$(file -b "$AMD64_CORE_ASSETS/share/lima/lima-guestagent.Linux-x86_64")"
-fi
 if [ -n "$NATIVE_CORE_ASSETS" ]; then
   if [ -z "$NATIVE_GUEST" ]; then
     echo "--native-core-assets requires --native-guest" >&2
@@ -228,13 +216,7 @@ fi
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_MACOS" "$APP_TOOLS" "$HELPER_MACOS" "$HELPER_TOOLS"
-if [ -n "$AMD64_CORE_ASSETS" ]; then
-  amd64="$APP_TOOLS/ConjetCoreAMD64"
-  mkdir -p "$amd64/bin" "$amd64/share/lima"
-  install -m 0644 "$AMD64_CORE_ASSETS/"{bzImage,conjet-core-amd64.raw.gz,conjet-core-amd64.json} "$amd64/"
-  install -m 0755 "$AMD64_CORE_ASSETS/bin/limactl" "$amd64/bin/"
-  install -m 0644 "$AMD64_CORE_ASSETS/share/lima/"{LICENSE,NOTICE,lima-guestagent.Linux-x86_64} "$amd64/share/lima/"
-fi
+install -m 0644 "$ROOT_DIR/build-support/amd64-downloads.json" "$APP_TOOLS/"
 mkdir -p "$APP_CONTENTS/Library/LaunchDaemons"
 /usr/bin/ditto "$ROOT_DIR/build-support/dev.conjet.port-helper.plist" "$APP_CONTENTS/Library/LaunchDaemons/dev.conjet.port-helper.plist"
 
@@ -413,9 +395,6 @@ codesign_plain "$HELPER_BUNDLE"
 codesign_tool "$APP_TOOLS/conjet"
 codesign_tool "$APP_TOOLS/$DAEMON_BINARY_NAME"
 codesign_tool "$APP_TOOLS/$PORT_HELPER_BINARY_NAME"
-if [ -n "$AMD64_CORE_ASSETS" ]; then
-  codesign_plain "$APP_TOOLS/ConjetCoreAMD64/bin/limactl"
-fi
 if [ -x "$APP_VMM_TOOLS/$VMM_BINARY_NAME" ]; then
   codesign_tool "$APP_VMM_TOOLS/$VMM_BINARY_NAME"
   codesign_plain "$APP_VMM_TOOLS/$NETWORK_BINARY_NAME"

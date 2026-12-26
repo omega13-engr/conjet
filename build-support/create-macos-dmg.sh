@@ -85,11 +85,7 @@ mkdir -p "$STAGING_ROOT/bin"
 /usr/bin/ditto "$APP_BUNDLE/Contents/Resources/ConjetTools/conjet" "$STAGING_ROOT/bin/conjet"
 /usr/bin/ditto "$APP_BUNDLE/Contents/Resources/ConjetTools/conjetd" "$STAGING_ROOT/bin/conjetd"
 /usr/bin/ditto "$APP_BUNDLE/Contents/Resources/ConjetTools/ConjetCoreVMM" "$STAGING_ROOT/bin/ConjetCoreVMM"
-amd64="$APP_BUNDLE/Contents/Resources/ConjetTools/ConjetCoreAMD64"
-if [ -d "$amd64" ]; then
-  /usr/bin/ditto "$amd64" "$STAGING_ROOT/bin/ConjetCoreAMD64"
-  /usr/bin/codesign --verify --strict "$STAGING_ROOT/bin/ConjetCoreAMD64/bin/limactl"
-fi
+install -m 0644 "$APP_BUNDLE/Contents/Resources/ConjetTools/amd64-downloads.json" "$STAGING_ROOT/bin/"
 native_default="$APP_BUNDLE/Contents/Resources/ConjetTools/native-docker-default"
 if [ -f "$native_default" ]; then
   install -m 0644 "$native_default" "$STAGING_ROOT/bin/native-docker-default"
