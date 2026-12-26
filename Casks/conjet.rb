@@ -1,6 +1,6 @@
 cask "conjet" do
-  version "3.2.15"
-  sha256 "549ef846dacd03a45554883b111c495852615f1601f4f8ce04022d916ed62588"
+  version "3.2.16"
+  sha256 "70143753fae67c37567e2e8deb2d8899a7f3bf8c8fbf9754286d8455d6d34f9e"
 
   url "https://github.com/omega13-engr/conjet/releases/download/conjet-v#{version}/conjet-#{version}-macos-arm64.dmg"
   name "Conjet"
