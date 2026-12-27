@@ -72,7 +72,7 @@ func (p *proxy) ssh(ctx context.Context, command string) *exec.Cmd {
 		"-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "lima-x", command)
 }
 
-// Install a tiny static relay into tmpfs only on the first authorized mount.
+// Install the verified static relay once per VM, in guest tmpfs.
 // The guest disk and image are unchanged.
 func (p *proxy) prepare(ctx context.Context, slot *port) error {
 	p.upload.Lock()
@@ -113,7 +113,7 @@ mv -f "$tmp" relay'`, size, digest.Sum(nil))
 		cmd.Stderr = os.Stderr
 		err = cmd.Run()
 	} else {
-		err = slot.bootstrap(ctx, p, script, guest)
+		err = slot.launch(ctx, p, script, guest)
 	}
 	if err != nil {
 		return fmt.Errorf("install guest bind relay: %w", err)
@@ -131,6 +131,9 @@ func (p *proxy) start(ctx context.Context, peer *net.UnixConn, m *mount, source 
 		return "", errors.New("invalid mount ID")
 	}
 	if _, err := hex.DecodeString(m.ID); err != nil {
+		return "", err
+	}
+	if err := p.warmup.claim(ctx); err != nil {
 		return "", err
 	}
 	slot, host := p.reserve()
@@ -206,7 +209,7 @@ func (p *proxy) start(ctx context.Context, peer *net.UnixConn, m *mount, source 
 		return "", err
 	}
 	if slot != nil {
-		if err = slot.attach(p, m.ID, mode); err != nil {
+		if err = slot.attach(ctx, p, m.ID, mode); err != nil {
 			return "", err
 		}
 		slot = nil // acknowledgement owns the lock

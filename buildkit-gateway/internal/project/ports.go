@@ -23,6 +23,54 @@ type port struct {
 	expiry  *time.Timer
 }
 
+// Only the first successful Docker info response prepares a worker. If container
+// creation wins the race, it uses the normal on-demand path.
+// No client descriptor, mount key or host source is passed to the worker here.
+type warmup struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (w *warmup) begin(prepare func()) {
+	w.once.Do(func() {
+		w.done = make(chan struct{})
+		go func() {
+			defer close(w.done)
+			prepare()
+		}()
+	})
+}
+
+func (w *warmup) claim(ctx context.Context) error {
+	w.once.Do(func() {}) // Skip speculative setup if real work arrived first.
+	if w.done == nil {
+		return ctx.Err()
+	}
+	select {
+	case <-w.done:
+	case <-ctx.Done():
+	}
+	return ctx.Err()
+}
+
+func (p *proxy) prepareWorker() {
+	// Profiles with no private virtio transport stay entirely on demand.
+	info, err := os.Lstat(filepath.Join(p.home, "b0.sock"))
+	if err != nil || info.Mode()&os.ModeSocket == 0 || p.ctx.Err() != nil {
+		return
+	}
+	slot := &p.ports[0]
+	slot.Lock()
+	defer slot.Unlock()
+	ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
+	defer cancel()
+	// A failed transfer leaves p.ready false. Retry from the first
+	// authorized mount, with its own request deadline.
+	if p.prepare(ctx, slot) == nil && slot.cancel != nil {
+		slot.retireAfter(time.Minute)
+	}
+}
+
 func (p *proxy) reserve() (*port, *os.File) {
 	for i := range p.ports {
 		slot := &p.ports[i]
@@ -53,9 +101,13 @@ func (s *port) stop() {
 	}
 }
 
-func (s *port) launch(p *proxy, prefix string) error {
-	ctx, cancel := context.WithCancel(p.ctx)
-	worker := p.ssh(ctx, prefix+"exec sudo -n "+guestRoot+"relay port "+strconv.Itoa(s.index))
+func (s *port) launch(ctx context.Context, p *proxy, script string, guest io.Reader) error {
+	life, cancel := context.WithCancel(p.ctx)
+	command := "exec sudo -n " + guestRoot + "relay port " + strconv.Itoa(s.index)
+	if guest != nil {
+		command = script + " && " + command
+	}
+	worker := p.ssh(life, command)
 	worker.Stderr = os.Stderr
 	control, err := worker.StdinPipe()
 	if err != nil {
@@ -74,39 +126,43 @@ func (s *port) launch(p *proxy, prefix string) error {
 	}
 	s.control, s.ack, s.cancel = control, ack, cancel
 	go func() { _ = worker.Wait() }()
-	return nil
-}
-
-func (s *port) bootstrap(ctx context.Context, p *proxy, script string, guest io.Reader) error {
-	if err := s.launch(p, script+" && printf Y && "); err != nil {
-		return err
+	stop := context.AfterFunc(ctx, cancel)
+	if guest != nil {
+		_, err = io.Copy(control, guest)
 	}
-	stop := context.AfterFunc(ctx, s.cancel)
-	_, err := io.Copy(s.control, guest)
 	var ready [1]byte
 	if err == nil {
-		_, err = io.ReadFull(s.ack, ready[:])
+		_, err = io.ReadFull(ack, ready[:])
 	}
 	if !stop() || err != nil || ready[0] != 'Y' {
 		s.stop()
-		return fmt.Errorf("failed to stage the guest mount helper")
+		return fmt.Errorf("guest mount helper did not confirm readiness")
 	}
 	return nil
 }
 
-func (s *port) attach(p *proxy, key, mode string) error {
+func (s *port) attach(ctx context.Context, p *proxy, key, mode string) error {
 	if s.expiry != nil && !s.expiry.Stop() {
 		s.stop()
 	}
 	s.expiry = nil
-	if s.cancel == nil {
-		if err := s.launch(p, ""); err != nil {
+	// An idle SSH session can have ended. Retry only if no part of the
+	// lease was delivered. Never replay a partially accepted mount.
+	for {
+		reused := s.cancel != nil
+		if !reused {
+			if err := s.launch(ctx, p, "", nil); err != nil {
+				return err
+			}
+		}
+		n, err := fmt.Fprintln(s.control, key, mode)
+		if err == nil {
+			break
+		}
+		s.stop()
+		if !reused || n != 0 {
 			return err
 		}
-	}
-	if _, err := fmt.Fprintln(s.control, key, mode); err != nil {
-		s.stop()
-		return err
 	}
 	go func() {
 		defer s.Unlock()
@@ -115,15 +171,20 @@ func (s *port) attach(p *proxy, key, mode string) error {
 			s.stop()
 			return
 		}
-		var expiry *time.Timer
-		expiry = time.AfterFunc(10*time.Second, func() {
-			s.Lock()
-			defer s.Unlock()
-			if s.expiry == expiry {
-				s.stop()
-			}
-		})
-		s.expiry = expiry
+		s.retireAfter(10 * time.Second)
 	}()
 	return nil
+}
+
+// Called with the port locked. An expired timer cannot retire a new lease.
+func (s *port) retireAfter(delay time.Duration) {
+	var expiry *time.Timer
+	expiry = time.AfterFunc(delay, func() {
+		s.Lock()
+		defer s.Unlock()
+		if s.expiry == expiry {
+			s.stop()
+		}
+	})
+	s.expiry = expiry
 }

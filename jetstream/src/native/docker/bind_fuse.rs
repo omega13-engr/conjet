@@ -292,6 +292,17 @@ impl Files {
         Ok(directory)
     }
 
+    // Only the QEMU read-only directory path revalidates cached file versions
+    // on OPEN. Reuse attributes for the burst of fstat calls around a read.
+    // Leave entry_valid at zero so every path lookup still reaches the host.
+    fn attr_valid_nsec(&self, info: &Metadata) -> u32 {
+        if self.read_versions.is_some() && info.is_file() {
+            1_000_000
+        } else {
+            0
+        }
+    }
+
     fn entry(
         &mut self,
         parent: u64,
@@ -331,6 +342,7 @@ impl Files {
         let mut out = vec![0; 128];
         put_wide(&mut out, 0, id);
         put_wide(&mut out, 8, id);
+        put_word(&mut out, 36, self.attr_valid_nsec(info));
         attr(&mut out[40..], id, info, identity);
         Ok((id, out))
     }
@@ -645,6 +657,7 @@ impl Files {
                     Identity::read(file, self.host_identity)?
                 };
                 let mut out = vec![0; 104];
+                put_word(&mut out, 8, self.attr_valid_nsec(&info));
                 let attributes = &mut out[16..];
                 attr(attributes, node, &info, identity);
                 if self.single_file && node == ROOT {
@@ -1009,6 +1022,26 @@ pub(super) fn serve(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn read_only_attr_timeout_never_caches_names_or_directories() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("value"), b"hello").unwrap();
+        fs::create_dir(root.path().join("child")).unwrap();
+        let mut files =
+            Files::new(File::open(root.path()).unwrap(), false, Identity::ROOT).unwrap();
+        let native = files.dispatch(1, ROOT, b"value\0", Identity::ROOT).unwrap();
+        assert_eq!(&native[16..40], &[0; 24]);
+        files.read_versions = Some(BTreeMap::new());
+        for (name, expected) in [(b"value\0", 1_000_000), (b"child\0", 0)] {
+            let entry = files.dispatch(1, ROOT, name, Identity::ROOT).unwrap();
+            assert_eq!(&entry[16..36], &[0; 20]);
+            assert_eq!(word(&entry, 36).unwrap(), expected);
+            let node = wide(&entry, 0).unwrap();
+            let stat = files.dispatch(3, node, &[0; 16], Identity::ROOT).unwrap();
+            assert_eq!(word(&stat, 8).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn read_only_pages_require_a_fresh_open_and_unchanged_host_version() {

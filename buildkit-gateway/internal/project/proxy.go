@@ -22,6 +22,7 @@ type clientKey struct{}
 
 type proxy struct {
 	ports       [4]port
+	warmup      warmup
 	ctx         context.Context
 	home, tools string
 	removable   bool
@@ -190,6 +191,20 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			http.Error(w, "Docker endpoint unavailable", http.StatusBadGateway)
 		},
+	}
+	// GET /info is the last request in DockerSocketReadinessProbe. Let
+	// Docker finish the entire probe before competing for guest CPU.
+	if len(parts) == 1 && parts[0] == "info" && r.Method == "GET" {
+		var ready bool
+		forward.ModifyResponse = func(resp *http.Response) error {
+			ready = resp.StatusCode == http.StatusOK
+			return nil
+		}
+		forward.ServeHTTP(w, r)
+		if ready {
+			p.warmup.begin(p.prepareWorker)
+		}
+		return
 	}
 	reject := func(err error) {
 		w.Header().Set("Content-Type", "application/json")

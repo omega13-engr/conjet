@@ -216,6 +216,11 @@ func worker(index string) error {
 	if device == "" {
 		return fmt.Errorf("missing bind port %s", index)
 	}
+	// Confirm that the verified executable started and located the port.
+	// Do not open a device or create a mount until a lease arrives.
+	if _, err := os.Stdout.Write([]byte("Y")); err != nil {
+		return err
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		key, mode, ok := strings.Cut(scanner.Text(), " ")
