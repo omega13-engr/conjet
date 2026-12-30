@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	bridge "conjet.dev/buildkit-gateway"
+	"conjet.dev/buildkit-gateway/internal/project"
 )
 
 func main() {
@@ -23,7 +24,21 @@ func main() {
 	flag.StringVar(&options.DockerConfig, "docker-config", "", "private Docker CLI configuration")
 	flag.StringVar(&options.Worker, "worker", "", "profile-owned pinned BuildKit worker")
 	flag.StringVar(&options.ArchiveRoot, "archive-root", "", "private temporary export directory")
+	var shared []string
+	binds := flag.Bool("qemu-binds", false, "serve Docker project mounts on a private QEMU socket")
+	removable := flag.Bool("removable", false, "allow removable project sources")
+	flag.Func("shared", "existing explicit Lima share", func(v string) error { shared = append(shared, v); return nil })
 	flag.Parse()
+	if *binds {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		go func() { _, _ = io.Copy(io.Discard, os.Stdin); stop() }()
+		if err := project.Run(ctx, address, options.NativeSocket, shared, *removable); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if watch != "" && flag.NFlag() == 1 && flag.NArg() == 0 {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

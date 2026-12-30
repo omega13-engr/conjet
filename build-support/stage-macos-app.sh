@@ -133,6 +133,7 @@ PORT_HELPER_BINARY_NAME="conjet-port-helper"
 VMM_BINARY_NAME="Conjet Core"
 NETWORK_BINARY_NAME="conjet-network"
 BUILDKIT_BINARY_NAME="conjet-buildkit-bridge"
+BIND_GUEST_NAME="conjet-bind-linux-amd64"
 SWARM_BINARY_NAME="conjet-swarm-companion"
 SWARM_PEER_BINARY_NAME="conjet-swarm-peer-linux-arm64"
 
@@ -201,6 +202,8 @@ if [ -f "$ROOT_DIR/jetstream/Cargo.toml" ]; then
     cd "$ROOT_DIR/buildkit-gateway"
     CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' \
       -o "$RUST_TARGET_DIR/release/$BUILDKIT_BINARY_NAME" ./cmd/conjet-buildkit-bridge
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' \
+      -o "$RUST_TARGET_DIR/release/$BIND_GUEST_NAME" ./cmd/conjet-bind-guest
   )
   (
     cd "$ROOT_DIR/swarm-compatibility"
@@ -236,6 +239,9 @@ if [ -x "$RUST_TARGET_DIR/release/jetstream" ]; then
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$NETWORK_BINARY_NAME" "$HELPER_VMM_TOOLS/$NETWORK_BINARY_NAME"
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$BUILDKIT_BINARY_NAME" "$APP_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$BUILDKIT_BINARY_NAME" "$HELPER_VMM_TOOLS/$BUILDKIT_BINARY_NAME"
+  for tools in "$APP_VMM_TOOLS" "$HELPER_VMM_TOOLS"; do
+    install -m 0644 "$RUST_TARGET_DIR/release/$BIND_GUEST_NAME" "$tools/$BIND_GUEST_NAME"
+  done
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$SWARM_BINARY_NAME" "$APP_VMM_TOOLS/$SWARM_BINARY_NAME"
   /usr/bin/ditto "$RUST_TARGET_DIR/release/$SWARM_BINARY_NAME" "$HELPER_VMM_TOOLS/$SWARM_BINARY_NAME"
   if [ -n "$NATIVE_GUEST" ]; then

@@ -20,8 +20,9 @@ package final class ManagedQEMUDocker {
     private var run: ConjetCoreRustVMMRun?
     private var exitReclaim = HybridExitReclaim()
     private var buildReclaim: QEMUBuildReclaim?
+    private var projectBinds: QEMUProjectBinds?
 
-    var isRunning: Bool { run?.isRunning == true }
+    var isRunning: Bool { run?.isRunning == true && projectBinds?.isRunning != false }
     var diagnostic: String? { run?.resultSnapshot()?.message }
     var usesDarwinReclaim: Bool { launch.usesDarwinReclaim(effective: acceleration.effective) }
     private var memoryMessage: String {
@@ -75,7 +76,7 @@ package final class ManagedQEMUDocker {
                "--", "sudo", "-n", "/bin/sh", "-ec"]
         // Only observe the live VM. Failure of this optional optimization
         // must not block Docker readiness or disable virtio page reporting.
-        buildReclaim = try? QEMUBuildReclaim(helper: helper, socket: paths.dockerSocket, footprint: {
+        buildReclaim = try? QEMUBuildReclaim(helper: helper, socket: QEMUProjectBinds.backend(paths, config), footprint: {
             Self.residentMiB(pidFile: pidFile, hostAgent: agent, includeCompressed: true)
         }, reclaim: { growth in
             let script = QEMUBuildReclaim.script(growthMiB: growth, reserveMiB: reserve)
@@ -201,6 +202,7 @@ package final class ManagedQEMUDocker {
         hybridBoot = QEMUHybridBoot(cpus: launch.usesHybrid ? config.effectiveVMCPUs : 1)
         var env = Self.limaEnvironment(paths: paths, searchPath: searchPath)
         env["QEMU_SYSTEM_X86_64"] = launch.command(cpus: config.effectiveVMCPUs)
+            + QEMUProjectBinds.transport(paths, config)
         self.environment = env
     }
 
@@ -286,7 +288,7 @@ package final class ManagedQEMUDocker {
             "containerd": ["system": false, "user": false],
             "upgradePackages": false, "propagateProxyEnv": false,
             "hostResolver": ["hosts": ["host.docker.internal": "host.lima.internal"]],
-            "portForwards": [["guestSocket": "/run/conjet-docker.sock", "hostSocket": paths.dockerSocket.path]],
+            "portForwards": [["guestSocket": "/run/conjet-docker.sock", "hostSocket": QEMUProjectBinds.backend(paths, config).path]],
         ]
         if let appliance {
             spec["images"] = [appliance.image]
@@ -427,6 +429,9 @@ package final class ManagedQEMUDocker {
         if !diskExists { try appliance?.pinNewDisk(paths: paths) }
         try process.start()
         run = process
+        if config.enableHostMounts {
+            projectBinds = try QEMUProjectBinds(paths: paths, config: config, environment: environment)
+        }
     }
 
     func stop() -> Bool {
@@ -437,9 +442,10 @@ package final class ManagedQEMUDocker {
         buildReclaim?.cancel()
         // A foreground Lima host agent handles SIGINT via a QMP powerdown.
         let stopped = !run.isRunning || run.stop(timeoutSeconds: 18, interrupt: true)
+        let mountsStopped = projectBinds?.finish() ?? true
         let instance = paths.qemuInstance
         let drained = buildReclaim?.finish() ?? true
-        return stopped && drained && exitReclaim.finish() && ["ha.pid", "qemu.pid"].allSatisfy {
+        return stopped && mountsStopped && drained && exitReclaim.finish() && ["ha.pid", "qemu.pid"].allSatisfy {
             !FileManager.default.fileExists(atPath: instance.appendingPathComponent($0).path)
         }
     }
