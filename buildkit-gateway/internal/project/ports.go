@@ -23,8 +23,8 @@ type port struct {
 	expiry  *time.Timer
 }
 
-// Only the first successful Docker info response prepares a worker. If container
-// creation wins the race, it uses the normal on-demand path.
+// The first connection to Lima's private forward starts preparation. If
+// container creation wins the race, it uses the normal on-demand path.
 // No client descriptor, mount key or host source is passed to the worker here.
 type warmup struct {
 	once sync.Once
@@ -54,19 +54,26 @@ func (w *warmup) claim(ctx context.Context) error {
 }
 
 func (p *proxy) prepareWorker() {
-	// Profiles with no private virtio transport stay entirely on demand.
-	info, err := os.Lstat(filepath.Join(p.home, "b0.sock"))
-	if err != nil || info.Mode()&os.ModeSocket == 0 || p.ctx.Err() != nil {
-		return
-	}
+	// Use port zero exclusively for a single verified upload. Close the
+	// transport before releasing the slot for its first FUSE connection.
 	slot := &p.ports[0]
 	slot.Lock()
 	defer slot.Unlock()
 	ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
 	defer cancel()
-	// A failed transfer leaves p.ready false. Retry from the first
-	// authorized mount, with its own request deadline.
-	if p.prepare(ctx, slot) == nil && slot.cancel != nil {
+	path := filepath.Join(p.home, "b0.sock")
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSocket == 0 {
+		return
+	}
+	data, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return
+	}
+	defer data.Close()
+	stop := context.AfterFunc(ctx, func() { data.Close() })
+	defer stop()
+	// Missing ports and failed transfers leave the SSH fallback available.
+	if p.prepare(ctx, slot, data) == nil && slot.cancel != nil {
 		slot.retireAfter(time.Minute)
 	}
 }
@@ -101,10 +108,10 @@ func (s *port) stop() {
 	}
 }
 
-func (s *port) launch(ctx context.Context, p *proxy, script string, guest io.Reader) error {
+func (s *port) launch(ctx context.Context, p *proxy, script string, upload func(io.Writer) error) error {
 	life, cancel := context.WithCancel(p.ctx)
 	command := "exec sudo -n " + guestRoot + "relay port " + strconv.Itoa(s.index)
-	if guest != nil {
+	if upload != nil {
 		command = script + " && " + command
 	}
 	worker := p.ssh(life, command)
@@ -127,8 +134,8 @@ func (s *port) launch(ctx context.Context, p *proxy, script string, guest io.Rea
 	s.control, s.ack, s.cancel = control, ack, cancel
 	go func() { _ = worker.Wait() }()
 	stop := context.AfterFunc(ctx, cancel)
-	if guest != nil {
-		_, err = io.Copy(control, guest)
+	if upload != nil {
+		err = upload(control)
 	}
 	var ready [1]byte
 	if err == nil {

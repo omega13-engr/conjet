@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -202,6 +202,47 @@ fn descend(anchor: &File, relative: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn teardown_requires_a_valid_guest_ack_even_after_a_queued_forget() {
+        use std::io::Read;
+
+        let root = tempfile::tempdir().unwrap();
+        for valid in [true, false] {
+            let (host, mut guest) = UnixStream::pair().unwrap();
+            guest
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let session = Session::spawn(
+                BindMount {
+                    target: "/work".into(),
+                    lease: "a".repeat(32),
+                    read_only: true,
+                    file: false,
+                },
+                File::open(root.path()).unwrap(),
+                Stream::unix(host, None).unwrap(),
+                None,
+            )
+            .unwrap();
+            let responder = thread::spawn(move || {
+                let mut signal = [0; 16];
+                guest.read_exact(&mut signal).unwrap();
+                assert_eq!(signal[0], 16);
+                assert_eq!(signal[1..], [0; 15]);
+                // FORGET has no reply. Its trailing bytes and the next
+                // request may arrive in the same read.
+                let mut frames = [0; 88];
+                frames[0] = 48;
+                frames[4] = 2;
+                frames[48] = 40;
+                frames[56] = u8::from(!valid);
+                guest.write_all(&frames).unwrap();
+            });
+            assert_eq!(session.finish().is_ok(), valid);
+            responder.join().unwrap();
+        }
+    }
 
     #[test]
     fn shares_cover_descendants_with_specific_permissions_and_no_symlink_escape() {
@@ -632,7 +673,6 @@ impl SingleBinding {
         owner: &Owner,
         workload_uid: Option<u64>,
     ) -> anyhow::Result<Session> {
-        use super::bind_fuse;
         let lease = hex(&random::<16>()?);
         let binding = self.mount(lease.clone())?;
         let source = self
@@ -646,6 +686,26 @@ impl SingleBinding {
             .scoped_peer()
             .map_err(|error| anyhow!(error.1))?
             .bind(&lease, self.read_only)?;
+        Session::spawn(binding, source, stream, workload_uid)
+    }
+}
+
+pub(super) struct Session {
+    pub binding: BindMount,
+    writer: Arc<Mutex<Stream>>,
+    completion: mpsc::Receiver<()>,
+    worker: Option<JoinHandle<io::Result<()>>>,
+}
+
+impl Session {
+    fn spawn(
+        binding: BindMount,
+        source: File,
+        stream: Stream,
+        workload_uid: Option<u64>,
+    ) -> anyhow::Result<Self> {
+        use super::bind_fuse;
+
         let writer = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
         if writer < 0 {
             return Err(io::Error::last_os_error().into());
@@ -653,27 +713,24 @@ impl SingleBinding {
         let writer = UnixStream::from(unsafe { OwnedFd::from_raw_fd(writer) });
         let writer = Arc::new(Mutex::new(Stream::unix(writer, None)?));
         let remote = Arc::clone(&writer);
-        let writable = !self.read_only;
+        let writable = !binding.read_only;
+        let (finished, completion) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("native-host-bind".into())
             .spawn(move || {
-                bind_fuse::serve(stream, &remote, source, writable, workload_uid, false)
+                let result =
+                    bind_fuse::serve(stream, &remote, source, writable, workload_uid, false);
+                let _ = finished.send(());
+                result
             })?;
-        Ok(Session {
+        Ok(Self {
             binding,
             writer,
+            completion,
             worker: Some(worker),
         })
     }
-}
 
-pub(super) struct Session {
-    pub binding: BindMount,
-    writer: Arc<Mutex<Stream>>,
-    worker: Option<JoinHandle<io::Result<()>>>,
-}
-
-impl Session {
     pub(super) fn finish(mut self) -> anyhow::Result<()> {
         let mut signal = [0; 16];
         signal[..4].copy_from_slice(&16u32.to_le_bytes());
@@ -684,21 +741,16 @@ impl Session {
                 .write_all(&signal)
                 .context("request native bind teardown")?;
         }
-        let deadline = Instant::now() + Duration::from_secs(6);
-        while !self
-            .worker
-            .as_ref()
-            .expect("native bind worker")
-            .is_finished()
-            && Instant::now() < deadline
+        // Wake on the guest acknowledgement. The join still propagates
+        // protocol errors and panics, including a disconnected notifier.
+        if let Err(mpsc::RecvTimeoutError::Timeout) =
+            self.completion.recv_timeout(Duration::from_secs(6))
         {
-            thread::sleep(Duration::from_millis(2));
-        }
-        let worker = self.worker.take().expect("native bind worker");
-        if !worker.is_finished() {
             self.disconnect();
         }
-        worker
+        self.worker
+            .take()
+            .expect("native bind worker")
             .join()
             .map_err(|_| anyhow!("native bind worker failed"))?
             .context("verify native bind teardown")

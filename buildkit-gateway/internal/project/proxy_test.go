@@ -82,34 +82,77 @@ func TestIdleWorkerExpiresOnlyOnCurrentTimer(t *testing.T) {
 	})
 }
 
-func TestOnlyHealthyDockerCanPrepareWithoutGrantingAccess(t *testing.T) {
-	docker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("offline") {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer docker.Close()
+func TestPreparationRequiresConnectedForwardAndNeverGrantsAccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	p := proxy{ctx: ctx, home: t.TempDir(), transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp", docker.Listener.Addr().String())
-		},
-	}}
-	defer p.transport.CloseIdleConnections()
-	for _, path := range []string{"/_ping", "/version", "/info?offline", "/v1.47/info"} {
-		req := httptest.NewRequestWithContext(ctx, "GET", path, nil)
-		rec := httptest.NewRecorder()
-		p.ServeHTTP(rec, req)
-		if (p.warmup.done != nil) != (path == "/v1.47/info") {
-			t.Fatalf("unexpected preparation for %s, response %d", path, rec.Code)
-		}
+	// A macOS Unix socket path may not exceed 103 bytes.
+	home, err := os.MkdirTemp("", "qb")
+	if err != nil {
+		t.Fatal(err)
 	}
-	// No private port exists in this profile, so warming is a no-op.
+	defer os.RemoveAll(home)
+	p := proxy{ctx: ctx, home: home}
+	path := filepath.Join(home, "q.sock")
+	transport := p.dockerTransport(path)
+	defer transport.CloseIdleConnections()
+	if conn, err := transport.DialContext(ctx, "", ""); err == nil {
+		conn.Close()
+		t.Fatal("unexpected connection without a private forward")
+	}
+	if p.warmup.done != nil {
+		t.Fatal("failed dial triggered preparation")
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	conn, err := transport.DialContext(ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if p.warmup.done == nil {
+		t.Fatal("private forward did not trigger preparation")
+	}
+	// No virtio port exists. The normal on-demand transfer must remain available.
 	if err := p.warmup.claim(ctx); err != nil || p.ready || len(p.containers) != 0 {
 		t.Fatalf("unexpected grants or upload: %v", err)
+	}
+}
+
+func TestUploadUsesOnlyTheSelectedTransport(t *testing.T) {
+	const payload = "test helper"
+	var control strings.Builder
+	if err := uploadHelper(&control, nil, strings.NewReader(payload)); err != nil || control.String() != payload {
+		t.Fatalf("management stream upload: %v", err)
+	}
+	for _, marker := range []string{"B", "R"} {
+		control.Reset()
+		host, guest := net.Pipe()
+		deadline := time.Now().Add(2 * time.Second)
+		host.SetDeadline(deadline)
+		guest.SetDeadline(deadline)
+		received := make(chan string, 1)
+		go func() {
+			defer guest.Close()
+			io.WriteString(guest, marker)
+			data, _ := io.ReadAll(guest)
+			received <- string(data)
+		}()
+		err := uploadHelper(&control, host, strings.NewReader(payload))
+		host.Close()
+		raw := <-received
+		if control.Len() != 0 {
+			t.Fatal("helper leaked onto the control stream")
+		}
+		if marker == "B" {
+			if err != nil || raw != payload {
+				t.Fatalf("private upload: %v, got %q", err, raw)
+			}
+		} else if err == nil || raw != "" {
+			t.Fatal("unexpected marker allowed an upload")
+		}
 	}
 }
 

@@ -4,7 +4,7 @@ mod watch;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{File, Metadata};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -233,7 +233,9 @@ impl Files {
             directories: BTreeMap::new(),
             next: ROOT + 1,
             events: None,
-            read_versions: None,
+            // Both relays revalidate a regular file on each OPEN. Never
+            // retain pages across opens of mutable or single-file mounts.
+            read_versions: (!writable && !single_file).then(BTreeMap::new),
         })
     }
 
@@ -244,7 +246,10 @@ impl Files {
     }
 
     fn regular(&self, file: &File) -> io::Result<Metadata> {
-        let info = file.metadata()?;
+        self.check_regular(file.metadata()?)
+    }
+
+    fn check_regular(&self, info: Metadata) -> io::Result<Metadata> {
         if !info.is_file()
             || info.dev() != self.device
             || info.nlink() > 1
@@ -260,7 +265,7 @@ impl Files {
     fn entry_info(&self, file: &File) -> io::Result<Metadata> {
         let info = file.metadata()?;
         if !info.is_dir() {
-            return self.regular(file);
+            return self.check_regular(info);
         }
         if self.single_file || info.dev() != self.device || info.uid() != unsafe { libc::geteuid() }
         {
@@ -292,8 +297,7 @@ impl Files {
         Ok(directory)
     }
 
-    // Only the QEMU read-only directory path revalidates cached file versions
-    // on OPEN. Reuse attributes for the burst of fstat calls around a read.
+    // Reuse attributes for the burst of fstat calls around a read.
     // Leave entry_valid at zero so every path lookup still reaches the host.
     fn attr_valid_nsec(&self, info: &Metadata) -> u32 {
         if self.read_versions.is_some() && info.is_file() {
@@ -356,6 +360,10 @@ impl Files {
                 return Err(io::Error::from_raw_os_error(libc::EROFS));
             }
             self.root.try_clone()
+        } else if parent == ROOT {
+            // openat borrows the pinned root. No need to duplicate its
+            // descriptor for every lookup and open of a direct child.
+            open_at(&self.root, name, HOST_FLAGS | flags, 0)
         } else {
             open_at(&self.directory(parent)?, name, HOST_FLAGS | flags, 0)
         }
@@ -909,7 +917,7 @@ fn deliver_events(files: &mut Files, writer: &Mutex<Stream>) -> io::Result<()> {
 }
 
 pub(super) fn serve(
-    mut stream: Stream,
+    stream: Stream,
     writer: &Mutex<Stream>,
     source: File,
     writable: bool,
@@ -917,20 +925,21 @@ pub(super) fn serve(
     guest_port: bool,
 ) -> io::Result<()> {
     let mut files = Files::new(source, writable, Identity::for_host(workload_uid))?;
-    if guest_port && !writable && !files.single_file {
-        files.read_versions = Some(BTreeMap::new());
-    }
+    // Most requests fit in one read. Keep any bytes from the next frame
+    // (including flow-control acknowledgements) in the same reader.
+    let mut stream = BufReader::with_capacity(4096, stream);
     let mut buffer = vec![0; REQUEST_LIMIT];
     loop {
-        deliver_events(&mut files, writer)?;
-        let deadline = files
-            .events
-            .as_ref()
-            .map(|_| Instant::now() + Duration::from_millis(50));
-        match stream.readable(deadline) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
-            Err(error) => return Err(error),
+        // Stream::read already polls. Only an idle event watcher needs
+        // a timed wakeup when there is no buffered request to service.
+        if files.events.is_some() && stream.buffer().is_empty() {
+            deliver_events(&mut files, writer)?;
+            let deadline = Some(Instant::now() + Duration::from_millis(50));
+            match stream.get_ref().readable(deadline) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+                Err(error) => return Err(error),
+            }
         }
         // Drain old-node events before a replacement lookup can return its new ID.
         deliver_events(&mut files, writer)?;
@@ -1003,9 +1012,11 @@ pub(super) fn serve(
             for (index, part) in reply.chunks(4096).enumerate() {
                 if index > 0 {
                     let mut ack = [0];
-                    stream.deadline(Some(Instant::now() + Duration::from_secs(5)));
+                    stream
+                        .get_mut()
+                        .deadline(Some(Instant::now() + Duration::from_secs(5)));
                     stream.read_exact(&mut ack)?;
-                    stream.deadline(None);
+                    stream.get_mut().deadline(None);
                     if ack != [b'+'] {
                         return Err(io::ErrorKind::InvalidData.into());
                     }
@@ -1030,9 +1041,20 @@ mod tests {
         fs::create_dir(root.path().join("child")).unwrap();
         let mut files =
             Files::new(File::open(root.path()).unwrap(), false, Identity::ROOT).unwrap();
-        let native = files.dispatch(1, ROOT, b"value\0", Identity::ROOT).unwrap();
-        assert_eq!(&native[16..40], &[0; 24]);
-        files.read_versions = Some(BTreeMap::new());
+        let mut writable =
+            Files::new(File::open(root.path()).unwrap(), true, Identity::ROOT).unwrap();
+        let entry = writable
+            .dispatch(1, ROOT, b"value\0", Identity::ROOT)
+            .unwrap();
+        assert_eq!(&entry[16..40], &[0; 24]);
+        assert!(writable.read_versions.is_none());
+        let single = Files::new(
+            File::open(root.path().join("value")).unwrap(),
+            false,
+            Identity::ROOT,
+        )
+        .unwrap();
+        assert!(single.read_versions.is_none());
         for (name, expected) in [(b"value\0", 1_000_000), (b"child\0", 0)] {
             let entry = files.dispatch(1, ROOT, name, Identity::ROOT).unwrap();
             assert_eq!(&entry[16..36], &[0; 20]);
@@ -1050,7 +1072,6 @@ mod tests {
         fs::write(&path, b"first").unwrap();
         let mut files =
             Files::new(File::open(root.path()).unwrap(), false, Identity::ROOT).unwrap();
-        files.read_versions = Some(BTreeMap::new());
         let entry = files.dispatch(1, ROOT, b"value\0", Identity::ROOT).unwrap();
         let node = wide(&entry, 0).unwrap();
         let mut open = || {

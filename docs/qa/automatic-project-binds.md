@@ -1,17 +1,114 @@
 # Automatic project bind validation
 
-The 3.2.18 candidate was tested on a local Apple silicon MacBook with
-isolated Conjet homes and Docker sockets. The macOS app was staged with
-an ad hoc signature and verified with `codesign --verify --deep --strict`.
-The Docker CLI and Compose plugin used the socket for each test profile.
-The machines used two vCPUs, 4 GiB RAM and 16 GiB persistent disks.
+## Mac Studio comparison
+
+We ran the bind checks on Gemma, an M3 Ultra Mac Studio. Each version
+used the same build settings, two vCPUs, 4 GiB of memory and a 16 GiB
+persistent disk. The staged apps passed `codesign --verify --deep --strict`.
+We built the Swift tools in debug mode, the Rust VMM in release mode
+and the Go helpers with the packaging script. The AMD64 engine used
+Conjet QEMU with multithreaded TCG.
+
+The reference is the 3.2.17 release source (`95c4a83`) with the migrations
+folder explicitly shared read-only. Both 3.2.18 versions use automatic
+binds and zero configured shares. Each engine reused a single benchmark
+disk across all three builds, separate from the PostgreSQL checks.
+
+### What changed
+
+- The AMD64 proxy begins setup on the first connection to Lima's private
+  Docker forward. The signed bundle supplies the executable. A private
+  virtio port carries the bytes after a guest handshake. The management
+  connection carries the expected length and SHA-256 digest. The guest
+  publishes the helper in its private tmpfs only after verification.
+- Preparation passes no host file, client descriptor or mount identifier.
+  The proxy closes the upload connection before the port can carry a
+  mount. Preparation has a five-second deadline. An authorized request
+  can retry over the management connection. An unused worker expires
+  after one minute or ten seconds after a lease ends.
+- Both engines buffer short FUSE requests and avoid redundant descriptor
+  operations. ARM64 teardown waits for a completion signal and joins the
+  worker to check the guest acknowledgement.
+- For read-only directory mounts, both engines revalidate each regular
+  file on open. Guest page reuse requires an unchanged file identity,
+  size, modification time and change time. Regular-file attributes can
+  be reused for 1 ms. Names and directory attributes have zero validity.
+  Writable and single-file mounts are excluded from this optimization.
+
+### Timings
+
+We ran three full rounds in rotating order. Three additional rounds in
+reverse order measured boot and the immediate command only.
+Boot ends at `conjet start --wait docker`. The very next command ran
+`docker run --rm` with the read-only migrations mount and computed all
+25 checksums. We verified these against the Mac. Total time was measured
+from launch through that command. It includes Docker create, start,
+file reads and removal. It is measured independently of the column medians.
+
+After a separate warm-up job, we measured five more complete mounted
+jobs per AMD64 boot and twelve per ARM64 boot. The final column measures
+one `docker exec` computing the initial digests and checking the 25
+files 60 times in a running container. All times are medians in seconds.
+
+| Engine | Build | Boot | First mounted job | Total | Repeated job | 1,500 checks |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| AMD64 | 3.2.17 configured | 7.0105 | 2.5141 | 9.5245 | 1.8683 | 3.142 |
+| AMD64 | 2e028da automatic | 7.0515 | 2.87305 | 9.9255 | 1.7590 | 1.705 |
+| AMD64 | Candidate automatic | 7.0225 | 2.4861 | 9.5720 | 1.5403 | 1.559 |
+| ARM64 | 3.2.17 configured | 1.1880 | 0.0798 | 1.2725 | 0.0666 | 1.906 |
+| ARM64 | 2e028da automatic | 1.2095 | 0.07905 | 1.2815 | 0.0722 | 2.216 |
+| ARM64 | Candidate automatic | 1.2075 | 0.0624 | 1.2590 | 0.04845 | 0.830 |
+
+Relative to `2e028da`, the candidate reduced the median AMD64 launch
+through first job by 353.5 ms. Repeated jobs took 12.4% less time on
+AMD64 and 32.9% less on ARM64. File checks took 8.6% and 62.5% less
+time, respectively. Median boot fell by 29 ms and 2 ms.
+
+Against 3.2.17, the AMD64 first job took 28 ms less and total time
+took 47.5 ms more. The candidate finished sooner in five of the six
+paired rounds. Median boot took 12 ms more on AMD64 and 19.5 ms more
+on ARM64. Gemma was in use during testing. AMD64 candidate boot times
+ranged from 6.232 to 7.773 s. The historical 809 ms gap was measured
+on a different Mac. These samples cannot establish zero overhead or
+predict a MacBook result.
+
+### Same-build controls
+
+We also compared automatic binds and a preconfigured read-only share
+using the same candidate, CLI, disk and migration contents. A positive
+paired difference means the automatic path took longer. Each pair ran
+in adjacent slots, with the order balanced across eight pairs. The
+last column is the median of the eight individual differences. The
+first two columns are medians of the raw durations.
+
+| Check | Configured (s) | Automatic (s) | Paired difference (ms) |
+| --- | ---: | ---: | ---: |
+| AMD64 boot | 5.965 | 6.1535 | −27.5 |
+| AMD64 first job | 1.56415 | 1.9527 | +154.0 |
+| AMD64 launch through first job | 7.545 | 8.092 | +139.5 |
+| AMD64 repeated job, same VM | 1.52905 | 1.58055 | −71.2 |
+| ARM64 repeated job, same VM | 0.0397 | 0.0410 | +0.9 |
+
+For the cold checks we booted once per command. The first four pairs
+had launch-through-completion medians of 7.545 s configured and 8.698 s
+automatic. The second four measured 7.489 s and 7.545 s. We retained
+both groups. A measurable first-job difference remains against an
+explicit share on this build.
+
+For the repeated jobs, both sources were present in the same running
+VM. We warmed each once, alternated which path ran first in the pair
+and checked all 25 hashes on every run. The AMD64 raw and paired
+medians differ in direction. These samples do not establish an advantage
+over preconfigured mounts within the same build.
 
 ## Compose and file access
 
-On 3.2.17, running the PostgreSQL service from the root of chum-mem with
-no approved folders reproduced `host bind source lies outside the configured root`
-on Native Docker. In the candidate, Compose resolved the same mount from
-the original Compose file.
+On Gemma we used a private copy of the chum-mem Compose file and its
+25 migration scripts with the original file modes. The first ARM64
+attempt used owner-only copies and exited during initialization. We
+restored the source modes in the copy and used a fresh project and
+database volume for the checks below. The private parent directory
+remained accessible only to the test user.
 
 ```yaml
 - ./infra/migrations:/docker-entrypoint-initdb.d:ro
@@ -32,40 +129,30 @@ were outside this check.
 | New mounts with unchanged daemon and Docker socket identities | Pass | Pass |
 | Live host edits, file replacement, writeback and 1 MiB + 17 byte copy | Pass | Pass |
 | Write to read-only bind, symlink and sibling with fabricated labels | Denied | Denied |
-| Buildx smoke build and cached repeat (earlier 3.2.18 build) | Pass | Pass |
 
-The separate file I/O fixtures were on an external SSD with Removable
-Mounts enabled. Both profiles retained an empty explicit share list.
+Both profiles retained an empty explicit share list. PostgreSQL first
+reported healthy 3.084 s (ARM64) and 17.657 s (AMD64) after profile
+launch. After restarting the VM and starting the same container, those
+times were 2.990 s and 10.842 s. We compared container IDs and volume
+names across the restart.
+
 A fifth concurrent AMD64 bind used the management stream after all four
 virtio channels were in use. All five returned the expected file content.
-The read-only edit check changed a file without changing its length,
-then replaced the file by rename. Both changes had to be visible on the
-next open.
+The read-only edit check changed a file while preserving its length and
+modification time, then replaced it by rename. Both changes were visible
+on the next open.
 
-## QEMU mount changes
+## Mac Studio validation coverage
 
-Conjet checks `/_ping`, `/version` and `/info` in order. With private
-virtio ports available, the proxy starts preparing one checksum-verified
-relay in guest tmpfs after forwarding the first successful `GET /info`
-response. Docker readiness does not wait for preparation.
+The Swift suite had 510 passes and one opt-in live TCP check skipped.
+We used a temporary copy of XCTest with the Mac Studio's Command Line
+Tools and captured 15 QA screenshots. All 230 Rust tests passed.
+The Go suite had 23 passes and one skip because the installed Docker
+CLI differed from the pinned fixture. The project proxy also passed
+five runs with the race detector. Go vet, Linux AMD64 cross-compilation,
+format checks and Clippy completed. Clippy reported existing warnings.
 
-Preparation supplies no client descriptor, host source or mount ID.
-The worker confirms that it found the port before accepting a lease.
-It opens the port only after authorization. If a mount arrives before
-preparation starts, it sets up the worker on demand. A mount during
-preparation waits with cancellation. Early setup has a five-second deadline
-and an authorized request can retry a failed setup. An unused worker
-retires after one minute. After a lease ends the idle limit is ten
-seconds. No worker is installed on the guest disk.
-
-For read-only QEMU directory binds, Linux may reuse regular-file
-attributes for 1 ms to avoid redundant metadata requests around a read.
-Name and directory validity stay at zero. Each open revalidates the file
-identity. Reusing guest pages requires an unchanged size, modification
-time and change time. Writable binds, single-file binds and native ARM64
-keep their prior behavior.
-
-## Measurements on the MacBook
+## Historical MacBook comparison at 2e028da
 
 All timings are medians in seconds. Each engine reused its persistent
 benchmark disk with the image already present. Boot ends at
@@ -145,7 +232,8 @@ other Macs.
 An experiment started the helper as soon as Lima accepted a connection.
 A trace showed a 59 ms mount step compared with 620 ms before optimization.
 In five complete runs, median boot rose from 8.803 s to 9.537 s. We dropped
-that trigger. The final trigger waits for Docker's last readiness response.
+that trigger. Revision `2e028da` waited for Docker's last readiness response.
+The Mac Studio candidate changes both the trigger and the transport.
 One timing attempt in the experiment passed the immediate command but
 encountered a container name left over from a prior run. The retry used
 a unique fixture name and checked removal.
@@ -158,8 +246,10 @@ was 3.535 s with a configured share and 2.756 s with an automatic mount.
 On ARM64 the corresponding times were 2.581 s and 2.500 s. This test ran
 before the final change to the AMD64 setup trigger.
 
-## Validation coverage
+### Validation at 2e028da
 
+The earlier 3.2.18 checks included a Buildx smoke build and a cached
+repeat on both engines. These were outside the Mac Studio mount checks.
 The Swift suite recorded 510 passes and one opt-in live TCP test skipped.
 All 229 Rust tests passed. The Go suite recorded 22 passes and one
 pinned-CLI test skipped because the installed Docker CLI did not match

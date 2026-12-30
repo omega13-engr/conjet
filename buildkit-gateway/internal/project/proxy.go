@@ -192,20 +192,6 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Docker endpoint unavailable", http.StatusBadGateway)
 		},
 	}
-	// GET /info is the last request in DockerSocketReadinessProbe. Let
-	// Docker finish the entire probe before competing for guest CPU.
-	if len(parts) == 1 && parts[0] == "info" && r.Method == "GET" {
-		var ready bool
-		forward.ModifyResponse = func(resp *http.Response) error {
-			ready = resp.StatusCode == http.StatusOK
-			return nil
-		}
-		forward.ServeHTTP(w, r)
-		if ready {
-			p.warmup.begin(p.prepareWorker)
-		}
-		return
-	}
 	reject := func(err error) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -282,6 +268,22 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	forward.ServeHTTP(w, r)
 }
 
+func (p *proxy) dockerTransport(backend string) *http.Transport {
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	return &http.Transport{
+		DisableCompression: true, MaxIdleConnsPerHost: 16, IdleConnTimeout: time.Minute,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			conn, err := dialer.DialContext(ctx, "unix", backend)
+			if err == nil {
+				// Lima establishes the management channel before Docker is
+				// ready. Preparation never waits on or changes an API response.
+				p.warmup.begin(p.prepareWorker)
+			}
+			return conn, err
+		},
+	}
+}
+
 // Run owns the public socket only for the lifetime of this one QEMU session.
 func Run(ctx context.Context, listen, backend string, shared []string, removable bool) error {
 	exe, err := os.Executable()
@@ -292,12 +294,9 @@ func Run(ctx context.Context, listen, backend string, shared []string, removable
 	if !filepath.IsAbs(home) || !filepath.IsAbs(listen) || !filepath.IsAbs(backend) || listen == backend {
 		return errors.New("invalid project mount paths")
 	}
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	p := &proxy{ctx: ctx, home: home, tools: filepath.Dir(exe), shared: shared, removable: removable, containers: map[string][]*mount{}, watching: map[string]bool{},
-		transport: &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second,
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, "unix", backend)
-			}}}
+	p := &proxy{ctx: ctx, home: home, tools: filepath.Dir(exe), shared: shared,
+		removable: removable, containers: map[string][]*mount{}, watching: map[string]bool{}}
+	p.transport = p.dockerTransport(backend)
 	defer p.transport.CloseIdleConnections()
 	if b, err := os.ReadFile(filepath.Join(home, "project-binds.json")); err == nil {
 		if err = json.Unmarshal(b, &p.containers); err != nil {

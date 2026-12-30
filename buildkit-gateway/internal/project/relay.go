@@ -72,9 +72,38 @@ func (p *proxy) ssh(ctx context.Context, command string) *exec.Cmd {
 		"-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "lima-x", command)
 }
 
+// Read the bundled executable over the unused private port. Wait until
+// the guest has opened it before sending anything. SSH still authenticates
+// the command and carries the expected length and digest.
+const openUploadPort = `device=
+for name in /sys/class/virtio-ports/vport*/name; do
+    read -r port < "$name"
+    if [ "$port" = conjet.bind.0 ]; then
+        path=${name%/name}
+        device=/dev/${path##*/}
+        break
+    fi
+done
+test -c "$device"
+test ! -L "$device"
+exec 3<>"$device"
+printf B >&3`
+
+func uploadHelper(control io.Writer, data net.Conn, guest io.Reader) error {
+	if data != nil {
+		var start [1]byte
+		if _, err := io.ReadFull(data, start[:]); err != nil || start[0] != 'B' {
+			return errors.New("guest upload port unavailable")
+		}
+		control = data
+	}
+	_, err := io.Copy(control, guest)
+	return err
+}
+
 // Install the verified static relay once per VM, in guest tmpfs.
 // The guest disk and image are unchanged.
-func (p *proxy) prepare(ctx context.Context, slot *port) error {
+func (p *proxy) prepare(ctx context.Context, slot *port, data net.Conn) error {
 	p.upload.Lock()
 	defer p.upload.Unlock()
 	if p.ready {
@@ -95,6 +124,10 @@ func (p *proxy) prepare(ctx context.Context, slot *port) error {
 	}
 	// Publish only a complete, verified file. A cancelled upload can be
 	// retried in this VM. The first port reuses this same SSH session.
+	receive := fmt.Sprintf("head -c %d", size)
+	if data != nil {
+		receive = openUploadPort + "\n" + receive + " <&3"
+	}
 	script := fmt.Sprintf(`sudo -n sh -ec 'umask 077
 dir=/run/conjet-projects
 test ! -L "$dir"
@@ -103,17 +136,19 @@ cd "$dir"
 test "$(stat -c %%u:%%a .)" = 0:700
 tmp=$(mktemp ./relay.XXXXXXXX)
 trap "rm -f $tmp" EXIT
-head -c %d > "$tmp"
+%s > "$tmp"
 echo "%x  $tmp" | sha256sum -c - >/dev/null
 chmod 700 "$tmp"
-mv -f "$tmp" relay'`, size, digest.Sum(nil))
+mv -f "$tmp" relay'`, receive, digest.Sum(nil))
 	if slot == nil {
 		cmd := p.ssh(ctx, script)
 		cmd.Stdin = guest
 		cmd.Stderr = os.Stderr
 		err = cmd.Run()
 	} else {
-		err = slot.launch(ctx, p, script, guest)
+		err = slot.launch(ctx, p, script, func(control io.Writer) error {
+			return uploadHelper(control, data, guest)
+		})
 	}
 	if err != nil {
 		return fmt.Errorf("install guest bind relay: %w", err)
@@ -205,7 +240,7 @@ func (p *proxy) start(ctx context.Context, peer *net.UnixConn, m *mount, source 
 		return "", errors.New("bind source must be in the local client's project or an approved shared folder")
 	}
 	m.Grant = append(json.RawMessage(nil), line...)
-	if err = p.prepare(ctx, slot); err != nil {
+	if err = p.prepare(ctx, slot, nil); err != nil {
 		return "", err
 	}
 	if slot != nil {
