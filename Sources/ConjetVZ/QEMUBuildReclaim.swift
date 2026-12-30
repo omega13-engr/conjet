@@ -34,7 +34,8 @@ final class QEMUBuildReclaim {
     }
 
     init(
-        helper: URL, socket: URL, footprint: @escaping @Sendable () -> Int?,
+        helper: URL, socket: URL, prepare: @escaping @Sendable () -> Void,
+        footprint: @escaping @Sendable () -> Int?,
         reclaim: @escaping @Sendable (Int) -> Void
     ) throws {
         let output = Pipe()
@@ -76,6 +77,11 @@ final class QEMUBuildReclaim {
             finished.leave()
             source.cancel()
             throw error
+        }
+        // One boot-scoped operation on the same serial queue as exit
+        // reclaim. Shutdown drains it before this profile can be reused.
+        queue.async(group: finished) {
+            if !source.isCancelled { prepare() }
         }
     }
 

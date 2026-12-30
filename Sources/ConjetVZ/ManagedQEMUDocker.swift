@@ -71,18 +71,31 @@ package final class ManagedQEMUDocker {
         let pidFile = paths.qemuInstance.appendingPathComponent("qemu.pid")
         let agent = run.processIdentifier
         let reserve = config.memoryPolicy.dynamicMemoryCacheAllowanceMiB
-        let arguments = ["-i"] + environment.map { "\($0.key)=\($0.value)" }
-            + [lima, "shell", "--tty=false", "--workdir", "/", paths.qemuInstance.lastPathComponent,
-               "--", "sudo", "-n", "/bin/sh", "-ec"]
-        // Only observe the live VM. Failure of this optional optimization
-        // must not block Docker readiness or disable virtio page reporting.
-        buildReclaim = try? QEMUBuildReclaim(helper: helper, socket: QEMUProjectBinds.backend(paths, config), footprint: {
-            Self.residentMiB(pidFile: pidFile, hostAgent: agent, includeCompressed: true)
-        }, reclaim: { growth in
-            let script = QEMUBuildReclaim.script(growthMiB: growth, reserveMiB: reserve)
-            let result = try? ProcessRunner.run("/usr/bin/env", arguments + [script], timeoutSeconds: 4)
-            report(result?.succeeded == true)
-        })
+        let arguments =
+            ["-i"] + environment.map { "\($0.key)=\($0.value)" }
+            + [
+                lima, "shell", "--tty=false", "--workdir", "/", paths.qemuInstance.lastPathComponent,
+                "--", "sudo", "-n", "/bin/sh", "-ec",
+            ]
+        // Core already tunes Hybrid at boot. Apply only the page settings to
+        // TCG after Docker readiness, preserving the disk and Docker init policy.
+        let memory = config.effectiveMemoryMiB
+        let configureTCG = !launch.usesHybrid
+        buildReclaim = try? QEMUBuildReclaim(
+            helper: helper, socket: QEMUProjectBinds.backend(paths, config),
+            prepare: {
+                guard configureTCG else { return }
+                let script = ManagedQEMUDocker.pageReportingScript(memoryMiB: memory)
+                _ = try? ProcessRunner.run("/usr/bin/env", arguments + [script], timeoutSeconds: 4)
+            },
+            footprint: {
+                Self.residentMiB(pidFile: pidFile, hostAgent: agent, includeCompressed: true)
+            },
+            reclaim: { growth in
+                let script = QEMUBuildReclaim.script(growthMiB: growth, reserveMiB: reserve)
+                let result = try? ProcessRunner.run("/usr/bin/env", arguments + [script], timeoutSeconds: 4)
+                report(result?.succeeded == true)
+            })
     }
 
     // Only a confirmed Hybrid run owns this maintenance operation. The
@@ -363,20 +376,22 @@ package final class ManagedQEMUDocker {
     // Both adjustments last one boot and preserve nondefault guest values.
     // Read the number in one buffer. A byte-at-a-time shell read can hit EOF
     // after the first digit on numeric procfs entries.
-    private static func docker(hybridMemoryMiB: Int?) -> String {
-        let pageLists = hybridMemoryMiB.map { memory in
-            #"""
-            pcp=/proc/sys/vm/percpu_pagelist_high_fraction
-            order=/sys/module/page_reporting/parameters/page_reporting_order
-            if [ -r "$pcp" ] && [ -w "$pcp" ] && grep -qx 0 "$pcp"; then
-                if ! printf '%s\n' \#(max(8, memory / 8)) > "$pcp"; then
-                    echo 'Conjet: could not tune guest page lists' >&2
-                elif [ -r "$order" ] && [ -w "$order" ] && grep -qx 9 "$order"; then
-                    printf '\#(HybridExitReclaim.reportingOrder)\n' > "$order" || echo 'Conjet: could not tune guest page reporting' >&2
-                fi
+    static func pageReportingScript(memoryMiB: Int) -> String {
+        #"""
+        pcp=/proc/sys/vm/percpu_pagelist_high_fraction
+        order=/sys/module/page_reporting/parameters/page_reporting_order
+        if [ -r "$pcp" ] && [ -w "$pcp" ] && grep -qx 0 "$pcp"; then
+            if ! printf '%s\n' \#(max(8, memoryMiB / 8)) > "$pcp"; then
+                echo 'Conjet: could not tune guest page lists' >&2
+            elif [ -r "$order" ] && [ -w "$order" ] && grep -qx 9 "$order"; then
+                printf '\#(HybridExitReclaim.reportingOrder)\n' > "$order" || echo 'Conjet: could not tune guest page reporting' >&2
             fi
-            """#
-        }
+        fi
+        """#
+    }
+
+    private static func docker(hybridMemoryMiB: Int?) -> String {
+        let pageLists = hybridMemoryMiB.map(pageReportingScript(memoryMiB:))
         return """
             #!/bin/sh
             set -eu

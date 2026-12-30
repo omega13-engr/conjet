@@ -53,7 +53,7 @@ final class QEMULaunchTests: XCTestCase {
             "conjet-qemu-system-x86_64 -accel tcg,thread=single,tb-size=128 "
                 + "-device virtio-balloon-pci,free-page-reporting=on,deflate-on-oom=on"
         )
-        XCTAssertTrue(launch.command(cpus: 2).contains("tcg,thread=multi,tb-size=128"))
+        XCTAssertTrue(launch.command(cpus: 2).contains("tcg,thread=multi,tb-size=192"))
     }
 
     func testHybridUsesMTTCGEvenForOneVCPUAndKeepsBalloonReporting() throws {
@@ -179,7 +179,7 @@ final class QEMULaunchTests: XCTestCase {
         try check(false, service: .writeFailure)
     }
 
-    func testHybridGuestPageListsAreBootScopedAndRespectOverrides() throws {
+    func testCorePageReportingMatchesHybridProvisioningAndRespectsOverrides() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -203,9 +203,9 @@ final class QEMULaunchTests: XCTestCase {
             let script = try provision(profile(memory: memory))
             let start = try XCTUnwrap(script.range(of: "systemctl start docker"))
             let prefix = String(script[..<start.lowerBound])
-            XCTAssertTrue(prefix.contains(path))
-            XCTAssertTrue(prefix.contains(orderPath))
-            let isolated = prefix.replacingOccurrences(of: path, with: #""$1""#)
+            let reporting = ManagedQEMUDocker.pageReportingScript(memoryMiB: memory)
+            XCTAssertTrue(prefix.contains(reporting))
+            let isolated = reporting.replacingOccurrences(of: path, with: #""$1""#)
                 .replacingOccurrences(of: orderPath, with: #""$2""#)
             func apply(rejectWrite: Bool = false, rejectOrder: Bool = false) throws {
                 var setup = rejectWrite ? "printf() { return 1; }\n" : ""
@@ -213,7 +213,7 @@ final class QEMULaunchTests: XCTestCase {
                     setup = "printf() { [ \"$1\" != '2\\n' ] && command printf \"$@\"; }\n"
                 }
                 let result = try ProcessRunner.run(
-                    "/bin/sh", ["-c", setup + isolated, "test", file.path, order.path], timeoutSeconds: 1
+                    "/bin/sh", ["-ec", setup + isolated, "test", file.path, order.path], timeoutSeconds: 1
                 )
                 XCTAssertTrue(result.succeeded, result.stderr)
                 XCTAssertEqual(result.stderr.contains("could not tune guest page lists"), rejectWrite)

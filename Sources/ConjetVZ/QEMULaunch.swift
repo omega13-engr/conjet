@@ -20,12 +20,14 @@ struct QEMULaunch {
     }
 
     func command(cpus: Int) -> String {
+        // Keep translations hot across repeated Docker starts on managed MTTCG.
+        let cacheMiB = emulator == Self.darwin && cpus > 1 ? 192 : 128
         // The handoff engine requires MTTCG even with one vCPU. Nehalem
         // avoids exposing unsupported features such as AVX to the guest.
         let options =
             usesHybrid
             ? "\(Self.hybridOptions) -cpu Nehalem"
-            : "tcg,thread=\(cpus == 1 ? "single" : "multi"),tb-size=128"
+            : "tcg,thread=\(cpus == 1 ? "single" : "multi"),tb-size=\(cacheMiB)"
         return "\(emulator) -accel \(options) -device virtio-balloon-pci,free-page-reporting=on,deflate-on-oom=on"
     }
 

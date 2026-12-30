@@ -4,6 +4,33 @@ import XCTest
 @testable import ConjetVZ
 
 final class QEMUBuildReclaimTests: XCTestCase {
+    func testBootPreparationRunsOnceOffTheReadyPathAndDrainsOnShutdown() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let helper = root.appendingPathComponent("watch")
+        try "#!/bin/sh\nread -r line || exit 0\n".write(to: helper, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+
+        let entered = DispatchSemaphore(value: 0)
+        let ready = DispatchSemaphore(value: 0)
+        let completed = DispatchSemaphore(value: 0)
+        let monitor = try QEMUBuildReclaim(
+            helper: helper, socket: root.appendingPathComponent("docker.sock"),
+            prepare: {
+                entered.signal()
+                if ready.wait(timeout: .now() + 2) == .success { completed.signal() }
+            },
+            footprint: { nil }, reclaim: { _ in XCTFail("Unexpected reclaim during preparation") })
+        XCTAssertEqual(entered.wait(timeout: .now() + 1), .success)
+        ready.signal()
+        XCTAssertTrue(monitor.finish())
+        XCTAssertEqual(completed.wait(timeout: .now()), .success)
+        XCTAssertEqual(entered.wait(timeout: .now()), .timedOut)
+        XCTAssertFalse(monitor.isRunning)
+    }
+
     func testOnlyCurrentFailedBatchConsumesItsFootprintGrowth() {
         var batch = QEMUBuildReclaim.Batch()
         func consume(_ input: String, _ size: Int?) -> Int? {
